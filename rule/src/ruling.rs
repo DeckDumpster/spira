@@ -62,6 +62,16 @@ pub struct CaseRun {
     pub changed: Vec<(String, String)>,
 }
 
+/// Whether `words` find `slug` on a shelf where the ruling does not hold those words as a case:
+/// a case that finds itself says nothing about the finder.
+fn finds_unaided(shelf: &[Statute], vocab: &Vocab, slug: &str, words: &str) -> bool {
+    let mut shelf = shelf.to_vec();
+    if let Some(s) = shelf.iter_mut().find(|s| s.slug == slug) {
+        s.cases.retain(|c| c != words);
+    }
+    finds(&shelf, vocab, slug, words)
+}
+
 /// Runs every stored case against `shelf`. A case that does not find its ruling is a line and a
 /// recorded result, never a failure.
 pub fn run_cases(book: &Memories, shelf: &[Statute], vocab: &Vocab) -> CaseRun {
@@ -83,7 +93,7 @@ pub fn run_cases(book: &Memories, shelf: &[Statute], vocab: &Vocab) -> CaseRun {
         let before = ruling.clone();
         for case in &mut ruling.cases {
             total += 1;
-            case.found = finds(shelf, vocab, slug, &case.words);
+            case.found = finds_unaided(shelf, vocab, slug, &case.words);
             if !case.found {
                 missed += 1;
                 let shown: String = case.words.chars().take(80).collect();
@@ -198,6 +208,7 @@ mod tests {
             slug: slug.into(),
             text: text.into(),
             answers: answers.iter().map(|s| s.to_string()).collect(),
+            cases: Vec::new(),
         }
     }
 
@@ -334,6 +345,16 @@ mod tests {
         let stopped = run_cases(&book_with(&recorded), &plain, &vocab);
         assert!(stopped.lines[0].contains("does not find law-placement"));
         assert!(!Ruling::parse(&stopped.changed[0].1).unwrap().cases[0].found);
+    }
+
+    #[test_id(t7c2nq9)]
+    #[test]
+    fn a_case_does_not_count_as_found_for_finding_itself() {
+        let mut held = statute("law-placement", "Follow the model.", &[]);
+        held.cases = vec![CASE.to_string()];
+        let run = run_cases(&book_with(&with_case()), &[held], &Vocab::default());
+        assert_eq!(run.lines.len(), 2, "{:?}", run.lines);
+        assert!(run.lines[0].contains("does not find law-placement"));
     }
 
     #[test_id(t5mzr2d)]
