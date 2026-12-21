@@ -148,11 +148,11 @@ pub struct Row {
     pub sifted_tip: Option<String>,
     #[serde(default)]
     pub ejected_red_tip: Option<String>,
-    /// Seconds of completed WORKING sessions, and entries into WORKING (the lifecycle row's own figures).
+    /// Seconds of completed WORKING sessions, and builder claims (the lifecycle row's own figures).
     #[serde(default)]
     pub worked_s: i64,
     #[serde(default)]
-    pub sessions: u32,
+    pub builder_claims: u32,
 }
 
 pub use spira_claim::verdicts::Kind;
@@ -415,7 +415,7 @@ pub fn live_row(r: &serde_json::Value) -> Result<(Row, Meta), String> {
         sifted_tip: r["sifted_tip"].as_str().map(String::from),
         ejected_red_tip: r["ejected_red_tip"].as_str().map(String::from),
         worked_s: num(&r["worked_s"]).unwrap_or(0),
-        sessions: num(&r["sessions"]).unwrap_or(0).max(0) as u32,
+        builder_claims: num(&r["builder_claims"]).unwrap_or(0).max(0) as u32,
     };
     Ok((row, meta))
 }
@@ -2368,7 +2368,7 @@ pub fn hm(secs: i64) -> String {
 
 /// A NOW row's time: this session's, and on a later session the total builders have held the bead.
 pub fn session_line(session_s: i64, row: &Row, now: i64) -> String {
-    if row.sessions <= 1 {
+    if row.builder_claims <= 1 {
         return hm(session_s);
     }
     let total = row.worked_s
@@ -2377,7 +2377,12 @@ pub fn session_line(session_s: i64, row: &Row, now: i64) -> String {
         } else {
             0
         };
-    format!("{} · total {} ×{}", hm(session_s), hm(total), row.sessions)
+    format!(
+        "{} · total {} ×{}",
+        hm(session_s),
+        hm(total),
+        row.builder_claims
+    )
 }
 
 pub const TEAL: &str = "\x1b[38;5;30m";
@@ -4308,10 +4313,10 @@ mod tests {
         s
     }
 
-    fn builder_row(sessions: u32, worked_s: i64, since: i64) -> Row {
+    fn builder_row(builder_claims: u32, worked_s: i64, since: i64) -> Row {
         let mut w = row("sp-w", "WORKING", since);
         w.holder = Some("dwarf-dvalin@111.5".into());
-        w.sessions = sessions;
+        w.builder_claims = builder_claims;
         w.worked_s = worked_s;
         w
     }
@@ -4335,6 +4340,27 @@ mod tests {
             "3h27 · total 8h20 ×2",
             "without live units the row's own since is the session"
         );
+    }
+
+    #[test_id(tpr839c)]
+    #[test]
+    fn skuld_claims_are_not_counted_as_sessions_on_the_pane() {
+        let age_of = |claims: u32, builder_claims: u32| {
+            let listed = serde_json::json!({
+                "bead_id": "sp-w", "state": "WORKING", "since": 100_000 - 600,
+                "holder": "dwarf-dvalin@111.5", "repo": "spira",
+                "worked_s": 120, "sessions": claims.to_string(),
+                "builder_claims": builder_claims.to_string(),
+            });
+            let (row, _) = live_row(&listed).expect("row");
+            view(&live_session(600, row)).now_items[0].age.clone()
+        };
+        assert_eq!(
+            age_of(3, 1),
+            "10m",
+            "two Skuld claims and one builder claim"
+        );
+        assert_eq!(age_of(3, 3), "10m · total 12m ×3");
     }
 
     #[test_id(tjecjsb)]

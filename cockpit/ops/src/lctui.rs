@@ -2664,7 +2664,7 @@ mod tests {
             state: "WORKING".into(),
             since: 100_000 - 12420,
             holder: Some("dwarf-dvalin@111.5".into()),
-            sessions: 2,
+            builder_claims: 2,
             worked_s: 17580,
             ..Default::default()
         };
