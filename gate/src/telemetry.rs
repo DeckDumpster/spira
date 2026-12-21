@@ -790,13 +790,26 @@ mod tests {
         );
     }
 
-    /// What `push_metrics` sent for `r` to a stand-in for the metrics store, as text. The store
-    /// answers once it has recorded, so a push that has returned has left every sample here.
+    /// What `push_metrics` sent for `r` to a stand-in for the metrics store, as text. A control
+    /// pushed after it is recorded after every sample before it: the pushes go one at a time.
     fn pushed(r: GateRun) -> String {
         let cap = spira_otel::metrics::fixture::Capture::start();
         let sink = spira_otel::metrics::sink_for(Some(&cap.addr), "gate");
         push_metrics(&sink, &r);
-        format!("{:?}", cap.samples(0))
+        sink.push(
+            &[spira_otel::metrics::Point::Gauge {
+                name: "control",
+                value: 1.0,
+            }],
+            &[],
+        );
+        let (arrived, samples) = cap.wait_until(
+            |all| all.iter().any(|s| s.name == "control"),
+            std::time::Duration::from_secs(30),
+        );
+        assert!(arrived, "the control never arrived: {samples:?}");
+        let sent: Vec<_> = samples.iter().filter(|s| s.name != "control").collect();
+        format!("{sent:?}")
     }
 
     #[test_id(tph4se1)]
