@@ -3654,6 +3654,7 @@ fn a_unit_gate_records_the_test_phases_count_seconds_and_slowest_tests_beside_th
 }
 
 const SPLIT_FIN: &str = "    Finished `test` profile [unoptimized + debuginfo] target(s) in";
+const BUILT: &str = "   Compiling queue v0.1.0 (/t/queue)\n";
 
 #[test_id(t8zd4t2)]
 #[test]
@@ -3661,7 +3662,7 @@ fn a_unit_gate_splits_its_test_phase_into_compile_list_run_integration_and_other
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     f.phase_secs.set(7);
     let out = format!(
-        "{SPLIT_FIN} 3.00s\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=5\n{SPLIT_FIN} 3.00s\ngate-substep integration secs=1\n"
+        "{BUILT}{SPLIT_FIN} 3.00s\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=5\n{BUILT}{SPLIT_FIN} 3.00s\ngate-substep integration secs=1\n"
     );
     f.unit_runs
         .borrow_mut()
@@ -3676,10 +3677,14 @@ fn a_unit_gate_splits_its_test_phase_into_compile_list_run_integration_and_other
 #[test_id(twpxkuf)]
 #[test]
 fn a_test_phase_that_compiles_for_over_thirty_seconds_after_its_build_phase_is_marked_recompiled() {
-    for (fin, want) in [("3m 27s", true), ("0.50s", false)] {
+    for (built, fin, want) in [
+        (BUILT, "3m 27s", true),
+        (BUILT, "0.50s", false),
+        ("", "3m 27s", false),
+    ] {
         let f = unit_fake(&["spira-config/src/lib.rs"]);
         f.phase_secs.set(300);
-        let out = format!("{SPLIT_FIN} {fin}\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=250\n");
+        let out = format!("{built}{SPLIT_FIN} {fin}\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=250\n");
         f.unit_runs
             .borrow_mut()
             .insert((MERGE_SHA.into(), "test"), (0, out));
@@ -3687,7 +3692,7 @@ fn a_test_phase_that_compiles_for_over_thirty_seconds_after_its_build_phase_is_m
         assert_eq!(
             meter(&f).contains(" test_recompiled=1"),
             want,
-            "{fin}: {}",
+            "{built}{fin}: {}",
             meter(&f)
         );
     }
@@ -3698,7 +3703,7 @@ fn a_test_phase_that_compiles_for_over_thirty_seconds_after_its_build_phase_is_m
 fn a_test_phase_that_compiles_past_the_deadline_is_judged_on_its_tests_and_charged_for_them_only() {
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     f.phase_secs.set(421);
-    let out = format!("{SPLIT_FIN} 6m 40s\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=410\n");
+    let out = format!("{BUILT}{SPLIT_FIN} 6m 40s\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=410\n");
     f.unit_runs
         .borrow_mut()
         .insert((MERGE_SHA.into(), "test"), (0, out));
@@ -3720,7 +3725,7 @@ fn a_test_phase_whose_tests_run_past_the_deadline_is_still_cut_and_answers_on_th
 ) {
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     f.phase_secs.set(700);
-    let out = format!("{SPLIT_FIN} 6m 40s\n{CUT_AFTER_QUEUE_PASSED}");
+    let out = format!("{BUILT}{SPLIT_FIN} 6m 40s\n{CUT_AFTER_QUEUE_PASSED}");
     f.unit_runs
         .borrow_mut()
         .insert((MERGE_SHA.into(), "test"), (124, out));
