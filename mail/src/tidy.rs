@@ -725,7 +725,7 @@ mod tests {
     #[test]
     fn a_condition_whose_owner_cannot_be_asked_reads_as_raised() {
         let d = testkit::TempDir::new("raised-no-owner");
-        let run = d.path();
+        let _run = d.path();
         assert!(condition_raised("no-colon"));
         assert!(condition_raised("nobody:x"));
         assert!(
