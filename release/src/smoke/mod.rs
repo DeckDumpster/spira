@@ -32,10 +32,10 @@ pub const SCRATCH_NAME: &str = "smoke-repo";
 const EXECUTOR_NAME: &str = "independent";
 const EXECUTOR_PERSONA: &str = "builder";
 const EXECUTOR_PREFIX: &str = "executor ";
-/// The scratch repository's one crate, added for the box drill's `work test`. Its sandbox runner
-/// runs the command as it is: in a box, the box is the sandbox.
+/// The scratch repository's one crate, added for the box drill's `work test`, with the tool's own
+/// sandbox runner and a cargo config that names it as the target runner.
 const PROBE: &str = "drill-probe";
-const PROBE_FILES: [(&str, &str); 5] = [
+const PROBE_FILES: [(&str, &str); 7] = [
     (".gitignore", "target\n"),
     (
         "Cargo.toml",
@@ -48,7 +48,15 @@ const PROBE_FILES: [(&str, &str); 5] = [
     ("src/lib.rs", "#[test]\nfn probe() {}\n"),
     (
         "tools/test-sandbox/runner",
-        "#!/bin/sh\nshift\nexec \"$@\"\n",
+        include_str!("../../../tools/test-sandbox/runner"),
+    ),
+    (
+        "tools/test-sandbox/cargo-config.toml",
+        include_str!("../../../tools/test-sandbox/cargo-config.toml"),
+    ),
+    (
+        ".cargo/config.toml",
+        include_str!("../../../.cargo/config.toml"),
     ),
 ];
 /// How much of a session's own record a failure shows, from the end.
