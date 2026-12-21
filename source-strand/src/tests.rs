@@ -27,20 +27,8 @@ impl Host for Says {
         Ok(Classified::default())
     }
 
-    fn escalate(&self, row: &Escalation) -> Raised {
-        self.said(format!("escalate {}", row.id));
-        Raised::Withheld {
-            why: "pending".into(),
-        }
-    }
-
-    fn alarm(&self, act: &Alarm) -> Result<(), String> {
-        self.said(format!("alarm {act:?}"));
-        Ok(())
-    }
-
-    fn ended(&self, episodes: &Ended) -> Result<(), String> {
-        self.said(format!("ended {episodes:?}"));
+    fn clear_alarm(&self, key: &str) -> Result<(), String> {
+        self.said(format!("clear {key}"));
         Ok(())
     }
 
@@ -72,18 +60,7 @@ fn ask(clock: &dyn Clock, host: &dyn Host, fact: &str, input: &str, now_ms: u64)
 
 fn input_for(fact: &str) -> String {
     match fact {
-        ESCALATE => serde_json::to_string(&Escalation {
-            part: "spira,plan".into(),
-            kind: "stuck".into(),
-            id: "sp-x".into(),
-            title: "t".into(),
-            detail: "d".into(),
-            action: "a".into(),
-            first: 1,
-        })
-        .unwrap(),
-        ALARM => serde_json::to_string(&Alarm::Clear { key: "k".into() }).unwrap(),
-        ENDED => serde_json::to_string(&vec![("k".to_string(), 1)]).unwrap(),
+        ALARM => serde_json::to_string(&Clear { key: "k".into() }).unwrap(),
         RECORD => {
             serde_json::to_string(&Episodes::from([("k".to_string(), Episode::default())])).unwrap()
         }
@@ -109,23 +86,9 @@ fn every_fact_and_request_the_program_declares_is_answered_at_the_time_the_sched
         );
     }
     let said = host.0.lock().unwrap().join("\n");
-    for heard in [
-        "classified at 1000",
-        "escalate sp-x",
-        "alarm Clear",
-        "ended [(\"k\", 1)]",
-        "record 1",
-    ] {
+    for heard in ["classified at 1000", "clear k", "record 1"] {
         assert!(said.contains(heard), "{heard}: {said}");
     }
-    let escalated = ask(&At(0), &host, ESCALATE, &input_for(ESCALATE), 0);
-    let raised: Raised = serde_json::from_str(&escalated.ok.unwrap()).unwrap();
-    assert_eq!(
-        raised,
-        Raised::Withheld {
-            why: "pending".into()
-        }
-    );
 }
 
 #[test_id(tqswjzz)]
@@ -174,7 +137,7 @@ fn the_classification_is_handed_on_row_for_row_with_whether_unrostered_beads_wer
         scheduler: None,
         pause_end: Some(90),
     };
-    let w = wire(&c, Some(70), Some(80));
+    let w = wire(&c, Some(70));
     assert_eq!(
         w.strands
             .iter()
@@ -193,10 +156,7 @@ fn the_classification_is_handed_on_row_for_row_with_whether_unrostered_beads_wer
     );
     assert_eq!(w.strands[0].key(), "spira,plan:stale-blocked:sp-a");
     assert!(!w.unrostered_judged);
-    assert_eq!(
-        (w.snooze_end_s, w.diagnosis_lapse_s, w.pause_end_s),
-        (Some(70), Some(80), Some(90))
-    );
+    assert_eq!(w.snooze_end_s, Some(70));
 }
 
 #[test_id(tfz71tb)]
@@ -252,6 +212,4 @@ fn the_doubles_default_answers_read_as_the_decider_reads_them() {
     let classified: Classified =
         serde_json::from_str(&declaration.default_answers[CLASSIFIED]).unwrap();
     assert!(classified.strands.is_empty() && classified.unrostered_judged);
-    let raised: Raised = serde_json::from_str(&declaration.default_answers[ESCALATE]).unwrap();
-    assert!(matches!(raised, Raised::Escalated { .. }));
 }

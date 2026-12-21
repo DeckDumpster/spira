@@ -1,6 +1,6 @@
 //! The host that reads the live store, units and scheduler through strand and runs its requests.
 
-use deciders::strand_check::{Alarm, Classified, Ended, Episodes, Escalation, Raised};
+use deciders::strand_check::{Classified, Episodes};
 use spira_pub::report::Reporter;
 
 use crate::Host;
@@ -42,49 +42,11 @@ impl Host for Real {
         let _one_view = spira_claim::store::TickView::begin();
         let c = strand::check::classify_live(&cfg, &ready_in_process)?;
         let snooze = spira_claim::store::TickView::next_due(now_s);
-        let lapse = cfg.run.as_deref().and_then(|run| {
-            spira_config::hold_diagnosis::next_lapse(run, now_s.max(0) as u64, "strand")
-        });
-        Ok(crate::wire(&c, snooze, lapse.map(|s| s as i64)))
+        Ok(crate::wire(&c, snooze))
     }
 
-    fn escalate(&self, row: &Escalation) -> Raised {
-        let cfg = match config() {
-            Ok(cfg) => cfg,
-            Err(why) => return Raised::Withheld { why },
-        };
-        let door = spira_store::lc_call::LcClient::configured();
-        let e = strand::check::Escalation {
-            part: &row.part,
-            kind: &row.kind,
-            id: &row.id,
-            title: &row.title,
-            detail: &row.detail,
-            action: &row.action,
-            first: row.first,
-        };
-        match strand::check::escalate(&cfg, &door, &e) {
-            strand::check::Raised::Escalated(said) => Raised::Escalated { said },
-            strand::check::Raised::Withheld(why) => Raised::Withheld { why },
-        }
-    }
-
-    fn alarm(&self, act: &Alarm) -> Result<(), String> {
-        let reporter = Reporter::new("strand");
-        match act {
-            Alarm::Hold { key, line, since } => {
-                strand::check::hold_alarm(&reporter, key, line, *since)
-            }
-            Alarm::Clear { key } => strand::check::clear_alarm(&reporter, key),
-        }
-    }
-
-    fn ended(&self, episodes: &Ended) -> Result<(), String> {
-        let cfg = config()?;
-        for (key, first) in episodes {
-            strand::diagnose::drop_ended(&cfg, key, *first);
-        }
-        Ok(())
+    fn clear_alarm(&self, key: &str) -> Result<(), String> {
+        strand::check::clear_alarm(&Reporter::new("strand"), key)
     }
 
     fn record(&self, episodes: &Episodes) -> Result<(), String> {

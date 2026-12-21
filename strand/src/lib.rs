@@ -20,7 +20,6 @@ pub mod classify;
 pub mod closereason;
 pub mod config;
 pub mod detectors;
-pub mod diagnose;
 pub mod model;
 pub mod probe;
 pub mod state;
