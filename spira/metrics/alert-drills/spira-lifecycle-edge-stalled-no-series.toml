@@ -1,0 +1,2 @@
+# The rule fires once spira_lifecycle_waits has no sample for its bound.
+samples = []

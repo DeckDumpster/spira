@@ -80,6 +80,15 @@ fn landing_flow(d: &Drill) {
     let set = d.set();
     waiting(&set, 0.0);
     set.quiet(STALLED, "nothing waits");
+    let set = d.set();
+    waiting(&set, 2.0);
+    let land = [("repo", "spira"), ("lane", "land")];
+    set.sample(60, "spira_lane_stopped", 1.0, &land);
+    set.quiet(STALLED, "the land lane is stopped on purpose");
+    let set = d.set();
+    waiting(&set, 2.0);
+    set.sample(60, "spira_lane_resumed_at", (set.at - 600) as f64, &repo);
+    set.quiet(STALLED, "the wait counts from the stop's lift");
     d.set().loaded(0).quiet(STALLED, "no series is the other rule's page, at the first evaluation after loading");
 
     // The producer's start-up and first pass, rounded up to a whole evaluation.

@@ -1220,10 +1220,7 @@ fn bounds() -> Result<Bounds, String> {
 }
 
 fn bounds_from(cfg: impl Fn(&str) -> Result<String, String>) -> Result<Bounds, String> {
-    Ok(Bounds {
-        stall_secs: seconds_of(&cfg, alert_routes::STALL_KEY)?,
-        watchdog_secs: seconds_of(&cfg, alert_routes::WATCHDOG_KEY)?,
-    })
+    Bounds::read(|key| seconds_of(&cfg, key))
 }
 
 fn seconds_of(cfg: &impl Fn(&str) -> Result<String, String>, key: &str) -> Result<u64, String> {
@@ -1483,10 +1480,13 @@ mod tests {
     }
 
     fn provisioned_at(stall_secs: u64) -> String {
-        let bounds = Bounds {
-            stall_secs,
-            watchdog_secs: 180,
-        };
+        let bounds = Bounds::read(|key| {
+            Ok(match key {
+                alert_routes::STALL_KEY => stall_secs,
+                _ => 180,
+            })
+        })
+        .unwrap();
         let tree = testkit::manifest_dir().join("..");
         let out = testkit::TempDir::new("alert-routes-stall");
         provision_into(
@@ -1530,10 +1530,7 @@ mod tests {
         assert!(watchdog.contains("SPIRA_WATCHDOG_BOUND_SECS"), "{watchdog}");
         assert_eq!(
             bounds_from(|_| Ok("7200".into())),
-            Ok(Bounds {
-                stall_secs: 7200,
-                watchdog_secs: 7200
-            })
+            Bounds::read(|_| Ok(7200))
         );
     }
 

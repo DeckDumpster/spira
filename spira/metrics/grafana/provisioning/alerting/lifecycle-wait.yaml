@@ -1,0 +1,66 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: lifecycle-wait
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-lifecycle-edge-stalled
+        title: An item has waited on a lifecycle edge past its bound
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: ((((time() - ((((last_over_time(spira_lifecycle_wait_since{edge!="ASK→ANSWERED"}[2m]) + 0) > 0) >= on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or (((last_over_time(spira_lifecycle_wait_since{edge!="ASK→ANSWERED"}[2m]) + 0) > 0) * 0 + on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or ((last_over_time(spira_lifecycle_wait_since{edge!="ASK→ANSWERED"}[2m]) + 0) > 0))) unless on (repo) (max by (repo) (last_over_time(spira_lane_stopped{lane=~"land|rounds|pr"}[5m])) == 1)) or (time() - ((((last_over_time(spira_lifecycle_wait_since{edge="ASK→ANSWERED"}[2m]) + 0) > 0) >= on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or (((last_over_time(spira_lifecycle_wait_since{edge="ASK→ANSWERED"}[2m]) + 0) > 0) * 0 + on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or ((last_over_time(spira_lifecycle_wait_since{edge="ASK→ANSWERED"}[2m]) + 0) > 0)))) > on (edge) group_left () (label_replace(vector(${SPIRA_TRANSITIONS_CUT_BOUND}), "edge", "SUBMITTED→CERTIFIED", "", "") or label_replace(vector(${SPIRA_TRANSITIONS_CUT_BOUND}), "edge", "CERTIFIED→IN_DELIVERY", "", "") or label_replace(vector(${SPIRA_TRANSITIONS_PR_BOUND}), "edge", "SUBMITTED→LANDED", "", "") or label_replace(vector(${SPIRA_TRANSITIONS_ASK_BOUND}), "edge", "ASK→ANSWERED", "", ""))) unless on (repo, item) (last_over_time(spira_lifecycle_prerequisite_live[2m]) == 1)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "false"
+          spira_rule: spira-lifecycle-edge-stalled
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.item }} in {{ $labels.repo }} has waited on {{ $labels.edge }} for {{ printf "%.0f" $values.A.Value }}s with nothing in the store explaining it'
+          runbook: sop-alarm-lifecycle-edge-stalled
+      - uid: spira-lifecycle-edge-stalled-no-series
+        title: Nothing says what is waiting
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(last_over_time(spira_lifecycle_waits[5m])) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "false"
+          spira_rule: spira-lifecycle-edge-stalled-no-series
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'spira_lifecycle_waits is missing, and lc-serve tells it on every metrics pass'
+          runbook: sop-alarm-lifecycle-wait-series-missing

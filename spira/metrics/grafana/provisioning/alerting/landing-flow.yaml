@@ -20,7 +20,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: (max by (repo) (last_over_time(spira_landing_waiting[5m])) and on (repo) (time() - max by (repo) (last_over_time(spira_landing_waiting_since[5m])) > ${SPIRA_THROUGHPUT_STALL_SECS}) unless on (repo) count by (repo) (last_over_time(spira_landing_last_at[${SPIRA_THROUGHPUT_STALL_SECS}s]))) or (max by (repo) (last_over_time(spira_landing_waiting[5m])) * 0)
+              expr: ((max by (repo) (last_over_time(spira_landing_waiting[5m])) and on (repo) (time() - ((((max by (repo) (last_over_time(spira_landing_waiting_since[5m])) + 0)) >= on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or (((max by (repo) (last_over_time(spira_landing_waiting_since[5m])) + 0)) * 0 + on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or ((max by (repo) (last_over_time(spira_landing_waiting_since[5m])) + 0))) > ${SPIRA_THROUGHPUT_STALL_SECS}) unless on (repo) count by (repo) (last_over_time(spira_landing_last_at[${SPIRA_THROUGHPUT_STALL_SECS}s]))) or (max by (repo) (last_over_time(spira_landing_waiting[5m])) * 0)) unless on (repo) (max by (repo) (last_over_time(spira_lane_stopped{lane="land"}[5m])) == 1)
           - refId: C
             datasourceUid: __expr__
             model:
@@ -30,7 +30,7 @@ groups:
               conditions:
                 - evaluator: { type: gt, params: [0] }
         labels:
-          spira_page: "true"
+          spira_page: "false"
           spira_rule: spira-landing-stalled
           spira_escalate_after: 1h
         annotations:

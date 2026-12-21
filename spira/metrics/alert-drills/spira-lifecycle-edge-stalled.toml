@@ -1,0 +1,4 @@
+# The value is when the wait began: any time long past is past every bound.
+samples = [
+    { series = 'spira_lifecycle_wait_since{repo="spira",edge="SUBMITTED→CERTIFIED",item="sp-drill"}', value = 1, age = 40 },
+]
