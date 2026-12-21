@@ -894,7 +894,7 @@ fn activation_on_the_shipped_list_clears_what_the_host_checks_left_held_and_keep
         "incident:pressure-disk-free-data",
         "incident:slow-query",
         "incident:lifecycle-rowless-beads",
-        "incident:pressure-tmp-held",
+        "incident:unit-drift",
         "reconciler:main-health",
     ] {
         activated.raise(reference);
@@ -906,7 +906,7 @@ fn activation_on_the_shipped_list_clears_what_the_host_checks_left_held_and_keep
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         activated.held(),
-        ["incident:pressure-tmp-held", "reconciler:main-health"]
+        ["incident:unit-drift", "reconciler:main-health"]
     );
 }
 
@@ -1050,7 +1050,7 @@ fn activation_on_the_shipped_list_clears_what_the_sweep_left_held_and_keeps_an_u
     ] {
         activated.raise(reference);
     }
-    assert_eq!(activated.held().len(), 3);
+    assert_eq!(activated.held().len(), 5);
 
     let out = activated.clear_retired();
 
