@@ -43,7 +43,7 @@ fn up_returns_only_once_the_broker_has_answered() {
     let dir = TempDir::new("mq-stand-in");
     testkit::write_exe(
         dir.join("mosquitto"),
-        format!(
+        &format!(
             "#!/bin/sh\n{PART}=broker exec '{}' stand_in_broker\n",
             std::env::current_exe().unwrap().display()
         ),

@@ -3475,7 +3475,7 @@ mod channel_plugin_tests {
         );
         testkit::write_exe(
             &stub,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n",
                 calls.display()
             ),
@@ -3509,7 +3509,7 @@ mod channel_plugin_tests {
         let (stub, calls) = (td.path().join("claude"), td.path().join("calls"));
         testkit::write_exe(
             &stub,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n",
                 calls.display()
             ),

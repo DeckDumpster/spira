@@ -561,7 +561,7 @@ pub(crate) mod fake {
         fn write(&self) {
             testkit::write_exe(
                 &self.bin,
-                format!(
+                &format!(
                     "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n{}esac\nexit 0\n",
                     self.log.display(),
                     self.rules.concat()

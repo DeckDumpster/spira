@@ -225,7 +225,7 @@ impl Fixture {
         let hook = self.remote.join("hooks/post-receive");
         testkit::write_exe(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\necho update >> '{}'\n[ -e '{}' ] && kill -KILL $PPID\nexit 0\n",
                 count.display(),
                 lose.display()

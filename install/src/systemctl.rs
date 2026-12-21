@@ -518,7 +518,7 @@ mod tests {
         let prog = dir.path().join("systemctl");
         testkit::write_exe(
             &prog,
-            format!("#!/bin/sh\necho \"$*\" >> {}\n{body}\n", log.display()),
+            &format!("#!/bin/sh\necho \"$*\" >> {}\n{body}\n", log.display()),
         );
         (
             dir,

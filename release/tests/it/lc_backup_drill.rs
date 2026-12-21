@@ -77,14 +77,14 @@ impl Rig {
         std::fs::create_dir_all(&bin).unwrap();
         write_exe(
             bin.join("spira-lc"),
-            format!(
+            &format!(
                 "#!/bin/bash\ncase \"$1\" in admin-backup-times) exec {} \"$@\" ;; admin-drill) [ -z \"$STUB_BLOCK_CONTROL\" ] || {{ {BLOCK} }} ;; admin-dolt-assemble) echo '{HEAD} x 1 m-{HEAD}' ;; esac\n",
                 testkit::bin_exe("spira-lc").display()
             ),
         );
         write_exe(
             bin.join("dolt"),
-            format!("#!/bin/bash\ncase \" $* \" in ' backup restore '*) {BLOCK} ;; *' sql -q '*) [ -z \"$STUB_BUSY\" ] || {{ echo $$ > \"$STUB_BLOCKED\"; exit 1; }} ;; esac\nexit 0\n"),
+            &format!("#!/bin/bash\ncase \" $* \" in ' backup restore '*) {BLOCK} ;; *' sql -q '*) [ -z \"$STUB_BUSY\" ] || {{ echo $$ > \"$STUB_BLOCKED\"; exit 1; }} ;; esac\nexit 0\n"),
         );
         write_exe(
             bin.join("mail"),

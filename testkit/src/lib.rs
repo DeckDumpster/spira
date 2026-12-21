@@ -1399,7 +1399,7 @@ mod tests {
         let dir = TempDir::new("exe-large");
         let exe = dir.join("big");
         let comment = "# ".to_string() + &"x".repeat(1 << 20) + "\n";
-        write_exe(&exe, format!("#!/bin/sh\n{comment}echo ran\n"));
+        write_exe(&exe, &format!("#!/bin/sh\n{comment}echo ran\n"));
         let out = std::process::Command::new(&exe).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
         assert_eq!(

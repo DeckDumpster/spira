@@ -16,7 +16,7 @@ fn stamp_after(status: u8) -> (bool, Option<String>) {
     std::fs::create_dir_all(&bin).unwrap();
     testkit::write_exe(
         bin.join("release"),
-        format!("#!/bin/sh\necho boom >&2\nexit {status}\n"),
+        &format!("#!/bin/sh\necho boom >&2\nexit {status}\n"),
     );
     let units = Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))));
     units.script(ACTIVATION_TASK, 1000, Exit::Code(0));

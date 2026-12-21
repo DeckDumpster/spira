@@ -223,14 +223,14 @@ impl Fixture {
         }
         testkit::write_exe(
             f.controller().join("bin/podman"),
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$@\" >> {:?}\nexit 0\n",
                 f.controller().join("podman-calls")
             ),
         );
         testkit::write_exe(
             f.adapter(),
-            ADAPTER
+            &ADAPTER
                 .to_string()
                 .replacen("EX=\"$1\"; shift", &format!("EX={:?}", f.executor()), 1)
                 .replace(
@@ -287,7 +287,7 @@ impl Fixture {
         );
         testkit::write_exe(
             &program,
-            format!("#!/bin/sh\necho \"$@\" >> {asked:?}\nexit 0\n"),
+            &format!("#!/bin/sh\necho \"$@\" >> {asked:?}\nexit 0\n"),
         );
         self.register_executor(&program);
         asked
@@ -1581,7 +1581,7 @@ fn another_repositorys_release_recorded_during_a_settle_stays_owed_and_is_made_b
     let adapter = f.dir.path().join("other-adapter");
     testkit::write_exe(
         &adapter,
-        ADAPTER.replacen("EX=\"$1\"; shift", &format!("EX={other:?}"), 1),
+        &ADAPTER.replacen("EX=\"$1\"; shift", &format!("EX={other:?}"), 1),
     );
     let config = f.dir.path().join("config.toml");
     let mut text = std::fs::read_to_string(&config).unwrap();
@@ -1868,7 +1868,7 @@ fn delegating(name: &str) -> Fixture {
     std::fs::create_dir_all(f.executor().join("imagebin")).unwrap();
     testkit::write_exe(
         f.executor().join("imagebin/podman"),
-        format!(
+        &format!(
             "#!/bin/sh\n[ \"$1\" = image ] || exit 0\nfor ref; do :; done\n[ -e {:?}/\"${{ref##*:}}\" ] && exit 0\necho \"Error: $ref: image not known\" >&2; exit 125\n",
             f.executor().join("images")
         ),

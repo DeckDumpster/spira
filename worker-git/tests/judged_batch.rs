@@ -69,7 +69,7 @@ impl World {
         let forge = dir.join("forge");
         testkit::write_exe(
             &forge,
-            format!(
+            &format!(
                 "#!/bin/sh\ncase $1 in\n  pr-state) if [ -e {closed} ]; then echo closed; else echo open; fi ;;\n  check-status) printf 'red\\nred-suite: test-a.sh\\n' ;;\n  pr-close) : > {closed} ;;\nesac\n",
                 closed = dir.join("pr-closed").display()
             ),

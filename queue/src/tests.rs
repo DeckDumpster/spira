@@ -1453,7 +1453,7 @@ impl Scripts for FScripts {
             let fake = log.with_extension("fake-release");
             testkit::write_exe(
                 &fake,
-                format!(
+                &format!(
                     "#!/bin/sh\ncat '{}' >> '{}'\nexit {}\n",
                     said.display(),
                     log.display(),
@@ -6034,13 +6034,13 @@ fn a_detached_activation_runs_activate_landed_as_it_ends_unless_it_was_busy() {
     let said = dir.path().join("said");
     testkit::write_exe(
         rel.join("current/bin/queue"),
-        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", said.display()),
+        &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", said.display()),
     );
     let marker = dir.mkdir("spira").join("deploy-fault");
     for rc in [0, 1, i32::from(release::activate::BUSY_STATUS)] {
         let _ = fs::remove_file(&said);
         let bin = dir.path().join("release");
-        testkit::write_exe(&bin, format!("#!/bin/sh\nexit {rc}\n"));
+        testkit::write_exe(&bin, &format!("#!/bin/sh\nexit {rc}\n"));
         let args = ["activate", "h1", "--releases", &rel.display().to_string()].map(String::from);
         let log = dir.path().join("log");
         let argv = crate::real::detached_argv(&bin, &args, &log, Some(&marker));

@@ -696,7 +696,7 @@ mod tests {
         let d = testkit::TempDir::new("mail-tidy-owner");
         let owner = |name: &str, code: i32| {
             let p = d.path().join(name);
-            testkit::write_exe(&p, format!("#!/bin/sh\n[ \"$1\" = condition ] && [ \"$2\" = the-detail ] && exit {code}\nexit 99\n"));
+            testkit::write_exe(&p, &format!("#!/bin/sh\n[ \"$1\" = condition ] && [ \"$2\" = the-detail ] && exit {code}\nexit 99\n"));
             p.to_string_lossy().into_owned()
         };
         assert!(

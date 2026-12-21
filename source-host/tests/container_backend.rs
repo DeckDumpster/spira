@@ -46,7 +46,7 @@ fn client(path: &Path, log: &Path, root: &Path, count: u32, check: &str) {
     let images = "x\\n".repeat(count as usize);
     testkit::write_exe(
         path,
-        format!(
+        &format!(
             "#!/bin/sh\n{check}\necho \"$*\" >> '{log}'\n[ \"$1\" = -H ] && shift 2\ncase \"$1\" in\ninfo) echo '{root}' ;;\nimages) printf '{images}' ;;\nimage) if [ \"$2\" = inspect ]; then echo '[]'; fi ;;\nesac\n",
             log = log.display(),
             root = root.display(),
@@ -109,7 +109,7 @@ fn drive(backend: &str) {
     let calls = at("calls");
     testkit::write_exe(
         at("release/bin/target-reap"),
-        format!("#!/bin/sh\necho target-reap >> '{}'\n", calls.display()),
+        &format!("#!/bin/sh\necho target-reap >> '{}'\n", calls.display()),
     );
     let sentinel = at("sentinel");
     let (declared, other, root, count) = match backend {
@@ -224,7 +224,7 @@ fn podman_host(on_info: &str) -> (testkit::TempDir, testkit::EnvGuard, Real) {
     }
     testkit::write_exe(
         at("bin/podman"),
-        format!(
+        &format!(
             "#!/bin/sh\ncd '{}'\ncase \"$1\" in\ninfo) {on_info}\necho '{}' ;;\nesac\n",
             dir.path().display(),
             at("graph").display(),
@@ -305,7 +305,7 @@ fn a_count_that_failed_is_not_run_again_within_the_same_reading() {
     let (dir, _env, host) = podman_host(":");
     testkit::write_exe(
         dir.path().join("bin/podman"),
-        format!(
+        &format!(
             "#!/bin/sh\ncase \"$1\" in\ninfo) echo '{}' ;;\nimages) echo x >> '{}'; exit 1 ;;\nesac\n",
             dir.path().join("graph").display(),
             dir.path().join("counts").display(),
@@ -382,11 +382,11 @@ impl Disk {
         let calls = at("calls");
         testkit::write_exe(
             at("release/bin/target-reap"),
-            format!("#!/bin/sh\necho target-reap >> '{}'\n", calls.display()),
+            &format!("#!/bin/sh\necho target-reap >> '{}'\n", calls.display()),
         );
         testkit::write_exe(
             at("bin").join(backend),
-            STORE_CLIENT
+            &STORE_CLIENT
                 .replace("@CALLS@", &calls.to_string_lossy())
                 .replace("@STORE@", &at("store").to_string_lossy()),
         );
@@ -540,7 +540,7 @@ fn a_policy_unreadable_when_the_prune_reads_it_removes_no_image_and_is_named() {
     let toml = disk.dir.path().join(spira_config::FILE_NAME);
     testkit::write_exe(
         disk.dir.path().join("release/bin/target-reap"),
-        format!(
+        &format!(
             "#!/bin/sh\necho target-reap >> '{}'\necho '[repo.scratch.check_policy.broken]' >> '{}'\n",
             disk.dir.path().join("calls").display(),
             toml.display(),
@@ -614,7 +614,7 @@ fn scripted(script: &str) -> (testkit::TempDir, testkit::EnvGuard, std::ffi::OsS
     }
     testkit::write_exe(
         at("bin/podman"),
-        format!(
+        &format!(
             "#!/bin/sh\nPATH='{}'\ncd '{}'\n{}",
             path.to_string_lossy(),
             dir.path().display(),

@@ -6883,7 +6883,7 @@ mod tests {
                 .unwrap();
                 testkit::write_exe(
                     d.path().join("docker"),
-                    format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\ncase \"$3\" in\nrun) echo '50000 100000' ;;\nps|images|volume) [ -e \"$HOME/unlisted\" ] && rm \"$HOME/unlisted\" && exit 1; cat \"$HOME/$3\" 2>/dev/null; exit 0 ;;\n*) echo '{options}' ;;\nesac\n"),
+                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\ncase \"$3\" in\nrun) echo '50000 100000' ;;\nps|images|volume) [ -e \"$HOME/unlisted\" ] && rm \"$HOME/unlisted\" && exit 1; cat \"$HOME/$3\" 2>/dev/null; exit 0 ;;\n*) echo '{options}' ;;\nesac\n"),
                 );
                 for kind in ["ps", "images", "volume"] {
                     fs::write(d.path().join(kind), format!("others-{kind}\n")).unwrap();
@@ -7006,7 +7006,7 @@ mod tests {
         .unwrap();
         testkit::write_exe(
             d.path().join("testenv"),
-            format!("#!/bin/bash\necho \"$*\" > \"$HOME/asked\"; mkdir -p \"$SPIRA_BATCH_RESULTS/k\"; echo 'FAIL first_one' > \"$SPIRA_BATCH_RESULTS/k/unit-tests.sh.out\"; exit {testenv_rc}\n"),
+            &format!("#!/bin/bash\necho \"$*\" > \"$HOME/asked\"; mkdir -p \"$SPIRA_BATCH_RESULTS/k\"; echo 'FAIL first_one' > \"$SPIRA_BATCH_RESULTS/k/unit-tests.sh.out\"; exit {testenv_rc}\n"),
         );
         let fns: String = ["listed_names", "container_run", "container_step"]
             .map(script_fn)

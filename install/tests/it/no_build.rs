@@ -19,14 +19,14 @@ fn an_install_reaches_the_database_phase_without_building_anything() {
         (release.join("bin/cargo"), "cargo"),
         (release.join("spira/build.sh"), "build.sh"),
     ] {
-        testkit::write_exe(path, record(name));
+        testkit::write_exe(path, &record(name));
     }
     for (name, says) in [
         ("duckdb", ""),
         ("inotifywait", ""),
         ("sccache", "WebDAV: true"),
     ] {
-        testkit::write_exe(stubs.join(name), format!("#!/bin/sh\necho '{says}'\n"));
+        testkit::write_exe(stubs.join(name), &format!("#!/bin/sh\necho '{says}'\n"));
     }
     // A database inside a git checkout is refused, which ends the run before anything serves.
     std::fs::create_dir_all(dir.join("checkout/.git")).unwrap();

@@ -129,7 +129,7 @@ fn the_round_executor_context_and_the_end_of_a_pass_follow_the_declared_config()
     let asked = dir.join("asked");
     testkit::write_exe(
         bins.join("round-vm"),
-        format!(
+        &format!(
             "#!/bin/sh\ncase $1 in driver) echo release=1 ;; *) echo \"$@\" >> {asked:?} ;; esac\n"
         ),
     );

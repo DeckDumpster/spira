@@ -18,7 +18,7 @@ fn demo(tag: &str) -> FilingStore {
     let store = FilingStore::serving_enforcing_contract(tag, &KEYS);
     testkit::write_exe(
         store.dir().join("release/bin/repo-contract"),
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$*\" in *--cached-shell*)\n  echo 'cannot tell environment: the dev shell for flake f1 is not realised; repo-contract check demo realises it'\n  exit 2;;\nesac\ncat '{}' >/dev/null\necho 'met environment: ok'\n",
             store.dir().join("checks").display(),
             store.dir().join("checked").display()

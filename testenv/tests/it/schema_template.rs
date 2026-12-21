@@ -11,7 +11,7 @@ fn a_create_database_delivered_twice_does_not_fail_the_schema_template() {
     let shim = dir.join("dolt-shim");
     testkit::write_exe(
         &shim,
-        format!(
+        &format!(
             "#!/bin/sh\ncase \"$*\" in\n*\"CREATE DATABASE\"*) \"{dolt}\" \"$@\" || exit; : >\"{repeated}\" ;;\nesac\nexec \"{dolt}\" \"$@\"\n",
             dolt = dolt.display(),
             repeated = repeated.display(),
@@ -41,7 +41,7 @@ fn statements_that_land_on_another_server_do_not_make_a_ready_template() {
     let dolt = locate_exe("dolt", &path).expect("dolt on PATH");
     testkit::write_exe(
         &shim,
-        format!(
+        &format!(
             "#!/bin/sh\n[ \"$1\" = sql-server ] && exec \"{}\" \"$@\"\nexit 0\n",
             dolt.display()
         ),

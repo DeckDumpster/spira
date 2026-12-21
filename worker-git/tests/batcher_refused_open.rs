@@ -155,7 +155,7 @@ fn a_member_carrying_a_non_members_commits_is_named_and_sent_back_to_rework() {
     assert_eq!(batcher_cut::io::OPEN_REFUSED_EXIT, queue::ops::OPEN_REFUSED);
     for (code, recurs) in [(queue::ops::OPEN_REFUSED, true), (queue::ops::FAIL, false)] {
         io.queue_bin = dir.join(format!("queue-{code}"));
-        testkit::write_exe(&io.queue_bin, format!("#!/bin/sh\nexit {code}\n"));
+        testkit::write_exe(&io.queue_bin, &format!("#!/bin/sh\nexit {code}\n"));
         let failed = batcher_cut::io::batch_open(&io, &repo, &members, "h", "").unwrap_err();
         assert_eq!(failed.recurs, recurs, "exit {code}");
     }

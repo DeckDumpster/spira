@@ -1176,7 +1176,7 @@ fn arm_reference_hook(rig: &Rig, repo: &Path) {
     std::fs::create_dir(&hooks).unwrap();
     testkit::write_exe(
         hooks.join("reference-transaction"),
-        format!(
+        &format!(
             "#!/bin/bash\nexec \"{}\" \"$@\"\n",
             spira().join("hooks/reference-transaction").display()
         ),
@@ -1425,7 +1425,7 @@ fn git_reports_head_moves(rig: &Rig) -> bool {
     let hooks = rig.dir.join("probe-hooks");
     std::fs::create_dir(&hooks).unwrap();
     let marker = rig.dir.join("saw-head");
-    testkit::write_exe(hooks.join("reference-transaction"), format!("#!/bin/bash\n[ \"$1\" = prepared ] && cat | grep -q ' HEAD$' && touch \"{}\"\nexit 0\n", marker.display()));
+    testkit::write_exe(hooks.join("reference-transaction"), &format!("#!/bin/bash\n[ \"$1\" = prepared ] && cat | grep -q ' HEAD$' && touch \"{}\"\nexit 0\n", marker.display()));
     git(
         &p,
         &["config", "core.hooksPath", &hooks.display().to_string()],

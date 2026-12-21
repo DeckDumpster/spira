@@ -885,7 +885,7 @@ mod tests {
             std::fs::write(bin.with_extension("usage"), usage).unwrap();
             testkit::write_exe(
                 &bin,
-                format!(
+                &format!(
                     "#!{}\n[ \"$1\" = -h ] || exit 1\ncat \"$0.usage\"\n",
                     system_paths::BIN_SH
                 ),
@@ -1099,7 +1099,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         testkit::write_exe(
             bin.join("lifecycle-guard"),
-            format!(
+            &format!(
                 "#!{}\necho 'lifecycle-guard: REFUSED'\nexit 1\n",
                 system_paths::BIN_SH
             ),

@@ -468,7 +468,7 @@ fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_
     // Names its process, then answers only once `hold` goes with the fixture, or after `CAP`.
     testkit::write_exe(
         p.path("hung/podman"),
-        format!(
+        &format!(
             "#!/bin/sh\necho $$ > '{asked}.new' && mv '{asked}.new' '{asked}'\nn=0\nwhile [ -e '{}' ] && [ $n -lt {} ]; do sleep 0.1; n=$((n+1)); done\n",
             hold.display(),
             CAP.as_secs() * 10,

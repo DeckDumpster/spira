@@ -20,7 +20,7 @@ impl Host {
         let log = dir.join("podman.log");
         testkit::write_exe(
             dir.join("bin/podman"),
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> {log}\n\
                  case \" $* \" in\n\
                  *' network exists '*) exit 1 ;;\n\
@@ -213,7 +213,7 @@ impl Unit {
         let out = dir.display().to_string();
         testkit::write_exe(
             dir.join("bin").join(backend),
-            format!(
+            &format!(
                 r#"#!/bin/sh
 echo "$*" >> "{out}/client.log"
 while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
@@ -230,17 +230,17 @@ exit 0
         );
         testkit::write_exe(
             dir.join("bin/gate"),
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> \"{out}/gate.log\"\nfor last; do :; done\nmkdir -p \"$last\"\n"
             ),
         );
         testkit::write_exe(
             dir.join("prod/metrics-stack.sh"),
-            format!("#!/bin/sh\necho \"$*\" >> \"{out}/execstop.log\"\n"),
+            &format!("#!/bin/sh\necho \"$*\" >> \"{out}/execstop.log\"\n"),
         );
         testkit::write_exe(
             dir.join("bin/systemd-notify"),
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> \"{out}/notify.log\"\n\
                  MAINPID=$PPID /bin/sh \"{out}/execstop.sh\"\n"
             ),
@@ -372,7 +372,7 @@ fn a_podman_inspect_that_gets_no_answer_is_asked_again_and_the_unit_hands_over_t
     let out_dir = u.dir.display().to_string();
     testkit::write_exe(
         u.dir.join("bin/podman"),
-        format!(
+        &format!(
             r#"#!/bin/sh
 echo "$*" >> "{out_dir}/client.log"
 while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
@@ -421,7 +421,7 @@ fn on_docker_the_stop_verb_stops_with_the_grace_and_forgives_a_container_already
 
     testkit::write_exe(
         gone.dir.join("bin/docker"),
-        format!(
+        &format!(
             "#!/bin/sh\ncase \"$3\" in\ninfo) echo name=rootless ;;\n\
              container) echo '{}' ;;\n\
              stop) echo 'Error response from daemon: permission denied' >&2; exit 1 ;;\nesac\n",
@@ -444,7 +444,7 @@ fn a_stop_before_ready_stops_the_docker_container_the_unit_has_no_exec_stop_for(
     let out_dir = u.dir.display().to_string();
     testkit::write_exe(
         u.dir.join("bin/docker"),
-        format!(
+        &format!(
             r#"#!/bin/sh
 shift 2
 echo "$*" >> "{out_dir}/client.log"
@@ -492,7 +492,7 @@ fn a_docker_declaration_without_a_docker_client_exits_2_and_never_falls_back_to_
     std::fs::remove_file(u.dir.join("bin/docker")).unwrap();
     testkit::write_exe(
         u.dir.join("bin/podman"),
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$*\" >> \"{}/client.log\"\n",
             u.dir.display()
         ),
@@ -512,7 +512,7 @@ fn a_docker_container_of_the_same_name_that_is_not_this_installs_is_never_touche
         let u = Unit::new("docker", "exit 0");
         testkit::write_exe(
             u.dir.join("bin/docker"),
-            format!(
+            &format!(
                 "#!/bin/sh\nshift 2\necho \"$*\" >> \"{}/client.log\"\n\
                  case \"$1\" in\ninfo) echo name=rootless ;;\ncontainer) echo '{owner}' ;;\nesac\n",
                 u.dir.display()
@@ -568,7 +568,7 @@ fn stalling_client(u: &Unit, arms: &str) {
     let out_dir = u.dir.display().to_string();
     testkit::write_exe(
         u.dir.join("bin").join(u.backend),
-        format!(
+        &format!(
             r#"#!/bin/sh
 echo "$*" >> "{out_dir}/client.log"
 case " $* " in
@@ -689,7 +689,7 @@ fn a_docker_container_that_is_not_this_installs_is_never_signalled() {
         let u = Unit::new("docker", "exit 0");
         testkit::write_exe(
             u.dir.join("bin/docker"),
-            format!(
+            &format!(
                 "#!/bin/sh\nshift 2\necho \"$*\" >> \"{}/client.log\"\n\
                  case \"$1\" in\ninfo) echo name=rootless ;;\ncontainer) echo '{owner}' ;;\nesac\n",
                 u.dir.display()
@@ -999,7 +999,7 @@ fn the_alarms_unit_runs_the_receiver_only_on_an_address_a_container_can_reach() 
     let u = Unit::new("podman", "exit 0");
     testkit::write_exe(
         u.dir.join("bin/incident"),
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$*\" >> \"{}/incident.log\"\n",
             u.dir.display()
         ),

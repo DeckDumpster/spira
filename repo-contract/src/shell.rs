@@ -325,7 +325,7 @@ mod tests {
 
     fn fake_nix(dir: &Path, body: &str) -> PathBuf {
         let nix = dir.join("nix");
-        testkit::write_exe(&nix, format!("#!/bin/sh\n{body}\n"));
+        testkit::write_exe(&nix, &format!("#!/bin/sh\n{body}\n"));
         nix
     }
 

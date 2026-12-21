@@ -12,8 +12,14 @@ use testkit::TempDir;
 #[test]
 fn posts_that_arrive_together_are_all_taken_and_each_stays_one_whole_line() {
     let dir = TempDir::new("alert-receiver");
-    let binary = dir.join("stand-in");
-    testkit::write_exe(&binary, gate::alert_drill::RECEIVER);
+    // Copied by another process, so no fork in this one carries a write descriptor on what is run.
+    let (written, binary) = (dir.join("written"), dir.join("stand-in"));
+    std::fs::write(&written, gate::alert_drill::RECEIVER).unwrap();
+    let copied = Command::new("install")
+        .args(["-m", "755"])
+        .args([&written, &binary])
+        .status();
+    assert!(copied.unwrap().success());
     let mut child = Command::new(&binary)
         .arg("0")
         .stderr(Stdio::piped())

@@ -1103,7 +1103,7 @@ impl LaptopRig {
         let sh = format!("{}/sh", system_paths::BIN);
         testkit::write_exe(
             dir.join("stubs/ssh"),
-            format!(
+            &format!(
                 "#!{sh}\necho \"$*\" >> \"${{0%/*}}/ssh.calls\"\nwhile case $1 in -*) :;; *) false;; esac; do shift; done\nshift\nHOME=\"${{0%/*}}/../worker\" PATH={path} exec {sh} -c \"$1\"\n",
                 path = sys_path()
             ),

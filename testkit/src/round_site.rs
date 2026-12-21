@@ -182,7 +182,7 @@ impl Site {
         let fill = |body: &str| body.replace("@EX@", &ex);
         crate::write_exe(
             at("adapter"),
-            fill(ADAPTER)
+            &fill(ADAPTER)
                 .replace("@RV@", &format!("{:?}", round_vm.display().to_string()))
                 .replace(
                     "@SPIRA_HOME@",
@@ -194,7 +194,7 @@ impl Site {
             ("stubs/testenv", TESTENV),
             ("stubs/spira-lint", SPIRA_LINT),
         ] {
-            crate::write_exe(at(name), fill(body));
+            crate::write_exe(at(name), &fill(body));
         }
         for (name, body) in [
             ("stubs/spira-config", SPIRA_CONFIG),
@@ -202,11 +202,11 @@ impl Site {
         ] {
             crate::write_exe(at(name), body);
         }
-        crate::write_exe(at("cargo/bin/nix"), fill(NIX));
+        crate::write_exe(at("cargo/bin/nix"), &fill(NIX));
         for name in ["docker", "podman"] {
             crate::write_exe(
                 at(&format!("cargo/bin/{name}")),
-                fill(ENGINE).replace("@NAME@", name),
+                &fill(ENGINE).replace("@NAME@", name),
             );
         }
         crate::write_exe(

@@ -177,12 +177,12 @@ impl Drop for ChildGuard {
 /// Write `body` to `path` as an executable (mode 0755) that a test will then exec, without this
 /// process ever holding a write descriptor on it. A forked child opens and writes the file, so no
 /// fork by another test thread can carry a copy of the descriptor into an exec'd child.
-pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) {
+pub fn write_exe(path: impl AsRef<Path>, body: &str) {
     use std::os::unix::ffi::OsStrExt;
     let path = path.as_ref();
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .unwrap_or_else(|_| panic!("a path without NUL: {}", path.display()));
-    let body = body.as_ref();
+    let body = body.as_bytes();
     // SAFETY: the child calls only open, write, close and _exit, which are async-signal-safe, on
     // buffers that were built before the fork.
     let pid = unsafe { libc::fork() };

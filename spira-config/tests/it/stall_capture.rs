@@ -12,7 +12,7 @@ fn capture_with(eu_stack: &str) -> (Option<String>, libc::pid_t) {
     let pid = tmp.path().join("pid");
     testkit::write_exe(
         tmp.path().join("eu-stack"),
-        format!("#!/bin/sh\npid={}\n{eu_stack}\n", pid.display()),
+        &format!("#!/bin/sh\npid={}\n{eu_stack}\n", pid.display()),
     );
     let wrapper = testkit::built_beside(
         &testkit::manifest_dir(),

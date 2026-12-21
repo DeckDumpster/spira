@@ -23,7 +23,7 @@ fn the_client_reaches_the_configured_daemon_whatever_docker_host_and_context_say
     let record = dir.join("calls");
     testkit::write_exe(
         bin.join("docker"),
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$DOCKER_HOST\" \"$DOCKER_CONTEXT\" \"$*\" >> {}\necho answer\n",
             record.display()
         ),

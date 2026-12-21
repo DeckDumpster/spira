@@ -322,7 +322,7 @@ fn a_live_rootless_daemon_slower_than_the_call_deadline_is_fit() {
     let call_deadline: u64 = spira_config::bounded::CALL_TIMEOUT_SECS.parse().unwrap();
     testkit::write_exe(
         &docker,
-        format!(
+        &format!(
             "#!/bin/sh\nsleep {}\necho '[name=rootless]'\n",
             call_deadline + 1
         ),

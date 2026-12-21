@@ -37,7 +37,7 @@ pub fn hide_backtrace_program(dir: &Path, profile_dir: &str) {
     std::fs::remove_file(&to).unwrap();
     crate::write_exe(
         &to,
-        format!(
+        &format!(
             "#!/bin/sh\nPATH=/nonexistent exec {} \"$@\"\n",
             built().display()
         ),

@@ -17,7 +17,7 @@ fn a_local_red_and_an_unverified_land_are_held_as_alarms_and_a_green_landing_cle
     std::fs::create_dir_all(&bin).unwrap();
     testkit::write_exe(
         bin.join("incident.sh"),
-        format!(
+        &format!(
             "#!/bin/sh\nexec {} \"$@\"\n",
             testkit::bin_exe("incident").display()
         ),

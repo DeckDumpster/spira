@@ -262,7 +262,7 @@ mod tests {
 
     fn stub(dir: &std::path::Path, body: &str) -> String {
         let p = dir.join("systemctl");
-        testkit::write_exe(&p, format!("#!/bin/sh\n{body}\n"));
+        testkit::write_exe(&p, &format!("#!/bin/sh\n{body}\n"));
         p.to_string_lossy().into_owned()
     }
 

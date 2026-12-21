@@ -109,7 +109,7 @@ fn kill_a_build(kill: Kill) {
     }
     testkit::write_exe(
         bin.join("podman"),
-        format!(
+        &format!(
             r#"#!/bin/sh
 f='{fix}'
 case "$1" in
@@ -132,7 +132,7 @@ esac
 
     testkit::write_exe(
         bin.join("systemd-run"),
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$*\" >> '{}/scope.log'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
             fix.display()
         ),

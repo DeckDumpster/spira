@@ -88,7 +88,7 @@ impl Hook {
         // The decision is the real spira-sub's; every other call is recorded and answered here.
         testkit::write_exe(
             d.join("bin/spira-sub"),
-            format!(
+            &format!(
                 "#!/bin/sh\n[ \"$1\" = session-start ] && exec '{}' \"$@\"\necho \"$*\" >> '{}'\n{}\n",
                 testkit::bin_exe("spira-sub").display(),
                 d.join("sub.argv").display(),
@@ -97,17 +97,17 @@ impl Hook {
         );
         testkit::write_exe(
             d.join("bin/mail"),
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf 'CALL %s\\n' \"$*\" >> '{log}'\ncat >> '{log}'\nprintf 'END\\n' >> '{log}'\n{}\n",
                 self.mail,
                 log = d.join("mail.log").display()
             ),
         );
         if let Some(body) = &self.duty {
-            testkit::write_exe(d.join("bin/duty"), format!("#!/bin/sh\n{body}\n"));
+            testkit::write_exe(d.join("bin/duty"), &format!("#!/bin/sh\n{body}\n"));
         }
         if let Some(body) = &self.timeout {
-            testkit::write_exe(d.join("bin/timeout"), format!("#!/bin/sh\n{body}\n"));
+            testkit::write_exe(d.join("bin/timeout"), &format!("#!/bin/sh\n{body}\n"));
         }
         let out = Command::new("bash")
             .arg(d.join("hooks/session.sh"))

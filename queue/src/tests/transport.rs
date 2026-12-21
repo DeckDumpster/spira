@@ -512,7 +512,7 @@ fn the_real_forge_adapter_asks_the_configured_forge_for_the_flip_rerun_by_its_fl
     let forge = dir.path().join("forge");
     testkit::write_exe(
         &forge,
-        format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()),
+        &format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()),
     );
     use crate::ports::Forge as _;
     for flip in [true, false] {
@@ -532,7 +532,7 @@ fn the_real_forge_adapter_hands_branch_protect_the_branch_then_each_check() {
     let forge = dir.path().join("forge");
     testkit::write_exe(
         &forge,
-        format!("#!/bin/sh\necho \"$@\" > {}\n", log.display()),
+        &format!("#!/bin/sh\necho \"$@\" > {}\n", log.display()),
     );
     use crate::ports::Forge as _;
     assert!(crate::real::RealForge.branch_protect(
@@ -555,7 +555,7 @@ fn the_real_forge_adapter_hands_variable_set_its_value_on_stdin_and_keeps_the_fo
     let forge = dir.path().join("forge");
     testkit::write_exe(
         &forge,
-        format!("#!/bin/sh\n{{ echo \"$@\"; cat; }} > {}\n", log.display()),
+        &format!("#!/bin/sh\n{{ echo \"$@\"; cat; }} > {}\n", log.display()),
     );
     use crate::ports::Forge as _;
     let repo = std::path::Path::new("repo");

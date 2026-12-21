@@ -243,7 +243,7 @@ mod tests {
         let script = d.join("usage");
         testkit::write_exe(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\necho x >> '{}'\nsleep {pause}\ncat <<'EOF'\n{body}\nEOF\nexit {exit}\n",
                 d.join("calls").display()
             ),

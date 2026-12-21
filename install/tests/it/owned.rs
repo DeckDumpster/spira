@@ -47,12 +47,12 @@ impl Planned {
             .collect();
         testkit::write_exe(
             bin.join("units-install"),
-            format!("#!/bin/sh\ncat <<'EOF'\n{said}EOF\n"),
+            &format!("#!/bin/sh\ncat <<'EOF'\n{said}EOF\n"),
         );
         let log = dir.join("systemctl.log");
         testkit::write_exe(
             bin.join("systemctl"),
-            format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display()),
+            &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display()),
         );
         Planned {
             dir,

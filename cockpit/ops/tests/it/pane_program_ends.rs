@@ -21,7 +21,7 @@ impl Cockpit {
         let wrapper = dir.join("tmux-wrapper");
         testkit::write_exe(
             &wrapper,
-            format!(
+            &format!(
                 "#!/bin/sh\nexec tmux -S {} -f /dev/null \"$@\"\n",
                 dir.join("tmux.sock").display()
             ),

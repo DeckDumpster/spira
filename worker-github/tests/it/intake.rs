@@ -928,7 +928,7 @@ fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_four_stor
     std::fs::create_dir_all(release.path().join("bin")).unwrap();
     testkit::write_exe(
         release.path().join("bin/broker"),
-        format!(
+        &format!(
             "#!/bin/sh\necho minted >> {}\necho fixture-token\n",
             counter.display()
         ),

@@ -11,7 +11,7 @@ fn a_program_started_again_is_told_the_same_scheduler_life() {
     let bin = testkit::TempDir::new("program-life");
     testkit::write_exe(
         bin.path().join("says-life"),
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"${}\" >&0\n",
             runtime::programs::LIFE_ENV
         ),
