@@ -26,7 +26,7 @@ Program `incident`:
 | `grafana-alarms` | Serve Grafana's webhook: each firing rule is held on `alarm/grafana/<rule uid>`. Runs until stopped. |
 | `list` | Print open incidents and unfiled intake rows. |
 | `collapse <dup> --of <keep>` | Mark one incident a duplicate of another. |
-| `supersede-red <repo> <landing-sha> <round>` | Clear the repository's held round-red alarms not raised since the landing, and close its open round-red incidents not re-filed since then, as `already-fixed-by <landing-sha>` naming the round and its green suites. |
+| `supersede-red <repo> <landing-sha> <round>` | Clear the repository's held round-red alarms not raised since the landing, and close its unclaimed, non-flaky open round-red incidents not re-filed since then, as `already-fixed-by <landing-sha>` naming the round and its green suites. |
 | `alarms-pass [--no-fallback]` | One pass of the alarms owner. |
 | `page --no-fallback --probe <mailbox> [--interval S]` | Send a probe through the primary delivery path alone, once or every S seconds. |
 | `page --probe-health [--max-age S]` | Whether a probe succeeded within S seconds (default 7200). |
@@ -156,7 +156,10 @@ clears them.
 
 `supersede-red` also closes beads: after a green landing on a repository, each of its open round-red
 incidents whose last filing (creation or recurrence stamp; a claim or note is not one) is not later than the
-landing is closed, and is snoozed out of the claim offer first so a refused close leaves it unoffered.
+landing is closed, and is snoozed out of the claim offer first so a refused close leaves it unoffered —
+except any round-red item whose mender judged it flaky (which stays open across green rounds until finished
+or closed) or that a builder currently holds (`WORKING`, left untouched with neither a drop nor a hold; once
+its claim is gone, a later green round treats it like any other item).
 
 ### The alarms pass
 
@@ -203,7 +206,7 @@ mailer, fixed clock).
   claim filed and a live one left; a raise the store cannot take refused and filing nothing; batches filed
   oldest first with the remainder reported; a capped long payload; two filers of one reference serialised
   into one creation and one recurrence; and the routing cases for product and harness references.
-- `decide` (29), `real` (17), `supersede` (6), `page` (5: one page per raise, and a kept row still
+- `decide` (29), `real` (17), `supersede` (9), `page` (5: one page per raise, and a kept row still
   quieting it), `alarm` (5), `recovery` (3: what ends a held alarm), `main` (2), `alarms_pass` (1).
 
 Integration tests need the `integration` feature. `tests/alarm_topics.rs` uses a test broker: a standing

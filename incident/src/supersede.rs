@@ -1,10 +1,17 @@
 //! A round that lands green on a repo proves the red its earlier rounds filed is over: the
 //! "local round red … nothing can land" incidents still open for that repo are closed with the
-//! landing as evidence. One whose last recurrence is after the landing is a newer red and stays.
+//! landing as evidence. One whose last recurrence is after the landing, whose mender judged it
+//! flaky, or that a builder currently holds (`WORKING`) stays open untouched.
 
 /// The prefix `batcher` gives a local-red incident's external_ref (`basefail-local:<repo>:…`).
 pub fn red_ref_prefix(repo: &str) -> String {
     format!("basefail-local:{repo}:")
+}
+
+/// Whether a round-red item's text carries a flaky mender verdict (direct or deadline-settled).
+pub fn mender_said_flaky(text: &str) -> bool {
+    text.contains("red: its mender said Flaky")
+        || text.contains("red: settled at its deadline on the mender's provisional flaky")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +21,10 @@ pub struct OpenRed {
     /// The latest of its filing and `recurrence:N@<time>` stamps, in epoch seconds; `None` if it cannot be read.
     /// A claim or a note moves `updated_at`, which is not a new red.
     pub last_seen: Option<i64>,
+    /// A builder holds a live claim (`WORKING` on its lifecycle row).
+    pub claimed: bool,
+    /// Filed from a round red whose mender judged it flaky.
+    pub flaky: bool,
 }
 
 pub trait Superseder {
@@ -71,28 +82,42 @@ pub fn supersede(
             .to_string();
             Some((b, suites))
         })
-        .map(|(b, suites)| match b.last_seen {
-            Some(t) if t <= landed_at => {
-                let reason = evidence(repo, round, landing, &suites);
-                let parked = s.park(&b.id, landed_at + PARK_SECS, &reason.replace('\n', "; "));
-                match s.close(&b.id, &reason) {
-                    Ok(()) => Outcome::Closed(b.id),
-                    Err(why) => Outcome::Refused {
-                        id: b.id,
-                        why: parked
-                            .err()
-                            .map_or(why.clone(), |p| format!("{why} (not parked: {p})")),
-                    },
-                }
+        .map(|(b, suites)| {
+            if b.flaky {
+                return Outcome::Kept {
+                    id: b.id,
+                    why: "mender judged it flaky",
+                };
             }
-            Some(_) => Outcome::Kept {
-                id: b.id,
-                why: "recurred after the landing",
-            },
-            None => Outcome::Kept {
-                id: b.id,
-                why: "its last recurrence cannot be read",
-            },
+            if b.claimed {
+                return Outcome::Kept {
+                    id: b.id,
+                    why: "claimed by a builder",
+                };
+            }
+            match b.last_seen {
+                Some(t) if t <= landed_at => {
+                    let reason = evidence(repo, round, landing, &suites);
+                    let parked = s.park(&b.id, landed_at + PARK_SECS, &reason.replace('\n', "; "));
+                    match s.close(&b.id, &reason) {
+                        Ok(()) => Outcome::Closed(b.id),
+                        Err(why) => Outcome::Refused {
+                            id: b.id,
+                            why: parked
+                                .err()
+                                .map_or(why.clone(), |p| format!("{why} (not parked: {p})")),
+                        },
+                    }
+                }
+                Some(_) => Outcome::Kept {
+                    id: b.id,
+                    why: "recurred after the landing",
+                },
+                None => Outcome::Kept {
+                    id: b.id,
+                    why: "its last recurrence cannot be read",
+                },
+            }
         })
         .collect())
 }
@@ -133,17 +158,38 @@ impl Superseder for RealSuperseder<'_> {
             let rows =
                 self.bd
                     .list_beads(crate::decide::Scope::Unfinished, Some(label), None, None)?;
-            Ok(rows
-                .into_iter()
+            rows.into_iter()
                 .map(|(row, bead)| {
                     let last_seen = last_filed(&bead, &row.labels);
-                    OpenRed {
+                    let claimed = row.status == crate::decide::BeadStatus::InProgress;
+                    let is_local_red = row
+                        .external_ref
+                        .as_deref()
+                        .is_some_and(|r| r.starts_with("basefail-local:"));
+                    let mut flaky = [
+                        bead.get("title").and_then(|v| v.as_str()),
+                        row.external_ref.as_deref(),
+                        bead.get("description").and_then(|v| v.as_str()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(mender_said_flaky);
+                    if is_local_red && !claimed && !flaky && bead.get("description").is_none() {
+                        let shown = self.bd.show_checked(&row.id)?;
+                        flaky = shown
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(mender_said_flaky);
+                    }
+                    Ok(OpenRed {
                         id: row.id,
                         external_ref: row.external_ref,
                         last_seen,
-                    }
+                        claimed,
+                        flaky,
+                    })
                 })
-                .collect())
+                .collect::<Result<Vec<_>, String>>()
         });
         Ok(merge_open(lists.collect::<Result<_, String>>()?))
     }
@@ -154,7 +200,10 @@ impl Superseder for RealSuperseder<'_> {
     }
 
     fn close(&self, id: &str, evidence: &str) -> Result<(), String> {
-        spira_store::lifecycle_row::close(id, evidence, "incident", None)
+        self.bd.with_client(|c| {
+            spira_store::lifecycle_row::close_on(c, id, evidence, "incident", &[])
+                .map_err(|e| format!("close {id}: {e}"))
+        })
     }
 }
 
@@ -212,6 +261,8 @@ mod tests {
             id: id.into(),
             external_ref: Some(format!("basefail-local:{repo}:{suite}:local-tier:1234abcd")),
             last_seen,
+            claimed: false,
+            flaky: false,
         }
     }
 
@@ -266,6 +317,8 @@ mod tests {
             id: "sp-p".into(),
             external_ref: Some("land-deploy-fault:fx:abc".into()),
             last_seen: Some(1),
+            claimed: false,
+            flaky: false,
         };
         let f = Fake::of(vec![
             other,
@@ -347,5 +400,219 @@ mod tests {
             last_filed(&bead, &refiled),
             Some(at("2026-12-05T14:00:00Z"))
         );
+    }
+
+    #[test_id(t4br3wt)]
+    #[test]
+    fn a_flaky_verdict_round_red_stays_open_across_a_later_green_round() {
+        let named_cause =
+            "fx: local round red (unattributed) on unit-tests red: its mender said Flaky: race in src/store.rs, with no test the registry can disable — nothing can land";
+        let bare_flaky =
+            "fx: local round red (unattributed) on unit-tests red: its mender said Flaky: , with no test the registry can disable — nothing can land";
+        let provisional_flaky = format!(
+            "fx: local round red (unattributed) on unit-tests red: {}: timing, with no test the registry can disable — nothing can land",
+            lifecycle::mending::settled_at_deadline("flaky")
+        );
+        let unsure_mentioning_flaky =
+            "fx: local round red (unattributed) on unit-tests red: its mender said Unsure: might be flaky or a real bug — nothing can land";
+        assert!(mender_said_flaky(named_cause));
+        assert!(mender_said_flaky(bare_flaky));
+        assert!(mender_said_flaky(&provisional_flaky));
+        assert!(!mender_said_flaky(unsure_mentioning_flaky));
+
+        let with_cause = OpenRed {
+            flaky: mender_said_flaky(named_cause),
+            ..red("sp-flaky-cause", "fx", "unit-tests", Some(100))
+        };
+        let without_cause = OpenRed {
+            flaky: mender_said_flaky(bare_flaky),
+            ..red("sp-flaky-bare", "fx", "unit-tests", Some(100))
+        };
+        let provisional = OpenRed {
+            flaky: mender_said_flaky(&provisional_flaky),
+            ..red("sp-flaky-prov", "fx", "unit-tests", Some(100))
+        };
+        let unsure = OpenRed {
+            flaky: mender_said_flaky(unsure_mentioning_flaky),
+            ..red("sp-unsure", "fx", "unit-tests", Some(100))
+        };
+        let f = Fake::of(vec![with_cause, without_cause, provisional, unsure]);
+        let out = supersede(&f, "fx", "round-8", "deadbeef", 300).unwrap();
+        assert_eq!(
+            out,
+            vec![
+                Outcome::Kept {
+                    id: "sp-flaky-cause".into(),
+                    why: "mender judged it flaky"
+                },
+                Outcome::Kept {
+                    id: "sp-flaky-bare".into(),
+                    why: "mender judged it flaky"
+                },
+                Outcome::Kept {
+                    id: "sp-flaky-prov".into(),
+                    why: "mender judged it flaky"
+                },
+                Outcome::Closed("sp-unsure".into()),
+            ]
+        );
+        assert_eq!(*f.parked.borrow(), ["sp-unsure"]);
+        assert_eq!(
+            f.closed
+                .borrow()
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["sp-unsure"]
+        );
+    }
+
+    #[test_id(titpa94)]
+    #[test]
+    fn a_claimed_round_red_is_neither_dropped_nor_held_and_closes_once_released_unless_flaky() {
+        let mut held = red("sp-held", "fx", "t1.sh", Some(100));
+        held.claimed = true;
+        let mut held_flaky = red("sp-held-flaky", "fx", "t2.sh", Some(100));
+        held_flaky.claimed = true;
+        held_flaky.flaky = true;
+
+        let f = Fake::of(vec![held.clone(), held_flaky.clone()]);
+        let out = supersede(&f, "fx", "round-8", "deadbeef", 300).unwrap();
+        assert_eq!(
+            out,
+            vec![
+                Outcome::Kept {
+                    id: "sp-held".into(),
+                    why: "claimed by a builder"
+                },
+                Outcome::Kept {
+                    id: "sp-held-flaky".into(),
+                    why: "mender judged it flaky"
+                },
+            ]
+        );
+        assert!(f.parked.borrow().is_empty());
+        assert!(f.closed.borrow().is_empty());
+
+        // Once the builders release unfinished, the next green round closes the non-flaky one
+        // and still keeps the flaky one open.
+        held.claimed = false;
+        held_flaky.claimed = false;
+        let f2 = Fake::of(vec![held, held_flaky]);
+        let out2 = supersede(&f2, "fx", "round-9", "cafebabe", 400).unwrap();
+        assert_eq!(
+            out2,
+            vec![
+                Outcome::Closed("sp-held".into()),
+                Outcome::Kept {
+                    id: "sp-held-flaky".into(),
+                    why: "mender judged it flaky"
+                },
+            ]
+        );
+        assert_eq!(*f2.parked.borrow(), ["sp-held"]);
+        assert_eq!(
+            f2.closed
+                .borrow()
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["sp-held"]
+        );
+    }
+
+    #[test_id(t8waqmb)]
+    #[test]
+    fn real_superseder_reads_claims_and_flaky_verdicts_from_the_store() {
+        /// Wraps `fake::Content` to strip `description` from `--brief` lists, matching the real door.
+        struct Brief(spira_store::lc_call::fake::Content);
+        impl spira_store::lc_call::Transport for Brief {
+            fn exchange(
+                &self,
+                argv: &[String],
+                stdin: Option<&str>,
+                timeout: std::time::Duration,
+            ) -> Result<spira_store::lc_call::Reply, String> {
+                let mut r = self.0.exchange(argv, stdin, timeout)?;
+                if argv.get(..2) == Some(&["content".to_string(), "list".to_string()][..])
+                    && argv.iter().any(|a| a == "--brief")
+                {
+                    if let Ok(serde_json::Value::Array(mut rows)) = serde_json::from_str(&r.out) {
+                        for row in &mut rows {
+                            if let Some(obj) = row.as_object_mut() {
+                                obj.remove("description");
+                            }
+                        }
+                        r.out = serde_json::Value::Array(rows).to_string();
+                    }
+                }
+                Ok(r)
+            }
+        }
+
+        let live = vec![
+            serde_json::json!({"bead_id": "sp-working", "state": "WORKING", "version": 2}),
+            serde_json::json!({"bead_id": "sp-flaky-title", "state": "READY", "version": 1}),
+            serde_json::json!({"bead_id": "sp-flaky-body", "state": "READY", "version": 1}),
+            serde_json::json!({"bead_id": "sp-plain", "state": "READY", "version": 1}),
+        ];
+        let rows = vec![
+            serde_json::json!({
+                "id": "sp-working",
+                "title": "fx: local round red (unattributed) on t1 — nothing can land",
+                "external_ref": "basefail-local:fx:t1:unattributed:11111111",
+                "labels": ["plan"],
+                "created_at": "2026-12-05T10:00:00Z",
+            }),
+            serde_json::json!({
+                "id": "sp-flaky-title",
+                "title": "fx: local round red (unattributed) on t2 red: its mender said Flaky: race in store.rs, with no test the registry can disable — nothing can land",
+                "external_ref": "basefail-local:fx:t2:unattributed:22222222",
+                "labels": ["plan"],
+                "created_at": "2026-12-05T10:00:00Z",
+            }),
+            serde_json::json!({
+                "id": "sp-flaky-body",
+                "title": "fx: local round red (unattributed) on t1,t3 — nothing can land",
+                "description": "Repo: fx\nEvidence: t1 red: mend refused; t3 red: its mender said Flaky: shared tmpdir",
+                "external_ref": "basefail-local:fx:t1,t3:unattributed:33333333",
+                "labels": ["plan"],
+                "created_at": "2026-12-05T10:00:00Z",
+            }),
+            serde_json::json!({
+                "id": "sp-plain",
+                "title": "fx: local round red (unattributed) on t4 — nothing can land",
+                "description": "Repo: fx\nEvidence: t4 red: its mender said Unsure: unknown failure",
+                "external_ref": "basefail-local:fx:t4:unattributed:44444444",
+                "labels": ["plan"],
+                "created_at": "2026-12-05T10:00:00Z",
+            }),
+        ];
+        let fake = std::sync::Arc::new(Brief(
+            spira_store::lc_call::fake::Content::new(rows).with_live(live),
+        ));
+        let bd = crate::real::RealBd {
+            lc: Some(spira_store::lc_call::LcClient::over(fake.clone(), true)),
+        };
+        let s = RealSuperseder {
+            bd: &bd,
+            labels: vec!["plan".into()],
+        };
+        let open = s.open_incidents().unwrap();
+        let by = |id: &str| open.iter().find(|r| r.id == id).unwrap().clone();
+        assert!(by("sp-working").claimed && !by("sp-working").flaky);
+        assert!(!by("sp-flaky-title").claimed && by("sp-flaky-title").flaky);
+        assert!(!by("sp-flaky-body").claimed && by("sp-flaky-body").flaky);
+        assert!(!by("sp-plain").claimed && !by("sp-plain").flaky);
+
+        // `content show` was only called for the unclaimed local reds whose title did not already say flaky.
+        let shown: Vec<String> = fake
+            .0
+            .requests()
+            .into_iter()
+            .filter(|a| a.get(..2) == Some(&["content".to_string(), "show".to_string()][..]))
+            .filter_map(|a| a.get(2).cloned())
+            .collect();
+        assert_eq!(shown, ["sp-flaky-body", "sp-plain"]);
     }
 }
