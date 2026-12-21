@@ -342,7 +342,7 @@ impl Writes {
     /// Blocks until the file is written to.
     fn next(&self) {
         let mut buf = [0u8; 4096];
-        (&self.0).read(&mut buf).unwrap();
+        assert!((&self.0).read(&mut buf).unwrap() > 0);
     }
 }
 
