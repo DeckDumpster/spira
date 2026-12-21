@@ -1606,7 +1606,7 @@ fn an_action_that_fails_leaves_the_wait_start_unchanged_is_not_repeated_and_send
 
 #[test_id(tx7lvd4)]
 #[test]
-fn a_forge_batch_wait_ends_with_its_pull_request_and_a_hand_opened_batch_never_has_one() {
+fn a_forge_batch_wait_ends_with_its_pull_request_and_a_hand_opened_batch_waits_only_on_its_run() {
     let w = no_run();
     let first = w.look(&Carry::default(), T0);
     assert_eq!(kind(&first.carry), Some(WaitKind::CiNotStarted));
@@ -1617,6 +1617,15 @@ fn a_forge_batch_wait_ends_with_its_pull_request_and_a_hand_opened_batch_never_h
     let hand = no_run().round(&[("owner", "concierge")]);
     let d = hand.look(&Carry::default(), T0);
     assert_eq!(waiting(&d.carry).kind, None);
+    let running = World::new("queue")
+        .said("OPEN", Some("pending"))
+        .run(Some(1_000), None)
+        .round(&[("owner", "operator")]);
+    let first = running.look(&Carry::default(), T0);
+    let later = running.look(&first.carry, T0 + 60_000);
+    assert_eq!(kind(&later.carry), Some(WaitKind::CiRun));
+    assert_eq!(waiting(&later.carry).since_ms, T0);
+    assert!(names(&later).is_empty(), "{:?}", later.effects);
 }
 
 #[test_id(toy96lv)]

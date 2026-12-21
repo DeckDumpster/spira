@@ -21,7 +21,7 @@ pub type ForgeRead<'a> = &'a dyn Fn(&str, &[&str]) -> Result<String, String>;
 
 /// What the plan reads of one batch's pull request: its state, its check when the state leaves
 /// one to read, whether the check's failures are tests the flip rerun takes, and for a pending
-/// check of a batch the queue owns, the run it waits on.
+/// check, the run it waits on.
 pub type Planned = (String, Option<String>, bool, Option<RunRead>);
 
 pub fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<Planned, String> {
@@ -34,7 +34,7 @@ pub fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<Planned, String> {
         .as_deref()
         .is_some_and(|s| queue::ops::verdict::flip_candidate(s).is_some());
     let run = match status.as_deref() {
-        Some(s) if plan.batcher_owned && pending_with_a_listing(s) => run_of(forge, &plan.branch),
+        Some(s) if pending_with_a_listing(s) => run_of(forge, &plan.branch),
         _ => None,
     };
     Ok((pr_state, status, candidate, run))
@@ -601,7 +601,7 @@ mod tests {
 
     #[test_id(tmtwzw6)]
     #[test]
-    fn a_pending_check_of_a_batch_the_queue_owns_reads_the_run_it_waits_on_and_none_when_no_run_is_listed(
+    fn a_pending_check_reads_the_run_it_waits_on_whoever_owns_the_batch_and_none_when_no_run_is_listed(
     ) {
         let meta =
             "run-status: in_progress\nstarted-at: 1000\nlast-activity: 1500\ntimeout-sec: 7200\n";
@@ -629,7 +629,11 @@ mod tests {
             ..plan()
         };
         let (_, _, _, owned) = read_plan(&running("pending", "77", meta), &hand).unwrap();
-        assert_eq!(owned, None, "a hand's batch has no run read for the queue");
+        assert_eq!(
+            owned.map(|r| r.id),
+            Some("77".into()),
+            "a hand's run is read too"
+        );
         let (_, _, _, concluded) = read_plan(&running("green", "77", meta), &plan()).unwrap();
         assert_eq!(concluded, None);
     }

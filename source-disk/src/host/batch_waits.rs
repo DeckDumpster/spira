@@ -1,5 +1,5 @@
 //! `spira_forge_batch_wait_since{repo, wait}`, pushed on every sentinel pass for each forge-batch
-//! wait `queue.step` carries.
+//! wait `queue.step` carries, and as `verdict` for each batch whose check has concluded.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -11,16 +11,22 @@ use crate::sentinel::Env;
 pub const SERIES: &str = "spira_forge_batch_wait_since";
 const CARRY_READ: Duration = Duration::from_secs(5);
 
-/// Each forge-batch wait the carried `body` holds, as its repository, kind and start in seconds;
-/// none while the world is halted, when the queue acts on nothing.
+/// Each forge-batch wait the carried `body` holds, as its repository, kind and start in seconds,
+/// and each concluded check; none while the world is halted, when the queue acts on nothing.
 fn waits_of(body: &str, halted: bool) -> Result<Vec<(String, &'static str, u64)>, String> {
     if halted {
         return Ok(vec![]);
     }
-    Ok(deciders::queue_step::waits(body)?
+    let mut out: Vec<_> = deciders::queue_step::waits(body)?
         .into_iter()
         .filter_map(|(repo, w)| Some((repo, w.kind?.label(), w.since_ms / 1000)))
-        .collect())
+        .collect();
+    out.extend(
+        deciders::queue_step::concluded(body)?
+            .into_iter()
+            .map(|(repo, since_ms)| (repo, "verdict", since_ms / 1000)),
+    );
+    Ok(out)
 }
 
 /// Pushes the series, fire-and-forget: a failed push is said and the pass goes on.
@@ -79,7 +85,7 @@ fn push_carried(sink: &MetricsSink, carried: Result<String, String>, halted: boo
 
 #[cfg(test)]
 mod tests {
-    use deciders::queue_step::{Carry, RepoCarry, WaitKind, Waiting};
+    use deciders::queue_step::{Carry, Check, RepoCarry, WaitKind, Waiting};
 
     use super::*;
 
@@ -129,6 +135,9 @@ mod tests {
             ("c", Some(WaitKind::AutoMerge), 1_700_000_900_000),
             ("hand", None, 1_700_000_999_000),
         ]);
+        let mut concluded: Carry = serde_json::from_str(&body).unwrap();
+        concluded.repos.get_mut("hand").unwrap().last_check = Check::Green;
+        let body = serde_json::to_string(&concluded).unwrap();
         let want = vec![
             (
                 "a".to_string(),
@@ -137,6 +146,7 @@ mod tests {
             ),
             ("b".to_string(), "ci_run".to_string(), 1_700_000_500.0),
             ("c".to_string(), "auto_merge".to_string(), 1_700_000_900.0),
+            ("hand".to_string(), "verdict".to_string(), 1_700_000_999.0),
         ];
         assert_eq!(pushed(Ok(body.clone()), false), want);
         assert_eq!(
