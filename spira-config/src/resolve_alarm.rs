@@ -244,6 +244,7 @@ impl StderrTee {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -340,21 +341,15 @@ mod tests {
             ("x".repeat(10_000) + "\nrest\n", Some("x".repeat(10_000))),
             (String::new(), None),
         ] {
-            let mut out = [0i32; 2];
-            // SAFETY: a pipe this test owns, read back through the same descriptors.
-            unsafe { assert_eq!(libc::pipe(out.as_mut_ptr()), 0) };
-            let tee = StderrTee::on(out[1]).unwrap();
-            // SAFETY: out[1] is the open write end; the tee has put its pipe on it.
-            unsafe { libc::write(out[1], written.as_ptr().cast(), written.len()) };
+            // The output is a file: nothing reads it until the tee is finished, and a pipe's
+            // size is the kernel's choice.
+            let tmp = testkit::TempDir::new("resolve-alarm-tee");
+            let path = tmp.path().join("out");
+            let out = std::fs::File::create(&path).unwrap();
+            let tee = StderrTee::on(out.as_raw_fd()).unwrap();
+            (&out).write_all(written.as_bytes()).unwrap();
             assert_eq!(tee.finish(), first);
-            // SAFETY: closing the write end ends the read below.
-            unsafe { libc::close(out[1]) };
-            let mut seen = String::new();
-            // SAFETY: out[0] is the open read end, owned from here.
-            std::fs::File::from(unsafe { std::os::fd::OwnedFd::from_raw_fd(out[0]) })
-                .read_to_string(&mut seen)
-                .unwrap();
-            assert_eq!(seen, written);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
         }
     }
 }
