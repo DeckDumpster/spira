@@ -51,7 +51,6 @@ fn lifecycle_wait(d: &Drill) {
         ("SUBMITTED→CERTIFIED", 2000),
         ("CERTIFIED→IN_DELIVERY", 2000),
         ("SUBMITTED→LANDED", 700),
-        ("ASK→ANSWERED", 3000),
     ] {
         waiting(edge, bound + EVERY + 40).fires(STALLED, &labels(edge), RUNBOOK);
         waiting(edge, bound - 10).quiet(STALLED, "inside the bound");
@@ -83,9 +82,14 @@ fn lifecycle_wait(d: &Drill) {
         }
     }
     let ask = "ASK→ANSWERED";
-    let set = waiting(ask, old);
-    told(&set, "spira_lane_stopped", 1.0, &[("lane", "land")]);
-    set.fires(STALLED, &labels(ask), RUNBOOK);
+    let week = 7 * 24 * 3600;
+    waiting(ask, week).quiet(STALLED, "only the operator can answer their open question");
+    let set = waiting(ask, week);
+    for back in [30, EVERY + 30] {
+        let since = (set.at - old) as f64;
+        set.sample(back, "spira_lifecycle_wait_since", since, &labels(edge));
+    }
+    set.fires(STALLED, &labels(edge), RUNBOOK);
 
     let set = waiting(edge, old);
     told(&set, "spira_lane_resumed_at", (set.at - 600) as f64, &[]);
