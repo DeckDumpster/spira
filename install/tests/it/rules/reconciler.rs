@@ -54,6 +54,12 @@ const ROW_ASKED: &str = "spira_main_health_asked_since";
 const ROW_WAIVED: &str = "spira_main_health_waived_at";
 const READ_ASKED: &str = "spira_source_host_asked_since";
 const READ_WAIVED: &str = "spira_source_host_waived_at";
+const READ_DECLARED: &str = "spira_source_host_declared_at";
+
+/// The start `ago` seconds before the evaluation declaring `read`, as it said so 10 s before it.
+fn declared(set: &Set, read: &str, ago: u64) {
+    set.sample(10, READ_DECLARED, (set.at - ago) as f64, &[("read", read)]);
+}
 
 /// The labels a series-missing rule fires with.
 fn on_no_data(uid: &str) -> [(&str, &str); 4] {
@@ -191,22 +197,37 @@ fn read_silence(d: &Drill) {
     };
 
     let set = d.set();
+    declared(&set, "units.read", 300);
     answered(&set, 680);
     asked(&set, 300, 300);
     asked(&set, 10, 300);
     set.quiet(SOURCE_HOST, "silence from before a restart is not counted");
 
     let set = d.set();
+    declared(&set, "units.read", 320);
     answered(&set, 680);
     set.sample(320, READ_WAIVED, (set.at - 320) as f64, UNITS);
     set.quiet(SOURCE_HOST, "not yet asked since the restart");
 
     let set = d.set();
+    declared(&set, "units.read", 900);
     asked(&set, 610, 610);
     asked(&set, 10, 610);
     set.fires(SOURCE_HOST, UNITS, RUNBOOK);
     let page = set.aged_page(SOURCE_HOST);
     assert!(page.contains("has answered nothing for 610s"), "{page}");
+
+    let set = d.set();
+    set.sample(610, READ_DECLARED, (set.at - 900) as f64, &[("read", "gone.read")]);
+    declared(&set, "disk.read", 600);
+    declared(&set, "units.read", 600);
+    set.sample(610, READ_ANSWERED, (set.at - 610) as f64, &[("read", "gone.read")]);
+    answered(&set, 10);
+    set.quiet(SOURCE_HOST, "a release removed the read");
+
+    let set = d.set();
+    answered(&set, 680);
+    set.quiet(SOURCE_HOST, "a read the running program never declared");
 }
 
 /// A row or read of `series` fires `uid` past ten minutes without an answer; `missing` pages once
@@ -223,6 +244,10 @@ fn unanswered(
     // `name` last answered `age` seconds before the evaluation, and `other` answered a minute before it.
     let silent = |age: u64| {
         let set = d.set();
+        if series == READ_ANSWERED {
+            declared(&set, name, 900);
+            declared(&set, "other", 900);
+        }
         set.sample(age, series, (set.at - age) as f64, &[(label, name)]);
         set.sample(60, series, (set.at - 60) as f64, &[(label, "other")]);
         set

@@ -79,7 +79,7 @@ fn ask(host: &Real, fact: &str, input: &str) -> Response {
     };
     let mut out = vec![];
     let line = format!("{}\n", serde_json::to_string(&request).unwrap());
-    serve(line.as_bytes(), &mut out, &At(5_000), host).unwrap();
+    serve(line.as_bytes(), &mut out, &At(5_000), host, 1).unwrap();
     serde_json::from_slice(&out).unwrap()
 }
 
