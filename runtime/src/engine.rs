@@ -3973,7 +3973,14 @@ impl Executor for Engine {
         let ev = Event {
             id: EventId(derive_id(format!("{key}/outcome"))),
             stream: p.stream.clone(),
-            kind: EventKind::new(outcome.tag(), &outcome.detail()),
+            kind: EventKind::new(
+                outcome.tag(),
+                &match outcome {
+                    // Nothing answered, so the record itself has to say what was asked.
+                    Outcome::TimedOut => format!("{} {} timed out", p.spec.name, p.spec.key),
+                    _ => outcome.detail(),
+                },
+            ),
             at: self.clock.now_ms(),
             cause: Some(EventId(key.into())),
             correlation: p.correlation.clone(),
@@ -4497,6 +4504,8 @@ mod tests {
             None
         );
         assert_eq!(answered(200, "w.observe", Outcome::TimedOut), None);
+        let timed_out = e.status().tasks[0].last_failure.clone().unwrap().detail;
+        assert!(timed_out.contains("w.observe"), "{timed_out}");
         assert_eq!(answered(300, "w.land", ok()), None);
         assert_eq!(answered(400, "other.observe", ok()), None);
         assert_eq!(answered(500, "w.observe", ok()), Some(500));

@@ -363,6 +363,7 @@ fn a_removed_tree_asks_for_a_prune_and_a_refused_timed_out_or_lost_one_asks_for_
     assert_eq!(asked[0].deadline_ms, 30_000);
     assert_eq!(d.carry.phase, Phase::Reaping);
     for outcome in [
+        Outcome::Succeeded(format!("id1{REFUSED}held")),
         Outcome::Failed("not removed".into()),
         Outcome::TimedOut {
             lost_at_restart: false,

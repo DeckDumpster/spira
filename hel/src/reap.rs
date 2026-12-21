@@ -430,9 +430,7 @@ pub fn holder_witnesses(run: &Path, id: &str, lc: &dyn ClaimProbe) -> Option<Str
         return Some("a live process holds it".to_string());
     }
     match lc.probe(id) {
-        Err(_) => Some(
-            "the lifecycle machine did not answer, so the claim witness proves nothing".to_string(),
-        ),
+        Err(_) => Some(LIFECYCLE_SILENT.to_string()),
         // No row: the machine answered that it has none, and a bead with no lifecycle row can
         // never be claimed — nobody is home (as for a branch whose bead never existed).
         Ok(None) => None,
@@ -823,7 +821,7 @@ pub fn destroy_worktree(
 }
 
 /// The two hold records of a hand tree.
-fn hold_records(run: &Path, id: &str) -> [PathBuf; 2] {
+pub(crate) fn hold_records(run: &Path, id: &str) -> [PathBuf; 2] {
     [
         run.join(format!("hold-{id}.pid")),
         run.join(format!("hold-{id}.unit")),
@@ -853,41 +851,11 @@ pub fn destroy_worktree_as(
         prune_worktrees(reaplog_path, repo);
         return Ok(());
     }
-    // THE FENCE. Guards only paths whose directories exist; the absent case is handled above.
-    let wt_root = run.join("worktree");
-    if !inside_worktree_root(run, w) {
-        let msg = format!(
-            "{} is not under {} — refusing to remove it",
-            w.display(),
-            wt_root.display()
-        );
+    if let Some(msg) = refusal(run, id, w, bd, released) {
         reaplog(reaplog_path, "REFUSED", id, &msg);
         return Err(msg);
     }
-    if let Some(held) = holder_witnesses(run, id, bd) {
-        let msg = format!("worktree {} — {held}", w.display());
-        reaplog(reaplog_path, "REFUSED", id, &msg);
-        return Err(msg);
-    }
-    // A WORKTREE PATH IS KEYED ON THE BEAD (its directory name), independent of whichever
-    // branch happens to be checked out inside it (sp-87csm): check the path's own id too
-    // whenever it differs from the caller's.
-    let path_id = w
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if path_id != id {
-        if let Some(held) = holder_witnesses(run, &path_id, bd) {
-            let msg = format!("worktree {} — {held} (as {path_id})", w.display());
-            reaplog(reaplog_path, "REFUSED", id, &msg);
-            return Err(msg);
-        }
-    }
-    if !released && unrecorded_rowless(run, id, &path_id, w, bd) {
-        let msg = format!("worktree {} — no bead row and no holder record, so who holds it cannot be read; record it with 'hel hand-tree hold {path_id} …' or remove it with 'hel hand-tree drop {path_id}'", w.display());
-        reaplog(reaplog_path, "REFUSED", id, &msg);
-        return Err(msg);
-    }
+    let path_id = dir_name(w);
     if let Err(why) = salvage(run, reaplog_path, id, w) {
         let msg = format!(
             "worktree {} — salvage failed ({why}), so the removal is abandoned",
@@ -934,6 +902,54 @@ pub fn destroy_worktree_as(
     );
     Ok(())
 }
+
+fn dir_name(w: &Path) -> String {
+    w.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Why the tree at `w` is kept on purpose, or None when a removal may be attempted. A removal
+/// that is attempted and goes wrong is not one of these.
+pub fn refusal(
+    run: &Path,
+    id: &str,
+    w: &Path,
+    bd: &dyn ClaimProbe,
+    released: bool,
+) -> Option<String> {
+    if w.as_os_str().is_empty() || !w.exists() {
+        return None;
+    }
+    // THE FENCE.
+    if !inside_worktree_root(run, w) {
+        return Some(format!(
+            "{} is not under {} — refusing to remove it",
+            w.display(),
+            run.join("worktree").display()
+        ));
+    }
+    if let Some(held) = holder_witnesses(run, id, bd) {
+        return Some(format!("worktree {} — {held}", w.display()));
+    }
+    // A WORKTREE PATH IS KEYED ON THE BEAD (its directory name), independent of whichever
+    // branch happens to be checked out inside it: check the path's own id too whenever it
+    // differs from the caller's.
+    let path_id = dir_name(w);
+    if path_id != id {
+        if let Some(held) = holder_witnesses(run, &path_id, bd) {
+            return Some(format!("worktree {} — {held} (as {path_id})", w.display()));
+        }
+    }
+    (!released && unrecorded_rowless(run, id, &path_id, w, bd)).then(|| {
+        format!("worktree {} — {UNRECORDED}, so who holds it cannot be read; record it with 'hel hand-tree hold {path_id} …' or remove it with 'hel hand-tree drop {path_id}'", w.display())
+    })
+}
+
+pub const UNRECORDED: &str = "no bead row and no holder record";
+/// The refusal that reports an outage rather than anything about the tree.
+pub const LIFECYCLE_SILENT: &str =
+    "the lifecycle machine did not answer, so the claim witness proves nothing";
 
 /// No lifecycle row under either name, no hold record and no keep marker: nothing says who
 /// the tree belongs to.

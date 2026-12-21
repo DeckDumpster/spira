@@ -37,6 +37,9 @@ fn json<T: serde::Serialize>(answer: &T) -> Result<String, String> {
 pub fn stale_observe(real: &hel::real::Real, input: &str) -> Result<String, String> {
     let asked: stale::ObserveIn =
         serde_json::from_str(input).map_err(|e| format!("bad observe input: {e}"))?;
+    if !halted(real) {
+        hel::refused::settle(&real.run(), real);
+    }
     let Some(rows) = asked.rows else {
         let stopped = halted(real);
         return json(&stale::Listing {
@@ -65,10 +68,12 @@ pub fn stale_observe(real: &hel::real::Real, input: &str) -> Result<String, Stri
                 .trees
                 .into_iter()
                 .map(|t| stale::Worktree {
-                    id: t.id,
+                    id: t.id.clone(),
                     path: t.path.display().to_string(),
                     branch: t.branch.unwrap_or_default(),
-                    holder: t.holder,
+                    holder: t
+                        .holder
+                        .or_else(|| hel::refused::standing(&real.run(), &t.id)),
                     merged_into: t.merged_into,
                     idle_secs: t.idle_secs,
                 })
@@ -84,9 +89,28 @@ pub fn stale_observe(real: &hel::real::Real, input: &str) -> Result<String, Stri
 /// The runner of [`stale::DESTROY_WORKTREE`]: `reap::destroy_worktree` through the hel world (the
 /// path fence, the holder witnesses and the salvage apply); answers with the id.
 pub fn destroy(real: &hel::real::Real, effect: &str, input: &str) -> Result<String, String> {
-    hel::reap::with_actor(&format!("spira-runtime {effect}"), || {
-        destroy_unnamed(real, input)
-    })
+    hel::reap::with_actor(&format!("spira-runtime {effect}"), || reap(real, input))
+}
+
+/// A reaper's removal. A refusal is an answer, not a failure: it is recorded, so the scans leave
+/// the tree alone until its reason changes.
+fn reap(real: &hel::real::Real, input: &str) -> Result<String, String> {
+    use hel::ports::World;
+    let d: stale::Destroy = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let path = std::path::Path::new(&d.path);
+    let refusal = hel::reap::refusal(&real.run(), &d.id, path, real, false);
+    match destroy_unnamed(real, input) {
+        Err(why) => match refusal {
+            Some(refused) if why.contains(&refused) => {
+                if path.parent() == Some(real.worktrees().as_path()) {
+                    hel::refused::record(&real.run(), &d.id, &refused)?;
+                }
+                Ok(format!("{}{}{refused}", d.id, stale::REFUSED))
+            }
+            _ => Err(why),
+        },
+        removed => removed,
+    }
 }
 
 pub fn destroy_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> {
@@ -131,6 +155,7 @@ pub fn terminal_observe(real: &hel::real::Real, input: &str) -> Result<String, S
             names: vec![],
         });
     }
+    hel::refused::settle(&real.run(), real);
     let Some(rows) = asked.rows else {
         return json(&terminal::Listing {
             halted: false,
@@ -141,6 +166,10 @@ pub fn terminal_observe(real: &hel::real::Real, input: &str) -> Result<String, S
     let entries = hel::terminal::scan(real, &states)?
         .into_iter()
         .map(|e| terminal::Entry {
+            held: e
+                .held
+                .map(str::to_string)
+                .or_else(|| hel::refused::standing(&real.run(), &e.name)),
             name: e.name,
             is_dir: e.is_dir,
             is_git: e.is_git,
@@ -151,7 +180,6 @@ pub fn terminal_observe(real: &hel::real::Real, input: &str) -> Result<String, S
                 hel::terminal::Unsaved::Unknown => terminal::Unsaved::Unknown,
             },
             age_secs: e.age.as_secs(),
-            held: e.held.map(str::to_string),
         })
         .collect();
     json(&terminal::Snapshot { entries })
@@ -172,7 +200,7 @@ fn terminal_destroy_unnamed(real: &hel::real::Real, input: &str) -> Result<Strin
         return Err(format!("{:?} is not an entry name — refusing", d.id));
     }
     d.path = real.worktrees().join(&d.id).display().to_string();
-    destroy_unnamed(real, &json(&d)?)
+    reap(real, &json(&d)?)
 }
 
 /// The runner of [`terminal::REMOVE_SCRATCH`]: a non-git entry directly under the worktree root.

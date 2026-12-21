@@ -769,6 +769,9 @@ pub struct Snapshot {
     pub asks: Vec<AskRow>,
     #[serde(default)]
     pub asks_error: Option<String>,
+    /// Worktrees a reaper refused and nobody is on record for.
+    #[serde(default)]
+    pub unrecorded_trees: Vec<hel::refused::Unrecorded>,
     /// The open duties; `duties_error` names why they could not be read.
     #[serde(default)]
     pub duties: Vec<DutyRow>,
@@ -2758,19 +2761,32 @@ pub fn view(s: &Snapshot) -> View {
     };
     let mut asks: Vec<&AskRow> = s.asks.iter().collect();
     asks.sort_by(|a, b| ask_order(a, b));
-    v.decide = asks
-        .iter()
-        .map(|a| Item {
-            id: a.id.clone(),
-            age: a.opened_at.map_or_else(|| "?".into(), |at| age(s.now - at)),
-            class: a.class.clone(),
-            repo: repo_of(&a.work_bead),
-            work_bead: a.work_bead.clone(),
-            title: Some(a.title.clone())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| title(&a.id)),
-            ..Default::default()
-        })
+    let trees = s.unrecorded_trees.iter().map(|t| Item {
+        id: t.name.clone(),
+        age: t.since.map_or_else(|| "?".into(), |at| age(s.now - at)),
+        class: "tree".into(),
+        title: format!(
+            "not removed, {} — hel hand-tree hold|drop {}",
+            hel::reap::UNRECORDED,
+            t.name
+        ),
+        ..Default::default()
+    });
+    // Ahead of the asks: few, and the overflow line would otherwise hide them.
+    v.decide = trees
+        .chain(asks.iter().map(|a| {
+            Item {
+                id: a.id.clone(),
+                age: a.opened_at.map_or_else(|| "?".into(), |at| age(s.now - at)),
+                class: a.class.clone(),
+                repo: repo_of(&a.work_bead),
+                work_bead: a.work_bead.clone(),
+                title: Some(a.title.clone())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| title(&a.id)),
+                ..Default::default()
+            }
+        }))
         .collect();
     v.decide_error = s.asks_error.clone().filter(|_| !s.not_running);
     v.duties = duties_view(s);
@@ -4535,6 +4551,15 @@ mod tests {
         );
         assert_eq!(v.next_count, 1, "only the work bead is claimable");
         assert_eq!(v.next[0].id, "sp-work1");
+
+        s.unrecorded_trees = vec![hel::refused::Unrecorded {
+            name: "hand-cut".into(),
+            since: None,
+        }];
+        let v = view(&s);
+        assert_eq!(v.decide[0].id, "hand-cut", "a refused tree is a decide row");
+        assert!(v.decide[0].title.contains(hel::reap::UNRECORDED));
+        assert_eq!(v.decide.len(), 3);
     }
 
     #[test_id(tem1ezk)]

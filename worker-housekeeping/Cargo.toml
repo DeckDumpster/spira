@@ -8,7 +8,7 @@ autotests = false
 description = "worker-housekeeping — the worker program that removes worktrees and branches, sweeps the disk, archives mail and uploads the control store's backup for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
 
 [package.metadata.spira]
-test-bins = ["worker-housekeeping"]
+test-bins = ["spira-config", "spira-lc", "worker-housekeeping"]
 
 [lib]
 name = "worker_housekeeping"

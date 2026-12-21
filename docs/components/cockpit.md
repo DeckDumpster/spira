@@ -119,7 +119,9 @@ value that could not be read is shown as `?`, never as zero.
 
 ## Answering and closing asks
 
-An ask reaches the operator as mail and as a row in the ops pane's `decide` section. There are two ways it
+An ask reaches the operator as mail and as a row in the ops pane's `decide` section. The same section
+lists, first, each worktree a reaper refused because it has no bead row and no holder record; the row goes
+when the tree is held, dropped (`hel hand-tree hold|drop <name>`) or gone. There are two ways it
 is answered or closed from the cockpit as it runs. The operator answers the Concierge in the session pane;
 the mail is read with `mail read operator` or any Maildir client on `<mail>/operator`:
 

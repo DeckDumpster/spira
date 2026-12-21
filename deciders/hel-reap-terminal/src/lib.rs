@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod rules;
 
+pub use crate::hel_reap_stale::REFUSED;
+
 pub const NAME: &str = "hel.reap_terminal";
 pub const OBSERVE: &str = "hel.reap_terminal.observe";
 pub const DESTROY_WORKTREE: &str = "hel.reap_terminal.destroy_worktree";
@@ -345,6 +347,11 @@ impl Decide {
     /// for the pass's prune; the last answer ends the pass and prunes.
     fn removed(&self, input: &Input<'_, Carry, Config>, body: &str, ok: bool) -> Decision<Carry> {
         let mut next = input.carried.clone();
+        // A refused removal took nothing, so it leaves nothing to prune.
+        let (body, ok) = match body.split_once(REFUSED) {
+            Some((name, _)) => (name, false),
+            None => (body, ok),
+        };
         let name = next
             .open
             .iter()

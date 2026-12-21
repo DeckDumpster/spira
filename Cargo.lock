@@ -1207,6 +1207,7 @@ dependencies = [
  "forge",
  "libc",
  "runtime",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",

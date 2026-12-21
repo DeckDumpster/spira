@@ -13,6 +13,7 @@ pub mod lock_holders;
 pub mod ports;
 pub mod real;
 pub mod reap;
+pub mod refused;
 pub mod stale;
 pub mod sweep;
 pub mod telemetry;
