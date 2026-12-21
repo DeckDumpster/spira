@@ -29,7 +29,7 @@ directory; without it the directory is `SPIRA_HOME`, else `<release>/spira`.
 | `dwarf search-fence [--run <dir> --worktree <dir>] [--call]` | A fence (below): recursive searches of the run directory, and the store binaries. |
 | `dwarf tools-fence --allow <rules> --deny <rules> [--worktree <dir>] [--call]` | A fence (below): an enforced rune's `RUNE_TOOLS` and `RUNE_DENIED_TOOLS`. A command runs when every part of it is allowed, or writes nothing, and none is denied; a change to a file needs an `Edit(..)` rule. |
 | `dwarf bash-stdin` | PreToolUse hook for shell calls: prints the command of a heredoc-bearing call wrapped in `{ …; } </dev/null` (inherited stdin at end of file, no `exec`), or nothing; nothing in a `dontAsk` session, whose allow list would refuse the wrapped command. Always exits 0. |
-| `dwarf box-drill [--repo <name>] [--sign-in <tool>:<dir> \| --stand-in] [--test "<args>"]` | Run every `work` command a builder needs in the box (below, "The box drill"). Exit 0 all ran, 1 one refused, 2 it could not be set up. |
+| `dwarf box-drill [--repo <name>] [--sign-in <tool>:<dir> \| --stand-in] [--test "<args>"]` | Run every `work` command a builder needs in the box (below, "The box drill"). Exit 0 all ran and nothing left, 1 otherwise, 2 it could not be set up. |
 | `dwarf dwarf-named <pidfile>` | Print the name of the dwarf that owns an identity file, or `?`. |
 
 Rune keys read from `<home>/runes/<rune>.rune` (see `conf.rs`, `Rune::from_vars`):
@@ -381,11 +381,11 @@ it may reach, its install directories). Claude Code runs on the host; an ACP too
 **The box drill.** `dwarf box-drill` (`drill.rs`) starts the box a builder session gets (the same
 mounts, users, environment and door), with a shell in the tool's place, and runs `work prime`, `show`,
 `note`, `checks`, `test`, `review`, `ask` and `submit`, one line each: `ran`, or `refused` with the text.
-It files a scratch item in `--repo` (the Home repository unless named), claims it and cuts its branch;
-when it ends the item is dropped, which lands nothing, and the branch removed. `ask` is `--dry-run`, so
+It files a scratch item in `--repo` (the Home repository unless named), claims it, puts a manual hold on it
+so no landing pool takes it, and cuts its branch; when it ends the item is dropped and the branch removed. `ask` is `--dry-run`, so
 it reaches nobody. `review` is a real review on the sign-in: `--sign-in`, else the builder's first
 boxed one. `--stand-in` puts `spira/acceptance-acp.sh` in the tool's place, needing no sign-in; `release
-smoke` runs it that way. `--test` is what `work test` is given (default `-p system-paths`).
+smoke` runs it that way. `--test` is what `work test` is given (default `-p bias-pure`).
 
 ## A tool that speaks ACP
 

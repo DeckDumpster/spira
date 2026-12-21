@@ -39,7 +39,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 out.timeout = Duration::from_secs(n);
             }
             "--input" => out.input = true,
-            "--base" => out.base = Some(it.next().ok_or("--base wants a ref")?.clone()),
+            // A boxed caller's ref reaches the host's git, where a leading dash is an option.
+            "--base" => match it.next() {
+                Some(v) if !v.starts_with('-') => out.base = Some(v.clone()),
+                _ => return Err("--base wants a ref".to_string()),
+            },
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -59,6 +63,7 @@ mod base_tests {
         assert_eq!(named.base.as_deref(), Some("x"));
         assert!(!named.input);
         assert!(parse_args(&["--input".to_string()]).unwrap().input);
+        assert!(parse_args(&["--base".to_string(), "--output=x".to_string()]).is_err());
     }
 }
 

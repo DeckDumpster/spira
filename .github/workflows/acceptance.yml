@@ -282,7 +282,6 @@ jobs:
           printf 'present=true\ndir=%s\n' "$_files" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/release-toolchain
-        if: steps.files.outputs.present == 'true'
 
       - name: Build the independent executor from the packages
         # In a directory that holds the executor's source and the package files and nothing of

@@ -1055,6 +1055,7 @@ fn review(args: &[String]) -> i32 {
             "diff",
             "--no-ext-diff",
             "--no-textconv",
+            "--end-of-options",
             &format!("{base}...HEAD"),
         ])
         .output()
