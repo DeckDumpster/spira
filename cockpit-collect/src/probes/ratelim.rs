@@ -279,8 +279,10 @@ fn ratelim_in(
         } else if *reads {
             tool_published(run, &entry.tool, now)
         } else {
-            (None, false)
+            let account = accounts.by_dir.entry(entry.path.clone()).or_default();
+            (account.publish(run, &entry.path, now), false)
         };
+        let published_any = published.is_some();
         push_account(&mut kv, i, account_name(&entry.path), published);
         push(
             &mut kv,
@@ -290,7 +292,7 @@ fn ratelim_in(
         for (suffix, set) in [
             ("FAILED", failed),
             ("OUT", dwarf::signed_out::is_out(default_pause, entry)),
-            ("NOUSAGE", !reads),
+            ("NOUSAGE", !reads && !published_any),
         ] {
             if set {
                 push(&mut kv, &format!("SP_RATELIM{i}_{suffix}"), "1".to_string());
@@ -746,6 +748,27 @@ mod tests {
             500,
         );
         assert!(w.util.is_none());
+    }
+
+    #[test_id(tuq0002)]
+    #[test]
+    fn a_tool_with_no_usage_command_is_published_once_a_used_up_quota_is_recorded() {
+        let run = testkit::TempDir::new("ratelim-used-up");
+        let listed = [(
+            SignInEntry {
+                tool: "quiet".into(),
+                path: "quiet-home".into(),
+            },
+            false,
+        )];
+        let default = run.path().join("capacity-pause");
+        let pass = || ratelim_in(&Mutex::new(None), run.path(), &listed, &default, NOW);
+        assert_eq!(get(&pass(), "SP_RATELIM0_NOUSAGE"), "1");
+        claude_usage::record_used_up(run.path(), Path::new("quiet-home"), NOW + 600, NOW).unwrap();
+        let k = pass();
+        assert_eq!(get(&k, "SP_RATELIM0_NOUSAGE"), "<absent>");
+        assert_eq!(get(&k, "SP_RATELIM0_5H_PCT"), "100");
+        assert_eq!(get(&k, "SP_RATELIM0_5H_MIN"), (NOW + 600).to_string());
     }
 
     #[test_id(trvqjg8)]

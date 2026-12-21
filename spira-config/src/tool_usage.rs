@@ -302,6 +302,27 @@ mod tests {
         assert_eq!(calls(d.path()), 2);
     }
 
+    #[test_id(tuq0003)]
+    #[test]
+    fn a_used_up_quota_is_not_asked_about_until_its_reset_and_then_one_call_replaces_it() {
+        let d = testkit::TempDir::new("tool-usage-used-up");
+        let later = format!(
+            r#"{{"five_hour":{{"utilization":0.25,"resets_at":{}}}}}"#,
+            T0 + 10_800
+        );
+        let src = command(d.path(), &later, 0, "0");
+        let run = d.path().join("run");
+        record_used_up(&run, "t", T0 + 7_200, T0).unwrap();
+        assert!((0..50).all(|i| !refresh(&run, &src, T0 + i * 100)));
+        assert_eq!(calls(d.path()), 0);
+        assert!(refresh(&run, &src, T0 + 7_200));
+        assert_eq!(calls(d.path()), 1);
+        assert_eq!(
+            read(&run, "t").unwrap().reading.five_hour.unwrap().util,
+            0.25
+        );
+    }
+
     #[test_id(t0b55sz)]
     #[test]
     fn another_process_or_a_restart_inside_the_window_makes_no_second_call() {

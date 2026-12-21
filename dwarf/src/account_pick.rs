@@ -250,78 +250,107 @@ mod tests {
         held(util, 0, NOW + hours * 3600)
     }
 
-    fn assert_scores(p: &Pick, want: &[f64]) {
-        let near = |(s, w): (&DirScore, &f64)| matches!(s, DirScore::Score(got) if got == w || (got - w).abs() < 0.01);
-        assert!(
-            p.scores.len() == want.len() && p.scores.iter().zip(want).all(near),
-            "{:?} != {want:?}",
-            p.scores
-        );
+    fn rooms(p: &Pick) -> Vec<Option<f64>> {
+        p.scores
+            .iter()
+            .map(|s| match s {
+                DirScore::Room { room, .. } => Some((room * 100.0).round() / 100.0),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pick_on(
+        readings: &[(&str, Option<Reading>)],
+        running: &[(&str, usize)],
+        lasting: &[&str],
+        cost: &[(&str, f64)],
+    ) -> Pick {
+        let by: BTreeMap<PathBuf, Option<Reading>> = readings
+            .iter()
+            .map(|(d, r)| (PathBuf::from(d), *r))
+            .collect();
+        let named = |d: &Path, of: &[&str]| of.iter().any(|o| Path::new(o) == d);
+        pick_with(
+            &dirs()[..readings.len()],
+            &Basis {
+                reading: &|d| by.get(d).copied().flatten(),
+                open: &|_| true,
+                lasting: &|d| named(d, lasting),
+                running: &|d| {
+                    running
+                        .iter()
+                        .find(|(n, _)| Path::new(n) == d)
+                        .map_or(0, |(_, k)| *k)
+                },
+                use_of: &|d| {
+                    let five = cost
+                        .iter()
+                        .find(|(n, _)| Path::new(n) == d)
+                        .map_or(0.1, |(_, c)| *c);
+                    Use {
+                        five_hour: five,
+                        seven_day: five / 10.0,
+                    }
+                },
+            },
+            NOW,
+        )
     }
 
     #[test_id(ttvr6s9)]
     #[test]
-    fn the_time_to_reset_decides_over_the_percent_used() {
-        let a = reading(ending(0.40, 1), ending(0.05, 168));
-        let b = reading(ending(0.20, 4), ending(0.70, 12));
-        let p = pick_over(2, &[("acc/a", a), ("acc/b", b)], &ALL);
-        assert_eq!(p.index, 1);
-        assert_scores(&p, &[95.0 / 168.0, 2.5]);
+    fn room_is_counted_in_sessions_so_a_small_account_does_not_outscore_a_large_one_on_percent() {
+        let small = reading(ending(0.1, 4), None);
+        let large = reading(ending(0.5, 4), ending(0.1, 168));
+        let p = pick_on(
+            &[("acc/a", Some(small)), ("acc/b", Some(large))],
+            &[],
+            &[],
+            &[("acc/a", 0.5), ("acc/b", 0.05)],
+        );
+        assert_eq!(p.index, Some(1));
+        assert_eq!(rooms(&p), [Some(1.8), Some(10.0)]);
     }
 
     #[test_id(tj8snjm)]
     #[test]
-    fn the_lower_of_the_two_window_rates_binds() {
-        let a = reading(ending(0.6, 4), ending(0.2, 4));
-        let b = reading(ending(0.85, 1), ending(0.75, 2));
-        let p = pick_over(2, &[("acc/a", a), ("acc/b", b)], &ALL);
-        assert_eq!(p.index, 1);
-        assert_scores(&p, &[10.0, 12.5]);
+    fn the_tighter_of_the_two_windows_binds() {
+        let r = reading(ending(0.2, 4), ending(0.95, 100));
+        let p = pick_on(&[("acc/a", Some(r)), ("acc/b", None)], &[], &[], &[]);
+        assert_eq!(rooms(&p)[0], Some(5.0));
     }
 
     #[test_id(txvhsog)]
     #[test]
     fn a_stale_missing_or_reset_window_puts_no_limit_on_the_account() {
-        let fresh = ("acc/a", reading(ending(0.1, 1), ending(0.1, 1)));
+        let fresh = reading(ending(0.5, 1), None);
+        let free = Some(10.0);
         for (what, other) in [
             ("stale", reading(held(0.9, 16 * 60, FAR), None)),
             ("reset", reading(held(0.9, 0, NOW - 1), None)),
-            ("resetting now", reading(held(0.9, 0, NOW), None)),
             ("missing", Reading::default()),
         ] {
-            let p = pick_over(2, &[fresh, ("acc/b", other)], &ALL);
-            assert_eq!(
-                (p.index, &p.scores[1]),
-                (1, &DirScore::Score(f64::INFINITY)),
-                "{what}"
+            let p = pick_on(
+                &[("acc/a", Some(fresh)), ("acc/b", Some(other))],
+                &[],
+                &[],
+                &[],
             );
+            assert_eq!((p.index, rooms(&p)[1]), (Some(1), free), "{what}");
         }
-        let p = pick_over(2, &[fresh], &ALL);
-        assert_eq!(p.index, 1, "no reading at all");
-        let p = pick_over(3, &[fresh], &ALL);
-        assert_eq!(
-            p.index, 1,
-            "list order among accounts with no current window"
-        );
-        let one = pick_over(
-            2,
-            &[
-                fresh,
-                ("acc/b", reading(held(0.9, 16 * 60, FAR), ending(0.5, 10))),
-            ],
-            &ALL,
-        );
-        assert_scores(&one, &[90.0, 5.0]);
-        let edge = pick_over(
-            2,
-            &[fresh, ("acc/b", reading(held(0.9, 900, NOW + 3600), None))],
-            &ALL,
+        let edge = reading(held(0.9, 900, NOW + 3600), None);
+        let p = pick_on(
+            &[("acc/a", Some(fresh)), ("acc/b", Some(edge))],
+            &[],
+            &[],
+            &[],
         );
         assert_eq!(
-            edge.index, 0,
+            rooms(&p)[1],
+            Some(1.0),
             "a reading exactly 15 minutes old still counts"
         );
-        assert_scores(&edge, &[90.0, 10.0]);
     }
 
     #[test_id(tsk4m2d)]
@@ -331,56 +360,152 @@ mod tests {
             held_at: Some(NOW - 30),
             ..reading(held(0.4, 20 * 60, NOW + 2 * 3600), None)
         };
-        let p = pick_over(2, &[("acc/a", r)], &ALL);
-        assert_eq!(p.scores[0], DirScore::Score(30.0));
+        let p = pick_on(&[("acc/a", Some(r)), ("acc/b", None)], &[], &[], &[]);
+        assert_eq!(rooms(&p)[0], Some(6.0));
     }
 
     #[test_id(ttkzph3)]
     #[test]
-    fn a_fully_used_window_scores_zero_and_loses_to_any_capacity_left() {
-        for used in [1.0, 1.2] {
-            let full = reading(ending(used, 1), ending(0.0, 1));
-            let p = pick_over(
-                2,
-                &[("acc/a", full), ("acc/b", reading(None, ending(0.99, 168)))],
-                &ALL,
-            );
-            assert_eq!(
-                (p.index, &p.scores[0]),
-                (1, &DirScore::Score(0.0)),
-                "{used}"
-            );
-        }
+    fn a_window_with_less_than_a_session_left_is_not_picked_even_when_it_is_all_that_is_listed() {
+        let nearly = reading(ending(0.95, 1), None);
+        let p = pick_on(
+            &[("acc/a", Some(nearly)), ("acc/b", Some(nearly))],
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(p.index, None);
+        assert!(p.describe(&dirs()[..2]).contains("no sign-in has room"));
+        let p = pick_on(
+            &[
+                ("acc/a", Some(nearly)),
+                ("acc/b", Some(reading(ending(0.8, 1), None))),
+            ],
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(p.index, Some(1));
     }
 
-    #[test_id(tvpblah)]
+    #[test_id(tbp0001)]
+    #[test]
+    fn builders_already_running_are_taken_off_the_room_and_spread_across_the_sign_ins() {
+        let r = Some(reading(ending(0.0, 4), None));
+        let all = [("acc/a", r), ("acc/b", r), ("acc/c", r)];
+        let mut running: Vec<(&str, usize)> = vec![];
+        let mut chosen = vec![];
+        for _ in 0..6 {
+            let i = pick_on(&all, &running, &[], &[]).index.unwrap();
+            chosen.push(i);
+            match running.iter_mut().find(|(n, _)| *n == ALL[i]) {
+                Some((_, k)) => *k += 1,
+                None => running.push((ALL[i], 1)),
+            }
+        }
+        assert_eq!(chosen, [0, 1, 2, 0, 1, 2]);
+        let p = pick_on(&all, &[("acc/a", 10)], &[], &[]);
+        assert!(matches!(p.scores[0], DirScore::Room { running: 10, .. }));
+        assert_eq!(p.index, Some(1));
+        let few = [("acc/a", Some(reading(ending(0.7, 4), None))), ("acc/b", r)];
+        assert_eq!(
+            pick_on(&few, &[("acc/b", 8)], &[], &[]).index,
+            Some(0),
+            "a sign-in with less room wins once the other is carrying more"
+        );
+    }
+
+    #[test_id(tuu0001)]
+    #[test]
+    fn a_used_up_sign_in_has_no_room_at_any_age_until_its_reset_and_is_open_to_a_probe_after() {
+        let reset = NOW + 3 * 3600;
+        let spent = spira_config::claude_usage::spent_until(Reading::default(), reset, NOW - 7200);
+        let claude = Some(reading(ending(0.9, 4), None));
+        let run = |at: i64, lasting: &[&str]| {
+            let by = [("acc/a", Some(spent)), ("acc/b", claude)];
+            let mut p = pick_on(&by, &[], lasting, &[]);
+            if at != NOW {
+                let rd = |d: &Path| (d == Path::new("acc/a")).then_some(spent);
+                p = pick_with(
+                    &dirs()[..2],
+                    &Basis {
+                        reading: &rd,
+                        open: &|_| true,
+                        lasting: &|_| true,
+                        running: &|_| 0,
+                        use_of: &|_| Use {
+                            five_hour: 0.1,
+                            seven_day: 0.01,
+                        },
+                    },
+                    at,
+                );
+            }
+            p
+        };
+        for lasting in [&[][..], &["acc/a"][..]] {
+            let p = run(NOW, lasting);
+            assert_eq!(
+                (rooms(&p)[0], p.index),
+                (Some(0.0), None),
+                "before the reset"
+            );
+        }
+        let after = run(reset, &[]);
+        assert_eq!(after.index, Some(0), "its reset has come: the probe is due");
+        assert!(matches!(after.scores[0], DirScore::Unmeasured { .. }));
+    }
+
+    #[test_id(tlr0001)]
     #[test]
     fn a_lasting_reading_is_scored_at_any_age_until_its_window_resets_and_none_ranks_last() {
-        let dirs = dirs();
-        let lasting = |d: &Path| d == Path::new("acc/b");
-        let run = |b: Option<Reading>, open: &[&str]| {
-            pick_with(
-                &dirs[..2],
-                &|d| match d == Path::new("acc/b") {
-                    true => b,
-                    false => Some(reading(held(0.9, 0, FAR), None)),
-                },
-                &|d| open.iter().any(|o| Path::new(o) == d),
-                &lasting,
-                NOW,
+        let run = |b: Option<Reading>| {
+            pick_on(
+                &[
+                    ("acc/a", Some(reading(held(0.8, 0, FAR), None))),
+                    ("acc/b", b),
+                ],
+                &[],
+                &["acc/b"],
+                &[],
             )
         };
         let old = reading(held(0.1, 100_000, NOW + 3_600), None);
-        let p = run(Some(old), &ALL);
-        assert_eq!((p.index, &p.scores[1]), (1, &DirScore::Score(90.0)));
+        let p = run(Some(old));
+        assert_eq!((p.index, rooms(&p)[1]), (Some(1), Some(9.0)));
         let passed = reading(held(0.1, 100_000, NOW - 1), held(0.1, 100_000, NOW));
-        assert_eq!(run(Some(passed), &ALL).index, 0);
-        assert_eq!(run(None, &ALL).index, 0);
+        assert_eq!(run(Some(passed)).index, Some(0));
+    }
+
+    #[test_id(tnu0001)]
+    #[test]
+    fn a_tool_with_no_usage_reading_ranks_below_every_sign_in_with_room_but_is_not_infinite() {
+        let none = [
+            ("acc/a", Some(reading(ending(0.8, 1), None))),
+            ("acc/b", None),
+        ];
+        let p = pick_on(&none, &[], &["acc/b"], &[]);
+        assert_eq!(p.scores[1], DirScore::Unmeasured { running: 0 });
         assert_eq!(
-            run(None, &ALL).scores[1],
-            DirScore::Score(f64::NEG_INFINITY)
+            p.index,
+            Some(0),
+            "8 tenths used still has a session of room"
         );
-        assert_eq!(run(None, &["acc/b"]).index, 1);
+        let spent = [
+            ("acc/a", Some(reading(ending(0.95, 1), None))),
+            ("acc/b", None),
+        ];
+        assert_eq!(
+            pick_on(&spent, &[], &["acc/b"], &[]).index,
+            Some(1),
+            "picked only when no sign-in with a reading can carry a builder"
+        );
+        let two = [("acc/a", None), ("acc/b", None)];
+        assert_eq!(
+            pick_on(&two, &[("acc/a", 2)], &["acc/a", "acc/b"], &[]).index,
+            Some(1),
+            "among unmeasured ones the fewer running"
+        );
     }
 
     #[test_id(t06pzi5)]
@@ -388,25 +513,25 @@ mod tests {
     fn a_paused_or_unknown_directory_is_never_chosen_even_at_zero() {
         let p = pick_over(
             2,
-            &[("acc/b", reading(held(0.99, 0, FAR), None))],
+            &[("acc/b", reading(held(0.5, 0, FAR), None))],
             &["acc/b"],
         );
-        assert_eq!(p.index, 1);
+        assert_eq!(p.index, Some(1));
         assert!(matches!(p.scores[0], DirScore::Skipped(_)));
     }
 
     #[test_id(tlzohml)]
     #[test]
-    fn equal_scores_go_to_list_order() {
+    fn equal_room_goes_to_list_order() {
         let r = reading(held(0.3, 0, FAR), None);
         let p = pick_over(3, &[("acc/a", r), ("acc/b", r), ("acc/c", r)], &ALL);
-        assert_eq!(p.index, 0);
+        assert_eq!(p.index, Some(0));
         let p = pick_over(
             3,
             &[("acc/a", r), ("acc/b", r), ("acc/c", r)],
             &["acc/b", "acc/c"],
         );
-        assert_eq!(p.index, 1);
+        assert_eq!(p.index, Some(1));
     }
 
     #[test_id(tudrpzw)]
@@ -421,7 +546,7 @@ mod tests {
         assert_eq!(
             p,
             Pick {
-                index: 0,
+                index: Some(0),
                 scores: vec![DirScore::Sole]
             }
         );
@@ -429,28 +554,28 @@ mod tests {
 
     #[test_id(t2wwbxb)]
     #[test]
-    fn with_every_directory_paused_the_first_listed_is_returned() {
+    fn with_every_directory_paused_none_is_picked() {
         let p = pick_over(3, &[], &[]);
-        assert_eq!(p.index, 0);
+        assert_eq!(p.index, None);
         assert!(p.scores.iter().all(|s| matches!(s, DirScore::Skipped(_))));
     }
 
     #[test_id(twt3fb6)]
     #[test]
-    fn the_log_line_names_the_choice_and_every_score() {
-        let p = pick_over(
-            3,
+    fn the_log_line_names_the_choice_why_and_every_sign_ins_room_and_builders() {
+        let p = pick_on(
             &[
-                ("acc/a", reading(None, ending(0.05, 168))),
-                ("acc/b", reading(ending(0.7, 12), None)),
+                ("acc/a", Some(reading(ending(0.5, 4), None))),
+                ("acc/b", Some(reading(ending(0.2, 4), None))),
+                ("acc/c", None),
             ],
-            &["acc/a", "acc/b"],
+            &[("acc/b", 2)],
+            &["acc/c"],
+            &[],
         );
-        assert_eq!(p.describe(&dirs()), "ACCOUNT: signing in on acc/b — acc/a 0.57%/h; acc/b 2.50%/h; acc/c skipped (capacity paused or unreadable)");
-        let p = pick_over(2, &[("acc/a", reading(ending(0.5, 1), None))], &ALL);
         assert_eq!(
-            p.describe(&dirs()[..2]),
-            "ACCOUNT: signing in on acc/b — acc/a 50.00%/h; acc/b no current window"
+            p.describe(&dirs()),
+            "ACCOUNT: signing in on acc/b (6.0 sessions free of 8.0 less 2 running, the most) — acc/a 5.0 sessions of room, 0 running; acc/b 8.0 sessions of room, 2 running; acc/c no usage reading, 0 running"
         );
     }
 }
@@ -518,7 +643,7 @@ mod usage_tests {
             claude_usage::record(d.path(), &dirs[0], &w(u), at, at).unwrap();
         }
         let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 2_200);
-        assert_eq!(p.index, 0);
+        assert_eq!(p.index, Some(0));
     }
 
     #[test_id(tsk4m2a)]
@@ -538,9 +663,12 @@ mod usage_tests {
         let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 2_200);
         assert_eq!(
             p.scores[0],
-            crate::account_pick::DirScore::Score(50.0 / ((FAR - 2_200) as f64 / 3600.0))
+            crate::account_pick::DirScore::Room {
+                room: 5.0,
+                running: 0
+            }
         );
-        assert_eq!(p.index, 1);
+        assert_eq!(p.index, Some(1));
         let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
         assert_eq!(
             (r.held_at, r.seven_day.unwrap().observed_at),
@@ -566,7 +694,10 @@ mod usage_tests {
         let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 3_000 + 901);
         assert_eq!(
             p.scores[0],
-            crate::account_pick::DirScore::Score(f64::INFINITY)
+            crate::account_pick::DirScore::Room {
+                room: 10.0,
+                running: 0
+            }
         );
     }
 }

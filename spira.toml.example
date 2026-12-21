@@ -39,8 +39,8 @@ tools = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite"]
 labels = ["myproject", "plan"]
 system_prompt = "append"
 # The sign-ins this rune (builder, pilgrim, sentinel, …) runs on, each "<tool>:<path>". The tool is
-# `claude` or a [tool.<name>]. Each session takes the one with the most capacity left per hour until its
-# reset. Log a Claude Code sign-in in once with: CLAUDE_CONFIG_DIR=<dir> claude, then /login
+# `claude` or a [tool.<name>]. Each session takes the one with the most room, in builder sessions, left of
+# its windows after the builders already running on it; with none holding a session of room it does not start. Log a Claude Code sign-in in once with: CLAUDE_CONFIG_DIR=<dir> claude, then /login
 # sign_ins = "claude:/var/lib/spira/claude-accounts/builder"
 # sign_ins = ["claude:/var/lib/spira/claude-accounts/builder", "agy:agy-home"]
 
@@ -54,6 +54,7 @@ heartbeat_seconds = 30
 # file its login writes there; `left_out_repos` names repositories whose items never run on it;
 # `addresses` is every host:port the box opens. `usage_command` prints the account's remaining usage as JSON;
 # it is run at most once per `usage_window_secs` (60), when a session is given out or one on the tool ends.
+# `quota_window_secs` (18000) is how long a quota the tool reports used up lasts when its message gives no reset time.
 # [tool.agy]
 # command = ["agy", "acp"]
 # ask_mode = "default"

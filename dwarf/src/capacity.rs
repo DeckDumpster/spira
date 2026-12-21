@@ -785,6 +785,28 @@ mod tests {
         testkit::TempDir::new("dwarf-capacity")
     }
 
+    #[test_id(tqe0001)]
+    #[test]
+    fn a_quota_line_ends_a_session_only_as_its_last_word_after_calls() {
+        let at = |lines: &[String]| {
+            let es: Vec<Entry> = lines.iter().map(|l| Entry::parse(l).unwrap()).collect();
+            quota_ended(&es)
+        };
+        let call = || make::call("c", "Bash", serde_json::json!({}));
+        let line = "⚠ Individual quota reached. Upgrade to continue. Resets in 3h35m10s.";
+        assert_eq!(at(&[call(), make::said(line)]), Some(Some(12_910)));
+        assert_eq!(at(&[call(), make::said("Quota reached.")]), Some(None));
+        assert_eq!(at(&[make::said(line)]), None, "no call was made");
+        assert_eq!(
+            at(&[call(), make::said(line), make::said("Carrying on.")]),
+            None,
+            "a mention in the work, then more work"
+        );
+        let essay = format!("Done. {}", "The tool said: quota reached. ".repeat(20));
+        assert_eq!(at(&[call(), make::said(&essay)]), None);
+        assert_eq!(at(&[call(), make::said("Finished the work.")]), None);
+    }
+
     // ---- pause_state: fail closed, never open --------------------------------------------
 
     #[test_id(t6y77lx)]

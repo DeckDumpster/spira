@@ -333,8 +333,9 @@ pub fn usage_source(
 }
 
 /// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
-/// sign-in); one is used as is; of several, [`crate::account_pick::pick`] takes the open one with
-/// the most capacity left per hour until its reset. With `check`, the chosen one must hold its
+/// sign-in); one is used as is; of several, [`crate::account_pick::pick_with`] takes the open one with
+/// the most room in sessions, less the builders running on it; with none able to carry one it is an
+/// `Err`. With `check`, the chosen one must hold its
 /// tool's sign-in, else an `Err` refusal: it never moves on to the next. `tools` asks a podman
 /// volume; it is not needed for a directory. Never read from the dwarf's own environment.
 #[allow(clippy::too_many_arguments)]
