@@ -964,6 +964,30 @@ fn work_review_in_the_box_is_answered_by_the_boxs_tool_in_a_read_only_box_of_its
     rig.assert_no_box();
 }
 
+/// Needs no container: the adapter runs the stand-in on the host.
+#[test_id(tbr6h3s)]
+#[test]
+fn the_drills_stand_in_answers_a_review_behind_the_real_adapter() {
+    let d = TempDir::new("stand-in-review");
+    let (task, saga) = (d.join("task"), d.join("saga"));
+    std::fs::write(&task, "review this").unwrap();
+    let ran = Command::new(testkit::bin_exe("saga-adapter"))
+        .args(["acp", "--system-bytes", "0", "--saga"])
+        .arg(&saga)
+        .args(["--", system_paths::BIN_BASH])
+        .arg(checkout().join("spira").join(dwarf::drill::STAND_IN))
+        .stdin(std::fs::File::open(&task).unwrap())
+        .current_dir(d.path())
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let saga = saga::entries(&std::fs::read(&saga).unwrap(), "").unwrap();
+    assert_eq!(
+        dwarf::box_review::findings(&saga).as_deref(),
+        Some("No findings.")
+    );
+}
+
 /// Needs no container: the refusal comes before the engine is asked for anything.
 #[test_id(tlvxei3)]
 #[test]

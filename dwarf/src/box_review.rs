@@ -108,32 +108,6 @@ fn read(path: &Path) -> Result<Vec<Entry>, String> {
 mod tests {
     use super::*;
 
-    #[test_id(tbr6h3s)]
-    #[test]
-    fn the_drills_stand_in_answers_a_review_behind_the_real_adapter() {
-        let d = testkit::TempDir::new("stand-in-review");
-        let script = testkit::manifest_dir()
-            .join("../spira")
-            .join(crate::drill::STAND_IN);
-        let task = d.join("task");
-        std::fs::write(&task, "review this").unwrap();
-        let saga = d.join("saga");
-        let ran = std::process::Command::new(testkit::bin_exe("saga-adapter"))
-            .args(["acp", "--system-bytes", "0", "--saga"])
-            .arg(&saga)
-            .args(["--", system_paths::BIN_BASH])
-            .arg(script)
-            .stdin(std::fs::File::open(&task).unwrap())
-            .current_dir(d.path())
-            .output()
-            .unwrap();
-        assert!(ran.status.success(), "{ran:?}");
-        assert_eq!(
-            findings(&read(&saga).unwrap()).as_deref(),
-            Some("No findings.")
-        );
-    }
-
     #[test_id(tbr1x4k)]
     #[test]
     fn findings_are_what_was_said_after_the_last_call_and_silence_is_none() {
