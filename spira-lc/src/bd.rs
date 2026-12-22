@@ -676,10 +676,6 @@ fn send_ask_unsent(argv: &[String], body: &str) -> Result<String, Unsent> {
     ask_via_unsent((&mail_sh, FILING_SECS), argv, body)
 }
 
-fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result<String, String> {
-    ask_via_unsent((mail_sh, secs), argv, body).map_err(|u| u.said)
-}
-
 fn ask_via_unsent(
     (mail_sh, secs): (&str, &str),
     argv: &[String],
@@ -1110,7 +1106,8 @@ mod filing_tests {
             Some("policy"),
             "sp-a",
         );
-        let ask = |secs| ask_via((&prog, secs), &argv, "## Question\nq\n");
+        let ask =
+            |secs| ask_via_unsent((&prog, secs), &argv, "## Question\nq\n").map_err(|u| u.said);
         assert!(
             ask("0.1").is_err(),
             "a mail outliving its deadline must be cut"
@@ -1129,7 +1126,9 @@ mod filing_tests {
         let p = dir.path().join("mail");
         testkit::write_exe(&p, "#!/bin/sh\ncat >/dev/null\necho 'law-found-one' >&2\necho 'mail send: sent m1 to operator'\n");
         let prog = p.to_string_lossy().into_owned();
-        let said = ask_via((&prog, "5"), &[], "## Question\nq\n").unwrap();
+        let said = ask_via_unsent((&prog, "5"), &[], "## Question\nq\n")
+            .map_err(|u| u.said)
+            .unwrap();
         assert!(
             said.contains("law-found-one") && said.contains("sent m1"),
             "{said}"
