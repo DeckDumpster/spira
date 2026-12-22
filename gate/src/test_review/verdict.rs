@@ -20,6 +20,15 @@ pub enum Verdict {
     None(String),
 }
 
+pub const FORM: &str = "The first line is `VERDICT: clean` or `VERDICT: send-back`. After `VERDICT: send-back`, one line per finding: `- <file>:<line> — question <1-5> — <evidence>`. Any line may instead be `NOTE: <text>`. Nothing else.";
+
+/// What the second ask says: why the first answer was no verdict, and the form.
+pub fn reask(why: &str) -> String {
+    format!(
+        "Your previous answer was not read. {why}\nAnswer again, in exactly this form. {FORM}\n"
+    )
+}
+
 fn finding(l: &str) -> Option<SendBack> {
     let rest = l.strip_prefix("- ")?;
     let mut parts = rest.splitn(3, " — ");
