@@ -1929,7 +1929,12 @@ impl<'w, W: World> Trial<'w, W> {
                     ctx.var(spira_config::build::CACHE_ENV),
                 ),
             ];
-            compiling.iter().cloned().chain(rest).collect()
+            compiling
+                .iter()
+                .cloned()
+                .chain(user_bus(&ctx))
+                .chain(rest)
+                .collect()
         };
 
         // A TRIAL THAT BUILDS IN THE TREE (the tools phase, the unit phases, --release-bins)
@@ -3885,6 +3890,45 @@ impl<'w, W: World> Trial<'w, W> {
         }
     }
 
+    /// A repository whose gate ends twice running on one runner fault has a gate that cannot
+    /// run: the second raises an item naming the `reason=` line, the first only remembers it.
+    fn watch_faults(&self, vd: &Verdict) {
+        let w = self.w;
+        let name = &self.s.repo_name;
+        if name.is_empty() || self.s.run.is_empty() {
+            return;
+        }
+        let dir = Path::new(&self.s.run).join("gate-fault");
+        let last = dir.join(name);
+        let reason = (vd.status == NOVERDICT && vd.reason == "harness-fault")
+            .then(|| parse::testenv_fault_reason(&vd.msg))
+            .flatten();
+        let Some(reason) = reason else {
+            w.remove(&last);
+            return;
+        };
+        let before = w.read(&last);
+        w.write_atomic(&dir, name, &reason);
+        if before.as_deref().map(str::trim) != Some(reason.as_str()) {
+            return;
+        }
+        let key = format!("gate-fault:{name}:{reason}");
+        let title = format!("{name}'s gate faults on every run: reason={reason}");
+        let body = format!(
+            "The last two gate runs of {name} ended in the same runner fault, `reason={reason}`, so its tests are not being run by its own gate.\n\n{}",
+            parse::fault_detail(&vd.msg)
+        );
+        let records = w.fix_records();
+        let filed = crate::flip::fix_item(&*records, name, &key, &mut || {
+            w.file_flip_fix(&self.s.bead, name, &key, &title, &body)
+        });
+        if let Err(e) = filed {
+            w.eprint(&format!(
+                "gate: the repeated fault reason={reason} of {name} could not be raised: {e}"
+            ));
+        }
+    }
+
     fn finish(&mut self, vd: Verdict) -> i32 {
         let mut vd = vd;
         let w = self.w;
@@ -3940,6 +3984,7 @@ impl<'w, W: World> Trial<'w, W> {
         if !self.s.replayed && crate::redcache::recordable(vd.status, &vd.reason) {
             self.record_red(&vd);
         }
+        self.watch_faults(&vd);
         if vd.status == PASS {
             self.certify();
             if self.a.release_bins {
@@ -4559,6 +4604,25 @@ fn add_timing<W: World>(
 }
 
 /// Whether the trial's builds compile through sccache.
+/// The user bus testenv starts its scope on, named in the trial's clean environment; both
+/// variables or neither, since testenv refuses on either one empty.
+fn user_bus(ctx: &Ctx) -> Vec<(String, String)> {
+    let dir = ctx.var("XDG_RUNTIME_DIR");
+    if dir.is_empty() {
+        return Vec::new();
+    }
+    let addr = ctx.var_or("DBUS_SESSION_BUS_ADDRESS", "");
+    let addr = if addr.is_empty() {
+        format!("unix:path={dir}/bus")
+    } else {
+        addr.to_string()
+    };
+    vec![
+        ("XDG_RUNTIME_DIR".into(), dir.into()),
+        ("DBUS_SESSION_BUS_ADDRESS".into(), addr),
+    ]
+}
+
 pub(crate) fn cache_in_force(env: &[(String, String)]) -> bool {
     env.iter()
         .find(|(n, _)| n == "RUSTC_WRAPPER")

@@ -106,6 +106,8 @@ const VARS: &[&str] = &[
     // branch (2026-10-06: "batch: SPIRA_TOML is not set … refusing", reason=settings-refused).
     "SPIRA_TOML",
     "HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
 ];
 
 /// Every `VARS` name wave 4.8 retired from the bash dump, resolved in-process instead
