@@ -370,7 +370,9 @@ fn a_store_that_stays_down_past_its_unit_bound_fails_the_call_saying_nothing_was
     assert_eq!(row.matches("never-stored").count(), 0, "{row}");
 }
 
-const CUTS: [(&str, fn() -> Vec<Cut>); 5] = [
+type Step = (&'static str, fn() -> Vec<Cut>);
+
+const CUTS: [Step; 5] = [
     ("connecting", || {
         vec![Cut::Connect, Cut::Connect, Cut::Connect, Cut::Connect]
     }),
