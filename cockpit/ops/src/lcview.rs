@@ -77,6 +77,9 @@ pub struct AccountUsage {
     /// Its kind reports no usage window at all.
     #[serde(default)]
     pub no_usage: bool,
+    /// What a session on it has been seen to use of each window, as words; empty until seen.
+    #[serde(default)]
+    pub costs: String,
 }
 
 impl AccountUsage {
@@ -113,6 +116,7 @@ impl AccountUsage {
                     kind: get("KIND").unwrap_or("?").to_string(),
                     out: get("OUT").is_some(),
                     no_usage: get("NOUSAGE").is_some(),
+                    costs: get("COSTS").filter(|c| *c != "-").unwrap_or("").to_string(),
                 }
             })
             .collect()

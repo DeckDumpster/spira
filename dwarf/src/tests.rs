@@ -3915,6 +3915,7 @@ pub(crate) mod verdict_run {
         store.file(&on_b);
         for (id, want) in [(&on_a, ""), (&on_b, dir.to_str().unwrap())] {
             *store.ready.lock().unwrap() = vec![id.clone()];
+            let _ = std::fs::remove_dir_all(root.path().join("run/builders-running.d"));
             let (lines, claimed, held) = profiled_pass(root.path(), &store, &over, &[], |r| {
                 r.s.claude_config_dir.clone()
             });
@@ -4371,6 +4372,7 @@ pub(crate) mod verdict_run {
                     std::fs::write(r.conf.run.join(name), text).unwrap();
                 }
                 let _ = std::fs::remove_dir_all(r.conf.run.join("account-reading.d"));
+                let _ = std::fs::remove_dir_all(r.conf.run.join("builders-running.d"));
                 kept_usage(&r.conf.run, "builder", &r.conf.s("SPIRA_TOML"), r.now());
                 if let Some(util) = claude_used {
                     let window =
@@ -4509,6 +4511,7 @@ pub(crate) mod verdict_run {
                 None,
                 false,
                 &readers,
+                &crate::account_pick::TEST_PARAMS,
             )
         };
         for t in 100..110 {
@@ -4604,6 +4607,7 @@ pub(crate) mod verdict_run {
                 Some(&NoVolume),
                 true,
                 &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
             )
             .unwrap_err()
             .text;
@@ -4665,8 +4669,9 @@ pub(crate) mod verdict_run {
                 |r| {
                     let (now, full) = (
                         r.now(),
-                        serde_json::json!({"utilization": 0.98, "resetsAt": r.now() + 3600}),
+                        serde_json::json!({"utilization": 0.98, "resetsAt": r.now() + 160 * 3600}),
                     );
+                    let _ = std::fs::remove_dir_all(r.run_dir().join("builders-running.d"));
                     kept_usage(r.run_dir(), "builder", &r.conf.s("SPIRA_TOML"), now);
                     spira_config::claude_usage::record(
                         r.run_dir(),
@@ -4756,8 +4761,8 @@ pub(crate) mod verdict_run {
         assert_eq!(picks.len(), 1, "{lines}");
         assert!(
             picks[0].contains(&format!("signing in on {}", b.display()))
-                && picks[0].contains("3.0 sessions of room")
-                && picks[0].contains("60.0 sessions of room"),
+                && picks[0].contains("week 3% left")
+                && picks[0].contains("week 60% left"),
             "{}",
             picks[0]
         );
@@ -6114,6 +6119,7 @@ pub(crate) mod verdict_run {
                 None,
                 false,
                 &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
             )
         };
         let reset = 10_000;
@@ -6148,6 +6154,7 @@ pub(crate) mod verdict_run {
             None,
             false,
             &crate::restrict::NoReaders,
+            &crate::account_pick::TEST_PARAMS,
         )
         .expect_err("refused");
         assert!(

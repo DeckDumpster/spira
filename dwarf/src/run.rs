@@ -839,6 +839,7 @@ impl<'a> Run<'a> {
             Some(self.d.exec),
             self.s.controller_checked,
             self.d.readers,
+            &self.account_params()?,
         );
         let signed = match signed {
             Ok(s) => s,
@@ -853,6 +854,7 @@ impl<'a> Run<'a> {
         };
         if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
             self.log(line);
+            self.show_pick(line);
         }
         self.adopt_sign_in(signed);
         if !self.s.controller_checked {
@@ -872,8 +874,40 @@ impl<'a> Run<'a> {
                 self.run_dir(),
                 &entry.to_string(),
                 &self.sign_in_reading(&entry),
+                self.conf.i(crate::account_pick::Params::SAMPLES_KEY) as f64,
             );
         }
+    }
+
+    /// The first picks after an activation go to the Concierge, once, for the operator to read.
+    fn show_pick(&self, line: &str) {
+        let home = std::env::var(spira_config::RELEASE_ENV).unwrap_or_default();
+        let release = std::fs::canonicalize(&home).map_or(home, |p| p.display().to_string());
+        let Some(ten) = crate::account_pick::record_pick(self.run_dir(), &release, line) else {
+            return;
+        };
+        let body = format!("## Note\nThe first {} account picks since this release was activated, each with every account's score and the figures it came from:\n\n{ten}", crate::account_pick::SHOWN_AFTER_ACTIVATION);
+        let _ = self.d.exec.exec(
+            "env",
+            &s(&[
+                "SPIRA_MAIL_ALLOW_BLOCKING=1",
+                "mail",
+                "send",
+                "concierge",
+                "--from",
+                "Dwarf <dwarf@spira>",
+                "--subject",
+                "the first ten account picks since activation",
+                "--kind",
+                "note",
+            ]),
+            Some(body.into_bytes()),
+            None,
+        );
+    }
+
+    pub(crate) fn account_params(&self) -> Result<crate::account_pick::Params, String> {
+        crate::account_pick::Params::read(&|k| Ok(self.conf.s(k)))
     }
 
     /// The store's record of `id`, raw and as its row.
@@ -962,6 +996,7 @@ impl<'a> Run<'a> {
             Some(self.d.exec),
             !registered,
             self.d.readers,
+            &self.account_params().map_err(|e| format!("{id}: {e}"))?,
         )
         .map_err(|e| format!("{id}: passed over — {}", e.text))?;
         if let Some(signed) = &signed {

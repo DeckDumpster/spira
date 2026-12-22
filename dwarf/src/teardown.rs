@@ -612,8 +612,8 @@ impl Run<'_> {
             crate::builder_load::finish(
                 self.run_dir(),
                 &entry.to_string(),
-                &entry.tool,
                 &self.sign_in_reading(&entry),
+                self.conf.i(crate::account_pick::Params::SAMPLES_KEY) as f64,
             );
         }
     }

@@ -351,6 +351,9 @@ fn capacity_rows(accounts: &[&AccountUsage], now: i64, show_kind: bool) -> Strin
                 }
             }
         }
+        if !a.costs.is_empty() {
+            long_notes.push(format!("<span class=dim>{}</span>", esc(&a.costs)));
+        }
         if a.failed {
             short_notes.push("<span class=red>read failed</span>".into());
         }
@@ -1315,7 +1318,8 @@ mod tests {
         snap["repos"] = serde_json::json!(["alpha"]);
         snap["accounts"] = serde_json::json!([
             {"name": "builder", "kind": "Claude", "five_hour": none, "seven_day": window(22),
-             "full": {"At": now + 18 * 3600 + 5 * 60}, "observed_at": now - 180},
+             "full": {"At": now + 18 * 3600 + 5 * 60}, "observed_at": now - 180,
+             "costs": "a session uses 1.2% of week"},
             {"name": "builder2", "kind": "Claude", "five_hour": none, "seven_day": window(23),
              "full": "Unknown", "observed_at": now - 960},
             {"name": "agy-home", "kind": "Gemini", "five_hour": none, "seven_day": none,
@@ -1368,6 +1372,7 @@ mod tests {
             "78% left",
             "77% left",
             "full in 18h",
+            "a session uses 1.2% of week",
             "16m ago",
             "reports no usage",
             "usage not read yet",

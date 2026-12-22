@@ -192,6 +192,20 @@ fn push_account(kv: &mut Kv, i: usize, name: String, published: Option<Published
     }
 }
 
+/// What a session has been seen to use, in words; `-` until seen.
+fn costs_words(c: &dwarf::builder_load::Costs) -> String {
+    let part = |share: Option<f64>, of: &str| share.map(|s| format!("{:.1}% of {of}", s * 100.0));
+    let seen: Vec<String> = [part(c.five, "5h"), part(c.week, "week")]
+        .into_iter()
+        .flatten()
+        .collect();
+    if seen.is_empty() {
+        "-".to_string()
+    } else {
+        format!("a session uses {}", seen.join(", "))
+    }
+}
+
 /// A roster that names no account: the count itself is unknown.
 fn no_accounts() -> Kv {
     let mut kv = Kv::new();
@@ -284,6 +298,11 @@ fn ratelim_in(
         };
         let published_any = published.is_some();
         push_account(&mut kv, i, account_name(&entry.path), published);
+        push(
+            &mut kv,
+            &format!("SP_RATELIM{i}_COSTS"),
+            costs_words(&dwarf::builder_load::costs(run, &entry.to_string())),
+        );
         push(
             &mut kv,
             &format!("SP_RATELIM{i}_KIND"),
@@ -712,6 +731,18 @@ mod tests {
             series(NOW - 250, NOW, Some(0.160)),
         ]);
         assert_eq!(eta_7d_at(&r, 0.16, NOW + 90 * DAY), "?");
+    }
+
+    #[test_id(tcs0001)]
+    #[test]
+    fn what_a_session_uses_is_published_in_words_and_a_dash_until_seen() {
+        let seen: dwarf::builder_load::Costs =
+            serde_json::from_str(r#"{"five":0.07,"week":0.012}"#).unwrap();
+        assert_eq!(
+            costs_words(&seen),
+            "a session uses 7.0% of 5h, 1.2% of week"
+        );
+        assert_eq!(costs_words(&Default::default()), "-");
     }
 
     #[test_id(t4pqp0k)]

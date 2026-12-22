@@ -274,6 +274,7 @@ pub fn sign_in_dir(
         None,
         true,
         &NoReaders,
+        &crate::account_pick::Params::read(&spira_config::process::cfg)?,
     )
     .map_err(|e| e.text)
 }
@@ -386,8 +387,8 @@ impl UsageReaders for SpawnReaders {
 }
 
 /// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
-/// sign-in); [`crate::account_pick::pick_with`] takes the open one with
-/// the most room in sessions, less the builders running on it; with none able to carry one it is an
+/// sign-in); [`crate::account_pick::pick_with`] takes the open one whose capacity is worth most;
+/// with none able to carry a session it is an
 /// `Err`. With `check`, the chosen one must hold its
 /// tool's sign-in, else an `Err` refusal: it never moves on to the next. `tools` asks a podman
 /// volume; it is not needed for a directory. Never read from the dwarf's own environment.
@@ -402,6 +403,7 @@ pub fn sign_in_checked(
     tools: Option<&dyn Exec>,
     check: bool,
     readers: &dyn UsageReaders,
+    params: &crate::account_pick::Params,
 ) -> Result<Option<SignIn>, SignInRefused> {
     let untyped = |text: String| SignInRefused {
         text,
@@ -453,12 +455,12 @@ pub fn sign_in_checked(
             running: &|d| {
                 by_path(d).map_or(0, |e| crate::builder_load::running(run, &e.to_string()))
             },
-            use_of: &|d| {
-                crate::builder_load::use_of(
-                    run,
-                    by_path(d).as_ref().map_or("", |e| e.tool.as_str()),
-                )
+            costs: &|d| {
+                by_path(d).map_or_else(Default::default, |e| {
+                    crate::builder_load::costs(run, &e.to_string())
+                })
             },
+            params: *params,
         },
         now,
     );
