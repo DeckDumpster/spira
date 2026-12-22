@@ -7672,12 +7672,12 @@ fn the_same_runner_fault_ending_two_runs_in_a_row_raises_an_item_naming_its_reas
 #[test]
 fn the_gate_command_carries_the_user_bus_testenv_needs() {
     let f = Fake::new();
-    f.put_var("XDG_RUNTIME_DIR", "/run/user/4711");
+    f.put_var("XDG_RUNTIME_DIR", "run/user/4711");
     f.run();
-    assert_eq!(f.env_of(0, "XDG_RUNTIME_DIR"), "/run/user/4711");
+    assert_eq!(f.env_of(0, "XDG_RUNTIME_DIR"), "run/user/4711");
     assert_eq!(
         f.env_of(0, "DBUS_SESSION_BUS_ADDRESS"),
-        "unix:path=/run/user/4711/bus"
+        "unix:path=run/user/4711/bus"
     );
     let g = Fake::new();
     g.run();
