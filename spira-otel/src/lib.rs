@@ -419,7 +419,7 @@ mod test_yaml {
 mod tests {
     use super::*;
     use crate::fixture::Collector;
-    use std::net::TcpListener;
+    
 
     /// A cap on a wait for the fixture's own signal.
     const CAP: Duration = Duration::from_secs(30);

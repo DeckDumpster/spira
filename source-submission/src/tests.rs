@@ -411,8 +411,8 @@ async fn an_ipv4_port_held_by_a_dual_stack_listener_is_bound_again_when_that_is_
 #[tokio::test]
 async fn a_socket_destroyed_on_another_port_leaves_the_program_waiting() {
     let at = testkit::own_loopback();
-    let blocker = std::net::TcpListener::bind(at).unwrap();
-    let port = at.port();
+    let _blocker = std::net::TcpListener::bind(at).unwrap();
+    let _port = at.port();
     let (host, mut heard) = Watched::new();
     let binds = host.binds.clone();
     let read = move || Round {
@@ -592,7 +592,7 @@ async fn the_kernel_says_which_listeners_leave_ipv4_alone() {
 #[tokio::test]
 async fn a_deaf_program_listens_when_a_write_moves_it_off_the_held_port() {
     let taken = testkit::own_loopback();
-    let blocker = std::net::TcpListener::bind(taken).unwrap();
+    let _blocker = std::net::TcpListener::bind(taken).unwrap();
     let free = testkit::own_loopback();
     let dir = testkit::TempDir::new("submission-moved");
     let written = dir.path().join("settings");
@@ -611,8 +611,8 @@ async fn a_deaf_program_listens_when_a_write_moves_it_off_the_held_port() {
 #[tokio::test]
 async fn a_kernel_report_that_cannot_be_subscribed_to_is_named_in_the_answer() {
     let at = testkit::own_loopback();
-    let blocker = std::net::TcpListener::bind(at).unwrap();
-    let port = at.port();
+    let _blocker = std::net::TcpListener::bind(at).unwrap();
+    let _port = at.port();
     let (mut host, _heard) = Watched::new();
     host.refuses_sockets = true;
     let read = move || Round {
