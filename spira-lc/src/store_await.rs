@@ -105,7 +105,7 @@ pub fn until_up(hold: Duration) -> Result<Waited, String> {
         &served,
         connect_to_store()?,
         std::os::fd::AsFd::as_fd(wake),
-        hold.min(Duration::from_millis(WATCH_HOLD_MS)),
+        hold,
     )
 }
 
@@ -114,7 +114,7 @@ fn waited(args: &[String]) -> Result<Waited, String> {
         Some(v) => v.parse().map_err(|e| format!("--wait-ms {v:?}: {e}"))?,
         None => WATCH_HOLD_MS,
     };
-    until_up(Duration::from_millis(hold))
+    until_up(Duration::from_millis(hold.min(WATCH_HOLD_MS)))
 }
 
 pub fn run(args: &[String]) -> (i32, String) {
