@@ -2356,7 +2356,7 @@ fn cmd_blocked(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 (Ok(c), Ok(b), Ok(r)) => (c, b, r),
                 (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
             };
-            crate::bd::ask_operator_classed(
+            crate::bd::ask_operator_unsent(
                 &from,
                 question,
                 &default,
@@ -2364,7 +2364,11 @@ fn cmd_blocked(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 bead_id,
                 &blocked_ask_body(question, &default, &class_basis, &read),
             )
-            .or_else(|e| forwarded_to_concierge(&from, question, &default, bead_id, question, &e))
+            .or_else(|u| {
+                unfiled_to_concierge(u, |e| {
+                    forwarded_to_concierge(&from, question, &default, bead_id, question, e)
+                })
+            })
         }
     };
     let said = match sent {
@@ -2471,7 +2475,7 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             let default = "the answer picked in the question";
             // Whoever filed it answers: the operator for an issue, and for anything in Spira itself.
             let sent = if issue.is_some() || repo == home {
-                let filed = crate::bd::ask_operator_classed(
+                let filed = crate::bd::ask_operator_unsent(
                     &from,
                     &subject,
                     default,
@@ -2484,8 +2488,10 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                         "the request and everything it links to",
                     ),
                 );
-                filed.or_else(|e| {
-                    forwarded_to_concierge(&from, &subject, default, bead_id, &sheet.said, &e)
+                filed.or_else(|u| {
+                    unfiled_to_concierge(u, |e| {
+                        forwarded_to_concierge(&from, &subject, default, bead_id, &sheet.said, e)
+                    })
                 })
             } else {
                 crate::bd::ask_concierge(
@@ -2720,6 +2726,18 @@ fn waits_on(
         out.extend(found.into_iter().filter(|id| id != bead_id));
     }
     Ok(out)
+}
+
+/// A repeat refusal goes back to the asker as it stands; only a question that could not be filed
+/// is forwarded.
+fn unfiled_to_concierge(
+    u: crate::bd::Unsent,
+    forward: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    if u.repeat {
+        return Err(u.said);
+    }
+    forward(&u.said)
 }
 
 /// A question meant for the operator that could not be filed goes to the Concierge in full, who
@@ -7238,6 +7256,45 @@ mod tests {
             to_concierge.contains(&question) && to_concierge.contains("meant for the operator"),
             "{seen}"
         );
+    }
+
+    #[test_id(trpt0op)]
+    #[test]
+    fn a_question_mail_refuses_as_a_repeat_goes_back_to_the_asker_and_not_to_the_concierge() {
+        let dir = testkit::TempDir::new("blocked-repeat");
+        let log = dir.path().join("log");
+        let mail = dir.path().join("mail");
+        testkit::write_exe(
+            &mail,
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> '{0}'\ncat >> '{0}'\ncase \"$1 $2\" in 'send operator') echo 'already out' >&2; exit {1};; esac\n",
+                log.display(),
+                mail::repeat::REFUSED_EXIT
+            ),
+        );
+        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
+        let args: Vec<String> = [
+            "Which way?",
+            "--default",
+            "wait",
+            "--class",
+            "policy",
+            "--class-basis",
+            "it is policy",
+            "--read",
+            "the statutes",
+            "--actor",
+            "builder",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        let (code, out) = super::cmd_blocked(&crate::control::served::process(), "sp-x", &args);
+        assert_ne!(code, 0, "{out}");
+        assert!(out.contains("already out"), "{out}");
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert!(seen.contains("send operator"), "{seen}");
+        assert!(!seen.contains("send concierge"), "{seen}");
     }
 
     #[test_id(tphowxs)]

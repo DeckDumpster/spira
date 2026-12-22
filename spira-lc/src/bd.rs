@@ -590,7 +590,31 @@ pub fn ask_operator_classed(
     bead_id: &str,
     body: &str,
 ) -> Result<String, String> {
-    send_ask(&operator_argv(from, subject, default, class, bead_id), body)
+    ask_operator_unsent(from, subject, default, class, bead_id, body).map_err(|u| u.said)
+}
+
+/// Why an ask was not sent: mail refused it as a repeat, which is an answer to the asker, or it
+/// could not be filed.
+pub struct Unsent {
+    pub repeat: bool,
+    pub said: String,
+}
+
+/// [`ask_operator_classed`], telling a repeat refusal from a failure to file by mail's exit.
+pub fn ask_operator_unsent(
+    from: &str,
+    subject: &str,
+    default: &str,
+    class: Option<&str>,
+    bead_id: &str,
+    body: &str,
+) -> Result<String, Unsent> {
+    let mail_sh = std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| "mail".to_string());
+    ask_via_unsent(
+        (&mail_sh, FILING_SECS),
+        &operator_argv(from, subject, default, class, bead_id),
+        body,
+    )
 }
 
 /// A question about operating the loop: the Concierge's, so it carries no `--class`.
@@ -657,7 +681,19 @@ fn send_ask(argv: &[String], body: &str) -> Result<String, String> {
 }
 
 fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result<String, String> {
-    let mut cmd = crate::proc::bounded_for(mail_sh, secs)?;
+    ask_via_unsent((mail_sh, secs), argv, body).map_err(|u| u.said)
+}
+
+fn ask_via_unsent(
+    (mail_sh, secs): (&str, &str),
+    argv: &[String],
+    body: &str,
+) -> Result<String, Unsent> {
+    let failed = |said: String| Unsent {
+        repeat: false,
+        said,
+    };
+    let mut cmd = crate::proc::bounded_for(mail_sh, secs).map_err(failed)?;
     cmd.args(argv);
     use std::io::Write;
     let out = state_store::phases::child(mail_sh, || {
@@ -676,10 +712,14 @@ fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result
         child
             .wait_with_output()
             .map_err(|e| format!("waiting on {mail_sh}: {e}"))
-    })?;
+    })
+    .map_err(failed)?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
-        return Err(format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)));
+        return Err(Unsent {
+            repeat: out.status.code() == Some(i32::from(mail::repeat::REFUSED_EXIT)),
+            said: format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)),
+        });
     }
     Ok(format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)))
 }
