@@ -1062,6 +1062,25 @@ mod tests {
         );
     }
 
+    #[test_id(tud0001)]
+    #[test]
+    fn a_box_that_refused_on_usage_returns_the_item_unjudged_and_uncharged() {
+        let i = DispositionIn {
+            usage_refused: true,
+            session_rc: 75,
+            ..base()
+        };
+        assert_eq!(
+            disposition(&i),
+            d(
+                "usage",
+                false,
+                Some("unjudged-usage"),
+                NoteKey::UsageRefused
+            )
+        );
+    }
+
     #[test_id(tdgltym)]
     #[test]
     fn disposition_unreadable_status_renders_question_mark() {
