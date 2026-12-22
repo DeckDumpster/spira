@@ -16,6 +16,7 @@ pub mod publish;
 pub mod rebase;
 pub mod reconcile;
 pub mod revert;
+mod review_gate;
 pub mod round;
 mod round_exec;
 mod round_files;

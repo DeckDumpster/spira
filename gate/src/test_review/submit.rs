@@ -86,16 +86,26 @@ pub fn run_session(
     let (verdict, by) = if left == 0 {
         (Verdict::None(format!("{CUT} cutoff")), EndedBy::Cut)
     } else {
-        match deps.session(
-            &set.model,
-            PROMPT,
-            &text,
-            Duration::from_secs(left),
-            &Tree {
-                root: git.root(),
-                rev: tip,
-            },
-        ) {
+        let ask = |left: u64| {
+            deps.session(
+                &set.model,
+                PROMPT,
+                &text,
+                Duration::from_secs(left),
+                &Tree {
+                    root: git.root(),
+                    rev: tip,
+                },
+            )
+        };
+        let mut answered = ask(left);
+        if matches!(&answered, Ok(a) if matches!(verdict::parse(a), Verdict::None(_))) {
+            let left = rec.deadline().saturating_sub(now());
+            if left > 0 {
+                answered = ask(left);
+            }
+        }
+        match answered {
             Ok(answer) => (verdict::parse(&answer), EndedBy::Session),
             Err(why) if why.starts_with(CUT) => (Verdict::None(why), EndedBy::Cut),
             Err(why) => (Verdict::None(why), EndedBy::Session),

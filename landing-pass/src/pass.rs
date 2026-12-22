@@ -1625,7 +1625,7 @@ impl<'a> Pass<'a> {
         self.files.clear_noverdict(&self.bus, name, id, br);
         self.files.note_gate_judged(br);
         self.settle_unjudged(name, br, &tip, "pass");
-        if let Some(rec) = review.filter(|r| r.sends_back()) {
+        if let Some(rec) = review.filter(|r| r.sends_back() || r.verdict == "none") {
             self.tools.review_gate_passed(id, &tip);
             return self.reopen_review(br, id, &rec);
         }
@@ -1988,8 +1988,8 @@ impl<'a> Pass<'a> {
             })
     }
 
-    /// The review of `tip` as the gate's verdict meets it: a PASS ends a review still running; a FAIL
-    /// waits for one, to its cutoff. Some only for an ended review.
+    /// The review of `tip` as the gate's verdict meets it: either verdict waits for a review still
+    /// running, to its cutoff. Some only for an ended review.
     fn review_at_verdict(
         &self,
         id: &str,
@@ -2002,21 +2002,15 @@ impl<'a> Pass<'a> {
         }
         let mut rec = self.tools.review_look(id, tip)?;
         if rec.state == State::Running {
-            match outcome {
-                GateOutcome::Pass => {
-                    self.tools.review_end(id, tip, EndedBy::Pass);
-                    return None;
-                }
-                GateOutcome::Fail => {
-                    if self.clock.now() < rec.deadline() {
-                        rec = self.tools.review_wait(id, tip, rec.deadline())?;
-                    }
-                    if rec.state == State::Running {
-                        self.tools.review_end(id, tip, EndedBy::Cut);
-                        rec = self.tools.review_look(id, tip)?;
-                    }
-                }
-                _ => return None,
+            if !matches!(outcome, GateOutcome::Pass | GateOutcome::Fail) {
+                return None;
+            }
+            if self.clock.now() < rec.deadline() {
+                rec = self.tools.review_wait(id, tip, rec.deadline())?;
+            }
+            if rec.state == State::Running {
+                self.tools.review_end(id, tip, EndedBy::Cut);
+                rec = self.tools.review_look(id, tip)?;
             }
         }
         (rec.state == State::Ended).then_some(rec)
@@ -2037,8 +2031,8 @@ impl<'a> Pass<'a> {
             return Flow::Next;
         }
         let note = format!(
-            "Reopened by sentinel: the gate passed {br}, and the test code reviewer sent these tests back. The branch keeps the work of the previous session — the next dwarf should resume from it.\n{}",
-            rec.send_backs_text()
+            "Reopened by sentinel: the gate passed {br}, but its test review does not stand. The branch keeps the work of the previous session — the next dwarf should resume from it.\n{}",
+            rec.return_text()
         );
         let cause = "cert-test-review-red";
         if !closed {

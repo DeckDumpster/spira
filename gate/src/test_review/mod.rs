@@ -2,6 +2,7 @@
 //! repository, one review session over it, and the verdict printed. It changes nothing but the
 //! pack it writes under the run directory.
 
+pub mod admit;
 pub mod git;
 pub mod knob;
 pub mod marker;

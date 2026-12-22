@@ -242,6 +242,7 @@ fn clears_alone(c: &Cause) -> bool {
         c,
         Cause::NoSift
             | Cause::GateUnjudged { .. }
+            | Cause::TestReview { .. }
             | Cause::Uncertified
             | Cause::TipMoved { .. }
             | Cause::Partner { .. }

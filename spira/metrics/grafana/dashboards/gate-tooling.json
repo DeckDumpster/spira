@@ -873,6 +873,15 @@
           "expr": "sum(sum_over_time(test_review_wrong_sendbacks[1d])) or vector(0)",
           "legendFormat": "wrong send-backs: ruled so by the gate judge",
           "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum(sum_over_time(test_review_sendbacks_landed[1d])) or vector(0)",
+          "legendFormat": "send-backs that landed at the same commit",
+          "refId": "F"
         }
       ]
     }

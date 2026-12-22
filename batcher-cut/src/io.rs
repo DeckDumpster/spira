@@ -869,6 +869,100 @@ fn gate_own_apply(
     (kept, left)
 }
 
+/// Leaves out each member whose tip changes a test and whose review does not stand clean. A
+/// member the review sent back, or that it gave no verdict on, is returned to its builder; one
+/// whose review has not begun has it started. `look` is the admission of one row.
+fn review_apply(
+    pool: Vec<PoolRow>,
+    look: &mut dyn FnMut(&PoolRow) -> gate::test_review::admit::Admission,
+    act: &mut dyn FnMut(&PoolRow, &gate::test_review::admit::Admission),
+) -> (Vec<PoolRow>, Vec<LeftOut>) {
+    use gate::test_review::admit::Admission;
+    let (mut kept, mut left) = (Vec::new(), Vec::new());
+    for r in pool {
+        let a = look(&r);
+        let why = match &a {
+            Admission::Admit => {
+                kept.push(r);
+                continue;
+            }
+            Admission::Wait(w) => w.clone(),
+            Admission::Begin => "its test review has not begun".to_string(),
+            Admission::Return(text) => format!("returned to its builder: {}", text.trim()),
+        };
+        act(&r, &a);
+        left.push(LeftOut {
+            id: r.0,
+            tip: r.1,
+            cause: Cause::TestReview { why },
+        });
+    }
+    (kept, left)
+}
+
+fn review_check(env: &Env, repo: &Repo, pool: Vec<PoolRow>) -> (Vec<PoolRow>, Vec<LeftOut>) {
+    use gate::test_review::{admit, ARMED_KEY};
+    let armed = spira_config::process::cfg_bool(ARMED_KEY).unwrap_or(false);
+    let reg =
+        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &env.home);
+    if !armed || reg.home_repo() != repo.name {
+        return (pool, Vec::new());
+    }
+    let Ok((root, landing)) = gate::test_review::located(&env.home) else {
+        return held_unread(pool);
+    };
+    let git = gate::test_review::git::Git::new(&root);
+    review_apply(
+        pool,
+        &mut |r| {
+            admit::admission(&admit::Ask {
+                run: &env.run,
+                git: &git,
+                landing: &landing,
+                bead: &r.0,
+                tip: &r.1,
+                armed,
+                refuting: spira_config::test_review_ledger::refutation(&env.run, &r.0)
+                    .is_some_and(|f| f.tip == r.1),
+            })
+        },
+        &mut |r, a| match a {
+            admit::Admission::Begin => begin_review(env, &repo.name, &r.0, &r.1),
+            admit::Admission::Return(text) => {
+                if let Err(e) = lc_withdraw_carrier(env, &r.0, &r.1, text) {
+                    eprintln!("batcher: {}: not returned for its test review: {e}", r.0);
+                }
+            }
+            _ => {}
+        },
+    )
+}
+
+fn held_unread(pool: Vec<PoolRow>) -> (Vec<PoolRow>, Vec<LeftOut>) {
+    review_apply(
+        pool,
+        &mut |_| {
+            gate::test_review::admit::Admission::Wait(
+                "the landing ref its review is read against could not be found".into(),
+            )
+        },
+        &mut |_, _| {},
+    )
+}
+
+fn begin_review(env: &Env, repo: &str, id: &str, tip: &str) {
+    let spawned = Command::new(&env.gate_bin)
+        .args(["test-review-run", repo, id, tip])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => eprintln!("batcher: {id}: its test review did not start: {e}"),
+    }
+}
+
 /// `gate.steps` at the landing ref: None when the ref has none, Err when git cannot say.
 fn gate_def_at(repo: &Repo, rev: &str) -> Result<Option<String>, String> {
     let listed = run(
@@ -1100,6 +1194,9 @@ pub fn certified_pool_left_out(
     let (certified, gate_left) = gate_own_check(repo, certified)?;
     barred.extend(gate_left.iter().map(|l| l.id.clone()));
     left.extend(gate_left);
+    let (certified, review_left) = review_check(env, repo, certified);
+    barred.extend(review_left.iter().map(|l| l.id.clone()));
+    left.extend(review_left);
     let ids: Vec<String> = certified.iter().map(|(id, ..)| id.clone()).collect();
     let v = bd_show(env, &ids)?;
     let items = match v {
@@ -7557,5 +7654,50 @@ mod land_lock_tests {
         assert!(lock_busy(run.code), "{run:?}");
         assert!(run.refusal.contains("pid=7"), "{run:?}");
         assert_eq!(fs::read_to_string(calls).unwrap(), "41\n");
+    }
+}
+
+#[cfg(test)]
+mod review_admission_tests {
+    use super::*;
+    use gate::test_review::admit::Admission;
+    use spira_test_id::test_id;
+
+    fn row(id: &str, provisional: bool) -> PoolRow {
+        (id.into(), "t1".into(), 0, false, Vec::new(), provisional)
+    }
+
+    #[test_id(tcut1rv)]
+    #[test]
+    fn only_a_member_admitted_by_its_review_stays_in_the_cut_and_the_returned_ones_are_acted_on() {
+        let pool = vec![
+            row("sp-clean", false),
+            row("sp-running", true),
+            row("sp-back", false),
+            row("sp-none", true),
+            row("sp-unbegun", true),
+        ];
+        let mut acted = Vec::new();
+        let (kept, left) = review_apply(
+            pool,
+            &mut |r| match r.0.as_str() {
+                "sp-clean" => Admission::Admit,
+                "sp-running" => Admission::Wait("its test review is running".into()),
+                "sp-back" => Admission::Return("Send-back: a.rs:1".into()),
+                "sp-none" => Admission::Return("the test review gave no verdict".into()),
+                _ => Admission::Begin,
+            },
+            &mut |r, a| acted.push((r.0.clone(), matches!(a, Admission::Return(_)))),
+        );
+        assert_eq!(
+            kept.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["sp-clean"]
+        );
+        assert_eq!(left.len(), 4);
+        assert!(left
+            .iter()
+            .all(|l| matches!(l.cause, Cause::TestReview { .. })));
+        let returned: Vec<_> = acted.iter().filter(|a| a.1).map(|a| a.0.as_str()).collect();
+        assert_eq!(returned, ["sp-back", "sp-none"]);
     }
 }
