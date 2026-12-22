@@ -29,9 +29,8 @@ thread_local! {
     static ENV_EDITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A loopback address and port only this process is given: the address comes from the process id,
-/// the port from a counter below the kernel's ephemeral range, so nothing else on the host binds
-/// it and no two calls in a process share it.
+/// A loopback address and port no port-0 bind is given and no other call in this process shares:
+/// the address comes from the process id, the port from a counter below the ephemeral range.
 pub fn own_loopback() -> std::net::SocketAddr {
     static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(2525);
     let pid = std::process::id();
@@ -1635,5 +1634,18 @@ pub const LOADED_HOST_MAX_READ_MS: u64 = 120_000;
 pub fn mkdirs(dirs: &[PathBuf]) {
     for dir in dirs {
         std::fs::create_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod own_loopback_tests {
+    use super::own_loopback;
+
+    #[test]
+    fn each_address_is_distinct_loopback_and_below_the_ephemeral_range() {
+        let (a, b) = (own_loopback(), own_loopback());
+        assert_ne!(a, b);
+        assert!(a.ip().is_loopback() && a.port() < 32768);
+        std::net::TcpListener::bind(a).expect("the address is ours to bind");
     }
 }
