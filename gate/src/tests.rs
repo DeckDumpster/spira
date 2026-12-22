@@ -7624,6 +7624,82 @@ fn the_runners_budget_knobs_reach_the_gate_command() {
     assert_eq!(f.env_of(0, "SPIRA_TESTENV_WARM_SLOTS"), "0");
 }
 
+#[test_id(tflt6g2)]
+#[test]
+fn the_same_runner_fault_ending_two_runs_in_a_row_raises_an_item_naming_its_reason() {
+    let fault = (
+        75,
+        "VERDICT FAULT rc=2 ran=0 reason=no-user-bus".to_string(),
+    );
+    let first = Fake::new();
+    first
+        .runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), fault.clone());
+    assert_eq!(first.run(), NOVERDICT);
+    assert!(first.fix_beads.borrow().is_empty());
+    let (path, held) = first
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.starts_with("run/gate-fault"))
+        .cloned()
+        .expect("the fault is remembered");
+    assert_eq!(held, "no-user-bus");
+
+    let second = Fake::new();
+    second.files.borrow_mut().insert(path.clone(), held.clone());
+    second
+        .runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), fault.clone());
+    assert_eq!(second.run(), NOVERDICT);
+    let filed = second.fix_beads.borrow().clone();
+    assert_eq!(filed.len(), 1);
+    assert!(filed[0].2.contains("reason=no-user-bus"), "{:?}", filed[0]);
+
+    let other = Fake::new();
+    other.files.borrow_mut().insert(path, held);
+    other.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (75, "VERDICT FAULT rc=2 ran=0 reason=container-up".into()),
+    );
+    other.run();
+    assert!(other.fix_beads.borrow().is_empty());
+}
+
+#[test_id(tbus6g3)]
+#[test]
+fn the_context_reads_the_user_bus_from_the_workers_environment() {
+    for k in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        assert!(crate::real::VARS.contains(&k), "{k}");
+    }
+    let f = Fake::new();
+    f.put_var("XDG_RUNTIME_DIR", "run/user/4711");
+    f.put_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=elsewhere/bus");
+    f.run();
+    assert_eq!(
+        f.env_of(0, "DBUS_SESSION_BUS_ADDRESS"),
+        "unix:path=elsewhere/bus"
+    );
+}
+
+#[test_id(tbus6g1)]
+#[test]
+fn the_gate_command_carries_the_user_bus_testenv_needs() {
+    let f = Fake::new();
+    f.put_var("XDG_RUNTIME_DIR", "run/user/4711");
+    f.run();
+    assert_eq!(f.env_of(0, "XDG_RUNTIME_DIR"), "run/user/4711");
+    assert_eq!(
+        f.env_of(0, "DBUS_SESSION_BUS_ADDRESS"),
+        "unix:path=run/user/4711/bus"
+    );
+    let g = Fake::new();
+    g.run();
+    assert_eq!(g.env_of(0, "XDG_RUNTIME_DIR"), "");
+}
+
 // ------------------------------------------------- tools keyed by the tree (sp-g9f3t)
 
 /// The 2026-09-30 base-red, as a fixture: the branch trial is red on its own, so the base
