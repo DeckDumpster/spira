@@ -191,6 +191,24 @@ impl Pick {
     }
 }
 
+/// Picks shown to the operator after each activation.
+pub const SHOWN_AFTER_ACTIVATION: usize = 10;
+
+/// Records `line` among the picks made under the activation `release`; the tenth returns all ten.
+pub fn record_pick(run: &Path, release: &str, line: &str) -> Option<String> {
+    let dir = run.join("account-picks.d");
+    let file = dir.join(release.replace('/', "%"));
+    let mut lines = std::fs::read_to_string(&file).unwrap_or_default();
+    if lines.lines().count() >= SHOWN_AFTER_ACTIVATION {
+        return None;
+    }
+    lines.push_str(&line.replace('\n', " "));
+    lines.push('\n');
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&file, &lines);
+    (lines.lines().count() == SHOWN_AFTER_ACTIVATION).then_some(lines)
+}
+
 fn live(h: Option<Held>, lasting: bool, held_at: Option<i64>, now: i64) -> Option<Held> {
     h.filter(|h| {
         h.used_up(now)
@@ -237,8 +255,8 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
         let week = live(r.seven_day, lasting, r.held_at, now);
         let five = live(r.five_hour, lasting, r.held_at, now);
         let costs = (b.costs)(d);
-        accts.push(match week {
-            Some(w) => Acct {
+        accts.push(match (week, five) {
+            (Some(w), _) => Acct {
                 week: Some(w.util),
                 week_hours: hours(w, now),
                 five: five.map(|h| h.util),
@@ -246,7 +264,15 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
                 running,
                 costs,
             },
-            None if (b.first_by_session)(d) => Acct {
+            (None, Some(f)) => Acct {
+                week: Some(0.0),
+                week_hours: 168.0,
+                five: Some(f.util),
+                five_hours: hours(f, now),
+                running,
+                costs,
+            },
+            (None, None) if (b.first_by_session)(d) => Acct {
                 week: Some(0.0),
                 week_hours: 168.0,
                 five: None,
@@ -254,7 +280,7 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
                 running,
                 costs: Costs::default(),
             },
-            None => Acct {
+            (None, None) => Acct {
                 week: None,
                 week_hours: 0.0,
                 five: None,
@@ -454,6 +480,19 @@ mod tests {
     }
 
     const NOW: i64 = 1_000_000;
+
+    #[test_id(tap0008)]
+    #[test]
+    fn the_tenth_pick_of_an_activation_returns_all_ten_and_a_later_one_nothing() {
+        let d = testkit::TempDir::new("picks");
+        let said: Vec<_> = (0..12)
+            .map(|i| record_pick(d.path(), "rel-a", &format!("pick {i}")))
+            .collect();
+        assert!(said[..9].iter().all(Option::is_none));
+        assert_eq!(said[9].as_deref().unwrap().lines().count(), 10);
+        assert!(said[10..].iter().all(Option::is_none));
+        assert!(record_pick(d.path(), "rel-b", "first").is_none());
+    }
 
     #[test_id(tap0007)]
     #[test]
