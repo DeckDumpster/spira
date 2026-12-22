@@ -1,7 +1,7 @@
 TYPE=u32
 GROUP=sessions
 DOC=SPIRA_ACCOUNT_AVG_SAMPLES — samples an account's average cost per session is kept over; once that many are in, a new one moves it by 1/this.
-SCHEMA=samples an account's average cost per session is kept over; once that many are in, a new one moves it by 1/this. (default 20).
+SCHEMA=samples an account's average cost per session is kept over; once that many are in, a new one moves it by 1/this (default 20).
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_ACCOUNT_AVG_SAMPLES:=20}"
 SPIRA_CONF_DEFAULT_EOF

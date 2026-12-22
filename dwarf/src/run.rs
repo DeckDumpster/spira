@@ -881,7 +881,7 @@ impl<'a> Run<'a> {
 
     /// The first picks after an activation go to the Concierge, once, for the operator to read.
     fn show_pick(&self, line: &str) {
-        let home = self.conf.or("SPIRA_HOME", "");
+        let home = std::env::var(spira_config::RELEASE_ENV).unwrap_or_default();
         let release = std::fs::canonicalize(&home).map_or(home, |p| p.display().to_string());
         let Some(ten) = crate::account_pick::record_pick(self.run_dir(), &release, line) else {
             return;
