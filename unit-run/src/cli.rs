@@ -1249,7 +1249,7 @@ mod tests {
             Duration::from_secs(2),
         );
         w.metrics = spira_otel::metrics::MetricsSink::new(
-            Some("127.0.0.1:1"),
+            Some("127.0.0.1:0"),
             "spira-unit-run",
             Duration::from_secs(2),
         );

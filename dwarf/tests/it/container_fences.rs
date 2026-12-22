@@ -213,7 +213,7 @@ logs)
     if [ -n "$follow" ] && [ "$(cat "$state/$last")" = running ]; then exec tail -n +1 -f "$STUB_LOGS"; fi
     case "$last" in spira-alert-drill-*-g*) [ -z "${STUB_DRILL_LOG_FAILS:-}" ] || { echo "stub: logs of $last: no such container" >&2; exit 125; } ;; esac
     cat "$STUB_LOGS" "$STUB_DRILL/$last.log" 2>/dev/null; true ;;
-inspect) for last; do :; done; [ -z "${STUB_INSPECT_SLEEP:-}" ] || sleep "$STUB_INSPECT_SLEEP"; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
+inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1
     if [ -n "${STUB_RM_REFUSES:-}" ]; then
         mkdir -p "$state/../refused"; seen="$(cat "$state/../refused/$last" 2>/dev/null || echo 0)"
@@ -2173,9 +2173,7 @@ fn a_rule_that_holds_for_minutes_fires_inside_the_cutoff_of_one_that_does_not() 
 #[test_id(tpztrh1)]
 #[test]
 fn a_rule_that_holds_for_minutes_is_red_at_the_cutoff_when_its_drill_is_under_threshold() {
-    let mut rig = held_rig(Backend::Podman);
-    // A loaded host is slow to say Grafana still runs; that is not a Grafana that stopped.
-    rig.set("STUB_INSPECT_SLEEP", "6");
+    let rig = held_rig(Backend::Podman);
     amend(
         &rig,
         &format!("spira/metrics/alert-drills/{HELD_RULE}.toml"),

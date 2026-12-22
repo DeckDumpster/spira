@@ -92,7 +92,7 @@ fn parent_comm() -> String {
 }
 
 /// Whether `key`'s attribute on the capture carries `value` (a protobuf key, then its value a few bytes on).
-fn labelled(text: &str, key: &str, value: &str) -> bool {
+pub(crate) fn labelled(text: &str, key: &str, value: &str) -> bool {
     let marker = format!("{key}\u{12}");
     text.match_indices(&marker).any(|(i, _)| {
         text[i + marker.len()..]

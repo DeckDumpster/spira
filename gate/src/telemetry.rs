@@ -790,61 +790,26 @@ mod tests {
         );
     }
 
-    /// The body `push_metrics` sends for `r`, from a listener standing in for the metrics store.
+    /// What `push_metrics` sent for `r` to a stand-in for the metrics store, as text. A control
+    /// pushed after it is recorded after every sample before it: the pushes go one at a time.
     fn pushed(r: GateRun) -> String {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        l.set_nonblocking(true).unwrap();
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = done.clone();
-        let h = std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            let mut all = String::new();
-            loop {
-                let mut c = match l.accept() {
-                    Ok((c, _)) => c,
-                    Err(_) if stop.load(std::sync::atomic::Ordering::SeqCst) => break,
-                    Err(_) => {
-                        std::thread::yield_now();
-                        continue;
-                    }
-                };
-                c.set_nonblocking(false).unwrap();
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 4096];
-                loop {
-                    let n = c.read(&mut chunk).unwrap();
-                    buf.extend_from_slice(&chunk[..n]);
-                    let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-                        continue;
-                    };
-                    let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                    let len: usize = head
-                        .split("content-length: ")
-                        .nth(1)
-                        .unwrap()
-                        .split("\r\n")
-                        .next()
-                        .unwrap()
-                        .parse()
-                        .unwrap();
-                    if buf.len() >= i + 4 + len {
-                        break;
-                    }
-                }
-                c.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
-                all.push_str(&String::from_utf8_lossy(&buf));
-            }
-            all
-        });
-        let sink = spira_otel::metrics::MetricsSink::new(
-            Some(&addr),
-            "spira-gate",
-            std::time::Duration::from_secs(2),
-        );
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let sink = spira_otel::metrics::sink_for(Some(&cap.addr), "gate");
         push_metrics(&sink, &r);
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
-        h.join().unwrap()
+        sink.push(
+            &[spira_otel::metrics::Point::Gauge {
+                name: "control",
+                value: 1.0,
+            }],
+            &[],
+        );
+        let (arrived, samples) = cap.wait_until(
+            |all| all.iter().any(|s| s.name == "control"),
+            std::time::Duration::from_secs(30),
+        );
+        assert!(arrived, "the control never arrived: {samples:?}");
+        let sent: Vec<_> = samples.iter().filter(|s| s.name != "control").collect();
+        format!("{sent:?}")
     }
 
     #[test_id(tph4se1)]
@@ -922,6 +887,10 @@ mod tests {
         assert!(
             !none.contains("_bytes") && !none.contains("binaries_linked"),
             "{none}"
+        );
+        assert!(
+            none.contains("spira_gate_runs"),
+            "the push was read: {none}"
         );
     }
 

@@ -10,10 +10,10 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use testkit::TempDir;
 
-/// Caps a wait whose event never comes, so a failure is reported and not hung.
+/// The client's time limit for a command that is expected to end well inside it.
 const GIVE_UP: Duration = Duration::from_secs(20);
 
 struct Session {
@@ -48,19 +48,20 @@ fn fifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
 }
 
-/// Spins until `ready`, and fails naming `what` if it has not come by `GIVE_UP`.
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + GIVE_UP;
-    while !ready() {
-        assert!(Instant::now() < deadline, "gave up waiting for {what}");
-        std::thread::yield_now();
+/// Blocks until one of `fds` is ready. A wait whose event never comes is ended by the test
+/// runner's own time limit, not by a limit here that a slow host can reach.
+fn poll_for(fds: &mut [libc::pollfd]) {
+    loop {
+        // SAFETY: the pollfds are ours, with their length.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+        if n > 0 {
+            return;
+        }
+        assert_eq!(
+            std::io::Error::last_os_error().kind(),
+            std::io::ErrorKind::Interrupted
+        );
     }
-}
-
-fn poll_for(what: &str, fds: &mut [libc::pollfd]) {
-    // SAFETY: the pollfds are ours, with their length.
-    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, GIVE_UP.as_millis() as _) };
-    assert!(n != 0, "gave up waiting for {what}");
 }
 
 fn quote(s: &str) -> String {
@@ -79,19 +80,6 @@ fn kill(pid: u32, sig: i32) -> bool {
     unsafe { libc::kill(pid as i32, sig) == 0 }
 }
 
-/// Whether the process still runs: a killed one awaiting its reaper is a zombie, and ended.
-fn runs(pid: u32) -> bool {
-    std::fs::read_to_string(Path::new(system_paths::PROC).join(format!("{pid}/stat")))
-        .ok()
-        .and_then(|t| t.rsplit(')').next().and_then(|r| r.trim().chars().next()))
-        .is_some_and(|state| state != 'Z')
-}
-
-fn assert_ended(pid: u32, back: &Back) {
-    until("the killed process to stop running", || !runs(pid));
-    assert!(!runs(pid), "the detached process is left: {back:?}");
-}
-
 impl Session {
     fn new(tag: &str, still_secs: &str) -> Session {
         let dir = TempDir::new(tag);
@@ -99,6 +87,7 @@ impl Session {
         let bin = dir.join("release/bin");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
+        fifo(&dir.join("started"));
         std::os::unix::fs::symlink(testkit::bin_exe("dwarf"), bin.join("dwarf")).unwrap();
         let settings = dwarf::run::dwarf_settings(
             &home,
@@ -221,7 +210,7 @@ impl Running {
             events: libc::POLLIN,
             revents: 0,
         }];
-        poll_for("the command to be judged at a window", &mut polled);
+        poll_for(&mut polled);
         let mut byte = [0u8; 1];
         assert!(
             matches!(t.done.read(&mut byte), Ok(1)),
@@ -237,13 +226,7 @@ impl Running {
         // SAFETY: pidfd_open returns a new descriptor, closed below.
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as i32;
         assert!(pidfd >= 0, "{}", std::io::Error::last_os_error());
-        let deadline = Instant::now() + GIVE_UP;
         loop {
-            assert!(
-                Instant::now() < deadline,
-                "gave up waiting for the command to be judged still and ended: {}",
-                std::fs::read_to_string(&self.output).unwrap()
-            );
             let t = self.ticks.as_mut().unwrap();
             t.tick.write_all(b"x").unwrap();
             let mut polled = [
@@ -258,7 +241,7 @@ impl Running {
                     revents: 0,
                 },
             ];
-            poll_for("a window's verdict or the command's end", &mut polled);
+            poll_for(&mut polled);
             if polled[1].revents != 0 {
                 break;
             }
@@ -271,20 +254,19 @@ impl Running {
         self.finish()
     }
 
+    /// Returns once the output holds `text` `times` times, woken by each write to it.
     fn output_has(&self, text: &str, times: usize) {
-        until(&format!("{text:?} x{times} in the output"), || {
-            std::fs::read_to_string(&self.output).is_ok_and(|o| o.matches(text).count() >= times)
-        });
+        let writes = Writes::to(&self.output);
+        while std::fs::read_to_string(&self.output)
+            .map_or(true, |o| o.matches(text).count() < times)
+        {
+            writes.next();
+        }
     }
 
     /// The command's result, once it ends of itself.
     fn finish(mut self) -> Back {
-        let mut status = None;
-        until("the command to end", || {
-            status = self.child.try_wait().unwrap();
-            status.is_some()
-        });
-        let status = status.unwrap();
+        let status = self.child.wait().unwrap();
         Back {
             code: status
                 .code()
@@ -312,7 +294,7 @@ impl Running {
                     pids.iter().for_each(|&p| {
                         kill(p, libc::SIGKILL);
                     });
-                    rx.recv_timeout(GIVE_UP).unwrap()
+                    rx.recv().unwrap()
                 });
                 (status, true)
             }
@@ -329,19 +311,39 @@ impl Running {
 
 /// The incident's shape: a detached process in its own session, its parent gone, holding the pipe
 /// open on a fifo nothing writes to. It reports its pid through `started`.
-const DETACHED: &str = "mkfifo g started; sh -c \"setsid sh -c 'echo \\$\\$ > started; read _ <> g; echo second; exec 1>&- 2>&-' & echo first\" | cat";
+const DETACHED: &str = "mkfifo g; sh -c \"setsid sh -c 'echo \\$\\$ > started; read _ <> g; echo second; exec 1>&- 2>&-' & echo first\" | cat";
 
 /// The detached process's pid, once it says it runs.
 fn detached_pid(dir: &Path) -> u32 {
-    let fifo = dir.join("started");
-    let mut pid = None;
-    until("the detached process to say it runs", || {
-        pid = std::fs::read_to_string(&fifo)
-            .ok()
-            .and_then(|t| t.trim().parse().ok());
-        pid.is_some()
-    });
-    pid.unwrap()
+    std::fs::read_to_string(dir.join("started"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// Wakes at each write to a file.
+struct Writes(std::fs::File);
+
+impl Writes {
+    fn to(path: &Path) -> Writes {
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: inotify_init1 takes flags; the descriptor is checked, then owned by the File.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is a fresh descriptor nothing else owns.
+        let watch = Writes(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) });
+        // SAFETY: the descriptor is an inotify instance and `c` a NUL-terminated path.
+        let added = unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_MODIFY) };
+        assert!(added >= 0, "{}", std::io::Error::last_os_error());
+        watch
+    }
+
+    /// Blocks until the file is written to.
+    fn next(&self) {
+        let mut buf = [0u8; 4096];
+        assert!((&self.0).read(&mut buf).unwrap() > 0);
+    }
 }
 
 /// A process's exit, as an event: the descriptor turns readable when it has ended.
@@ -355,15 +357,24 @@ impl Pidfd {
         Pidfd(fd)
     }
 
-    /// Whether the process has ended, waiting up to `GIVE_UP` for it to.
-    fn exited(&self) -> bool {
+    fn ended(&self, wait: i32) -> bool {
         let mut fds = [libc::pollfd {
             fd: self.0,
             events: libc::POLLIN,
             revents: 0,
         }];
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), 1, GIVE_UP.as_millis() as _) };
-        n == 1
+        // SAFETY: one pollfd, with its length.
+        unsafe { libc::poll(fds.as_mut_ptr(), 1, wait) == 1 }
+    }
+
+    /// Whether the process has ended by now.
+    fn has_ended(&self) -> bool {
+        self.ended(0)
+    }
+
+    /// Blocks until the process has ended.
+    fn exited(&self) {
+        assert!(self.ended(-1));
     }
 }
 
@@ -392,7 +403,7 @@ fn a_detached_process_is_ended_when_the_command_reaches_its_time_limit() {
     let back = running.back(Duration::from_secs(1));
     assert!(back.timed_out, "{back:?}");
     assert!(back.output.contains("first"), "{back:?}");
-    assert!(gone.exited(), "the detached process is left: {back:?}");
+    gone.exited();
 }
 
 #[test_id(t0ibnf1)]
@@ -401,6 +412,11 @@ fn a_silent_command_is_ended_at_the_silence_bound_and_told_so() {
     let s = Session::new("bounds-silent", "2");
     let running = s.start_driven("a", DETACHED);
     let detached = Leftover(detached_pid(&s.dir));
+    let gone = Pidfd::open(detached.0);
+    assert!(
+        !gone.has_ended(),
+        "the detached process runs until it is ended"
+    );
     running.output_has("first", 1);
     let back = running.scan_until_ended();
     assert_eq!(back.code, 124, "{back:?}");
@@ -410,7 +426,7 @@ fn a_silent_command_is_ended_at_the_silence_bound_and_told_so() {
             .contains("timed out: this command reached the silence bound after"),
         "{back:?}"
     );
-    assert_ended(detached.0, &back);
+    gone.exited();
 }
 
 #[test_id(tcu6vfw)]
@@ -438,7 +454,7 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
             .unwrap();
         f.write_all(b"go\n").unwrap();
     };
-    for name in ["step", "f"] {
+    for name in ["step", "f", "sleeping", "marked"] {
         fifo(&s.dir.join(name));
     }
 
@@ -452,23 +468,15 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
         release("step");
     }
 
-    let mut sleeps = s.start_driven("sleeps", "sleep 3000; echo done");
-    let mut sleeping = None;
-    until("the sleep to run", || {
-        let mut pids = Vec::new();
-        tree(sleeps.child.id(), &mut pids);
-        let found = pids.into_iter().find(|p| {
-            std::fs::read(
-                Path::new(system_paths::PROC)
-                    .join(p.to_string())
-                    .join("cmdline"),
-            )
-            .is_ok_and(|c| c.starts_with(b"sleep\x003000"))
-        });
-        sleeping = found;
-        found.is_some()
-    });
-    let sleeping = sleeping.unwrap();
+    let mut sleeps = s.start_driven(
+        "sleeps",
+        "(echo $BASHPID > sleeping; exec sleep 3000); echo done",
+    );
+    let sleeping: u32 = std::fs::read_to_string(s.dir.join("sleeping"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     for _ in 0..WINDOWS {
         sleeps.scan();
     }
@@ -478,9 +486,7 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
         "compiles",
         "echo $(awk '{print $22}' /proc/$$/stat) > \"$WORK_COMPILE_MARKS/$$\"; : > marked; read _ <> f; echo done",
     );
-    until("the compiling command to mark itself", || {
-        s.dir.join("marked").exists()
-    });
+    std::fs::read(s.dir.join("marked")).unwrap();
     for _ in 0..WINDOWS {
         compiles.scan();
     }

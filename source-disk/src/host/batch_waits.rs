@@ -119,7 +119,12 @@ mod tests {
             }],
             &[],
         );
-        cap.settled()
+        let (arrived, samples) = cap.wait_until(
+            |all| all.iter().any(|s| s.name == "control"),
+            std::time::Duration::from_secs(30),
+        );
+        assert!(arrived, "the control never arrived: {samples:?}");
+        samples
             .into_iter()
             .filter(|s| s.name == SERIES)
             .map(|s| (s.labels["repo"].clone(), s.labels["wait"].clone(), s.value))

@@ -486,6 +486,45 @@ mod tests {
         assert_eq!(inner.committed_ids(), ["e2"]);
     }
 
+    #[test_id(tcmtovi)]
+    #[test]
+    fn a_turn_committed_through_the_wrapped_journal_ships_a_record_naming_its_event_ids() {
+        use spira_otel::vlogs::fake::FakeLogs;
+        let store = FakeLogs::start();
+        let shipper = spira_otel::vlogs::Shipper::start(&store.url());
+        let inner = runtime::socket::SocketJournal::new("nowhere.sock", shipper).as_writer(
+            runtime::socket::Start {
+                writer: "w1".into(),
+                program: "p".into(),
+                commit: "c".into(),
+                configuration: "h".into(),
+                at: 1,
+            },
+        );
+        let wrapped = Overheard {
+            inner: Arc::new(inner),
+            startup: Arc::new(Startup::new(
+                START_BOUND,
+                JOURNAL_BOOT_BOUND,
+                Arc::new(|_| {}),
+            )),
+        };
+        wrapped.committed(&["e2".to_string(), "e3".to_string()], 7);
+        let shipped = store.wait_until(
+            |all| {
+                all.iter()
+                    .any(|r| r["kind_tag"] == runtime::socket::TURN_COMMITTED)
+            },
+            std::time::Duration::from_secs(30),
+        );
+        let shipped = shipped
+            .into_iter()
+            .find(|r| r["kind_tag"] == runtime::socket::TURN_COMMITTED)
+            .expect("a turn.committed record shipped");
+        assert_eq!(shipped["writer"], "w1");
+        assert_eq!(shipped["body"], r#"["e2","e3"]"#);
+    }
+
     #[test_id(tltijvx)]
     #[test]
     fn a_start_cut_at_its_bound_names_the_step_the_reads_answered_and_the_read_outstanding() {

@@ -1206,7 +1206,8 @@ fn backups_stay_bounded_keep_the_newest_and_trim_a_backlog() {
             .filter(|e| {
                 e.file_name()
                     .to_string_lossy()
-                    .starts_with("spira.toml.bak.1")
+                    .strip_prefix("spira.toml.bak.")
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
             })
             .count()
     };
