@@ -3,7 +3,7 @@
 //! answers each event the program publishes.
 
 use std::io::{BufRead, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,17 +17,26 @@ use runtime::programs::Programs;
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 
 pub const MAIL_ID: &str = "<one@spira>";
+/// Stands for the loopback address this rig owns, which `Rig::start` makes.
+const OWN: &str = "own";
 const PROGRAM: &str = "source-submission";
 const RELOAD: &str = "submission-provision.unit_restart";
 /// The deadline on each thing the rig waits for.
 const CAP: Duration = Duration::from_secs(30);
 
-pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// Where a test connects: a port on 127.0.0.1, or any address.
+pub struct Target(SocketAddr);
+
+impl From<u16> for Target {
+    fn from(port: u16) -> Target {
+        Target(SocketAddr::from(([127, 0, 0, 1], port)))
+    }
+}
+
+impl From<SocketAddr> for Target {
+    fn from(addr: SocketAddr) -> Target {
+        Target(addr)
+    }
 }
 
 struct Watched(std::process::Child);
@@ -98,7 +107,7 @@ impl Spawn for Start {
 
 pub struct Rig {
     root: testkit::TempDir,
-    port: u16,
+    at: SocketAddr,
     address: String,
     pub hosted: Arc<Hosted>,
     pub starts: Arc<AtomicU64>,
@@ -122,11 +131,11 @@ fn fixture(name: &str) -> PathBuf {
 
 impl Rig {
     pub fn serving() -> Rig {
-        Rig::start("127.0.0.1", None, false)
+        Rig::start(OWN, None, false)
     }
 
-    pub fn on_port(port: u16) -> Rig {
-        Rig::start("127.0.0.1", Some(port), false)
+    pub fn on_address(at: SocketAddr) -> Rig {
+        Rig::start(OWN, Some(at), false)
     }
 
     pub fn with_address(address: &str) -> Rig {
@@ -135,12 +144,19 @@ impl Rig {
 
     /// A host whose program cannot be started.
     pub fn never_started() -> Rig {
-        Rig::start("127.0.0.1", None, true)
+        Rig::start(OWN, None, true)
     }
 
-    fn start(address: &str, port: Option<u16>, refuse: bool) -> Rig {
+    fn start(address: &str, given: Option<SocketAddr>, refuse: bool) -> Rig {
         let root = testkit::TempDir::new("submission-program");
-        let port = port.unwrap_or_else(free_port);
+        let at = given.unwrap_or_else(testkit::own_loopback);
+        let address = if address == OWN {
+            at.ip().to_string()
+        } else {
+            address.to_string()
+        };
+        let address = address.as_str();
+        let port = at.port();
         std::fs::create_dir_all(root.path().join("run")).unwrap();
         std::fs::create_dir_all(root.path().join("mail")).unwrap();
         let password = root.path().join("password");
@@ -189,7 +205,6 @@ impl Rig {
         );
         let journals = Arc::new(AtomicBool::new(true));
         let seen = Arc::new(Signal::default());
-        let free = port_is_free(port);
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let scheduler = {
             let (hosted, journals, seen) = (hosted.clone(), journals.clone(), seen.clone());
@@ -197,7 +212,7 @@ impl Rig {
         };
         let rig = Rig {
             root,
-            port,
+            at,
             address: address.into(),
             hosted,
             starts,
@@ -210,22 +225,26 @@ impl Rig {
             scheduler: Some(scheduler),
             env,
         };
-        if !refuse && address == "127.0.0.1" && free {
+        if !refuse && address == at.ip().to_string() && given.is_none() {
             rig.wait_for_listeners(1);
         }
         rig
     }
 
-    pub fn port(&self) -> u16 {
-        self.port
+    pub fn at(&self) -> SocketAddr {
+        self.at
     }
 
-    pub fn configure(&self, port: u16) {
-        write_config(self.root.path(), &self.address, port);
+    pub fn port(&self) -> u16 {
+        self.at.port()
+    }
+
+    pub fn configure(&self, address: &str, port: u16) {
+        write_config(self.root.path(), address, port);
     }
 
     pub fn configure_address(&self, address: &str) {
-        write_config(self.root.path(), address, self.port);
+        write_config(self.root.path(), address, self.port());
     }
 
     pub fn wait_for_said(&self, what: &str) {
@@ -248,7 +267,7 @@ impl Rig {
     /// Returns once the program has said `times` over its life that it listens on the rig's port,
     /// and the listener there answers.
     pub fn wait_for_listeners(&self, times: usize) {
-        let listening = format!("\"listening\":\"127.0.0.1:{}\"", self.port);
+        let listening = format!("\"listening\":\"{}\"", self.at);
         self.said.wait(CAP, |said| {
             (said.iter().filter(|l| l.contains(&listening)).count() >= times)
                 .then_some(())
@@ -256,11 +275,7 @@ impl Rig {
                     format!("the program never said {listening} {times} time(s): {said:?}")
                 })
         });
-        assert!(
-            speaks_smtp(self.port),
-            "the listener on {} answers",
-            self.port
-        );
+        assert!(speaks_smtp(self.at), "the listener on {} answers", self.at);
     }
 
     pub fn program_env(&self) -> Vec<(String, String)> {
@@ -362,10 +377,6 @@ impl Drop for Rig {
     }
 }
 
-fn port_is_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
-
 fn write_config(root: &std::path::Path, address: &str, port: u16) -> PathBuf {
     let path = |p: &str| root.join(p).to_string_lossy().into_owned();
     spira_config::process::fixture_toml(
@@ -443,22 +454,18 @@ pub fn ask_reload(hosted: &Hosted) -> Result<String, String> {
     )
 }
 
-fn tls(port: u16) -> Result<spira_submission::TlsClient, String> {
-    spira_submission::connect_tls(SocketAddr::from(([127, 0, 0, 1], port)))
+fn tls(at: impl Into<Target>) -> Result<spira_submission::TlsClient, String> {
+    spira_submission::connect_tls(at.into().0)
 }
 
 /// Whether anything accepts a connection on `port`.
-pub fn connects(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        std::time::Duration::from_secs(2),
-    )
-    .is_ok()
+pub fn connects(at: impl Into<Target>) -> bool {
+    TcpStream::connect_timeout(&at.into().0, std::time::Duration::from_secs(2)).is_ok()
 }
 
 /// Whether the listener on `port` is the submission listener: it says its banner.
-pub fn speaks_smtp(port: u16) -> bool {
-    spira_submission::health(SocketAddr::from(([127, 0, 0, 1], port))).is_ok()
+pub fn speaks_smtp(at: impl Into<Target>) -> bool {
+    spira_submission::health(at.into().0).is_ok()
 }
 
 fn message(id: &str) -> String {
@@ -487,8 +494,8 @@ fn read_all(mut s: spira_submission::TlsClient) -> String {
 }
 
 /// A whole session: the server's words for `password` and a message `id`.
-pub fn client(port: u16, password: &str, id: &str) -> String {
-    let mut s = tls(port).expect("the listener accepts");
+pub fn client(at: impl Into<Target>, password: &str, id: &str) -> String {
+    let mut s = tls(at).expect("the listener accepts");
     s.write_all(script(password, id).as_bytes()).unwrap();
     read_all(s)
 }
@@ -497,8 +504,8 @@ pub fn client(port: u16, password: &str, id: &str) -> String {
 pub struct Session(spira_submission::TlsClient);
 
 impl Session {
-    pub fn begin(port: u16) -> Session {
-        let mut s = tls(port).expect("the listener accepts");
+    pub fn begin(at: impl Into<Target>) -> Session {
+        let mut s = tls(at).expect("the listener accepts");
         let mut banner = [0u8; 256];
         let _ = s.read(&mut banner).unwrap();
         Session(s)

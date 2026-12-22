@@ -501,8 +501,7 @@ fn a_listening_socket_is_read_from_the_tcp_table_by_port() {
 #[test_id(t7vapim)]
 #[test]
 fn nothing_listening_is_not_ready() {
-    let port = free_port().unwrap();
-    assert!(!greets(&([127, 0, 0, 1], port).into()));
+    assert!(!greets(&([127, 0, 0, 1], 0).into()));
 }
 
 #[test_id(tqnl46y)]

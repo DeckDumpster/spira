@@ -6050,9 +6050,7 @@ BATCH
     #[test_id(tu8w24g)]
     #[test]
     fn an_unreadable_store_leaves_the_closed_counts_unknown_not_zero() {
-        let down = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", down.local_addr().unwrap());
-        drop(down);
+        let url = "http://127.0.0.1:0".to_string();
         let err = closed_24h(&spira_otel::vlogs::Logs::new(&url).unwrap()).unwrap_err();
         assert!(err.contains("victorialogs-unreachable"), "{err}");
         let mut s = healthy();

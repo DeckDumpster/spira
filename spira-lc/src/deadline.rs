@@ -477,9 +477,7 @@ mod tests {
             out.contains("VictoriaLogs") && out.contains("status 500"),
             "{out}"
         );
-        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", gone.local_addr().unwrap());
-        drop(gone);
+        let url = "http://127.0.0.1:0".to_string();
         let (code, out) = verdict(&url, 1000, &default_scope_with(&[]), 24);
         assert_eq!(code, CANNOT_TELL);
         assert!(out.contains("victorialogs-unreachable"), "{out}");

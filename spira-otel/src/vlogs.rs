@@ -881,9 +881,7 @@ mod tests {
     #[test_id(t3epc80)]
     #[test]
     fn a_failed_post_is_counted_and_not_retried() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        drop(l);
+        let url = "http://127.0.0.1:0".to_string();
         let s = Shipper::start(&url);
         let failed_at_least = |n: u64| {
             let end = Instant::now() + Duration::from_secs(30); // clock-safe: a cap on the wait for the shipper's own count
@@ -931,9 +929,7 @@ mod tests {
         let logs = Logs::new(&f.url()).unwrap();
         assert_eq!(logs.count("_time:24h to:CLOSED").unwrap(), 7);
         assert!(f.queries()[0].starts_with("_time:24h to:CLOSED | stats count() as n"));
-        let down = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", down.local_addr().unwrap());
-        drop(down);
+        let url = "http://127.0.0.1:0".to_string();
         assert!(matches!(
             Logs::new(&url).unwrap().count("x"),
             Err(LogsError::Unreachable(_))

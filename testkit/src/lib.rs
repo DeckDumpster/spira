@@ -29,6 +29,20 @@ thread_local! {
     static ENV_EDITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A loopback address and port only this process is given: the address comes from the process id,
+/// the port from a counter below the kernel's ephemeral range, so nothing else on the host binds
+/// it and no two calls in a process share it.
+pub fn own_loopback() -> std::net::SocketAddr {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(2525);
+    let pid = std::process::id();
+    let port = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        port < 30000,
+        "own_loopback is for a handful of addresses per process"
+    );
+    std::net::SocketAddr::from(([127, (pid >> 16) as u8, (pid >> 8) as u8, pid as u8], port))
+}
+
 /// How many times this thread has called [`env`]: the witness that code under test edited no
 /// environment, unaffected by other tests' threads.
 pub fn env_edits() -> usize {

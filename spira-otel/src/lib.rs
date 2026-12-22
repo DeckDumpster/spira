@@ -760,9 +760,7 @@ mod tests {
     #[test_id(tezr034)]
     #[test]
     fn with_nothing_listening_every_emitted_span_is_counted() {
-        let gone = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = gone.local_addr().unwrap().to_string();
-        drop(gone);
+        let addr = "127.0.0.1:0".to_string();
         let before = dropped();
         let sink = Sink::buffered(&addr, "spira-lc");
         for _ in 0..5 {

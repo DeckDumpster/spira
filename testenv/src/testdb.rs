@@ -11,6 +11,7 @@ use spira_config::bounded::Counted as _;
 use std::fs;
 use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,7 +26,8 @@ pub const DATABASE: &str = "sptest";
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 // batch-job: waiting for a throwaway dolt server to stop
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-const PORT_ATTEMPTS: u32 = 5;
+const PORTS_FROM: u16 = 20_000;
+const PORTS_TRIED: u16 = 256;
 
 const USAGE: &str = "usage: testenv testdb template (--bd B | --schema F) --dolt D [--root R] [--cache C]\n       testenv testdb up --tag T (--bd B | --schema F) --dolt D [--root R] [--owner PID]\n       testenv testdb reset --fixture F\n       testenv testdb down --fixture F\n       testenv testdb reap --fixture F --owner PID\n       testenv testdb embedded-check --bd B\n       testenv testdb embedded-up --tag T --bd B\n       testenv testdb embedded-borrow --baseline BASE\n       testenv testdb embedded-reset --dir D --baseline BASE\n       testenv testdb embedded-down [--dir D] [--baseline BASE] [--bin BIN]";
 
@@ -246,8 +248,54 @@ fn remove_tree(p: &Path) {
     let _ = fs::remove_dir_all(p);
 }
 
-fn free_port() -> io::Result<u16> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+/// A port below the kernel's ephemeral range, locked against every other testdb start while held.
+/// Nothing that binds port 0 is given one, so the number stays ours between choosing and serving.
+struct Claim {
+    port: u16,
+    _lock: fs::File,
+}
+
+fn ephemeral_low() -> Option<u16> {
+    let range = fs::read_to_string(format!(
+        "{}/sys/net/ipv4/ip_local_port_range",
+        system_paths::PROC
+    ))
+    .ok()?;
+    range.split_whitespace().next()?.parse().ok()
+}
+
+fn claim_port() -> Result<Claim, String> {
+    let low = ephemeral_low().ok_or("the kernel's ephemeral port range is unreadable")?;
+    let span = low.saturating_sub(PORTS_FROM).min(PORTS_TRIED);
+    if span == 0 {
+        return Err(format!(
+            "no ports between {PORTS_FROM} and the ephemeral range at {low}"
+        ));
+    }
+    let dir = std::env::temp_dir().join("spira-testdb-ports");
+    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let start = (nanos ^ std::process::id().rotate_left(16)) % u32::from(span);
+    for i in 0..u32::from(span) {
+        let port = PORTS_FROM + ((start + i) % u32::from(span)) as u16;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(port.to_string()))
+            .map_err(|e| format!("open claim on {port}: {e}"))?;
+        // SAFETY: flock on an fd we own for the life of the claim.
+        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if locked && TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(Claim { port, _lock: file });
+        }
+    }
+    Err(format!(
+        "no unclaimed port in {PORTS_FROM}..{}",
+        PORTS_FROM + span
+    ))
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -411,25 +459,21 @@ fn start_server(dolt: &Path, data: &Path, port: u16, log: &Path) -> Result<u32, 
     ))
 }
 
-/// Start on `prefer` when given, else (or when that fails) on fresh free ports.
+/// Start on `prefer` when given and it starts; otherwise on a claimed port.
 fn start_server_any(
     dolt: &Path,
     data: &Path,
     prefer: Option<u16>,
     log: &Path,
 ) -> Result<(u32, u16), String> {
-    let mut last = String::new();
-    for i in 0..PORT_ATTEMPTS {
-        let port = match (i, prefer) {
-            (0, Some(p)) => p,
-            _ => free_port().map_err(|e| format!("no free port: {e}"))?,
-        };
-        match start_server(dolt, data, port, log) {
-            Ok(pid) => return Ok((pid, port)),
-            Err(e) => last = e,
+    if let Some(port) = prefer {
+        if let Ok(pid) = start_server(dolt, data, port, log) {
+            return Ok((pid, port));
         }
     }
-    Err(last)
+    let claim = claim_port()?;
+    let pid = start_server(dolt, data, claim.port, log)?;
+    Ok((pid, claim.port))
 }
 
 /// SIGTERM (Dolt flushes its working set), wait, then SIGKILL. Only a pid we can identify.
@@ -530,7 +574,6 @@ struct Flock(#[allow(dead_code)] fs::File);
 impl Flock {
     fn exclusive(p: &Path) -> io::Result<Flock> {
         let f = fs::OpenOptions::new().create(true).append(true).open(p)?;
-        use std::os::fd::AsRawFd;
         // SAFETY: flock on an fd we own for the life of the guard.
         let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
         if r != 0 {
