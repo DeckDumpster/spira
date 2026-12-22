@@ -71,6 +71,8 @@ pub enum NoteKey {
     /// The session filled in the cover sheet: the item is the builders' once it is released.
     HandedOn,
     Capacity,
+    /// The box found the sign-in's usage used up or unreadable and started no tool.
+    UsageRefused,
     SignIn,
     Slain,
     ThrashCharged,
@@ -99,6 +101,7 @@ pub struct DispositionIn {
     /// bd status at teardown (`?` when unreadable).
     pub status: String,
     pub capacity: bool,
+    pub usage_refused: bool,
     pub sign_in_failed: bool,
     pub slain: bool,
     pub thrash: bool,
@@ -241,6 +244,9 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
     }
     if i.capacity {
         return d("capacity", false, Some("unjudged-capacity"), Capacity);
+    }
+    if i.usage_refused {
+        return d("usage", false, Some("unjudged-usage"), UsageRefused);
     }
     if i.sign_in_failed {
         return d("sign-in", false, Some("unjudged-sign-in"), SignIn);
@@ -1053,6 +1059,25 @@ mod tests {
         assert_eq!(
             disposition(&i),
             d("sent-back", false, None, NoteKey::SentBack)
+        );
+    }
+
+    #[test_id(tud0001)]
+    #[test]
+    fn a_box_that_refused_on_usage_returns_the_item_unjudged_and_uncharged() {
+        let i = DispositionIn {
+            usage_refused: true,
+            session_rc: 75,
+            ..base()
+        };
+        assert_eq!(
+            disposition(&i),
+            d(
+                "usage",
+                false,
+                Some("unjudged-usage"),
+                NoteKey::UsageRefused
+            )
         );
     }
 

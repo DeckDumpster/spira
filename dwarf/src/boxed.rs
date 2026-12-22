@@ -29,7 +29,7 @@ use crate::session::{self, SessionClock, SessionSpec, Stop};
 use system_paths::boxed::{
     AGY_WORK_CONFIG, BIN, BIN_WORK, CONFIG, GIT, GITCONFIG, HOME, HOOK_COMMAND, INIT, MAIL, MARKER,
     OBJECTS, REAL_SHELLS, RELEASE, RESUME_COMMAND, RUN, SIGNIN, SIGNIN_DIR, SOCKETS, STATUS,
-    TARGET, WORK, WORK_DOTGIT,
+    TARGET, USAGE, WORK, WORK_DOTGIT,
 };
 
 pub const LABEL: &str = "spira.box";
@@ -82,7 +82,20 @@ pub struct BoxSpec {
     pub reviewer: Option<Reviewer>,
     /// Where the box's build directory is leased from; `None` for a box that builds nothing.
     pub builds: Option<Builds>,
+    /// The usage check the box makes before it starts the tool.
+    pub usage: Option<UsageCheck>,
 }
+
+/// The sign-in's usage call, made in the box where the sign-in works.
+#[derive(Debug, Clone)]
+pub struct UsageCheck {
+    /// The host's `tool-usage.d`: the sign-in's reading and lock live there, whichever box asks.
+    pub dir: PathBuf,
+    pub source: spira_config::tool_usage::Source,
+}
+
+/// The box ended before its tool started: the sign-in's usage is used up or could not be read.
+pub const USAGE_REFUSED: i32 = 75;
 
 /// The build folders a box's repository draws on.
 #[derive(Debug, Clone)]
@@ -117,6 +130,9 @@ pub struct Inside {
     pub sealed: bool,
     /// Loopback listeners: address, port, and the socket each is forwarded to.
     pub listen: Vec<(String, u16, String)>,
+    /// The usage check made before the tool starts; with no program the box only makes it.
+    #[serde(default)]
+    pub usage: Option<spira_config::tool_usage::Source>,
 }
 
 /// Runs the session in a box and removes the box. A box that cannot be set up as stated starts no
@@ -143,6 +159,9 @@ pub fn run(spec: &SessionSpec, bx: &BoxSpec, stop: &Stop, clock: &dyn SessionClo
     };
     let status = |f: &str| std::fs::read_to_string(bx.state.join("status").join(f)).ok();
     let ready = status("ready").is_some();
+    if let Some(refusal) = status("usage").and_then(|t| serde_json::from_str(&t).ok()) {
+        stop.refuse_usage(refusal);
+    }
     let failed = status("failed");
     drop(prepared);
     if !ready && stop.signalled().is_none() {
@@ -151,6 +170,154 @@ pub fn run(spec: &SessionSpec, bx: &BoxSpec, stop: &Stop, clock: &dyn SessionClo
         )));
     }
     rc
+}
+
+/// What a box that only reads a sign-in's usage is made of.
+pub struct UsageRead {
+    pub tool: Declares,
+    pub usage: UsageCheck,
+    pub state: PathBuf,
+    pub init: PathBuf,
+    pub id_prefix: String,
+}
+
+struct ReaderBox {
+    key: String,
+    state: PathBuf,
+    relays: Option<Relays>,
+}
+
+impl Drop for ReaderBox {
+    fn drop(&mut self) {
+        let _ = call(
+            "podman",
+            &["rm", "-f", "--ignore", "-t", "0", &name_of(&self.key)],
+        );
+        drop(self.relays.take());
+        let _ = std::fs::remove_dir_all(&self.state);
+    }
+}
+
+/// Starts a box on the sign-in that makes the usage call and nothing else. The box keeps the
+/// reading where every box and the host's picker find it; its own end says nothing more.
+pub fn read_usage(r: &UsageRead) -> Result<(), String> {
+    let name: String = r
+        .usage
+        .source
+        .key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let bx = BoxSpec {
+        tool: r.tool.clone(),
+        bead: format!("usage-{name}"),
+        id_prefix: r.id_prefix.clone(),
+        state: r.state.clone(),
+        init: r.init.clone(),
+        command_uid: COMMAND_UID,
+        outer: Vec::new(),
+        read_only: true,
+        reviewer: None,
+        builds: None,
+        usage: Some(r.usage.clone()),
+    };
+    remove_stale(&bx.key())?;
+    if bx.state.exists() {
+        discard(&bx.state)?;
+    }
+    let mut held = ReaderBox {
+        key: bx.key(),
+        state: bx.state.clone(),
+        relays: None,
+    };
+    for dir in [&bx.state, &bx.state.join("sock"), &bx.state.join("status")] {
+        private(dir)?;
+    }
+    let mut mounts = Mounts::default();
+    use system_paths::{ETC_ALTERNATIVES, ETC_SSL, NIX, USR};
+    for p in [USR, NIX, ETC_ALTERNATIVES, ETC_SSL] {
+        mounts.same(Path::new(p));
+    }
+    let env_bin = std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(spira_config::spira_env_bin(&h)));
+    if let Some(p) = &env_bin {
+        mounts.same(p);
+    }
+    for p in &bx.tool.dirs {
+        if !p.is_dir() {
+            return Err(format!("the tool's directory {} is missing", p.display()));
+        }
+        mounts.same(p);
+    }
+    mounts.add(&bx.state.join("sock"), SOCKETS, "rw");
+    mounts.add(&bx.state.join("status"), STATUS, "rw");
+    mounts.add(&bx.init, INIT, "ro");
+    make(&r.usage.dir)?;
+    mounts.add(
+        &r.usage.dir,
+        &format!("{USAGE}/{}", spira_config::tool_usage::DIR),
+        "rw",
+    );
+    mounts.0.push(Mount {
+        src: bx.tool.signin.clone(),
+        dst: SIGNIN.to_string(),
+        mode: "rw",
+        file: false,
+    });
+    let root = bx.state.join("rootfs");
+    lay_rootfs(&root, &mounts)?;
+    lay_etc(&root, &bx)?;
+    let (relays, listen, hosts) = relays(&bx)?;
+    held.relays = Some(relays);
+    put(&root.join("etc/hosts"), &hosts)?;
+    let mut tool_env: BTreeMap<String, String> = BTreeMap::new();
+    let path: Vec<String> = env_bin
+        .iter()
+        .map(|p| shown(p))
+        .chain([system_paths::SYSTEM_PATH_MIN.to_string()])
+        .collect();
+    tool_env.insert("PATH".to_string(), path.join(":"));
+    tool_env.extend(bx.tool.env.clone());
+    tool_env.insert("HOME".to_string(), SIGNIN.to_string());
+    let inside = Inside {
+        prog: String::new(),
+        args: Vec::new(),
+        command_env: tool_env.clone(),
+        usage: Some(spira_config::tool_usage::Source {
+            env: tool_env.clone(),
+            home: PathBuf::from(SIGNIN),
+            ..r.usage.source.clone()
+        }),
+        tool_env,
+        uid: bx.command_uid,
+        read_only: Vec::new(),
+        sealed: true,
+        listen,
+    };
+    put(
+        &bx.state.join("status/box.json"),
+        &serde_json::to_string(&inside).map_err(|e| e.to_string())?,
+    )?;
+    let args = engine_args(&bx.key(), mounts, &root)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = bounded_for("podman", "120")
+        .args(&args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run podman: {e}"))?;
+    let status = |f: &str| std::fs::read_to_string(bx.state.join("status").join(f)).ok();
+    if status("ready").is_none() {
+        return Err(status("failed").unwrap_or_else(|| {
+            format!(
+                "the container engine ended {} before the box was ready: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+        }));
+    }
+    Ok(())
 }
 
 fn name_of(bead: &str) -> String {
@@ -810,6 +977,14 @@ fn mounts(
     }
     m.add(&host.work, BIN_WORK, "ro");
     m.add(&bx.init, INIT, "ro");
+    if let Some(u) = &bx.usage {
+        make(&u.dir)?;
+        m.add(
+            &u.dir,
+            &format!("{USAGE}/{}", spira_config::tool_usage::DIR),
+            "rw",
+        );
+    }
     shim_shells(&mut m, &bx.init)?;
     if bx.tool.signin.is_empty() || Path::new(&bx.tool.signin).starts_with(&tree.work) {
         return Err("the tool's sign-in is unset or inside the work tree".to_string());
@@ -1269,7 +1444,13 @@ fn inside(
         // The commands write the box's git config, and git runs what it names.
         tool_env.insert("GIT_DIR".to_string(), system_paths::DEV_NULL.to_string());
     }
+    let usage = bx.usage.as_ref().map(|u| spira_config::tool_usage::Source {
+        env: tool_env.clone(),
+        home: PathBuf::from(SIGNIN),
+        ..u.source.clone()
+    });
     Inside {
+        usage,
         prog: spec.prog.clone(),
         args: spec.args.clone(),
         tool_env,

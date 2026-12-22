@@ -1,5 +1,6 @@
-//! The remaining usage of a tool's account, read by the tool's own usage command at most once per
-//! window across every process, and kept under `<run>/tool-usage.d/<tool>`.
+//! The remaining usage of a sign-in's account, read by the tool's own usage command at most once per
+//! window across every process, and kept under `<run>/tool-usage.d/<sign-in key>`. The command runs
+//! where the sign-in works, in the tool's box; the host only reads what the box kept.
 
 use crate::bounded::Counted as _;
 use crate::claude_usage::{Held, Reading};
@@ -22,12 +23,19 @@ pub struct ToolReading {
     pub failed: Option<String>,
 }
 
+pub const DIR: &str = "tool-usage.d";
+
 fn dir(run: &Path) -> PathBuf {
-    run.join("tool-usage.d")
+    run.join(DIR)
 }
 
-pub fn read(run: &Path, tool: &str) -> Option<ToolReading> {
-    let v: Value = serde_json::from_slice(&std::fs::read(dir(run).join(tool)).ok()?).ok()?;
+/// The name a sign-in's reading and lock are kept under.
+pub fn key(entry: &crate::SignInEntry) -> String {
+    entry.to_string().replace('/', "%")
+}
+
+pub fn read(run: &Path, key: &str) -> Option<ToolReading> {
+    let v: Value = serde_json::from_slice(&std::fs::read(dir(run).join(key)).ok()?).ok()?;
     let held = |k: &str| v.get(k).and_then(Held::from_json);
     Some(ToolReading {
         reading: Reading {
@@ -39,7 +47,7 @@ pub fn read(run: &Path, tool: &str) -> Option<ToolReading> {
     })
 }
 
-fn write(run: &Path, tool: &str, r: &ToolReading) -> std::io::Result<()> {
+fn write(run: &Path, key: &str, r: &ToolReading) -> std::io::Result<()> {
     let d = dir(run);
     std::fs::create_dir_all(&d)?;
     let body = serde_json::json!({
@@ -47,9 +55,9 @@ fn write(run: &Path, tool: &str, r: &ToolReading) -> std::io::Result<()> {
         "seven_day": r.reading.seven_day.map(Held::to_json),
         "failed": r.failed,
     });
-    let tmp = d.join(format!(".{tool}.{}.tmp", std::process::id()));
+    let tmp = d.join(format!(".{key}.{}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(&body).expect("json serialises"))?;
-    std::fs::rename(&tmp, d.join(tool))
+    std::fs::rename(&tmp, d.join(key))
 }
 
 fn fraction(w: &Value, now: i64) -> Option<Held> {
@@ -95,49 +103,53 @@ pub fn parse(answer: &str, now: i64) -> Result<Reading, &'static str> {
 }
 
 /// What one call is made of.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Source {
-    pub tool: String,
+    pub key: String,
     pub command: Vec<String>,
+    /// The environment the command runs in, the tool's own.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// The sign-in as the process that makes the call sees it.
     pub home: PathBuf,
     pub window_secs: i64,
 }
 
-fn run_command(src: &Source) -> Result<String, &'static str> {
+fn failure_line(stderr: &[u8], home: &Path) -> String {
+    let text = String::from_utf8_lossy(stderr).replace(&home.display().to_string(), "~");
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    line.map_or("call failed".to_string(), |l| {
+        format!("call failed: {}", l.chars().take(200).collect::<String>())
+    })
+}
+
+fn run_command(src: &Source) -> Result<String, String> {
     let (prog, args) = src.command.split_first().ok_or("no command")?;
-    let home = if src.home.is_absolute() {
-        src.home.clone()
-    } else {
-        let found = Command::new("podman")
-            .args(["volume", "inspect", "--format", "{{.Mountpoint}}"])
-            .arg(&src.home)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .counted()
-            .output()
-            .map_err(|_| "could not run")?;
-        PathBuf::from(String::from_utf8_lossy(&found.stdout).trim())
-    };
-    if !home.is_absolute() {
-        return Err("could not run");
-    }
     let prog = match prog.strip_prefix("~/") {
-        Some(rest) => home.join(rest).display().to_string(),
+        Some(rest) => src.home.join(rest).display().to_string(),
         None => prog.clone(),
     };
     let mut child = Command::new(prog)
         .args(args)
-        .env("HOME", &home)
+        .env_clear()
+        .envs(&src.env)
+        .env("HOME", &src.home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .counted()
         .spawn()
         .map_err(|_| "could not run")?;
     let mut out = child.stdout.take().ok_or("could not run")?;
+    let mut err = child.stderr.take().ok_or("could not run")?;
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
         std::io::Read::read_to_string(&mut out, &mut s).map(|_| s)
+    });
+    let errors = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut err, &mut s);
+        s
     });
     let start = Instant::now();
     let status = loop {
@@ -149,7 +161,7 @@ fn run_command(src: &Source) -> Result<String, &'static str> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("timed out");
+                return Err("timed out".into());
             }
         }
     };
@@ -158,15 +170,56 @@ fn run_command(src: &Source) -> Result<String, &'static str> {
         .ok()
         .and_then(Result::ok)
         .ok_or("unreadable answer")?;
-    status.success().then_some(text).ok_or("call failed")
+    if status.success() {
+        Ok(text)
+    } else {
+        Err(failure_line(&errors.join().unwrap_or_default(), &src.home))
+    }
 }
 
 /// Records that the tool's quota is used up until `until`.
-pub fn record_used_up(run: &Path, tool: &str, until: i64, now: i64) -> std::io::Result<()> {
-    let mut kept = read(run, tool).unwrap_or_default();
+pub fn record_used_up(run: &Path, key: &str, until: i64, now: i64) -> std::io::Result<()> {
+    let mut kept = read(run, key).unwrap_or_default();
     kept.reading = crate::claude_usage::spent_until(kept.reading, until, now);
     kept.failed = None;
-    write(run, tool, &kept)
+    write(run, key, &kept)
+}
+
+/// Takes the window ending at `now` for the stamp file `name`: the file, locked, when nobody has
+/// in the window; `None` when somebody has, or is doing so now.
+fn claim(d: &Path, name: &str, window_secs: i64, now: i64) -> Option<std::fs::File> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(d.join(name))
+        .ok()?;
+    // SAFETY: flock on a descriptor this function owns.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return None;
+    }
+    let mut stamp = String::new();
+    let _ = std::io::Read::read_to_string(&mut &lock, &mut stamp);
+    let last = stamp.trim().parse::<i64>().ok();
+    if last.is_some_and(|l| now < l + window_secs && now >= l - window_secs) {
+        return None;
+    }
+    let mut f = &lock;
+    let marked = lock.set_len(0).is_ok()
+        && std::io::Seek::rewind(&mut f).is_ok()
+        && f.write_all(now.to_string().as_bytes()).is_ok()
+        && f.flush().is_ok();
+    marked.then_some(lock)
+}
+
+fn spent(key: &str, run: &Path, now: i64) -> bool {
+    read(run, key).is_some_and(|t| {
+        [t.reading.five_hour, t.reading.seven_day]
+            .iter()
+            .flatten()
+            .any(|h| h.used_up(now))
+    })
 }
 
 /// Makes the call when no attempt was made in the window ending at `now`, else leaves the last
@@ -179,72 +232,87 @@ pub fn refresh_with(
     run: &Path,
     src: &Source,
     now: i64,
-    call: impl FnOnce() -> Result<String, &'static str>,
+    call: impl FnOnce() -> Result<String, String>,
 ) -> bool {
     let d = dir(run);
-    if std::fs::create_dir_all(&d).is_err() {
+    if std::fs::create_dir_all(&d).is_err() || spent(&src.key, run, now) {
         return false;
     }
-    if read(run, &src.tool).is_some_and(|t| {
-        [t.reading.five_hour, t.reading.seven_day]
-            .iter()
-            .flatten()
-            .any(|h| h.used_up(now))
-    }) {
-        return false;
-    }
-    let Ok(lock) = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(d.join(format!("{}.attempt", src.tool)))
-    else {
+    let Some(_lock) = claim(&d, &format!("{}.attempt", src.key), src.window_secs, now) else {
         return false;
     };
-    // SAFETY: flock on a descriptor this function owns.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return false;
-    }
-    let mut stamp = String::new();
-    let _ = std::io::Read::read_to_string(&mut &lock, &mut stamp);
-    let last = stamp.trim().parse::<i64>().ok();
-    if last.is_some_and(|l| now < l + src.window_secs && now >= l - src.window_secs) {
-        return false;
-    }
-    let mut f = &lock;
-    let marked = lock.set_len(0).is_ok()
-        && std::io::Seek::rewind(&mut f).is_ok()
-        && f.write_all(now.to_string().as_bytes()).is_ok()
-        && f.flush().is_ok();
-    if !marked {
-        return false;
-    }
-    let mut kept = read(run, &src.tool).unwrap_or_default();
-    match call().and_then(|a| parse(&a, now)) {
+    let mut kept = read(run, &src.key).unwrap_or_default();
+    match call().and_then(|a| parse(&a, now).map_err(String::from)) {
         Ok(reading) => {
             kept = ToolReading {
                 reading,
                 failed: None,
             }
         }
-        Err(why) => kept.failed = Some(why.to_string()),
+        Err(why) => kept.failed = Some(why),
     }
-    let _ = write(run, &src.tool, &kept);
+    let _ = write(run, &src.key, &kept);
     true
 }
 
-/// Starts a refresh that nothing waits on, so allocating never waits on the call.
-pub fn refresh_detached(run: &Path, src: Source, now: i64) -> std::thread::JoinHandle<bool> {
-    let run = run.to_path_buf();
-    std::thread::spawn(move || refresh(&run, &src, now))
+/// Whether a reading is owed for `src` now: none holds a window that has not reset, or the
+/// newest call failed, and the window's call is still to be made. The host asks this of the
+/// state the box keeps; it never makes the call.
+pub fn owed(run: &Path, src: &Source, now: i64) -> bool {
+    let current = read(run, &src.key).is_some_and(|t| {
+        let held: Vec<Held> = [t.reading.five_hour, t.reading.seven_day]
+            .into_iter()
+            .flatten()
+            .collect();
+        t.failed.is_none() && !held.is_empty() && held.iter().all(|h| now < h.reset)
+    });
+    if current || spent(&src.key, run, now) {
+        return false;
+    }
+    let stamp = std::fs::read_to_string(dir(run).join(format!("{}.attempt", src.key)))
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok());
+    !stamp.is_some_and(|l| now < l + src.window_secs && now >= l - src.window_secs)
 }
 
-/// Waits for `handle` at most `limit`; the call it runs is bounded already.
-pub fn wait(handle: std::thread::JoinHandle<bool>, limit: Duration) {
-    let start = Instant::now();
-    while !handle.is_finished() && start.elapsed() < limit {
-        std::thread::sleep(Duration::from_millis(20));
+/// Takes the right to start the box that only reads `src`'s usage: one per window.
+pub fn claim_reader(run: &Path, src: &Source, now: i64) -> bool {
+    let d = dir(run);
+    std::fs::create_dir_all(&d).is_ok()
+        && claim(&d, &format!("{}.reader", src.key), src.window_secs, now).is_some()
+}
+
+/// What a session about to start on a sign-in may do, by its account's usage.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Gate {
+    Open,
+    UsedUp { until: i64 },
+    Unreadable(String),
+}
+
+/// The check a boxed session makes before it takes up its item: one call per window across every
+/// box, and no start on a reading that failed, is missing or has run out.
+pub fn gate(run: &Path, src: &Source, now: i64) -> Gate {
+    refresh(run, src, now);
+    let Some(kept) = read(run, &src.key) else {
+        return Gate::Unreadable("no usage reading has been taken".to_string());
+    };
+    if let Some(why) = kept.failed {
+        return Gate::Unreadable(why);
+    }
+    let held: Vec<Held> = [kept.reading.five_hour, kept.reading.seven_day]
+        .into_iter()
+        .flatten()
+        .collect();
+    let until = held
+        .iter()
+        .filter(|h| h.used_up(now))
+        .map(|h| h.reset)
+        .max();
+    match until {
+        Some(until) => Gate::UsedUp { until },
+        None if !held.is_empty() && held.iter().all(|h| now < h.reset) => Gate::Open,
+        None => Gate::Unreadable("the last usage reading has run out".to_string()),
     }
 }
 
@@ -267,10 +335,11 @@ mod tests {
             ),
         );
         Source {
-            tool: "t".into(),
+            key: "t".into(),
             command: vec![script.display().to_string()],
             home: d.to_path_buf(),
             window_secs: 60,
+            ..Default::default()
         }
     }
 
@@ -380,5 +449,109 @@ mod tests {
         .unwrap();
         assert_eq!((r.five_hour, r.seven_day.unwrap().util), (None, 0.1));
         assert!(parse(r#"{"five_hour":{"utilization":0.1,"resets_at":1}}"#, at).is_err());
+    }
+
+    fn with_key(src: &Source, key: &str) -> Source {
+        Source {
+            key: key.into(),
+            ..src.clone()
+        }
+    }
+
+    #[test_id(tu5i001)]
+    #[test]
+    fn two_sign_ins_of_one_tool_keep_their_own_reading_and_their_own_window() {
+        let d = testkit::TempDir::new("tool-usage-sign-ins");
+        let run = d.path().join("run");
+        let entry = |p: &str| crate::SignInEntry {
+            tool: "agy".into(),
+            path: p.into(),
+        };
+        let (a, b) = (key(&entry("agy-a")), key(&entry("agy-b")));
+        let base = command(d.path(), &good(), 0, "0");
+        assert!(refresh(&run, &with_key(&base, &a), T0));
+        let spent = command(
+            d.path(),
+            &format!(
+                r#"{{"five_hour":{{"utilization":1.0,"resets_at":{}}}}}"#,
+                T0 + 600
+            ),
+            0,
+            "0",
+        );
+        assert!(refresh(&run, &with_key(&spent, &b), T0 + 1));
+        assert_eq!(
+            read(&run, &a).unwrap().reading.five_hour.unwrap().util,
+            0.25
+        );
+        assert_eq!(read(&run, &b).unwrap().reading.five_hour.unwrap().util, 1.0);
+        assert_eq!(gate(&run, &with_key(&base, &a), T0 + 2), Gate::Open);
+        assert_eq!(
+            gate(&run, &with_key(&base, &b), T0 + 2),
+            Gate::UsedUp { until: T0 + 600 }
+        );
+        assert_eq!(calls(d.path()), 2);
+    }
+
+    #[test_id(tu5i002)]
+    #[test]
+    fn a_start_on_a_used_up_sign_in_is_refused_until_its_reset_without_asking_again() {
+        let d = testkit::TempDir::new("tool-usage-gate-used-up");
+        let run = d.path().join("run");
+        let body = format!(
+            r#"{{"five_hour":{{"utilization":0.3,"resets_at":{}}},"weekly":{{"utilization":1.0,"resets_at":{}}}}}"#,
+            T0 + 60,
+            T0 + 7_200
+        );
+        let src = command(d.path(), &body, 0, "0");
+        let until = Gate::UsedUp { until: T0 + 7_200 };
+        assert_eq!(gate(&run, &src, T0), until);
+        assert_eq!(gate(&run, &src, T0 + 3_000), until);
+        assert_eq!(calls(d.path()), 1);
+    }
+
+    #[test_id(tu5i003)]
+    #[test]
+    fn a_start_whose_call_failed_is_refused_with_the_tools_own_line_and_so_is_the_next_in_the_window(
+    ) {
+        let d = testkit::TempDir::new("tool-usage-gate-failed");
+        let run = d.path().join("run");
+        let ok = command(d.path(), &good(), 0, "0");
+        assert_eq!(gate(&run, &ok, T0), Gate::Open);
+        let script = d.path().join("usage");
+        testkit::write_exe(
+            &script,
+            &format!(
+                "#!/bin/sh\necho x >> '{}'\necho 'Error: Please sign in' >&2\nexit 1\n",
+                d.path().join("calls").display()
+            ),
+        );
+        let failing = Source {
+            home: d.path().join("signin-secret"),
+            ..ok.clone()
+        };
+        let refused = Gate::Unreadable("call failed: Error: Please sign in".into());
+        assert_eq!(gate(&run, &failing, T0 + 60), refused);
+        assert_eq!(gate(&run, &failing, T0 + 61), refused);
+        assert_eq!(calls(d.path()), 2);
+        assert!(!std::fs::read_to_string(run.join("tool-usage.d/t"))
+            .unwrap()
+            .contains("signin-secret"));
+    }
+
+    #[test_id(tu5i004)]
+    #[test]
+    fn two_boxes_starting_in_one_window_make_one_call_and_the_first_reading_is_owed_until_taken() {
+        let d = testkit::TempDir::new("tool-usage-first");
+        let run = d.path().join("run");
+        let src = command(d.path(), &good(), 0, "0");
+        assert!(owed(&run, &src, T0));
+        assert!(claim_reader(&run, &src, T0));
+        assert!(!claim_reader(&run, &src, T0 + 1));
+        assert_eq!(gate(&run, &src, T0 + 2), Gate::Open);
+        assert_eq!(gate(&run, &src, T0 + 3), Gate::Open);
+        assert_eq!(calls(d.path()), 1);
+        assert!(!owed(&run, &src, T0 + 4));
+        assert!(owed(&run, &src, T0 + 3_700));
     }
 }

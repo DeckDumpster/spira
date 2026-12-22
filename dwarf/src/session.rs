@@ -34,6 +34,7 @@ pub struct Stop {
     pub harness_wait: AtomicI64,
     sent_back: std::sync::Mutex<Option<String>>,
     executor_failure: std::sync::Mutex<Option<String>>,
+    usage_refusal: std::sync::Mutex<Option<spira_config::tool_usage::Gate>>,
     result_pending: std::sync::Mutex<Option<String>>,
     result_synced: AtomicBool,
     signaller: Signaller,
@@ -82,6 +83,16 @@ impl Stop {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(|| why.to_string());
+    }
+    /// The box ended before its tool started: the sign-in's usage is used up or unreadable.
+    pub fn refuse_usage(&self, why: spira_config::tool_usage::Gate) {
+        *self.usage_refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+    }
+    pub fn usage_refusal(&self) -> Option<spira_config::tool_usage::Gate> {
+        self.usage_refusal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The session's completed result could not be synced to Home: the attempt waits as pending.
     pub fn hold_result_pending(&self, why: &str) {

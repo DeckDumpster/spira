@@ -18,10 +18,10 @@ use spira_config::bounded::Counted as _;
 
 use system_paths::boxed::{
     GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RESUME_COMMAND, RUN, SIGNIN, SOCKETS,
-    STATUS, TARGET, WORK,
+    STATUS, TARGET, USAGE, WORK,
 };
 
-use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP};
+use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP, USAGE_REFUSED};
 
 /// How long the tool has to end after a TERM before the box ends anyway.
 const TERM_GRACE: Duration = Duration::from_secs(5);
@@ -387,7 +387,13 @@ fn init() -> i32 {
     if let Err(e) = std::fs::write(format!("{STATUS}/ready"), "") {
         return fail(format!("cannot say the box is ready: {e}"));
     }
-    let code = tool(&inside, &asked);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let code = match refused_by_usage(&inside, Path::new(USAGE), Path::new(STATUS), now) {
+        Some(code) => code,
+        None => tool(&inside, &asked),
+    };
     // SAFETY: from PID 1, -1 is every other process in the box and no other.
     unsafe { libc::kill(-1, libc::SIGKILL) };
     // Here as well as on the host: a box whose dwarf is gone has nobody else to do it.
@@ -398,6 +404,27 @@ fn init() -> i32 {
         eprintln!("box: cannot give the work tree back: {e}");
     }
     code
+}
+
+/// The exit code of a box whose sign-in has no usage left or whose usage cannot be read, and which
+/// so starts no tool; `None` when it may go on. A box that only reads the usage ends here either way.
+fn refused_by_usage(inside: &Inside, usage: &Path, status: &Path, now: i64) -> Option<i32> {
+    use spira_config::tool_usage::{gate, Gate};
+    let verdict = gate(usage, inside.usage.as_ref()?, now);
+    if verdict == Gate::Open && !inside.prog.is_empty() {
+        return None;
+    }
+    if verdict != Gate::Open {
+        let text = serde_json::to_string(&verdict).unwrap_or_default();
+        if let Err(e) = std::fs::write(status.join("usage"), text) {
+            eprintln!("box: cannot say the usage is refused: {e}");
+        }
+    }
+    Some(if inside.prog.is_empty() {
+        0
+    } else {
+        USAGE_REFUSED
+    })
 }
 
 /// Runs the tool to its end, reaping as PID 1 must; its exit code.
@@ -455,6 +482,7 @@ fn tool(inside: &Inside, asked: &AtomicBool) -> i32 {
 mod tests {
     use super::*;
     use spira_test_id::test_id;
+    use std::collections::BTreeMap;
 
     // covers: UC-safety-fences-39
     #[test_id(tacph02)]
@@ -475,5 +503,74 @@ mod tests {
         assert_eq!(at("work/../outside/secret"), None);
         assert_eq!(leads_to("work/link"), None);
         assert_eq!(leads_to("~/token"), None);
+    }
+
+    fn inside_with(usage: &Path, command: &str, prog: &str) -> Inside {
+        Inside {
+            prog: prog.into(),
+            args: Vec::new(),
+            tool_env: BTreeMap::new(),
+            command_env: BTreeMap::new(),
+            uid: 1000,
+            read_only: Vec::new(),
+            sealed: false,
+            listen: Vec::new(),
+            usage: Some(spira_config::tool_usage::Source {
+                key: "agy:agy-home".into(),
+                command: vec!["sh".into(), "-c".into(), command.into()],
+                home: usage.to_path_buf(),
+                window_secs: 60,
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test_id(tbu0001)]
+    #[test]
+    fn a_box_starts_no_tool_on_a_used_up_or_unreadable_sign_in_and_says_why_and_a_reading_box_ends_clean(
+    ) {
+        const NOW: i64 = 2_000_000;
+        let d = testkit::TempDir::new("box-init-usage");
+        let status = d.path().join("status");
+        std::fs::create_dir_all(&status).unwrap();
+        let said = || std::fs::read_to_string(status.join("usage")).ok();
+        let used = format!(
+            r#"echo '{{"five_hour":{{"utilization":1.0,"resets_at":{}}}}}'"#,
+            NOW + 900
+        );
+        let open = format!(
+            r#"echo '{{"five_hour":{{"utilization":0.2,"resets_at":{}}}}}'"#,
+            NOW + 900
+        );
+        let cases: [(&str, &str, Option<i32>, bool); 4] = [
+            ("1", open.as_str(), None, false),
+            ("2", used.as_str(), Some(USAGE_REFUSED), true),
+            (
+                "3",
+                "echo 'Error: Please sign in' >&2; exit 1",
+                Some(USAGE_REFUSED),
+                true,
+            ),
+            ("4", open.as_str(), None, false),
+        ];
+        for (n, command, want, says) in cases {
+            let run = d.path().join(format!("run{n}"));
+            let inside = inside_with(d.path(), command, "agy");
+            let _ = std::fs::remove_file(status.join("usage"));
+            assert_eq!(
+                refused_by_usage(&inside, &run, &status, NOW),
+                want,
+                "{command}"
+            );
+            assert_eq!(said().is_some(), says, "{command}");
+            if n == "3" {
+                assert!(said().unwrap().contains("Please sign in"));
+            }
+        }
+        let reading = inside_with(d.path(), &used, "");
+        assert_eq!(
+            refused_by_usage(&reading, &d.path().join("run5"), &status, NOW),
+            Some(0)
+        );
     }
 }

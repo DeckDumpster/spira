@@ -238,8 +238,8 @@ pub fn ratelim_keys() -> Kv {
 }
 
 /// A tool's account as the other accounts are published, its age counting from the call.
-fn tool_published(run: &Path, tool: &str, now: i64) -> (Option<Published>, bool) {
-    let Some(t) = tool_usage::read(run, tool) else {
+fn tool_published(run: &Path, entry: &SignInEntry, now: i64) -> (Option<Published>, bool) {
+    let Some(t) = tool_usage::read(run, &tool_usage::key(entry)) else {
         return (None, false);
     };
     let live = |h: Option<Held>| h.filter(|h| h.reset > now);
@@ -277,7 +277,7 @@ fn ratelim_in(
             let account = accounts.by_dir.entry(entry.path.clone()).or_default();
             (account.publish(run, &entry.path, now), false)
         } else if *reads {
-            tool_published(run, &entry.tool, now)
+            tool_published(run, entry, now)
         } else {
             let account = accounts.by_dir.entry(entry.path.clone()).or_default();
             (account.publish(run, &entry.path, now), false)
@@ -775,11 +775,16 @@ mod tests {
     #[test]
     fn a_tool_sign_in_is_published_in_list_order_with_its_kind_usage_state_and_whether_it_is_out() {
         let run = testkit::TempDir::new("ratelim-tool");
-        let src = tool_usage::Source {
+        let sign_in = SignInEntry {
             tool: "agy".into(),
+            path: "nonexistent/agy-home".into(),
+        };
+        let src = tool_usage::Source {
+            key: tool_usage::key(&sign_in),
             command: vec![],
             home: PathBuf::from("nonexistent/sign-in"),
             window_secs: 60,
+            ..Default::default()
         };
         let answer = format!(
             r#"{{"five_hour":{{"utilization":0.3,"resets_at":{}}},"weekly":{{"utilization":0.5,"resets_at":{}}}}}"#,
@@ -823,7 +828,7 @@ mod tests {
         );
         assert_eq!(row(&k, 2), ["builder", "Claude", "?", "?", "?", no, no, no]);
         assert!(tool_usage::refresh_with(run.path(), &src, NOW, || Err(
-            "call failed"
+            "call failed".into()
         )));
         dwarf::signed_out::set(&default, &listed[1].0, "failed").unwrap();
         let k = pass(NOW + 1);
