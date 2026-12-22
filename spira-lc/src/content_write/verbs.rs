@@ -3,11 +3,109 @@
 
 use super::*;
 
+const MARKER_PREFIX: &str = "spira-write:";
+const MARKER_KEEP_S: u64 = 86_400;
+const CONFIRM_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Passes statements on and notes whether the connection ended under one, and under COMMIT.
+struct Watching<'a> {
+    inner: &'a mut dyn Tx,
+    cut: Option<bool>,
+}
+
+impl Tx for Watching<'_> {
+    fn send(&mut self, sql: &str) -> Result<(), Fail> {
+        let out = self.inner.send(sql);
+        if matches!(out, Err(Fail::Lost(_))) {
+            self.cut = Some(sql == "COMMIT");
+        }
+        out
+    }
+}
+
+fn marker_token() -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{MARKER_PREFIX}{nanos:x}-{:x}-{n:x}", std::process::id())
+}
+
+/// `script` with a row, written in its own transaction, that says the transaction committed.
+fn marked(db: &str, token: &str, script: &[String]) -> Vec<String> {
+    let mut out = script.to_vec();
+    if out.last().map(String::as_str) == Some("COMMIT") {
+        let at = out.len() - 1;
+        out.insert(at, format!("DELETE FROM {db}.local_metadata WHERE `key` LIKE '{MARKER_PREFIX}%' AND CAST(value AS UNSIGNED) < UNIX_TIMESTAMP() - {MARKER_KEEP_S}"));
+        out.insert(at + 1, format!("REPLACE INTO {db}.local_metadata (`key`, value) VALUES ('{token}', CAST(UNIX_TIMESTAMP() AS CHAR))"));
+    }
+    out
+}
+
+fn not_stored(why: String) -> Failure {
+    if let Some(request) = state_store::phases::current() {
+        request.note_content_refused();
+        request.note_content_unsent();
+    }
+    Failure::Store(why)
+}
+
+/// Asks the store whether the transaction marked `token` committed, until it answers or the
+/// store's restart bound is spent.
+fn committed(w: &Writer, token: &str) -> Result<bool, String> {
+    let bound = spira_config::restart_bound::Bounds::read(spira_config::process::cfg)?.store();
+    let began = std::time::Instant::now(); // clock-safe: a monotonic bound on a wait
+    let ask = format!(
+        "SELECT 1 AS found FROM {}.local_metadata WHERE `key` = '{}'",
+        w.db,
+        escape(token)
+    );
+    loop {
+        match w.conn.query(&ask) {
+            Ok(found) => return Ok(!found.is_empty()),
+            Err(e) if began.elapsed() >= bound => return Err(format!("{e:?}")),
+            Err(_) => std::thread::sleep(CONFIRM_PAUSE),
+        }
+    }
+}
+
+/// Runs `script` as one transaction. A connection lost before COMMIT stored nothing, so the
+/// request is marked unsent and the client sends it again; one lost at COMMIT is asked of the
+/// store by the marker the transaction wrote.
 pub(super) fn transact(what: &str, w: &Writer, script: &[String]) -> Result<(), Failure> {
-    w.conn
-        .transaction(|tx| apply(what, script, tx))
-        .and_then(|r| r)
-        .map_err(Failure::Store)
+    let token = marker_token();
+    let script = if env_of(w)?.local_metadata {
+        marked(&w.db, &token, script)
+    } else {
+        script.to_vec()
+    };
+    let mut cut = None;
+    let out = w.conn.transaction(|tx| {
+        let mut watched = Watching {
+            inner: tx,
+            cut: None,
+        };
+        let out = apply(what, &script, &mut watched);
+        cut = watched.cut;
+        out
+    });
+    let failed = match out.and_then(|r| r) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    match cut {
+        Some(false) => Err(not_stored(failed)),
+        Some(true) if script.iter().any(|s| s.contains(&token)) => match committed(w, &token) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(not_stored(failed)),
+            Err(e) => Err(Failure::Store(format!(
+                "cannot tell: {what}: the connection ended while the write was committed, and the store could not be asked within its restart bound whether it landed ({e}); check the item before writing it again"
+            ))),
+        },
+        _ => Err(Failure::Store(failed)),
+    }
 }
 
 fn begin(mut body: Vec<String>) -> Vec<String> {

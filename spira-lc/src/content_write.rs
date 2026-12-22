@@ -1103,6 +1103,9 @@ pub enum Fail {
     Conflict,
     /// A statement was refused for want of a privilege (MySQL 1142); carries Dolt's text.
     Denied(String),
+    /// The connection ended under the statement: a transaction not yet committed is rolled back
+    /// with it, and a COMMIT's outcome is unknown.
+    Lost(String),
     Other(String),
 }
 
@@ -1191,7 +1194,7 @@ pub fn apply(what: &str, script: &[String], tx: &mut dyn Tx) -> Result<(), Strin
             }
             other => other.map_err(|f| format!("{f:?}")),
         },
-        Err(Fail::Other(e) | Fail::Denied(e)) => Err(e),
+        Err(Fail::Other(e) | Fail::Denied(e) | Fail::Lost(e)) => Err(e),
         Ok(()) => Ok(()),
     }
 }

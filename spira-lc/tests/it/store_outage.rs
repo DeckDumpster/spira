@@ -8,9 +8,18 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use testkit::filing_store::FilingStore;
+
+/// Where a connection through the relay is ended on purpose: at its accept, before a statement
+/// reaches the store, or after the store has answered it and before the client hears.
+enum Cut {
+    Connect,
+    Before(&'static str),
+    AfterReply(&'static str),
+}
 
 #[derive(Default)]
 struct Up {
@@ -26,6 +35,7 @@ struct Store {
     dolt: u16,
     unit_socket: PathBuf,
     state: Arc<Mutex<Up>>,
+    cuts: Arc<Mutex<std::collections::VecDeque<Cut>>>,
 }
 
 impl Store {
@@ -37,31 +47,66 @@ impl Store {
             dolt,
             unit_socket,
             state: Default::default(),
+            cuts: Default::default(),
         };
         store.listen(first);
         store
     }
 
+    fn cut(&self, at: Cut) {
+        self.cuts.lock().unwrap().push_back(at);
+    }
+
+    fn cuts_left(&self) -> usize {
+        self.cuts.lock().unwrap().len()
+    }
+
     fn listen(&self, listener: TcpListener) {
         let listener = Arc::new(listener);
-        let (accepting, dolt, state) = (listener.clone(), self.dolt, self.state.clone());
+        let (accepting, dolt, state, cuts) = (
+            listener.clone(),
+            self.dolt,
+            self.state.clone(),
+            self.cuts.clone(),
+        );
         let handle = std::thread::spawn(move || {
             for client in accepting.incoming() {
                 let Ok(client) = client else { return };
+                let at_accept = {
+                    let mut cuts = cuts.lock().unwrap();
+                    matches!(cuts.front(), Some(Cut::Connect)) && cuts.pop_front().is_some()
+                };
+                if at_accept {
+                    let _ = client.shutdown(Shutdown::Both);
+                    continue;
+                }
                 let server = TcpStream::connect(("127.0.0.1", dolt)).expect("dolt answers");
                 let mut up = state.lock().unwrap();
                 for s in [&client, &server] {
                     up.streams.push(s.try_clone().unwrap());
                 }
-                for (mut from, mut to) in [
-                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
-                    (server, client),
-                ] {
-                    std::thread::spawn(move || {
-                        let _ = std::io::copy(&mut from, &mut to);
-                        let _ = to.shutdown(Shutdown::Both);
-                    });
-                }
+                let swallow = Arc::new(AtomicBool::new(false));
+                let (mut from, mut to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+                let (cuts, held) = (cuts.clone(), swallow.clone());
+                std::thread::spawn(move || {
+                    pump_statements(&mut from, &mut to, &cuts, &held);
+                    let _ = to.shutdown(Shutdown::Both);
+                    let _ = from.shutdown(Shutdown::Both);
+                });
+                let (mut from, mut to) = (server, client);
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    while let Ok(n) = std::io::Read::read(&mut from, &mut buf) {
+                        if n == 0 || swallow.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if to.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = to.shutdown(Shutdown::Both);
+                    let _ = from.shutdown(Shutdown::Both);
+                });
             }
         });
         let mut up = self.state.lock().unwrap();
@@ -90,6 +135,49 @@ impl Store {
 
     fn up(&self) {
         self.listen(TcpListener::bind(("127.0.0.1", self.port)).expect("the port again"));
+    }
+}
+
+/// Copies the client's packets to the store; a COM_QUERY the next cut names is ended here.
+fn pump_statements(
+    from: &mut TcpStream,
+    to: &mut TcpStream,
+    cuts: &Mutex<std::collections::VecDeque<Cut>>,
+    swallow: &AtomicBool,
+) {
+    loop {
+        let mut head = [0u8; 4];
+        if std::io::Read::read_exact(from, &mut head).is_err() {
+            return;
+        }
+        let len = u32::from_le_bytes([head[0], head[1], head[2], 0]) as usize;
+        let mut body = vec![0; len];
+        if std::io::Read::read_exact(from, &mut body).is_err() {
+            return;
+        }
+        if body.first() == Some(&3) {
+            let text = String::from_utf8_lossy(&body[1..]).into_owned();
+            let mut cuts = cuts.lock().unwrap();
+            let hit = match cuts.front() {
+                Some(Cut::Before(p)) => text.starts_with(p).then_some(true),
+                Some(Cut::AfterReply(p)) => text.starts_with(p).then_some(false),
+                _ => None,
+            };
+            if let Some(before) = hit {
+                cuts.pop_front();
+                if before {
+                    return;
+                }
+                swallow.store(true, Ordering::SeqCst);
+            }
+        }
+        if to
+            .write_all(&head)
+            .and_then(|_| to.write_all(&body))
+            .is_err()
+        {
+            return;
+        }
     }
 }
 
@@ -280,4 +368,70 @@ fn a_store_that_stays_down_past_its_unit_bound_fails_the_call_saying_nothing_was
     o.store.up();
     let row = o.fixture.ok(&["content", "show", &o.bead]);
     assert_eq!(row.matches("never-stored").count(), 0, "{row}");
+}
+
+const CUTS: [(&str, fn() -> Vec<Cut>); 5] = [
+    ("connecting", || {
+        vec![Cut::Connect, Cut::Connect, Cut::Connect, Cut::Connect]
+    }),
+    ("sending the first statement", || vec![Cut::Before("BEGIN")]),
+    ("sending a statement in the transaction", || {
+        vec![Cut::Before("REPLACE INTO")]
+    }),
+    ("sending the commit", || vec![Cut::Before("COMMIT")]),
+    ("waiting for the commit's reply", || {
+        vec![Cut::AfterReply("COMMIT")]
+    }),
+];
+
+fn cut_outage(tag: &str) -> (Outage, PathBuf) {
+    let o = outage(tag);
+    let socket = o.fixture.dir().join("relay.sock");
+    relay(&socket, o.fixture.socket().to_path_buf(), None);
+    (o, socket)
+}
+
+#[test_id(t4mujvd)]
+#[test]
+fn a_work_note_whose_store_connection_is_cut_at_any_step_is_stored_once() {
+    let (o, socket) = cut_outage("store-cut-note");
+    for (n, (step, cuts)) in CUTS.iter().enumerate() {
+        let note = format!("cut-note-{n}");
+        for c in cuts() {
+            o.store.cut(c);
+        }
+        let out = o.run("work", &["note", &note], &socket);
+        assert_eq!(out.status.code(), Some(0), "{step}: {}", said(&out));
+        assert_eq!(o.store.cuts_left(), 0, "{step}: the cut was not made");
+        let row = o.fixture.ok(&["content", "show", &o.bead]);
+        assert_eq!(row.matches(&note).count(), 1, "{step}: {row}");
+    }
+}
+
+#[test_id(te5n203)]
+#[test]
+fn a_content_create_whose_store_connection_is_cut_at_any_step_files_one_bead() {
+    let (o, socket) = cut_outage("store-cut-create");
+    for (n, (step, cuts)) in CUTS.iter().enumerate() {
+        let title = format!("Cut-create-{n}");
+        for c in cuts() {
+            o.store.cut(c);
+        }
+        let out = o.run(
+            "spira-lc",
+            &[
+                "content",
+                "create",
+                &title,
+                "--silent",
+                "-d",
+                "made across a cut",
+            ],
+            &socket,
+        );
+        assert_eq!(out.status.code(), Some(0), "{step}: {}", said(&out));
+        assert_eq!(o.store.cuts_left(), 0, "{step}: the cut was not made");
+        let all = o.fixture.ok(&["content", "list", "--all", "--json"]);
+        assert_eq!(all.matches(&title).count(), 1, "{step}: {all}");
+    }
 }

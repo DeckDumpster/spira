@@ -596,6 +596,9 @@ impl crate::content_write::Tx for WireTx<'_> {
                 if m.starts_with("Error 1142 ") {
                     return crate::content_write::Fail::Denied(m);
                 }
+                if lost {
+                    return crate::content_write::Fail::Lost(m);
+                }
                 crate::content_write::Fail::Other(m)
             }
         })

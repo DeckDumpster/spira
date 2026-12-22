@@ -97,6 +97,11 @@ impl Wire {
             lost: false,
         };
         wire.handshake(user, password, database).inspect_err(|e| {
+            if wire.lost {
+                if let Some(request) = state_store::phases::current() {
+                    request.note_content_refused();
+                }
+            }
             let silent =
                 matches!(e, ScriptFailure::CannotTell(m) if m == crate::db::DEADLINE_MESSAGE);
             if wire.lost || silent {
