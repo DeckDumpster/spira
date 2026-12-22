@@ -1,0 +1,1 @@
+A round no longer prints `round-work`, `cargo-target`, `round-scratch` or `round-releases` DISK lines: it reads filesystem counters only (`fs-*`, `total`, `sample`). Anything of yours that reads those four labels from `disk-usage` should use the `fs-home` and `total` lines instead; lines from older rounds are still read.

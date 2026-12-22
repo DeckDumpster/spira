@@ -1035,8 +1035,8 @@ mkdir -p "$TMPDIR" || { echo "round-vm: cannot make $TMPDIR, the round's tempora
 disk_out="$HOME/round-work/.runtime/spira/batch-results/disk-usage"
 mkdir -p "$(dirname "$disk_out")"
 # Filesystem counters answer "how full" instantly, so the shared trees (the container store, /nix,
-# /tmp) are read with df and never walked. Only the round's own directories are walked, in the
-# background, and disk_report_last waits for them. A walk that fails is `unread`, never a zero.
+# /tmp) are read with df and never walked, nor is any build or cache directory. A reading that
+# cannot be taken is `unread`, never a zero.
 fs_line() {
     local phase="$1" label="$2" path="$3" used=unread
     if [ -z "$path" ]; then
@@ -1045,26 +1045,6 @@ fs_line() {
     case "$used" in ''|*[!0-9]*) used=unread ;; esac
     log_line "$disk_out" "round-vm: DISK $phase $label $used $path"
 }
-own_dirs() {
-    local phase="$1" label path bytes skip
-    for label in round-work cargo-target round-scratch round-releases; do
-        skip=()
-        case "$label" in
-            round-work) path="$HOME/round-work"; skip=(--exclude="$HOME/round-work/target") ;;
-            cargo-target) path="$HOME/round-work/target" ;;
-            round-scratch) path="$HOME/round-scratch" ;;
-            round-releases) path="$HOME/round-releases" ;;
-        esac
-        if [ ! -d "$path" ]; then
-            bytes=0
-        elif ! bytes="$(du -sxB1 "${skip[@]}" "$path" 2>/dev/null | cut -f1)"; then
-            path="$path (du could not read all of it: a lower bound)"
-        fi
-        case "$bytes" in ''|*[!0-9]*) bytes=unread ;; esac
-        log_line "$disk_out" "round-vm: DISK $phase $label $bytes $path"
-    done
-}
-disk_walks=()
 disk_report() {
     local phase="$1" graph total
     if [ "$ctr_backend" = docker ]; then graph_format='{{.DockerRootDir}}'; else graph_format='{{.Store.GraphRoot}}'; fi
@@ -1077,7 +1057,6 @@ disk_report() {
     total="$(fs_used)"
     case "$total" in ''|*[!0-9]*) total=unread ;; esac
     log_line "$disk_out" "round-vm: DISK $phase total $total -"
-    own_dirs "$phase" & disk_walks+=($!)
 }
 # The phase reports see only their instants; per-suite scratch rises and is cleaned between them.
 # The sampler records readings between them; the host takes the peak.
@@ -1094,7 +1073,6 @@ disk_sampler() {
 disk_report_last() {
     [ -z "${disk_sampler_pid:-}" ] || { kill "$disk_sampler_pid" 2>/dev/null; wait "$disk_sampler_pid" 2>/dev/null || true; }
     disk_report "$1"
-    [ -z "${disk_walks[*]-}" ] || wait "${disk_walks[@]}" 2>/dev/null || true
 }
 # Suites read only the executables directly under target/release; its intermediates are its bulk.
 prune_release_intermediates() {
@@ -6752,7 +6730,7 @@ mod tests {
 
     #[test_id(tu9kyt2)]
     #[test]
-    fn the_remote_script_reports_bytes_used_per_directory_at_start_build_and_suites() {
+    fn the_remote_script_reports_bytes_used_per_filesystem_at_start_build_and_suites() {
         let nix = format!("{}nix", std::path::MAIN_SEPARATOR);
         let start = REMOTE_SCRIPT.find("disk_report start").unwrap();
         let func = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("fs_line() {").unwrap()..start];
@@ -6775,17 +6753,6 @@ mod tests {
             REMOTE_SCRIPT[red..red_exit].contains("disk_report_last unit-red"),
             "a pass that ends at a red unit tier still reports its last usage"
         );
-        for (label, path) in [
-            ("round-work", "\"$HOME/round-work\""),
-            ("cargo-target", "\"$HOME/round-work/target\""),
-            ("round-scratch", "\"$HOME/round-scratch\""),
-            ("round-releases", "\"$HOME/round-releases\""),
-        ] {
-            assert!(
-                func.contains(&format!("{label}) path={path}")),
-                "{label} is walked at {path}: {func}"
-            );
-        }
         for (label, path) in [
             ("fs-home", "\"$HOME\""),
             ("fs-tmpdir", "\"${TMPDIR:-/tmp}\""),
@@ -8165,9 +8132,7 @@ mod tests {
         );
         let last = script_fn("disk_report_last");
         assert!(
-            last.contains("kill \"$disk_sampler_pid\"")
-                && last.contains("disk_report \"$1\"")
-                && last.contains("wait \"${disk_walks[@]}\""),
+            last.contains("kill \"$disk_sampler_pid\"") && last.contains("disk_report \"$1\""),
             "{last}"
         );
         assert!(!last.contains("peak") && !last.contains("growth"), "{last}");
@@ -8175,170 +8140,38 @@ mod tests {
 
     #[test_id(tsosahm)]
     #[test]
-    fn a_directory_du_cannot_read_is_never_a_zero_and_never_ends_the_pass() {
+    fn a_filesystem_df_cannot_read_is_never_a_zero() {
         let func = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("fs_line() {").unwrap()
             ..REMOTE_SCRIPT.find("disk_report start").unwrap()];
         assert!(
-            func.contains(
-                "elif ! bytes=\"$(du -sxB1 \"${skip[@]}\" \"$path\" 2>/dev/null | cut -f1)\"; then"
-            ),
-            "du's failure is tested, so errexit cannot end the pass: {func}"
-        );
-        assert!(
-            func.contains("a lower bound"),
-            "a partial read says it is partial"
-        );
-        assert!(
-            func.contains("''|*[!0-9]*) bytes=unread"),
+            func.contains("''|*[!0-9]*) used=unread"),
             "no number read is unread, not 0"
         );
         assert!(
             func.contains("used=unread"),
             "an unnamed or unreadable filesystem is unread, not 0"
         );
-        assert!(!func.contains("bytes=0 ;;"), "no fallback to zero");
-    }
-
-    #[test_id(tsyzgvk)]
-    #[test]
-    fn the_round_writes_its_temporary_files_under_its_scratch_and_still_reports_the_shared_tmp() {
-        let export = REMOTE_SCRIPT
-            .find("export TMPDIR=\"$HOME/round-scratch/tmp\"")
-            .expect("the script points TMPDIR at the round's scratch");
-        assert!(
-            REMOTE_SCRIPT[export..].contains("mkdir -p \"$TMPDIR\" ||"),
-            "a TMPDIR that cannot be made refuses the round"
-        );
-        assert!(
-            export < REMOTE_SCRIPT.find("disk_report start").unwrap(),
-            "before any report or tool runs"
-        );
-        assert!(
-            script_fn("disk_report").contains("fs_line \"$phase\" fs-shared-tmp /tmp"),
-            "the shared /tmp keeps its own line"
-        );
-    }
-
-    #[test_id(tn0ovlp)]
-    #[test]
-    fn own_dirs_walks_no_byte_twice() {
-        let own = script_fn("own_dirs");
-        assert!(
-            !own.contains("target/release"),
-            "a walk of target/release sits inside the walk of target: {own}"
-        );
-        assert!(
-            own.contains("--exclude=\"$HOME/round-work/target\""),
-            "round-work is walked without the cargo target: {own}"
-        );
-        let d = TempDir::new();
-        let home = d.path();
-        for (f, n) in [
-            ("round-work/target/release/a", 100_000),
-            ("round-work/src/b", 1000),
-            ("round-scratch/c", 1000),
-        ] {
-            let p = home.join(f);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, vec![0u8; n]).unwrap();
-        }
-        let du = home.join("du-calls");
-        let script = format!("set -Eeuo pipefail\nlog_line() {{ echo \"$2\" >> \"$1\"; }}\ndisk_out=\"$HOME/out\"\ndu() {{ echo \"$*\" >> \"$HOME/du-calls\"; command du \"$@\"; }}\n{}\nown_dirs t\n", own);
-        let out = std::process::Command::new("bash")
-            .args(["-c", &script])
-            .env_clear()
-            .env("HOME", home)
-            .env("PATH", std::env::var("PATH").unwrap())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let calls = fs::read_to_string(&du).unwrap();
-        let walked: Vec<(Vec<&str>, &str)> = calls
-            .lines()
-            .map(|l| {
-                let w: Vec<&str> = l.split(' ').collect();
-                (
-                    w[..w.len() - 1]
-                        .iter()
-                        .copied()
-                        .filter(|a| a.starts_with("--exclude="))
-                        .collect(),
-                    *w.last().unwrap(),
-                )
-            })
-            .collect();
-        for (excl, a) in &walked {
-            for (_, b) in &walked {
-                let covered = excl
-                    .iter()
-                    .any(|e| e.strip_prefix("--exclude=") == Some(*b));
-                assert!(
-                    !b.starts_with(&format!("{a}/")) || covered,
-                    "du over {b} sits inside du over {a}: {calls}"
-                );
-            }
-        }
-        let (excl, _) = walked
-            .iter()
-            .find(|(_, p)| p.ends_with("round-work"))
-            .unwrap();
-        assert_eq!(
-            excl,
-            &[format!("--exclude={}/round-work/target", home.display())],
-            "{calls}"
-        );
-        let lines = fs::read_to_string(home.join("out")).unwrap();
-        let bytes = |label: &str| -> u64 {
-            lines
-                .lines()
-                .find(|l| l.contains(&format!(" {label} ")))
-                .unwrap()
-                .split(' ')
-                .nth(4)
-                .unwrap()
-                .parse()
-                .unwrap()
-        };
-        assert!(
-            bytes("cargo-target") >= 100_000 && bytes("round-work") < 50_000,
-            "the target's bytes are counted once, under its own label: {lines}"
-        );
+        assert!(!func.contains("used=0"), "no fallback to zero");
     }
 
     #[test_id(t55ikol)]
     #[test]
-    fn the_disk_report_never_walks_nix_the_container_store_or_tmp() {
-        let nix = format!("{}nix", std::path::MAIN_SEPARATOR);
+    fn the_disk_report_walks_no_directory() {
         let func = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("fs_line() {").unwrap()
             ..REMOTE_SCRIPT.find("disk_report start").unwrap()];
-        let du_lines: Vec<&str> = func.lines().filter(|l| l.contains("du ")).collect();
-        assert!(
-            !du_lines.is_empty(),
-            "the round's own directories are still walked"
-        );
-        for l in du_lines {
-            for shared in [nix.as_str(), "graph", "TMPDIR", system_paths::TMP] {
-                assert!(!l.contains(shared), "du over a shared tree ({shared}): {l}");
-            }
-        }
-        let own = script_fn("own_dirs");
-        for shared in [nix.as_str(), "$graph", "TMPDIR", system_paths::TMP] {
+        for walker in ["du ", "find ", "ncdu", "stat -c"] {
             assert!(
-                !own.contains(shared),
-                "the walked set names a shared tree ({shared}): {own}"
+                !func.contains(walker),
+                "the disk report runs {walker}: {func}"
             );
         }
         assert!(
-            script_fn("disk_report").contains("own_dirs \"$phase\" &"),
-            "the walk of the round's own directories runs beside the phase"
+            !REMOTE_SCRIPT.contains("du -s"),
+            "no round step sizes a tree"
         );
         assert!(
-            script_fn("disk_report_last").contains("wait \"${disk_walks[@]}\""),
-            "the last report waits for the background walks"
+            func.contains("df -B1"),
+            "the report reads filesystem counters"
         );
     }
 
@@ -12962,7 +12795,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             ..REMOTE_SCRIPT
                 .find("# The phase reports see only their instants")
                 .unwrap()];
-        let script = format!("set -Eeuo pipefail\ndisk_out=\"$HOME/disk-usage\"\n{ROUND_COPY_FN}\n{funcs}own_dirs() {{ :; }}\nfs_used() {{ echo 42; }}\nctr() {{ :; }}\nctr_backend=podman\ndisk_report build\nwait\n");
+        let script = format!("set -Eeuo pipefail\ndisk_out=\"$HOME/disk-usage\"\n{ROUND_COPY_FN}\n{funcs}fs_used() {{ echo 42; }}\nctr() {{ :; }}\nctr_backend=podman\ndisk_report build\nwait\n");
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
         let out = bash(&home, &path, &script);
         let err = String::from_utf8_lossy(&out.stderr);
