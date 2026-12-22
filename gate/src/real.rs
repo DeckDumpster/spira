@@ -86,7 +86,7 @@ fn close_inherited_fds(cmd: &mut Command) {
 /// this script's job (sp-k6lku, "wave 4.13", family U/W): `Real::context` resolves them
 /// in-process through `spira_config::repos::Registry::from_env`, built from this same
 /// `kv`/`merge_resolved_config` snapshot.
-const VARS: &[&str] = &[
+pub(crate) const VARS: &[&str] = &[
     "SPIRA_GATE_LOG",
     "SPIRA_VERDICTS",
     "SPIRA_GATE_BEAD",
@@ -682,6 +682,11 @@ impl World for Real {
             }
         }
         merge_resolved_config(&mut kv)?;
+        if kv.get("XDG_RUNTIME_DIR").is_none_or(|v| v.is_empty()) {
+            if let Some(dir) = crate::run_guard::user_runtime_dir() {
+                kv.insert("XDG_RUNTIME_DIR".into(), dir);
+            }
+        }
         let mut take = |k: &str| kv.remove(k);
         let raw_repo_name = take("repo_name").unwrap_or_default();
         let host_cores = take("host_cores").unwrap_or_else(|| "1".into());

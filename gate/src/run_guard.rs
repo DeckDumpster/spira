@@ -39,7 +39,7 @@ fn scoped(dir: &Path) -> PathBuf {
 
 /// Where the user manager listens, for a caller whose environment does not say: a gate step's
 /// does not.
-fn user_runtime_dir() -> Option<String> {
+pub(crate) fn user_runtime_dir() -> Option<String> {
     if std::env::var_os("XDG_RUNTIME_DIR").is_some() {
         return None;
     }

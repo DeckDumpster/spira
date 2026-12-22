@@ -7668,6 +7668,22 @@ fn the_same_runner_fault_ending_two_runs_in_a_row_raises_an_item_naming_its_reas
     assert!(other.fix_beads.borrow().is_empty());
 }
 
+#[test_id(tbus6g3)]
+#[test]
+fn the_context_reads_the_user_bus_from_the_workers_environment() {
+    for k in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        assert!(crate::real::VARS.contains(&k), "{k}");
+    }
+    let f = Fake::new();
+    f.put_var("XDG_RUNTIME_DIR", "run/user/4711");
+    f.put_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=elsewhere/bus");
+    f.run();
+    assert_eq!(
+        f.env_of(0, "DBUS_SESSION_BUS_ADDRESS"),
+        "unix:path=elsewhere/bus"
+    );
+}
+
 #[test_id(tbus6g1)]
 #[test]
 fn the_gate_command_carries_the_user_bus_testenv_needs() {

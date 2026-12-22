@@ -3895,7 +3895,7 @@ impl<'w, W: World> Trial<'w, W> {
     fn watch_faults(&self, vd: &Verdict) {
         let w = self.w;
         let name = &self.s.repo_name;
-        if name.is_empty() || self.s.run.is_empty() {
+        if name.is_empty() || self.s.run.is_empty() || self.s.replayed {
             return;
         }
         let dir = Path::new(&self.s.run).join("gate-fault");
@@ -4603,7 +4603,6 @@ fn add_timing<W: World>(
     };
 }
 
-/// Whether the trial's builds compile through sccache.
 /// The user bus testenv starts its scope on, named in the trial's clean environment; both
 /// variables or neither, since testenv refuses on either one empty.
 fn user_bus(ctx: &Ctx) -> Vec<(String, String)> {
@@ -4623,6 +4622,7 @@ fn user_bus(ctx: &Ctx) -> Vec<(String, String)> {
     ]
 }
 
+/// Whether the trial's builds compile through sccache.
 pub(crate) fn cache_in_force(env: &[(String, String)]) -> bool {
     env.iter()
         .find(|(n, _)| n == "RUSTC_WRAPPER")
