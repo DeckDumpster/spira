@@ -564,6 +564,25 @@ fn a_running_record_past_its_cutoff_and_grace_is_ended_as_died_by_whoever_reads_
         (Admission::Wait("its test review is running".into()), 0)
     );
     assert_eq!(at(1000 + 90 + 61), (Admission::Begin, 1));
+    let mut third = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+    third.sessions = 3;
+    third.state = State::Running;
+    third.ended_by = None;
+    record::write(&f.run(), &third).unwrap();
+    let left = Left::default();
+    let a = gate::test_review::admit::admission(&gate::test_review::admit::Ask {
+        run: &f.run(),
+        git: &git,
+        landing: "main",
+        bead: "sp-x",
+        tip: &f.tip,
+        armed: true,
+        refuting: false,
+        now: 5000,
+        fx: &left,
+    });
+    assert!(matches!(a, Admission::Return(_)), "{a:?}");
+    assert_eq!(left.told.get(), 1);
     let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
     assert_eq!(rec.ended_by, Some(EndedBy::Died));
 }

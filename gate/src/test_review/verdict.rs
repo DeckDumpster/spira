@@ -29,6 +29,8 @@ pub fn reask(why: &str) -> String {
     )
 }
 
+pub const OUTSIDE: &str = "the answer is outside the form";
+
 fn finding(l: &str) -> Option<SendBack> {
     let rest = l.strip_prefix("- ")?;
     let mut parts = rest.splitn(3, " — ");
@@ -51,7 +53,7 @@ fn finding(l: &str) -> Option<SendBack> {
 }
 
 pub fn parse(answer: &str) -> Verdict {
-    let outside = |why: &str| Verdict::None(format!("the answer is outside the form: {why}"));
+    let outside = |why: &str| Verdict::None(format!("{OUTSIDE}: {why}"));
     let mut lines = answer
         .lines()
         .map(str::trim_end)

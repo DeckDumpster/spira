@@ -30,11 +30,17 @@ pub fn push_send_backs(sink: &spira_otel::metrics::MetricsSink, rec: &record::Re
 
 /// The counts and the seconds of one ended review, for the gate-tooling panel.
 pub fn push_outcome(sink: &spira_otel::metrics::MetricsSink, rec: &record::Record) {
-    let mut points = vec![spira_otel::metrics::Point::Seconds {
-        name: SECONDS,
-        value: rec.duration_secs as f64,
-    }];
-    let outside = rec.notes.iter().any(|n| n.contains("outside the form"));
+    let mut points = Vec::new();
+    if rec.ended_by != Some(record::EndedBy::Died) {
+        points.push(spira_otel::metrics::Point::Seconds {
+            name: SECONDS,
+            value: rec.duration_secs as f64,
+        });
+    }
+    let outside = rec
+        .notes
+        .iter()
+        .any(|n| n.contains(super::verdict::OUTSIDE));
     for (name, hit) in [
         (DIED, rec.ended_by == Some(record::EndedBy::Died)),
         (CUT, rec.ended_by == Some(record::EndedBy::Cut)),
