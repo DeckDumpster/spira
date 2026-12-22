@@ -609,12 +609,7 @@ pub fn ask_operator_unsent(
     bead_id: &str,
     body: &str,
 ) -> Result<String, Unsent> {
-    let mail_sh = std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| "mail".to_string());
-    ask_via_unsent(
-        (&mail_sh, FILING_SECS),
-        &operator_argv(from, subject, default, class, bead_id),
-        body,
-    )
+    send_ask_unsent(&operator_argv(from, subject, default, class, bead_id), body)
 }
 
 /// A question about operating the loop: the Concierge's, so it carries no `--class`.
@@ -673,11 +668,12 @@ fn mail_argv(
 }
 
 fn send_ask(argv: &[String], body: &str) -> Result<String, String> {
-    // mail, by name on the launcher's PATH (sp-gypjk); SPIRA_MAIL_SH is the harness-wide
-    // binary-override seam.
+    send_ask_unsent(argv, body).map_err(|u| u.said)
+}
+
+fn send_ask_unsent(argv: &[String], body: &str) -> Result<String, Unsent> {
     let mail_sh = std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| "mail".to_string());
-    // An ask files its decision bead, so it is a filing and waits as one.
-    ask_via((&mail_sh, FILING_SECS), argv, body)
+    ask_via_unsent((&mail_sh, FILING_SECS), argv, body)
 }
 
 fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result<String, String> {
