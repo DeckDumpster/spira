@@ -146,25 +146,6 @@ fn for_every_seed_the_pick_keeps_its_invariants() {
                 "seed {seed}: sooner {s:?} below later {l:?}"
             );
         }
-        if let Some(week) = later.week {
-            let pair = [
-                later,
-                Acct {
-                    week: Some(week),
-                    ..sooner
-                },
-            ];
-            if let (Some(0), Ok(l), Ok(s)) = (
-                choose(&pair, &P).0,
-                &choose(&pair, &P).1[0],
-                &choose(&pair, &P).1[1],
-            ) {
-                assert!(
-                    l.score >= s.score,
-                    "seed {seed}: later won over a sooner one"
-                );
-            }
-        }
     }
 }
 

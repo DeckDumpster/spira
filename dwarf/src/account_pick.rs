@@ -195,18 +195,25 @@ impl Pick {
 pub const SHOWN_AFTER_ACTIVATION: usize = 10;
 
 /// Records `line` among the picks made under the activation `release`; the tenth returns all ten.
+/// Each pick claims its own numbered file, so dwarves picking at once cannot both take the tenth.
 pub fn record_pick(run: &Path, release: &str, line: &str) -> Option<String> {
-    let dir = run.join("account-picks.d");
-    let file = dir.join(release.replace('/', "%"));
-    let mut lines = std::fs::read_to_string(&file).unwrap_or_default();
-    if lines.lines().count() >= SHOWN_AFTER_ACTIVATION {
-        return None;
-    }
-    lines.push_str(&line.replace('\n', " "));
-    lines.push('\n');
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(&file, &lines);
-    (lines.lines().count() == SHOWN_AFTER_ACTIVATION).then_some(lines)
+    use std::io::Write;
+    let dir = run.join("account-picks.d").join(release.replace('/', "%"));
+    std::fs::create_dir_all(&dir).ok()?;
+    let line = line.replace('\n', " ");
+    let slot = (0..SHOWN_AFTER_ACTIVATION).find(|n| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(format!("{n:02}")))
+            .and_then(|mut f| writeln!(f, "{line}"))
+            .is_ok()
+    })?;
+    (slot == SHOWN_AFTER_ACTIVATION - 1).then(|| {
+        (0..SHOWN_AFTER_ACTIVATION)
+            .filter_map(|n| std::fs::read_to_string(dir.join(format!("{n:02}"))).ok())
+            .collect()
+    })
 }
 
 fn live(h: Option<Held>, lasting: bool, held_at: Option<i64>, now: i64) -> Option<Held> {
@@ -492,6 +499,130 @@ mod tests {
         assert_eq!(said[9].as_deref().unwrap().lines().count(), 10);
         assert!(said[10..].iter().all(Option::is_none));
         assert!(record_pick(d.path(), "rel-b", "first").is_none());
+    }
+
+    fn held(util: f64, age: i64, reset: i64) -> Option<Held> {
+        Some(Held {
+            util,
+            reset,
+            observed_at: NOW - age,
+        })
+    }
+
+    fn reading(five: Option<Held>, seven: Option<Held>) -> Reading {
+        Reading {
+            five_hour: five,
+            seven_day: seven,
+            held_at: None,
+        }
+    }
+
+    fn pick_on(
+        readings: &[(&str, Option<Reading>)],
+        lasting: &[&str],
+        open: &[&str],
+        now: i64,
+    ) -> Pick {
+        let dirs: Vec<PathBuf> = readings.iter().map(|(d, _)| PathBuf::from(d)).collect();
+        let named = |d: &Path, of: &[&str]| of.iter().any(|o| Path::new(o) == d);
+        pick_with(
+            &dirs,
+            &Basis {
+                reading: &|d| {
+                    readings
+                        .iter()
+                        .find(|(n, _)| Path::new(n) == d)
+                        .and_then(|(_, r)| *r)
+                },
+                open: &|d| open.is_empty() || named(d, open),
+                lasting: &|d| named(d, lasting),
+                first_by_session: &|d| !named(d, lasting),
+                why_unknown: &|_| "test",
+                running: &|_| 0,
+                costs: &|_| Costs::default(),
+                params: P,
+            },
+            now,
+        )
+    }
+
+    #[test_id(tap0009)]
+    #[test]
+    fn a_used_up_sign_in_is_not_picked_until_its_reset_and_then_is_open_to_a_probe() {
+        let reset = NOW + 3 * 3600;
+        let spent = spira_config::claude_usage::spent_until(Reading::default(), reset, NOW - 7200);
+        let other = reading(None, held(0.9, 0, FAR));
+        let by = [("acc/a", Some(spent)), ("acc/b", Some(other))];
+        for lasting in [&[][..], &["acc/a"][..]] {
+            let p = pick_on(&by, lasting, &[], NOW);
+            assert_eq!(p.index, Some(1), "before the reset");
+            assert!(matches!(p.scores[0], DirScore::Skipped(_)));
+        }
+        let only = pick_on(&by[..1], &["acc/a"], &[], NOW);
+        assert_eq!(only.index, None);
+        let after = pick_on(&by, &["acc/a"], &[], reset);
+        assert!(
+            matches!(after.scores[0], DirScore::Unmeasured { .. }),
+            "its reset has come but a tool's room is not known until the probe answers"
+        );
+    }
+
+    const FAR: i64 = NOW + 100_000;
+
+    #[test_id(tap0010)]
+    #[test]
+    fn a_lasting_reading_is_scored_at_any_age_until_its_week_resets() {
+        let a = Some(reading(None, held(0.8, 0, FAR)));
+        let old = Some(reading(None, held(0.1, 100_000, NOW + 3_600)));
+        assert_eq!(
+            pick_on(&[("acc/a", a), ("acc/b", old)], &["acc/b"], &[], NOW).index,
+            Some(1)
+        );
+        let passed = Some(reading(None, held(0.1, 100_000, NOW - 1)));
+        let p = pick_on(&[("acc/a", a), ("acc/b", passed)], &["acc/b"], &[], NOW);
+        assert_eq!(p.index, Some(0), "a reset window says nothing");
+        assert!(matches!(p.scores[1], DirScore::Unmeasured { .. }));
+    }
+
+    #[test_id(tap0011)]
+    #[test]
+    fn a_tool_with_no_reading_is_never_picked_even_alone_and_a_tie_goes_to_list_order() {
+        let tool = pick_on(&[("acc/a", None)], &["acc/a"], &[], NOW);
+        assert_eq!(tool.index, None);
+        assert!(tool
+            .describe(&[PathBuf::from("acc/a")])
+            .contains("usage unknown, not used (test)"));
+        let r = Some(reading(None, held(0.3, 0, FAR)));
+        let tied = [("acc/a", r), ("acc/b", r), ("acc/c", r)];
+        assert_eq!(pick_on(&tied, &[], &[], NOW).index, Some(0));
+        assert_eq!(pick_on(&tied, &[], &["acc/b", "acc/c"], NOW).index, Some(1));
+        assert_eq!(
+            pick_on(&tied, &[], &["acc/z"], NOW).index,
+            None,
+            "every account paused"
+        );
+    }
+
+    #[test_id(tap0012)]
+    #[test]
+    fn a_reading_exactly_fifteen_minutes_old_counts_and_a_session_held_one_counts_though_its_event_is_old(
+    ) {
+        let week = |age| Some(reading(None, held(0.5, age, FAR)));
+        let by = |r| [("acc/a", r), ("acc/b", None)];
+        assert!(matches!(
+            pick_on(&by(week(900)), &[], &[], NOW).scores[0],
+            DirScore::Scored(_)
+        ));
+        assert!(
+            matches!(&pick_on(&by(week(901)), &[], &[], NOW).scores[0], DirScore::Scored(s) if s.week_left == 1.0)
+        );
+        let kept = Reading {
+            held_at: Some(NOW - 30),
+            ..reading(None, held(0.5, 20 * 60, FAR))
+        };
+        assert!(
+            matches!(&pick_on(&by(Some(kept)), &[], &[], NOW).scores[0], DirScore::Scored(s) if s.week_left == 0.5)
+        );
     }
 
     #[test_id(tap0007)]
