@@ -194,7 +194,7 @@ fn drive(backend: &str) {
             said("images --all --quiet --no-trunc"),
             said("image inspect x"),
             said("image prune -f"),
-            said("volume prune -f"),
+            said("volume prune -f --filter label=spira.throwaway=1"),
         ]
     );
     assert_eq!(lines(&sentinel), Vec::<String>::new(), "{other} was run");
@@ -496,7 +496,11 @@ fn keeps_the_offline_images(backend: &str) {
     assert!(disk.resolves(&q), "a round check's image was removed");
     assert!(!disk.resolves(&online), "no offline policy names it");
     assert!(!disk.resolves(&u), "an unrelated dangling image stayed");
-    assert!(disk.called("volume prune -f"), "{:?}", disk.calls());
+    assert!(
+        disk.called("volume prune -f --filter label=spira.throwaway=1"),
+        "{:?}",
+        disk.calls()
+    );
 }
 
 #[test_id(t0e71mo)]
@@ -550,7 +554,13 @@ fn a_policy_unreadable_when_the_prune_reads_it_removes_no_image_and_is_named() {
     assert!(why.contains("check policies"), "{why}");
     assert!(why.contains("repo.scratch.check_policy"), "{why}");
     assert!(disk.resolves(&p) && disk.resolves(&u));
-    assert_eq!(disk.calls(), ["target-reap", "volume prune -f"]);
+    assert_eq!(
+        disk.calls(),
+        [
+            "target-reap",
+            "volume prune -f --filter label=spira.throwaway=1"
+        ]
+    );
 }
 
 #[test_id(t7gkw0g)]
@@ -597,7 +607,11 @@ fn an_image_that_cannot_be_kept_stops_the_image_prune_and_not_the_volume_prune()
     assert!(why.contains("keeping the offline images"), "{why}");
     assert!(disk.resolves(&p) && disk.resolves(&u));
     assert!(!disk.called("image prune -f"), "{:?}", disk.calls());
-    assert!(disk.called("volume prune -f"), "{:?}", disk.calls());
+    assert!(
+        disk.called("volume prune -f --filter label=spira.throwaway=1"),
+        "{:?}",
+        disk.calls()
+    );
 }
 
 /// A `Real` host whose podman is `script`, run from the fixture's own directory with

@@ -4,7 +4,7 @@
 
 use deciders::host_wire::{self as wire, UnitStep};
 
-use spira_config::container_backend::{Backend, Cleanup, CLEANUP_KEY};
+use spira_config::container_backend::{Backend, Cleanup, CLEANUP_KEY, THROWAWAY_LABEL};
 
 use crate::keep;
 use crate::read::{self, Client, Host};
@@ -76,11 +76,16 @@ pub fn argv(
                 Cleanup::Spira => backend().map(Some),
             }) {
                 Ok(Some(b)) => {
+                    let label = format!("label={THROWAWAY_LABEL}");
                     for verb in ["image", "volume"] {
                         let client = Client::of(b.clone(), seams);
+                        let mut tail = vec![verb, "prune", "-f"];
+                        if verb == "volume" {
+                            tail.extend(["--filter", &label]);
+                        }
                         cmds.push(Cmd {
                             program: client.program.clone(),
-                            args: client.argv(&[verb, "prune", "-f"]),
+                            args: client.argv(&tail),
                             scrub: client.scrub(),
                             keeping: (verb == "image").then_some(client),
                         });
@@ -187,7 +192,7 @@ mod tests {
             [
                 "target-reap",
                 "podman image prune -f",
-                "podman volume prune -f"
+                "podman volume prune -f --filter label=spira.throwaway=1"
             ]
         );
     }
@@ -202,7 +207,7 @@ mod tests {
             [
                 "target-reap",
                 "docker -H unix:///run/docker.sock image prune -f",
-                "docker -H unix:///run/docker.sock volume prune -f"
+                "docker -H unix:///run/docker.sock volume prune -f --filter label=spira.throwaway=1"
             ]
         );
     }

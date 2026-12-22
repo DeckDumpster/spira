@@ -9,7 +9,7 @@ use crate::docker;
 use crate::prune::Landing;
 use crate::settings::Source;
 use spira_config::bounded::Counted as _;
-use spira_config::container_backend::Backend;
+use spira_config::container_backend::{Backend, THROWAWAY_LABEL};
 use spira_config::process::{cfg, cfg_parse};
 use spira_config::recipe::HAND_BUILD;
 use spira_config::testenv_network::{Network, OFFLINE_NETWORK};
@@ -1429,6 +1429,14 @@ impl Driver<'_> {
             img,
         ])
         .collect();
+        let throwaway = target_volume
+            .iter()
+            .cloned()
+            .chain(state_volume.then(|| format!("{name}-state")))
+            .chain([format!("{name}-cargo-reg"), format!("{name}-cargo-git")]);
+        for v in throwaway {
+            self.pq(&["volume", "create", "--label", THROWAWAY_LABEL, &v]);
+        }
         let ran = self.host.engine(&run, Io::Loud).0;
         if cid != own_cid {
             if let Some(id) = self.host.read(&cid) {
