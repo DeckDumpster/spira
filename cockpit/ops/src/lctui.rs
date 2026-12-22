@@ -2509,13 +2509,13 @@ mod tests {
             no_usage: true,
             ..live_account()
         };
-        let line = account_line(&used, NOW);
+        let line = account_line(&used, NOW, true);
         let probe = pacific_clock(NOW + 3_600, NOW).unwrap();
         assert!(
             line.contains("USED UP") && line.contains(&format!("probe {probe}")),
             "{line}"
         );
-        assert!(!account_line(&live_account(), NOW).contains("USED UP"));
+        assert!(!account_line(&live_account(), NOW, true).contains("USED UP"));
     }
 
     // covers: UC-cockpit-observability-52
