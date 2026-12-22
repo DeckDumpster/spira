@@ -7230,7 +7230,14 @@ mod tests {
                 log.display()
             ),
         );
-        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
+        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_STORE_PATH", "")]);
+        let _env = testkit::env(&[
+            ("SPIRA_MAIL_SH", Some(&mail.to_string_lossy())),
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+        ]);
+        let host = crate::control::served::Host::unconfigured(std::sync::Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        ));
         let question = format!("{} Which way?", "a long question ".repeat(40));
         let args: Vec<String> = [
             question.as_str(),
@@ -7248,7 +7255,7 @@ mod tests {
         .iter()
         .map(|a| a.to_string())
         .collect();
-        let (_, out) = super::cmd_blocked(&crate::control::served::process(), "sp-x", &args);
+        let (_, out) = super::cmd_blocked(&host, "sp-x", &args);
         assert!(!out.contains("could not be delivered"), "{out}");
         let seen = std::fs::read_to_string(&log).unwrap();
         let to_concierge = seen.split("send concierge").nth(1).expect(&seen);
@@ -7272,7 +7279,14 @@ mod tests {
                 mail::repeat::REFUSED_EXIT
             ),
         );
-        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
+        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_STORE_PATH", "")]);
+        let _env = testkit::env(&[
+            ("SPIRA_MAIL_SH", Some(&mail.to_string_lossy())),
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+        ]);
+        let host = crate::control::served::Host::unconfigured(std::sync::Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        ));
         let args: Vec<String> = [
             "Which way?",
             "--default",
@@ -7289,7 +7303,7 @@ mod tests {
         .iter()
         .map(|a| a.to_string())
         .collect();
-        let (code, out) = super::cmd_blocked(&crate::control::served::process(), "sp-x", &args);
+        let (code, out) = super::cmd_blocked(&host, "sp-x", &args);
         assert_ne!(code, 0, "{out}");
         assert!(out.contains("already out"), "{out}");
         let seen = std::fs::read_to_string(&log).unwrap();

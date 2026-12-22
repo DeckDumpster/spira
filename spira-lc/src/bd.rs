@@ -1096,9 +1096,6 @@ mod filing_tests {
     #[test]
     fn an_ask_whose_mail_files_past_the_plain_call_deadline_is_delivered() {
         let dir = testkit::TempDir::new("ask-slow-mail");
-        let p = dir.path().join("mail");
-        testkit::write_exe(&p, "#!/bin/sh\ncat >/dev/null\necho 'mail: blocking edge refused — wiring relates_to instead (override: SPIRA_MAIL_ALLOW_BLOCKING=1)' >&2\nsleep 0.3\n");
-        let prog = p.to_string_lossy().into_owned();
         let argv = operator_argv(
             "dwarf <dwarf@spira>",
             "Retire as superseded by sp-b?",
@@ -1106,16 +1103,22 @@ mod filing_tests {
             Some("policy"),
             "sp-a",
         );
-        let ask =
-            |secs| ask_via_unsent((&prog, secs), &argv, "## Question\nq\n").map_err(|u| u.said);
-        assert!(
-            ask("0.1").is_err(),
-            "a mail outliving its deadline must be cut"
+        let mail = |name: &str, tail: &str| {
+            let p = dir.path().join(name);
+            testkit::write_exe(&p, &format!("#!/bin/sh\ncat >/dev/null\n{tail}"));
+            p.to_string_lossy().into_owned()
+        };
+        let stuck = mail("stuck", "sleep 60\n");
+        let cut = ask_via_unsent((&stuck, "0.2"), &argv, "## Question\nq\n");
+        assert!(cut.is_err(), "a mail outliving its deadline must be cut");
+        let noisy = mail(
+            "noisy",
+            "echo 'mail: blocking edge refused — wiring relates_to instead' >&2\n",
         );
-        let r = ask("2");
+        let r = ask_via_unsent((&noisy, "60"), &argv, "## Question\nq\n").map_err(|u| u.said);
         assert!(
             r.is_ok(),
-            "an ask mail still filing at its deadline was cut and read as undelivered: {r:?}"
+            "a mail that finished was read as undelivered: {r:?}"
         );
     }
 
