@@ -320,6 +320,7 @@ pub fn file_strict_refusals(path: &Path, doc: &SpiraToml) -> Vec<String> {
             let root = toml::Value::Table(root);
             refusals.extend(require_roster_covers_partitions(&root).err());
             refusals.extend(require_roster_declares_models(&root).err());
+            refusals.extend(require_listed_tools_read_usage(&root).err());
         }
         Err(e) => refusals.push(e),
     }
@@ -679,8 +680,9 @@ pub struct ToolSection {
     pub dirs: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// The program and arguments that print the account's remaining usage as JSON; unset, the
-    /// tool's usage is not read. A leading `~/` is the sign-in.
+    /// The program and arguments that print the account's remaining usage as JSON, run in the
+    /// tool's box on its sign-in; a tool listed in `sign_ins` must set it. A leading `~/` is the
+    /// sign-in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_command: Vec<String>,
     /// Seconds in which `usage_command` is run at most once, however many sessions are given out
@@ -1324,11 +1326,42 @@ pub fn validate_strict(text: &str) -> Result<(SpiraToml, Vec<String>), String> {
     let root: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     require_roster_covers_partitions(&root)?;
     require_roster_declares_models(&root)?;
+    require_listed_tools_read_usage(&root)?;
     Ok((doc, warnings))
 }
 
 /// A rostered persona with no `persona.<name>.model` is called and dies before its session
 /// starts: refused here, naming the key, rather than at every call.
+/// A tool on a persona's `sign_ins` with no `usage_command` gets no builder, since its usage is
+/// never read: refused here, naming the tool and the command that sets it.
+fn require_listed_tools_read_usage(root: &toml::Value) -> Result<(), String> {
+    let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else {
+        return Ok(());
+    };
+    for (name, persona) in personas {
+        let listed: Vec<&str> = match persona.get("sign_ins") {
+            Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
+            Some(toml::Value::String(s)) => vec![s.as_str()],
+            _ => continue,
+        };
+        for entry in listed.into_iter().filter_map(SignInEntry::parse) {
+            let reads = root
+                .get("tool")
+                .and_then(|t| t.get(&entry.tool))
+                .and_then(|t| t.get("usage_command"))
+                .and_then(|u| u.as_array())
+                .is_some_and(|u| !u.is_empty());
+            if !entry.is_claude() && !reads {
+                return Err(format!(
+                    "persona.{name}.sign_ins lists tool {tool:?}, which declares no tool.{tool}.usage_command — its usage is never read, so no session starts on it; run `spira-config set tool.{tool}.usage_command '[\"<program>\", \"usage\", \"--json\"]' \"$SPIRA_TOML\"`",
+                    tool = entry.tool
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
     let Some(spira) = root.get("spira").and_then(|v| v.as_table()) else {
         return Ok(());

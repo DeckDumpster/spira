@@ -239,6 +239,7 @@ pub(crate) mod verdict_run {
                 env: &env,
                 clock,
                 sleep: &|_| {},
+                readers: &crate::restrict::NoReaders,
             },
             ledger: Ledger {
                 path: PathBuf::from("nonexistent/ledger"),
@@ -2807,6 +2808,19 @@ pub(crate) mod verdict_run {
     const USAGE_OK: &str = r#"usage_command = ["sh", "-c", "echo '{\"five_hour\":{\"utilization\":0.1,\"resets_at\":4102444800}}'"]
 "#;
 
+    /// What the box's usage call would have kept for every tool sign-in `rune` lists.
+    fn kept_usage(run: &Path, rune: &str, spec: &str, now: i64) {
+        let answer = r#"{"five_hour":{"utilization":0.1,"resets_at":4102444800}}"#;
+        for e in crate::conf::persona_sign_ins(rune, spec).unwrap() {
+            let src = spira_config::tool_usage::Source {
+                key: spira_config::tool_usage::key(&e),
+                window_secs: 60,
+                ..Default::default()
+            };
+            spira_config::tool_usage::refresh_with(run, &src, now, || Ok(answer.to_string()));
+        }
+    }
+
     fn signed_in_dir(root: &Path) -> PathBuf {
         let dir = root.join("accounts/builder");
         std::fs::create_dir_all(&dir).unwrap();
@@ -3077,6 +3091,7 @@ pub(crate) mod verdict_run {
                     let name = format!("{}.{file}.md", r.s.bead);
                     std::fs::write(r.conf.run.join(name), text).unwrap();
                 }
+                kept_usage(&r.conf.run, "builder", &r.conf.s("SPIRA_TOML"), 0);
                 r.resolve_sign_in()?;
                 r.session(root).map_err(|a| format!("{a:?}"))
             },
@@ -4356,6 +4371,7 @@ pub(crate) mod verdict_run {
                     std::fs::write(r.conf.run.join(name), text).unwrap();
                 }
                 let _ = std::fs::remove_dir_all(r.conf.run.join("account-reading.d"));
+                kept_usage(&r.conf.run, "builder", &r.conf.s("SPIRA_TOML"), r.now());
                 if let Some(util) = claude_used {
                     let window =
                         serde_json::json!({"utilization": util, "resetsAt": r.now() + 3600});
@@ -4456,61 +4472,91 @@ pub(crate) mod verdict_run {
 
     #[test_id(tvbxp97)]
     #[test]
-    fn a_start_waits_for_the_first_usage_call_only_once_and_a_failure_names_no_account() {
+    fn a_pick_never_runs_a_boxed_tools_usage_command_and_has_one_box_read_it_per_window() {
+        struct Readers(std::sync::Mutex<Vec<String>>);
+        impl crate::restrict::UsageReaders for Readers {
+            fn start(&self, entry: &SignInEntry) {
+                self.0.lock().unwrap().push(entry.to_string());
+            }
+        }
         let root = testkit::TempDir::new("dwarf-signin-usage");
-        let claude = signed_in_dir(root.path());
         let home = stand_home(root.path());
         let script = root.path().join("usage");
+        testkit::write_exe(
+            &script,
+            &format!(
+                "#!/bin/sh\necho x >> '{}'\n",
+                root.path().join("host-calls").display()
+            ),
+        );
         let run = root.path().join("run");
-        let entries: Vec<_> = [
-            format!("claude:{}", claude.display()),
-            format!("stand:{}", home.display()),
-        ]
-        .iter()
-        .map(|e| spira_config::SignInEntry::parse(e).unwrap())
-        .collect();
+        let entry = SignInEntry::parse(&format!("stand:{}", home.display())).unwrap();
         let over = format!(
             "{}\n[tool.stand]\ncommand = [\"~/stand\", \"acp\"]\nusage_command = [\"{}\"]\nusage_window_secs = 7\n",
             builder_names(None),
             script.display()
         );
         let spec = spec_over(root.path(), &over);
+        let readers = Readers(Default::default());
         let at = |t: i64| {
-            let started = std::time::Instant::now();
-            let picked = crate::restrict::sign_in_checked(
+            crate::restrict::sign_in_checked(
                 "builder",
                 &spec,
-                &entries,
+                std::slice::from_ref(&entry),
                 &run,
                 &run.join("capacity-pause"),
                 t,
                 None,
                 false,
-            );
-            assert!(picked.is_ok());
-            started.elapsed()
+                &readers,
+            )
         };
-        for (t, body, want) in [
-            (100, "sleep 3; echo '{}'", "unreadable answer"),
-            (1_000, "echo $HOME; exit 4", "call failed"),
-        ] {
-            testkit::write_exe(&script, &format!("#!/bin/sh\n{body}\n"));
-            assert!(at(t) < std::time::Duration::from_secs(20), "{body}");
-            assert!(at(t + 1) < std::time::Duration::from_secs(1));
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
-            let failed = loop {
-                match spira_config::tool_usage::read(&run, "stand").and_then(|r| r.failed) {
-                    Some(why) if why == want => break why,
-                    _ if std::time::Instant::now() > end => panic!("no failure recorded"),
-                    _ => std::thread::sleep(std::time::Duration::from_millis(50)),
-                }
-            };
-            let kept = std::fs::read_to_string(run.join("tool-usage.d/stand")).unwrap();
-            assert!(
-                !failed.contains("stand") && !kept.contains(&home.display().to_string()),
-                "{kept}"
-            );
+        for t in 100..110 {
+            let refused = at(t).expect_err("no reading is no builder").text;
+            assert!(refused.contains("usage unknown"), "{refused}");
         }
+        assert_eq!(
+            readers.0.lock().unwrap().len(),
+            2,
+            "windows of 7 s: 100, 107"
+        );
+        assert!(!root.path().join("host-calls").exists());
+
+        let key = spira_config::tool_usage::key(&entry);
+        let src = crate::restrict::usage_source(
+            "stand",
+            &spira_config::ToolSection::default(),
+            &entry.path,
+        );
+        let failed = |why: &str| {
+            spira_config::tool_usage::refresh_with(
+                &run,
+                &spira_config::tool_usage::Source {
+                    window_secs: 1,
+                    ..src.clone()
+                },
+                200,
+                || Err(why.to_string()),
+            )
+        };
+        let answer = format!(
+            r#"{{"five_hour":{{"utilization":0.1,"resets_at":{}}}}}"#,
+            4_102_444_800i64
+        );
+        assert!(spira_config::tool_usage::refresh_with(
+            &run,
+            &src,
+            150,
+            || Ok(answer)
+        ));
+        assert!(at(151).is_ok());
+        assert!(failed("call failed: Error: Please sign in"));
+        let refused = at(201).expect_err("a failed call leaves no builder on the older reading");
+        assert!(refused.text.contains("usage unknown"), "{}", refused.text);
+        assert!(spira_config::tool_usage::read(&run, &key)
+            .unwrap()
+            .failed
+            .is_some());
     }
 
     #[test_id(tsi0003)]
@@ -4557,6 +4603,7 @@ pub(crate) mod verdict_run {
                 0,
                 Some(&NoVolume),
                 true,
+                &crate::restrict::NoReaders,
             )
             .unwrap_err()
             .text;
@@ -4620,6 +4667,7 @@ pub(crate) mod verdict_run {
                         r.now(),
                         serde_json::json!({"utilization": 0.98, "resetsAt": r.now() + 3600}),
                     );
+                    kept_usage(r.run_dir(), "builder", &r.conf.s("SPIRA_TOML"), now);
                     spira_config::claude_usage::record(
                         r.run_dir(),
                         &claude,
@@ -6065,6 +6113,7 @@ pub(crate) mod verdict_run {
                 now,
                 None,
                 false,
+                &crate::restrict::NoReaders,
             )
         };
         let reset = 10_000;
@@ -6098,6 +6147,7 @@ pub(crate) mod verdict_run {
             0,
             None,
             false,
+            &crate::restrict::NoReaders,
         )
         .expect_err("refused");
         assert!(
@@ -7257,6 +7307,7 @@ pub(crate) mod verdict_run {
                 env: &env,
                 clock: &|| 0,
                 sleep: &|_| {},
+                readers: &crate::restrict::NoReaders,
             },
             ledger: Ledger {
                 path: PathBuf::from("nonexistent/ledger"),

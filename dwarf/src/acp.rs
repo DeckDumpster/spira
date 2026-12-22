@@ -32,6 +32,28 @@ pub struct Ask<'a> {
     pub init: String,
 }
 
+/// What `tool` declares of its box, for the sign-in at `signin`; its hook is not installed.
+pub fn declared(tool: &ToolSection, signin: &Path) -> Result<Declares, String> {
+    let addresses = tool
+        .addresses
+        .iter()
+        .map(|a| {
+            let (host, port) = a.rsplit_once(':').ok_or(format!("{a}: not host:port"))?;
+            Ok(Address {
+                host: host.to_string(),
+                port: port.parse().map_err(|e| format!("{a}: {e}"))?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Declares {
+        signin: signin.display().to_string(),
+        addresses,
+        dirs: tool.dirs.iter().map(PathBuf::from).collect(),
+        env: tool.env.clone(),
+        hook: false,
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct Launch {
     /// The adapter's arguments, `acp` to `--`.
@@ -94,18 +116,7 @@ impl Launch {
             Some(rest) => format!("{SIGNIN}/{rest}"),
             None => word.clone(),
         };
-        let addresses = ask
-            .tool
-            .addresses
-            .iter()
-            .map(|a| {
-                let (host, port) = a.rsplit_once(':').ok_or(format!("{a}: not host:port"))?;
-                Ok(Address {
-                    host: host.to_string(),
-                    port: port.parse().map_err(|e| format!("{a}: {e}"))?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
+        let declares = declared(ask.tool, ask.signin)?;
         if ask.tool.command.is_empty() {
             return Err("the tool names no command".to_string());
         }
@@ -148,11 +159,8 @@ impl Launch {
             adapter,
             boxed: BoxSpec {
                 tool: Declares {
-                    signin: ask.signin.display().to_string(),
-                    addresses,
-                    dirs: ask.tool.dirs.iter().map(PathBuf::from).collect(),
-                    env: ask.tool.env.clone(),
                     hook: hooked,
+                    ..declares
                 },
                 bead: ask.bead.to_string(),
                 id_prefix: ask.id_prefix.to_string(),
@@ -163,6 +171,12 @@ impl Launch {
                 read_only: false,
                 reviewer,
                 builds: None,
+                usage: (here && !ask.tool.usage_command.is_empty()).then(|| {
+                    crate::boxed::UsageCheck {
+                        dir: ask.run.join(spira_config::tool_usage::DIR),
+                        source: crate::restrict::usage_source(ask.name, ask.tool, ask.signin),
+                    }
+                }),
             },
             tool: command,
         })

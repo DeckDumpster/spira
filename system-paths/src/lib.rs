@@ -46,6 +46,8 @@ pub mod boxed {
     pub const SIGNIN: &str = "/spira/signin/home";
     /// What init reads and says, closed to all but the tool's user.
     pub const STATUS: &str = "/spira/status";
+    /// The host's `tool-usage.d`, where the box keeps the sign-in's usage reading and its lock.
+    pub const USAGE: &str = "/spira/usage";
     /// The sockets out of the box, closed to all but the tool's user.
     pub const SOCKETS: &str = "/spira/sock";
     /// The sockets the commands may connect to.

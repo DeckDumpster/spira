@@ -588,21 +588,6 @@ impl Run<'_> {
         o.success() && o.stdout.contains(&self.s.bead)
     }
 
-    /// A session on a tool whose usage is read has ended: ask once for the window.
-    fn read_tool_usage(&self) {
-        let Some((name, section)) = self.s.tool_sign_in.as_ref().and_then(|s| s.tool.as_ref())
-        else {
-            return;
-        };
-        if section.usage_command.is_empty() {
-            return;
-        }
-        let sign_in = &self.s.tool_sign_in.as_ref().expect("matched above").dir;
-        let src = crate::restrict::usage_source(name, section, sign_in);
-        let handle = spira_config::tool_usage::refresh_detached(self.run_dir(), src, self.now());
-        spira_config::tool_usage::wait(handle, std::time::Duration::from_secs(25));
-    }
-
     pub(crate) fn sign_in_reading(
         &self,
         entry: &spira_config::SignInEntry,
@@ -614,7 +599,7 @@ impl Run<'_> {
             .and_then(|s| s.tool.as_ref())
             .is_some_and(|(_, section)| !section.usage_command.is_empty());
         if read_by_tool {
-            spira_config::tool_usage::read(self.run_dir(), &entry.tool)
+            spira_config::tool_usage::read(self.run_dir(), &spira_config::tool_usage::key(entry))
                 .map(|t| t.reading)
                 .unwrap_or_default()
         } else {
@@ -646,7 +631,12 @@ impl Run<'_> {
         let until = if at > now { at } else { now + window };
         let read_by_tool = section.is_some_and(|(_, t)| !t.usage_command.is_empty());
         let wrote = if read_by_tool {
-            spira_config::tool_usage::record_used_up(self.run_dir(), &entry.tool, until, now)
+            spira_config::tool_usage::record_used_up(
+                self.run_dir(),
+                &spira_config::tool_usage::key(entry),
+                until,
+                now,
+            )
         } else {
             spira_config::claude_usage::record_used_up(self.run_dir(), &entry.path, until, now)
         };
@@ -703,7 +693,6 @@ impl Run<'_> {
         let id = self.s.bead.clone();
         let f = self.rune.name.clone();
         self.stop_heartbeat();
-        self.read_tool_usage();
         self.measure_builder_use();
         let lc = self.lc_bead(&id);
         self.s.submitted_at = lc
@@ -841,6 +830,8 @@ impl Run<'_> {
             // the row is already back in the queue: nothing to gather, nothing to charge
         } else if self.handed_on(&id) {
             i.handed_on = true;
+        } else if self.s.usage_refusal.is_some() {
+            i.usage_refused = true;
         } else if let Some(r) = cr {
             i.capacity = true;
             reset = r.to_string();
@@ -969,6 +960,25 @@ impl Run<'_> {
                     None => "Returned unchanged by dwarf: the account's capacity window was spent mid-session, so this bead was never judged. No attempt was charged and nothing about the work is implied. Calling is paused until the window reopens.".to_string(),
                 });
                 self.log(&format!("{f}: {id} returned unchanged — the account ran out of capacity, no attempt charged"));
+                return self.finish(rc, &status);
+            }
+            NoteKey::UsageRefused => {
+                let entry = self
+                    .running_sign_in()
+                    .map_or("the sign-in".to_string(), |e| e.to_string());
+                let why = match &self.s.usage_refusal {
+                    Some(spira_config::tool_usage::Gate::UsedUp { until }) => {
+                        format!("its usage is used up until {}", util::iso_utc(*until))
+                    }
+                    Some(spira_config::tool_usage::Gate::Unreadable(why)) => {
+                        format!("its usage could not be read ({why})")
+                    }
+                    _ => "its usage was refused".to_string(),
+                };
+                self.release();
+                self.bump_requeue(&cause);
+                self.note(&format!("Returned unchanged by dwarf: the box on {entry} started no session because {why}. No attempt was charged, nothing about the work is implied, and the item is claimable now."));
+                self.log(&format!("{f}: {id} returned unchanged — {entry}: {why}; no session started, no attempt charged"));
                 return self.finish(rc, &status);
             }
             NoteKey::SignIn => {

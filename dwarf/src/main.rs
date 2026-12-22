@@ -44,6 +44,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("bash-stdin", |_| run_bash_stdin()),
     ("stop", run_stop),
     ("capacity", run_capacity),
+    (dwarf::usage_reader::VERB, dwarf::usage_reader::main),
     ("transcript", run_transcript),
     ("convert-logs", run_convert_logs),
     ("ship-files", run_ship_files),
@@ -637,6 +638,9 @@ fn main() {
         timeout: None,
     };
     let sink = StdSink;
+    let readers = dwarf::restrict::SpawnReaders {
+        exe: std::env::current_exe().unwrap_or_else(|_| "dwarf".into()),
+    };
     let stop = Arc::new(Stop::default());
     session::watch_signals(Arc::clone(&stop));
     let clock = util::now_epoch;
@@ -653,6 +657,7 @@ fn main() {
             env: &env,
             clock: &clock,
             sleep: &|d| std::thread::sleep(d),
+            readers: &readers,
         },
         ledger: Ledger {
             path: conf.ledger(),

@@ -1537,3 +1537,17 @@ fn a_policy_picks_the_same_profile_for_a_bead_never_a_weightless_one_and_follows
         "the version is the policy's content"
     );
 }
+
+#[test_id(tl7u5ag)]
+#[test]
+fn a_tool_on_a_sign_ins_list_with_no_usage_command_is_refused_by_the_strict_load() {
+    let d = testkit::TempDir::new("spira-config-usage-listed");
+    let head = "[spira]\nid_prefix = \"sp\"\n[persona.builder]\nmodel = \"m\"\nsign_ins = [\"claude:/a\", \"stand:stand-home\"]\n[tool.stand]\ncommand = [\"stand\", \"acp\"]\n";
+    let e = strict_file(d.path(), "a.toml", head).unwrap_err();
+    assert!(
+        e.contains("tool.stand.usage_command") && e.contains("persona.builder"),
+        "{e}"
+    );
+    let fixed = format!("{head}usage_command = [\"stand\", \"usage\", \"--json\"]\n");
+    strict_file(d.path(), "b.toml", &fixed).unwrap();
+}

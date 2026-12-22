@@ -52,6 +52,7 @@ pub mod teardown;
 pub mod tools_fence;
 pub mod trace;
 pub mod transcript;
+pub mod usage_reader;
 pub mod util;
 pub mod verdict;
 pub mod worktree;

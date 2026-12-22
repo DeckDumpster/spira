@@ -71,6 +71,8 @@ pub struct Deps<'a> {
     pub clock: &'a (dyn Fn() -> i64 + Sync),
     /// The call jitter's sleep (sp-f4ig1): one second at a time, the stop flag checked between.
     pub sleep: &'a (dyn Fn(Duration) + Sync),
+    /// Starts the box that reads a sign-in's usage when a reading is owed.
+    pub readers: &'a dyn restrict::UsageReaders,
 }
 
 /// Everything learned along the way — dwarf.sh's globals, now fields.
@@ -123,6 +125,8 @@ pub struct State {
     pub fixture: Option<FixtureInfo>,
     pub fixture_lib: Option<PathBuf>,
     pub session_started: bool,
+    /// The box ended before its tool started: the sign-in's usage is used up or unreadable.
+    pub usage_refusal: Option<spira_config::tool_usage::Gate>,
     pub harness_red: Option<String>,
     /// Why the run failed with no session launched.
     pub pre_session_why: Option<String>,
@@ -834,6 +838,7 @@ impl<'a> Run<'a> {
             self.now(),
             Some(self.d.exec),
             self.s.controller_checked,
+            self.d.readers,
         );
         let signed = match signed {
             Ok(s) => s,
@@ -956,6 +961,7 @@ impl<'a> Run<'a> {
             self.now(),
             Some(self.d.exec),
             !registered,
+            self.d.readers,
         )
         .map_err(|e| format!("{id}: passed over — {}", e.text))?;
         if let Some(signed) = &signed {
@@ -3411,6 +3417,11 @@ impl<'a> Run<'a> {
         }
         // Interrupted: bash's trap ran before `SESSION_RC=$rc`, so SESSION_RC stays 0.
         self.check_stop()?;
+        if let Some(refusal) = self.stop.usage_refusal() {
+            self.s.usage_refusal = Some(refusal);
+            self.s.session_rc = rc;
+            return Ok(());
+        }
         if acp.is_some() && rc == i32::from(saga_acp::HARNESS_EXIT) {
             self.stop.fail_executor(
                 "the tool exited, stopped answering or sent what is not ACP; the session's log says which",

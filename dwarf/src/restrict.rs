@@ -264,7 +264,18 @@ pub fn sign_in_dir(
             "{rune}: persona.{rune}.sign_ins lists no {CLAUDE_TOOL}:<dir> sign-in, and this call runs on Claude Code alone"
         ));
     }
-    sign_in_checked(rune, spec, &claude, run, default_pause, now, None, true).map_err(|e| e.text)
+    sign_in_checked(
+        rune,
+        spec,
+        &claude,
+        run,
+        default_pause,
+        now,
+        None,
+        true,
+        &NoReaders,
+    )
+    .map_err(|e| e.text)
 }
 
 /// Why a rune has no sign-in to start on: the line, and for a missing Claude sign-in the typed
@@ -293,11 +304,8 @@ pub fn sign_in_open(
             ))
 }
 
-/// The longest a start waits for the first usage reading of a tool, which it cannot be started
-/// without.
-const USAGE_FIRST_READING_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
-
-/// The tools among `entries` whose account's usage is read, each with its call.
+/// The sign-ins among `entries` whose account's usage is read, each with its call. The call is
+/// made in the box on the sign-in; the host only reads what the box kept.
 pub fn usage_sources(
     entries: &[SignInEntry],
     spec: &str,
@@ -315,24 +323,65 @@ pub fn usage_sources(
             .get(&e.tool)
             .filter(|t| !t.usage_command.is_empty())
         {
-            out.insert(e.tool.clone(), usage_source(&e.tool, section, &e.path));
+            out.insert(
+                spira_config::tool_usage::key(e),
+                usage_source(&e.tool, section, &e.path),
+            );
         }
     }
     out
 }
 
+/// `sign_in` is the entry's own path, as listed.
 pub fn usage_source(
     tool: &str,
     section: &spira_config::ToolSection,
     sign_in: &std::path::Path,
 ) -> spira_config::tool_usage::Source {
     spira_config::tool_usage::Source {
-        tool: tool.to_string(),
+        key: spira_config::tool_usage::key(&SignInEntry {
+            tool: tool.to_string(),
+            path: sign_in.to_path_buf(),
+        }),
         command: section.usage_command.clone(),
-        home: sign_in.to_path_buf(),
+        env: BTreeMap::new(),
+        home: system_paths::boxed::SIGNIN.into(),
         window_secs: section
             .usage_window_secs
             .map_or(spira_config::tool_usage::DEFAULT_WINDOW_SECS, |s| s as i64),
+    }
+}
+
+/// Starts the box that only reads one sign-in's usage. It is never waited for.
+pub trait UsageReaders {
+    fn start(&self, entry: &SignInEntry);
+}
+
+pub struct NoReaders;
+
+impl UsageReaders for NoReaders {
+    fn start(&self, _: &SignInEntry) {}
+}
+
+/// Runs `dwarf usage-reader <entry>` in a process of its own.
+pub struct SpawnReaders {
+    pub exe: std::path::PathBuf,
+}
+
+impl UsageReaders for SpawnReaders {
+    fn start(&self, entry: &SignInEntry) {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let spawned = std::process::Command::new(&self.exe)
+            .args([crate::usage_reader::VERB, &entry.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn();
+        if let Ok(mut child) = spawned {
+            std::thread::spawn(move || child.wait());
+        }
     }
 }
 
@@ -352,6 +401,7 @@ pub fn sign_in_checked(
     now: i64,
     tools: Option<&dyn Exec>,
     check: bool,
+    readers: &dyn UsageReaders,
 ) -> Result<Option<SignIn>, SignInRefused> {
     let untyped = |text: String| SignInRefused {
         text,
@@ -368,16 +418,15 @@ pub fn sign_in_checked(
             .all(|e| sign_in_open(rune, e, default_pause, now))
     };
     let usage = usage_sources(entries, spec);
-    for src in usage.values() {
-        let handle = spira_config::tool_usage::refresh_detached(run, src.clone(), now);
-        let current = spira_config::tool_usage::read(run, &src.tool).is_some_and(|t| {
-            [t.reading.five_hour, t.reading.seven_day]
-                .iter()
-                .flatten()
-                .any(|h| now < h.reset)
-        });
-        if !current {
-            spira_config::tool_usage::wait(handle, USAGE_FIRST_READING_WAIT);
+    for e in entries {
+        let owed = usage
+            .get(&spira_config::tool_usage::key(e))
+            .is_some_and(|src| {
+                spira_config::tool_usage::owed(run, src, now)
+                    && spira_config::tool_usage::claim_reader(run, src, now)
+            });
+        if owed {
+            readers.start(e);
         }
     }
     let by_path = |d: &std::path::Path| entries.iter().find(|e| e.path == d).cloned();
@@ -385,8 +434,10 @@ pub fn sign_in_checked(
         &paths,
         &crate::account_pick::Basis {
             reading: &|d| match by_path(d) {
-                Some(e) if usage.contains_key(&e.tool) => {
-                    spira_config::tool_usage::read(run, &e.tool).map(|t| t.reading)
+                Some(e) if usage.contains_key(&spira_config::tool_usage::key(&e)) => {
+                    spira_config::tool_usage::read(run, &spira_config::tool_usage::key(&e))
+                        .filter(|t| t.failed.is_none())
+                        .map(|t| t.reading)
                 }
                 _ => spira_config::claude_usage::read(run, d),
             },
@@ -394,7 +445,9 @@ pub fn sign_in_checked(
             lasting: &|_| true,
             first_by_session: &|d| by_path(d).is_some_and(|e| e.is_claude()),
             why_unknown: &|d| match by_path(d) {
-                Some(e) if !usage.contains_key(&e.tool) => "no usage_command configured",
+                Some(e) if !usage.contains_key(&spira_config::tool_usage::key(&e)) => {
+                    "no usage_command configured"
+                }
                 _ => "no usage reading: the call failed, was unreadable, or has not answered yet",
             },
             running: &|d| {
