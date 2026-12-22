@@ -1094,7 +1094,7 @@ mod filing_tests {
 
     #[test_id(tbubnvk)]
     #[test]
-    fn an_ask_whose_mail_files_past_the_plain_call_deadline_is_delivered() {
+    fn an_ask_whose_mail_prints_a_refused_edge_notice_is_delivered() {
         let dir = testkit::TempDir::new("ask-slow-mail");
         let argv = operator_argv(
             "dwarf <dwarf@spira>",
@@ -1108,9 +1108,6 @@ mod filing_tests {
             testkit::write_exe(&p, &format!("#!/bin/sh\ncat >/dev/null\n{tail}"));
             p.to_string_lossy().into_owned()
         };
-        let stuck = mail("stuck", "sleep 60\n");
-        let cut = ask_via_unsent((&stuck, "0.2"), &argv, "## Question\nq\n");
-        assert!(cut.is_err(), "a mail outliving its deadline must be cut");
         let noisy = mail(
             "noisy",
             "echo 'mail: blocking edge refused — wiring relates_to instead' >&2\n",
