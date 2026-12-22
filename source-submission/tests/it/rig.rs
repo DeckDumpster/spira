@@ -108,7 +108,6 @@ impl Spawn for Start {
 pub struct Rig {
     root: testkit::TempDir,
     at: SocketAddr,
-    address: String,
     pub hosted: Arc<Hosted>,
     pub starts: Arc<AtomicU64>,
     pids: Arc<Mutex<Vec<u32>>>,
@@ -213,7 +212,6 @@ impl Rig {
         let rig = Rig {
             root,
             at,
-            address: address.into(),
             hosted,
             starts,
             pids,
