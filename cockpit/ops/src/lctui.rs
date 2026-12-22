@@ -483,6 +483,9 @@ fn account_clause(a: &AccountUsage, now: i64, show_kind: bool, tight: u8) -> Str
             });
         }
     }
+    if tight == 0 && !a.costs.is_empty() {
+        parts.push(format!("{D}{}{R}", a.costs));
+    }
     let ago = if tight >= 3 { "" } else { " ago" };
     if a.failed {
         parts.push(format!("{RED}read failed{R}"));
@@ -2233,6 +2236,7 @@ mod tests {
             kind: "Claude".into(),
             out: false,
             no_usage: false,
+            costs: String::new(),
         }
     }
 
