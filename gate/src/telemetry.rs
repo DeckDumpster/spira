@@ -888,6 +888,10 @@ mod tests {
             !none.contains("_bytes") && !none.contains("binaries_linked"),
             "{none}"
         );
+        assert!(
+            none.contains("spira_gate_runs"),
+            "the push was read: {none}"
+        );
     }
 
     #[test_id(tiuumk6)]
