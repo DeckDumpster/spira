@@ -472,6 +472,14 @@ mod tests {
         assert_eq!(turn(&kept, Some(&turns)).as_deref(), Some("committed"));
         assert_eq!(turn(&lost, Some(&turns)).as_deref(), Some("not committed"));
         assert_eq!(turn(&only, Some(&turns)).as_deref(), Some("memory only"));
+        let deaf = Turns {
+            heard: HashSet::new(),
+            committed: HashSet::new(),
+            from_ms: 0,
+            unheard: vec!["w1".into()],
+        };
+        assert_eq!(turn(&kept, Some(&deaf)).as_deref(), Some("unknown"));
+        assert_eq!(turn(&only, Some(&deaf)).as_deref(), Some("memory only"));
         assert_eq!(turn(&lost, None), None, "unread says nothing");
         assert_eq!(turn(&record("l/s/k/5/4", "x.tick", ""), Some(&turns)), None);
     }
