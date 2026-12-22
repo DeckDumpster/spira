@@ -30,16 +30,22 @@ thread_local! {
 }
 
 /// A loopback address and port no port-0 bind is given and no other call in this process shares:
-/// the address comes from the process id, the port from a counter below the ephemeral range.
+/// the address comes from the process id, the port from a counter below the ephemeral range,
+/// skipping any port something else already holds on that address (a wildcard listener included).
 pub fn own_loopback() -> std::net::SocketAddr {
     static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(2525);
     let pid = std::process::id();
-    let port = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    assert!(
-        port < 30000,
-        "own_loopback is for a handful of addresses per process"
-    );
-    std::net::SocketAddr::from(([127, (pid >> 16) as u8, (pid >> 8) as u8, pid as u8], port))
+    loop {
+        let port = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(port < 30000, "own_loopback found no free port below 30000");
+        let at = std::net::SocketAddr::from((
+            [127, (pid >> 16) as u8, (pid >> 8) as u8, pid as u8],
+            port,
+        ));
+        if std::net::TcpListener::bind(at).is_ok() {
+            return at;
+        }
+    }
 }
 
 /// How many times this thread has called [`env`]: the witness that code under test edited no
