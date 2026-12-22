@@ -97,19 +97,24 @@ fn connect_to_store() -> Result<impl FnMut() -> std::io::Result<()>, String> {
     Ok(move || TcpStream::connect_timeout(&addr, CONNECT_LIMIT).map(drop))
 }
 
-fn waited(args: &[String]) -> Result<Waited, String> {
-    let hold = match flag(args, "--wait-ms") {
-        Some(v) => v.parse().map_err(|e| format!("--wait-ms {v:?}: {e}"))?,
-        None => WATCH_HOLD_MS,
-    };
+/// Holds up to `hold` for the content store to accept a connection.
+pub fn until_up(hold: Duration) -> Result<Waited, String> {
     let served = crate::lifecycle_run_dir()?.join(SERVED_CONFIG);
     let (wake, _) = ending().map_err(|e| format!("the stop signal: {e}"))?;
     await_store(
         &served,
         connect_to_store()?,
         std::os::fd::AsFd::as_fd(wake),
-        Duration::from_millis(hold.min(WATCH_HOLD_MS)),
+        hold.min(Duration::from_millis(WATCH_HOLD_MS)),
     )
+}
+
+fn waited(args: &[String]) -> Result<Waited, String> {
+    let hold = match flag(args, "--wait-ms") {
+        Some(v) => v.parse().map_err(|e| format!("--wait-ms {v:?}: {e}"))?,
+        None => WATCH_HOLD_MS,
+    };
+    until_up(Duration::from_millis(hold))
 }
 
 pub fn run(args: &[String]) -> (i32, String) {

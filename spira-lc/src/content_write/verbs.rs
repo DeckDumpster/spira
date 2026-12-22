@@ -5,7 +5,6 @@ use super::*;
 
 const MARKER_PREFIX: &str = "spira-write:";
 const MARKER_KEEP_S: u64 = 86_400;
-const CONFIRM_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Passes statements on and notes whether the connection ended under one, and under COMMIT.
 struct Watching<'a> {
@@ -52,22 +51,24 @@ fn not_stored(why: String) -> Failure {
     Failure::Store(why)
 }
 
-/// Asks the store whether the transaction marked `token` committed, until it answers or the
-/// store's restart bound is spent.
+/// Asks the store whether the transaction marked `token` committed. A question the store did not
+/// answer is asked once more after the store accepts a connection, held for at most its restart
+/// bound.
 fn committed(w: &Writer, token: &str) -> Result<bool, String> {
     let bound = spira_config::restart_bound::Bounds::read(spira_config::process::cfg)?.store();
-    let began = std::time::Instant::now(); // clock-safe: a monotonic bound on a wait
     let ask = format!(
         "SELECT 1 AS found FROM {}.local_metadata WHERE `key` = '{}'",
         w.db,
         escape(token)
     );
-    loop {
-        match w.conn.query(&ask) {
-            Ok(found) => return Ok(!found.is_empty()),
-            Err(e) if began.elapsed() >= bound => return Err(format!("{e:?}")),
-            Err(_) => std::thread::sleep(CONFIRM_PAUSE),
-        }
+    let asked = |w: &Writer| w.conn.query(&ask).map(|found| !found.is_empty());
+    let first = match asked(w) {
+        Ok(found) => return Ok(found),
+        Err(e) => e,
+    };
+    match crate::store_await::until_up(bound)? {
+        crate::store_await::Waited::Up => asked(w).map_err(|e| format!("{e:?}")),
+        _ => Err(format!("{first:?}")),
     }
 }
 
