@@ -4509,6 +4509,7 @@ pub(crate) mod verdict_run {
                 None,
                 false,
                 &readers,
+                &crate::account_pick::TEST_PARAMS,
             )
         };
         for t in 100..110 {
@@ -4604,6 +4605,7 @@ pub(crate) mod verdict_run {
                 Some(&NoVolume),
                 true,
                 &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
             )
             .unwrap_err()
             .text;
@@ -6114,6 +6116,7 @@ pub(crate) mod verdict_run {
                 None,
                 false,
                 &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
             )
         };
         let reset = 10_000;
@@ -6148,6 +6151,7 @@ pub(crate) mod verdict_run {
             None,
             false,
             &crate::restrict::NoReaders,
+            &crate::account_pick::TEST_PARAMS,
         )
         .expect_err("refused");
         assert!(

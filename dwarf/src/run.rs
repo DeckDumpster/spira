@@ -839,6 +839,7 @@ impl<'a> Run<'a> {
             Some(self.d.exec),
             self.s.controller_checked,
             self.d.readers,
+            &self.account_params()?,
         );
         let signed = match signed {
             Ok(s) => s,
@@ -872,8 +873,13 @@ impl<'a> Run<'a> {
                 self.run_dir(),
                 &entry.to_string(),
                 &self.sign_in_reading(&entry),
+                self.conf.i(crate::account_pick::Params::SAMPLES_KEY) as f64,
             );
         }
+    }
+
+    pub(crate) fn account_params(&self) -> Result<crate::account_pick::Params, String> {
+        crate::account_pick::Params::read(&|k| Ok(self.conf.s(k)))
     }
 
     /// The store's record of `id`, raw and as its row.
@@ -962,6 +968,7 @@ impl<'a> Run<'a> {
             Some(self.d.exec),
             !registered,
             self.d.readers,
+            &self.account_params().map_err(|e| format!("{id}: {e}"))?,
         )
         .map_err(|e| format!("{id}: passed over — {}", e.text))?;
         if let Some(signed) = &signed {
