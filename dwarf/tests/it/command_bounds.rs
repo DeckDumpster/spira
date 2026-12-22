@@ -468,7 +468,10 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
         release("step");
     }
 
-    let mut sleeps = s.start_driven("sleeps", "sleep 3000 & echo $! > sleeping; wait; echo done");
+    let mut sleeps = s.start_driven(
+        "sleeps",
+        "(echo $BASHPID > sleeping; exec sleep 3000); echo done",
+    );
     let sleeping: u32 = std::fs::read_to_string(s.dir.join("sleeping"))
         .unwrap()
         .trim()
