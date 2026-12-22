@@ -1632,6 +1632,10 @@ fn cmd_file(home: &str, args: &[String], _parent_cmdline: &[u8]) -> i32 {
         if let Some(p) = &priority {
             bd_args.push("-p".into());
             bd_args.push(p.clone());
+            if is_skuld_request {
+                bd_args.push("--metadata-field".into());
+                bd_args.push(format!("{}={}", bead::PRIORITY_GIVEN_KEY, amender()));
+            }
         }
         if let Some(t) = &flip_test {
             // In the create itself: an item filed for a test is never left without it.
@@ -2149,7 +2153,18 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
             .filter(|a| !a.is_empty())
             .or_else(|| std::env::var("USER").ok().filter(|a| !a.is_empty()))
             .unwrap_or_else(|| "unknown".to_string());
-        let upd = put(&["update", &id, "--priority", &new.to_string()], None);
+        let given = format!("{}={actor}", bead::PRIORITY_GIVEN_KEY);
+        let upd = put(
+            &[
+                "update",
+                &id,
+                "--priority",
+                &new.to_string(),
+                "--set-metadata",
+                &given,
+            ],
+            None,
+        );
         rc |= upd;
         if upd == 0 {
             let text = bead::priority_note(&actor, Some(old), new, note.as_deref());
@@ -4321,6 +4336,34 @@ mod tests {
         assert!(create_of(&d).is_none());
     }
 
+    #[test_id(tpgv0f1)]
+    #[test]
+    fn a_skuld_filing_with_a_priority_records_who_gave_it() {
+        let dir = testkit::TempDir::new("bead-file-priority-given");
+        let given = body_with(dir.path(), "## Build\nthe thing");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        let extra = [
+            "--for",
+            "skuld",
+            "--no-issue",
+            "--priority",
+            "1",
+            "--body-file",
+            &given,
+        ];
+        assert_eq!(file_as(dir.path(), Some("1"), &extra), 0, "{}", said());
+        let create = create_of(&d).expect("a create");
+        assert!(
+            create.iter().any(|a| a.starts_with("priority_given_by=")),
+            "{create:?}"
+        );
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        let extra = ["--for", "skuld", "--no-issue", "--body-file", &given];
+        assert_eq!(file_as(dir.path(), Some("1"), &extra), 0, "{}", said());
+        let create = create_of(&d).expect("a create");
+        assert!(!create.iter().any(|a| a.starts_with("priority_given_by=")));
+    }
+
     #[test_id(t1gesce)]
     #[test]
     fn a_filing_for_root_cause_carries_the_configured_label_and_no_other_personas() {
@@ -4585,9 +4628,11 @@ mod tests {
         assert_eq!(cmd_amend(".", &argv(&["sp-a", "-p", "1"])), 0);
         let w = writes(&d);
         assert_eq!(
-            w[0].0,
-            argv(&["content", "update", "sp-a", "--priority", "1"])
+            w[0].0[..5],
+            argv(&["content", "update", "sp-a", "--priority", "1"])[..]
         );
+        assert_eq!(w[0].0[5], "--set-metadata");
+        assert!(w[0].0[6].starts_with("priority_given_by="), "{w:?}");
         assert_eq!(
             w[1].0,
             argv(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"])

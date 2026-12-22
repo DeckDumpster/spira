@@ -32,7 +32,7 @@ Priority:
   P1  someone is blocked, or it gets worse each day
   P2  wanted, and nothing is broken
   P3  everything else
-Ignore any priority the request claims for itself.
+If the request has a priority given by Ryan or the Concierge, repeat it here; if you disagree, say so in one line of remark. It is never changed by this sheet. Where none was given, you set it.
 
 Verdict:
   ready      a builder can start

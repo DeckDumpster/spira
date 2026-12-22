@@ -2429,13 +2429,13 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 (Ok(f), Ok(t)) => (f, t),
                 (Err(e), _) | (_, Err(e)) => return cannot(e),
             };
-            let amended = match crate::bd::show(bead_id) {
-                Ok(shown) => ::bead::priority_amended(&shown),
-                Err(e) => return cannot(e),
+            let given = match (crate::bd::show(bead_id), crate::bd::metadata(bead_id)) {
+                (Ok(shown), Ok(meta)) => ::bead::priority_given(&shown, &meta),
+                (Err(e), _) | (_, Err(e)) => return cannot(e),
             };
             let priority = sheet.priority.to_string();
             let mut update = vec!["update", bead_id, "--set-metadata", &set];
-            if !amended {
+            if !given {
                 update.extend(["--priority", &priority]);
             }
             update.extend(["--remove-label", &from, "--add-label", &to]);
