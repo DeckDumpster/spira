@@ -9,7 +9,10 @@ use crate::now::UnitsState;
 use crate::stuck::{dur, esc};
 use crate::units;
 use cockpit_ops::health::inflight::Flight;
-use cockpit_ops::lcview::{self, Item, RepoRound, Snapshot, View};
+use cockpit_ops::lctui::{full_in_text, pacific_clock, pct_left, stale_age_mins, tightest_account};
+use cockpit_ops::lcview::{
+    self, AccountUsage, FullAt, Item, RepoRound, Snapshot, UsageWindow, View,
+};
 
 pub const BASE: &str = "";
 
@@ -69,7 +72,7 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("inflight", "rounds › in flight"),
     ("repos", "repositories"),
     ("narrowed", "header (the chip that returns to all)"),
-    ("accounts", "header (the capacity group)"),
+    ("accounts", "capacity"),
 ];
 
 pub struct Page<'a> {
@@ -88,8 +91,6 @@ a{color:inherit;text-decoration:none}.id{font-weight:600;font-variant-numeric:ta
 header.top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:.1rem .6rem;align-items:center;padding:.35rem .75rem;background:var(--row);border-bottom:1px solid var(--line);font-size:.82rem}\
 nav.tabs{display:flex;gap:.9rem;padding:.3rem .75rem;font-size:.8rem;color:var(--dim);border-bottom:1px solid var(--line)}nav.tabs a.on{color:var(--fg);font-weight:600}\
 .chip{display:inline-block;padding:0 .4rem;border-radius:999px;font-size:.75rem;font-weight:600;background:var(--bar)}\
-.week{flex-basis:100%}.week .grn{color:var(--green)}.week .yel{color:var(--amber)}.week .d{color:var(--dim)}.week .red{color:var(--red)}.week details>:not(summary){padding-left:1rem}\
-.week summary{cursor:pointer}.week summary:before{content:'› ';color:var(--dim)}.week details[open]>summary:before{content:'⌄ '}\
 .chip.ok{color:var(--green)}.chip.warn{color:var(--amber)}.chip.bad{color:var(--red);background:var(--redbg)}\
 main{padding:0}\
 h2{margin:0;padding:.45rem .75rem .2rem;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);font-weight:600}\
@@ -105,7 +106,15 @@ details>summary.line:after{content:'›';margin-left:auto;padding-left:.3rem;col
 pre{white-space:pre-wrap;font-size:.75rem;margin:.2rem 0;color:var(--dim)}\
 summary.line>.totals{display:flex;flex-wrap:wrap;gap:0 .6rem;flex:1 1 0;min-width:0;font-size:.8rem;color:var(--dim)}.totals>span{white-space:nowrap}.totals b{color:var(--fg)}\
 table.repos{width:100%;table-layout:fixed;border-collapse:collapse;font-size:.8rem}table.repos th,table.repos td{width:2.9rem;padding:.25rem .1rem;text-align:right;overflow-wrap:normal;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}table.repos th{font-size:.68rem}table.repos tr>th:first-child{width:auto;text-align:left;padding-left:.5rem;font-size:.8rem;overflow-wrap:anywhere}table.repos tr>:last-child{padding-right:.5rem}table.repos tr.on{background:var(--bar)}\
-.badge{display:inline-block;font-size:.72rem;padding:0 .35rem;border-radius:4px;background:var(--bar)}.badge.red{background:var(--redbg);color:var(--red)}";
+.badge{display:inline-block;font-size:.72rem;padding:0 .35rem;border-radius:4px;background:var(--bar)}.badge.red{background:var(--redbg);color:var(--red)}\
+.cap-kind{padding-left:1rem;border-bottom:0;border-top:1px solid var(--line)}.body>details:first-child>.cap-kind{border-top:0}\
+.cap-head,.cap-row{display:grid;grid-template-columns:minmax(0,1fr) 5.4rem 4.6rem 4.6rem;gap:0 .3rem;align-items:baseline;padding:.3rem .75rem .3rem 1.5rem;border-top:1px solid var(--line);font-size:.8rem;font-variant-numeric:tabular-nums}\
+.cap-flat .cap-head,.cap-flat .cap-row{padding-left:1.25rem}.cap-flat>:first-child{border-top:0}\
+.cap-head{font-size:.68rem;color:var(--dim);padding-top:.2rem;padding-bottom:.2rem}\
+.cap-head>:not(:first-child),.cap-row>:not(:first-child){text-align:right;white-space:nowrap}\
+.cap-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\
+.cap-span{grid-column:2/-1;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\
+.cap-sub{border-top:0;padding-top:.05rem}";
 
 /// Fragment refresh plus remembered open/closed state. Storage can be blocked; every access is
 /// guarded so the page still renders with each disclosure in its default state.
@@ -269,17 +278,197 @@ fn repositories(v: &View) -> String {
     )
 }
 
-/// A node of the pane's tree as a disclosure that remembers its state.
-fn group(n: &cockpit_ops::lctui::Node) -> String {
-    let line = cockpit_ops::lctui::ansi_html(&n.line);
-    if n.kids.is_empty() {
-        return format!("<div>{line}</div>");
+fn cap_band(used: i64) -> &'static str {
+    if used >= 90 {
+        "red"
+    } else if used >= 70 {
+        "amber"
+    } else {
+        "green"
     }
-    format!(
-        "<details data-k=\"{}\" open><summary>{line}</summary>{}</details>",
-        esc(&n.key),
-        n.kids.iter().map(group).collect::<String>()
-    )
+}
+
+fn capacity_rows(accounts: &[&AccountUsage], now: i64, show_kind: bool) -> String {
+    let live = |w: UsageWindow| w.pct.is_some() || w.resets_at.is_some();
+    let mut b = String::new();
+    if accounts
+        .iter()
+        .any(|a| !a.no_usage && (live(a.five_hour) || live(a.seven_day)))
+    {
+        b.push_str("<div class=cap-head><span></span><span>left</span><span>resets</span><span>full</span></div>");
+    }
+    for a in accounts {
+        let label = if show_kind {
+            format!("{} {}", a.kind, a.name)
+        } else {
+            a.name.clone()
+        };
+        let name = format!("<span class=cap-name>{}</span>", esc(&label));
+        if a.no_usage {
+            let status = if a.out {
+                "<span class=red>OUT of rotation</span> · <span class=dim>reports no usage</span>"
+            } else {
+                "<span class=dim>reports no usage</span>"
+            };
+            b.push_str(&format!(
+                "<div class=cap-row>{name}<span class=cap-span>{status}</span></div>"
+            ));
+            continue;
+        }
+        if a.observed_at.is_none() && !live(a.five_hour) && !live(a.seven_day) {
+            let msg = if a.failed {
+                "<span class=red>last usage read failed</span>"
+            } else {
+                "<span class=dim>usage not read yet</span>"
+            };
+            let status = if a.out {
+                format!("<span class=red>OUT of rotation</span> · {msg}")
+            } else {
+                msg.to_string()
+            };
+            b.push_str(&format!(
+                "<div class=cap-row>{name}<span class=cap-span>{status}</span></div>"
+            ));
+            continue;
+        }
+        let windows: Vec<(&str, UsageWindow)> = [("5h", a.five_hour), ("7d", a.seven_day)]
+            .into_iter()
+            .filter(|(_, w)| live(*w))
+            .collect();
+        let mut short_notes: Vec<String> = Vec::new();
+        let mut long_notes: Vec<String> = Vec::new();
+        if a.out {
+            long_notes.push("<span class=red>OUT of rotation</span>".into());
+        }
+        if live(a.seven_day) {
+            if let Some(est) = full_in_text(a.full, now) {
+                match a.full {
+                    FullAt::Full => short_notes.push(format!("<span class=red>{est}</span>")),
+                    FullAt::NotBeforeReset => {
+                        long_notes.push(format!("<span class=dim>{est}</span>"))
+                    }
+                    _ => short_notes.push(format!("<span class=dim>{est}</span>")),
+                }
+            }
+        }
+        if a.failed {
+            short_notes.push("<span class=red>read failed</span>".into());
+        }
+        if let Some(mins) = stale_age_mins(a.observed_at, now) {
+            short_notes.push(format!("<span class=dim>{mins}m ago</span>"));
+        } else if a.observed_at.is_none() {
+            short_notes.push("<span class=dim>age ?</span>".into());
+        }
+        let col4 = if short_notes.is_empty() {
+            String::new()
+        } else {
+            short_notes.remove(0)
+        };
+        long_notes.extend(short_notes);
+        if windows.is_empty() {
+            let mut notes = vec!["<span class=dim>no live window</span>".to_string()];
+            if !col4.is_empty() {
+                notes.push(col4);
+            }
+            notes.extend(long_notes);
+            b.push_str(&format!(
+                "<div class=cap-row>{name}<span class=cap-span>{}</span></div>",
+                notes.join(" · ")
+            ));
+            continue;
+        }
+        let last = windows.len() - 1;
+        for (idx, (wlabel, w)) in windows.iter().enumerate() {
+            let pct = w.pct.map_or("<span class=dim>? left</span>".into(), |p| {
+                format!("<span class={}>{}% left</span>", cap_band(p), pct_left(p))
+            });
+            let reset = w
+                .resets_at
+                .and_then(|at| pacific_clock(at, now))
+                .unwrap_or_else(|| "?".into());
+            let col1 = if idx == 0 {
+                name.as_str()
+            } else {
+                "<span></span>"
+            };
+            let sub = if idx == 0 { "" } else { " cap-sub" };
+            let note = if idx == last { col4.as_str() } else { "" };
+            b.push_str(&format!(
+                "<div class=\"cap-row{sub}\">{col1}<span><span class=dim>{wlabel}</span> {pct}</span><span class=dim>{}</span><span>{note}</span></div>",
+                esc(&reset)
+            ));
+        }
+        if !long_notes.is_empty() {
+            b.push_str(&format!(
+                "<div class=\"cap-row cap-sub\"><span></span><span class=cap-span>{}</span></div>",
+                long_notes.join(" · ")
+            ));
+        }
+    }
+    b
+}
+
+/// Builder sign-ins as a folded group above repositories, aligned with the page's other groups.
+fn capacity(v: &View) -> String {
+    if v.accounts.is_empty() {
+        return plain(
+            "<span class=\"n dim\">?</span><span class=k>capacity</span><span class=\"small dim\">sign-in list unread</span>",
+        );
+    }
+    let in_rot = v.accounts.iter().filter(|a| !a.out).count();
+    let out = v.accounts.len() - in_rot;
+    let tightest = tightest_account(&v.accounts).map_or(
+        "<span class=\"small dim\">no reading</span>".to_string(),
+        |(a, _, left)| {
+            format!(
+                "<span class=\"small dim\">tightest {} {} <span class={}>{left}% left</span></span>",
+                esc(&a.kind),
+                esc(&lcview::cut(&a.name, 12)),
+                cap_band(100 - left),
+            )
+        },
+    );
+    let out_badge = if out > 0 {
+        format!("<span class=\"badge red\">{out} out</span>")
+    } else {
+        String::new()
+    };
+    let n_cls = if in_rot == 0 { " red" } else { "" };
+    let summary = format!(
+        "<span class=\"n{n_cls}\">{in_rot}</span><span class=k>capacity</span>{tightest}{out_badge}"
+    );
+    let all: Vec<&AccountUsage> = v.accounts.iter().collect();
+    let mut kinds: Vec<&str> = Vec::new();
+    for a in &all {
+        if !kinds.contains(&a.kind.as_str()) {
+            kinds.push(&a.kind);
+        }
+    }
+    let body = if kinds.len() < 2 {
+        format!(
+            "<div class=cap-flat>{}</div>",
+            capacity_rows(&all, v.now, true)
+        )
+    } else {
+        kinds
+            .iter()
+            .map(|kind| {
+                let of: Vec<&AccountUsage> =
+                    all.iter().filter(|a| a.kind == *kind).copied().collect();
+                let k_in = of.iter().filter(|a| !a.out).count();
+                let k_out = of.len() - k_in;
+                let k_n_cls = if k_in == 0 { " red" } else { "" };
+                let k_out_cls = if k_out > 0 { " class=red" } else { "" };
+                let key = esc(&format!("capacity/{kind}"));
+                let kind_esc = esc(kind);
+                let rows = capacity_rows(&of, v.now, false);
+                format!(
+                    "<details data-k=\"{key}\" open><summary class=\"line cap-kind\"><span class=\"n{k_n_cls}\">{k_in}</span><span class=k>{kind_esc}</span><span class=\"small dim\">in rotation · <span{k_out_cls}>{k_out} out</span></span></summary><div class=cap-rows>{rows}</div></details>"
+                )
+            })
+            .collect()
+    };
+    fold("capacity", false, &summary, &body)
 }
 
 /// One line: world, release, dwarves, data age, and the pane's own diagnostics in grey. Red chips
@@ -306,9 +495,8 @@ pub fn header(p: &Page) -> String {
             esc(&l)
         ));
     }
-    let capacity = group(&cockpit_ops::lctui::capacity_node(v));
     format!(
-        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}{}</span><span class=dim>{} · {} ms · {}</span>{chips}<div class=week>{capacity}</div></header>",
+        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}{}</span><span class=dim>{} · {} ms · {}</span>{chips}</header>",
         world_chip(v),
         esc(&v.release),
         esc(short(&v.release)),
@@ -936,7 +1124,8 @@ fn below(p: &Page) -> String {
 
 pub fn main_html(p: &Page) -> String {
     format!(
-        "{}{}{}{}{}",
+        "{}{}{}{}{}{}",
+        capacity(p.view),
         repositories(p.view),
         pipeline(p),
         rounds(p),
@@ -1117,36 +1306,109 @@ mod tests {
 
     #[test_id(tq6vwwp)]
     #[test]
-    fn the_header_carries_the_capacity_group_with_each_sign_in_under_its_kind() {
-        let window = serde_json::json!({"pct": 93, "resets_at": 900_000});
-        let account = |name: &str, kind: &str| {
-            serde_json::json!({"name": name, "kind": kind, "five_hour": window,
-                "seven_day": window, "full": "Unknown", "observed_at": 900})
-        };
+    fn the_capacity_group_sits_above_repositories_folds_closed_and_omits_repeated_kind() {
+        let now: i64 = 1_000_000;
+        let window = |pct: i64| serde_json::json!({"pct": pct, "resets_at": now + 8_970 * 60});
+        let none = serde_json::json!({"pct": null, "resets_at": null});
         let mut snap = serde_json::to_value(Snapshot::default()).unwrap();
-        snap["accounts"] =
-            serde_json::json!([account("builder", "Claude"), account("agy-home", "Gemini")]);
+        snap["now"] = serde_json::json!(now);
+        snap["repos"] = serde_json::json!(["alpha"]);
+        snap["accounts"] = serde_json::json!([
+            {"name": "builder", "kind": "Claude", "five_hour": none, "seven_day": window(22),
+             "full": {"At": now + 18 * 3600 + 5 * 60}, "observed_at": now - 180},
+            {"name": "builder2", "kind": "Claude", "five_hour": none, "seven_day": window(23),
+             "full": "Unknown", "observed_at": now - 960},
+            {"name": "agy-home", "kind": "Gemini", "five_hour": none, "seven_day": none,
+             "full": "Unknown", "observed_at": null, "no_usage": true},
+            {"name": "new-home", "kind": "later", "five_hour": none, "seven_day": none,
+             "full": "Unknown", "observed_at": null},
+            {"name": "broken", "kind": "later", "five_hour": none, "seven_day": none,
+             "full": "Unknown", "observed_at": null, "failed": true},
+            {"name": "gone", "kind": "Claude", "five_hour": none, "seven_day": window(100),
+             "full": "Full", "observed_at": now, "out": true},
+        ]);
         let snap: Snapshot = serde_json::from_value(snap).unwrap();
         let view = lcview::view(&snap);
         let flight =
             Flight::from_snapshot(&cockpit_ops::health::model::Snapshot::parse(""), None, 60);
-        let html = header(&Page {
+        let p = Page {
             snap: &snap,
             view: &view,
             flight: &flight,
             units: &UnitsState::Pending,
-            now: 0,
+            now,
             age_s: 0,
-        });
+        };
+        let head = header(&p);
+        assert!(
+            !head.contains("capacity\"") && !head.contains("class=week"),
+            "capacity moved out of header: {head}"
+        );
+        let html = main_html(&p);
+        let cap_at = html
+            .find("<details data-k=\"capacity\"><summary class=line>")
+            .unwrap();
+        let repos_at = html
+            .find("<details data-k=\"repos\"><summary class=line>")
+            .unwrap();
+        assert!(cap_at < repos_at, "capacity sits above repositories");
+        let (cap_summary, cap_body) = html[cap_at..repos_at].split_once("</summary>").unwrap();
         for want in [
-            "<div class=week><details data-k=\"capacity\"",
-            "tightest Claude builder ",
-            "<details data-k=\"capacity/Gemini\"",
-            "Claude builder ",
-            "Gemini agy-home ",
+            "tightest Claude builder2 <span class=green>77% left</span>",
+            "<span class=\"badge red\">1 out</span>",
         ] {
-            assert!(html.contains(want), "{want}: {html}");
+            assert!(cap_summary.contains(want), "{want}: {cap_summary}");
         }
+        for want in [
+            "<details data-k=\"capacity/Claude\" open>",
+            "<details data-k=\"capacity/Gemini\" open>",
+            "<span class=cap-name>builder</span>",
+            "<span class=cap-name>builder2</span>",
+            "<span class=cap-name>agy-home</span>",
+            "78% left",
+            "77% left",
+            "full in 18h",
+            "16m ago",
+            "reports no usage",
+            "usage not read yet",
+            "last usage read failed",
+            "OUT of rotation",
+        ] {
+            assert!(cap_body.contains(want), "{want}: {cap_body}");
+        }
+        for forbid in [
+            "Claude builder",
+            "Gemini agy-home",
+            "full in ~",
+            "full in ?",
+            "18h5m",
+            "3m ago",
+        ] {
+            assert!(
+                !cap_body.contains(forbid),
+                "unexpected {forbid}: {cap_body}"
+            );
+        }
+        // Single kind has no kind heading and keeps the kind on each row.
+        let mut single = serde_json::to_value(Snapshot::default()).unwrap();
+        single["now"] = serde_json::json!(now);
+        single["accounts"] = serde_json::json!([
+            {"name": "builder", "kind": "Claude", "five_hour": none, "seven_day": window(23),
+             "full": "Unknown", "observed_at": now}
+        ]);
+        let single_html = capacity(&lcview::view(&serde_json::from_value(single).unwrap()));
+        assert!(
+            !single_html.contains("capacity/Claude")
+                && single_html.contains("<span class=cap-name>Claude builder</span>"),
+            "{single_html}"
+        );
+        // Unread sign-in list keeps "?".
+        let unread_html = capacity(&lcview::view(&Snapshot::default()));
+        assert!(
+            unread_html.contains(">?</span><span class=k>capacity</span>")
+                && unread_html.contains("sign-in list unread"),
+            "{unread_html}"
+        );
     }
 
     #[test_id(tusd3bw)]

@@ -272,17 +272,14 @@ const TIGHTEST: u8 = 4;
 /// What the last step cuts an account's name to.
 const NAME_CUT: usize = 12;
 
-/// The builder sign-ins as a group: how many are in rotation, how many out and the tightest on
-/// the header; a row each, under its kind when there is more than one. Only the operator folds it:
-/// AUTO never hides a sign-in. Loom's header draws it too.
-pub fn capacity_node(v: &View) -> Node {
-    let head = |rest: String| format!("{B}CAPACITY{R}{}  {rest}", all_repos(v));
-    let group = |line: String| Node::new("capacity", line);
-    if v.accounts.is_empty() {
-        return group(head(format!("{B}?{R} {D}sign-in list unread{R}")));
-    }
-    let tightest = v
-        .accounts
+/// Share left of a window whose probe reports percent used.
+pub fn pct_left(used: i64) -> i64 {
+    (100 - used).max(0)
+}
+
+/// The in-rotation sign-in with the least percent left across its live windows.
+pub fn tightest_account(accounts: &[AccountUsage]) -> Option<(&AccountUsage, &'static str, i64)> {
+    accounts
         .iter()
         .filter(|a| !a.out)
         .flat_map(|a| {
@@ -291,7 +288,56 @@ pub fn capacity_node(v: &View) -> Node {
                 .filter_map(move |(label, w)| Some((100 - w.pct?, label, a)))
         })
         .min_by_key(|(left, _, _)| *left)
-        .map_or(format!("{D}no reading{R}"), |(left, label, a)| {
+        .map(|(left, label, a)| (a, label, left.max(0)))
+}
+
+/// Rounded extrapolation duration: single coarse unit, no `~`, no minutes on hours.
+fn coarse_dur(secs: i64) -> String {
+    let secs = secs.max(0);
+    let mins = (secs + 30) / 60;
+    if mins < 1 {
+        return "<1m".into();
+    }
+    if mins < 60 {
+        return format!("{mins}m");
+    }
+    let hours = (secs + 1800) / 3600;
+    if hours < 24 {
+        return format!("{hours}h");
+    }
+    let days = (hours + 12) / 24;
+    format!("{days}d")
+}
+
+/// Text for the 7-day fill estimate; `None` when no estimate exists.
+pub fn full_in_text(full: FullAt, now: i64) -> Option<String> {
+    match full {
+        FullAt::At(at) => Some(format!("full in {}", coarse_dur(at - now))),
+        FullAt::Full => Some("FULL".into()),
+        FullAt::NotBeforeReset => Some("not full before reset".into()),
+        FullAt::Unknown => None,
+    }
+}
+
+/// Whole minutes since observation when at least the stale bound; `None` while fresh or unread.
+pub fn stale_age_mins(observed_at: Option<i64>, now: i64) -> Option<i64> {
+    use crate::health::sections::RATELIM_STALE_SECS;
+    observed_at
+        .map(|at| now - at)
+        .filter(|&age| age >= RATELIM_STALE_SECS)
+        .map(|age| age / 60)
+}
+
+/// The builder sign-ins as a group: counts and tightest on the header, one row per sign-in under
+/// its kind when there is more than one. Only the operator folds it: AUTO never hides a sign-in.
+pub fn capacity_node(v: &View) -> Node {
+    let head = |rest: String| format!("{B}CAPACITY{R}{}  {rest}", all_repos(v));
+    let group = |line: String| Node::new("capacity", line);
+    if v.accounts.is_empty() {
+        return group(head(format!("{B}?{R} {D}sign-in list unread{R}")));
+    }
+    let tightest =
+        tightest_account(&v.accounts).map_or(format!("{D}no reading{R}"), |(a, label, left)| {
             format!(
                 "tightest {} {} {}{left}% left{R} of {label}",
                 a.kind,
@@ -306,7 +352,9 @@ pub fn capacity_node(v: &View) -> Node {
     };
     let all: Vec<&AccountUsage> = v.accounts.iter().collect();
     let line = head(format!("{} · {tightest}", counts(&all)));
-    let row = |key: String, a: &AccountUsage| Node::new(key, account_line(a, v.now));
+    let row = |key: String, a: &AccountUsage, show_kind: bool| {
+        Node::new(key, account_line(a, v.now, show_kind))
+    };
     let mut kinds: Vec<&str> = Vec::new();
     for a in &all {
         if !kinds.contains(&a.kind.as_str()) {
@@ -316,7 +364,7 @@ pub fn capacity_node(v: &View) -> Node {
     let kids = if kinds.len() < 2 {
         all.iter()
             .enumerate()
-            .map(|(i, a)| row(format!("capacity/{i}"), a))
+            .map(|(i, a)| row(format!("capacity/{i}"), a, true))
             .collect()
     } else {
         kinds
@@ -327,7 +375,7 @@ pub fn capacity_node(v: &View) -> Node {
                 let rows = of
                     .iter()
                     .enumerate()
-                    .map(|(i, a)| row(format!("capacity/{kind}/{i}"), a))
+                    .map(|(i, a)| row(format!("capacity/{kind}/{i}"), a, false))
                     .collect();
                 Node::new(
                     format!("capacity/{kind}"),
@@ -340,11 +388,11 @@ pub fn capacity_node(v: &View) -> Node {
     group(line).kids(kids)
 }
 
-fn account_line(a: &AccountUsage, now: i64) -> String {
+fn account_line(a: &AccountUsage, now: i64, show_kind: bool) -> String {
     (0..TIGHTEST)
-        .map(|tight| account_clause(a, now, tight))
+        .map(|tight| account_clause(a, now, show_kind, tight))
         .find(|l| visible_len(l) <= ROW_COLS)
-        .unwrap_or_else(|| account_clause(a, now, TIGHTEST))
+        .unwrap_or_else(|| account_clause(a, now, show_kind, TIGHTEST))
 }
 
 fn band(pct: i64) -> &'static str {
@@ -358,7 +406,7 @@ fn band(pct: i64) -> &'static str {
 }
 
 /// `at` as a US Pacific clock time, with the weekday when it is not `now`'s day.
-fn pacific_clock(at: i64, now: i64) -> Option<String> {
+pub fn pacific_clock(at: i64, now: i64) -> Option<String> {
     let zone = jiff::tz::db().get("America/Los_Angeles").ok()?;
     let zoned = |t| Some(jiff::Timestamp::from_second(t).ok()?.to_zoned(zone.clone()));
     let (at, now) = (zoned(at)?, zoned(now)?);
@@ -370,14 +418,17 @@ fn pacific_clock(at: i64, now: i64) -> Option<String> {
     Some(at.strftime(format).to_string())
 }
 
-fn account_clause(a: &AccountUsage, now: i64, tight: u8) -> String {
-    use crate::health::sections::RATELIM_STALE_SECS;
+fn account_clause(a: &AccountUsage, now: i64, show_kind: bool, tight: u8) -> String {
     let name = if tight >= 4 {
         cut(&a.name, NAME_CUT)
     } else {
         a.name.clone()
     };
-    let name = format!("{} {name}", a.kind);
+    let name = if show_kind {
+        format!("{} {name}", a.kind)
+    } else {
+        name
+    };
     let sep = if tight >= 2 { " " } else { " · " };
     let out = match (a.out, tight >= 2) {
         (false, _) => String::new(),
@@ -410,7 +461,9 @@ fn account_clause(a: &AccountUsage, now: i64, tight: u8) -> String {
         .into_iter()
         .filter(|(_, w)| live(*w))
         .map(|(label, w)| {
-            let pct = w.pct.map_or("?".into(), |p| format!("{}{p}%{R}", band(p)));
+            let pct = w.pct.map_or("? left".into(), |p| {
+                format!("{}{}% left{R}", band(p), pct_left(p))
+            });
             let reset = w
                 .resets_at
                 .and_then(|at| pacific_clock(at, now))
@@ -422,24 +475,24 @@ fn account_clause(a: &AccountUsage, now: i64, tight: u8) -> String {
         parts.push("no live window".into());
     }
     if tight == 0 && live(a.seven_day) {
-        parts.push(match a.full {
-            FullAt::At(at) => format!("full in ~{}", ctx_meter::fmt::dur((at - now) as f64 / 60.0)),
-            FullAt::Full => format!("{RED}FULL{R}"),
-            FullAt::NotBeforeReset => "not full before reset".into(),
-            FullAt::Unknown => "full in ?".into(),
-        });
+        if let Some(est) = full_in_text(a.full, now) {
+            parts.push(if a.full == FullAt::Full {
+                format!("{RED}{est}{R}")
+            } else {
+                est
+            });
+        }
     }
     let ago = if tight >= 3 { "" } else { " ago" };
     if a.failed {
         parts.push(format!("{RED}read failed{R}"));
     }
-    match a.observed_at.map(|at| now - at) {
-        Some(age) if age >= RATELIM_STALE_SECS => {
-            let line = parts.join(sep);
-            return format!("{name} {line} {D}({}m{ago}){R}", age / 60);
-        }
-        Some(age) => parts.push(format!("{}m{ago}", age.max(0) / 60)),
-        None => parts.push("age ?".into()),
+    if let Some(mins) = stale_age_mins(a.observed_at, now) {
+        let line = parts.join(sep);
+        return format!("{name} {line} {D}({mins}m{ago}){R}");
+    }
+    if a.observed_at.is_none() {
+        parts.push("age ?".into());
     }
     format!("{name} {}", parts.join(sep))
 }
@@ -2222,14 +2275,14 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:#?}");
         assert_eq!(
             strip(&lines[0]),
-            "Claude builder 7d 13% resets Sun 11:16 · full in ~1d4h · 0m ago"
+            "Claude builder 7d 87% left resets Sun 11:16 · full in 1d"
         );
         let frame = week_frame(&week_view(vec![live_account()]));
         assert!(
             frame[1].contains("CAPACITY  1 in rotation · 0 out · tightest Claude builder 87% left"),
             "{frame:#?}"
         );
-        assert!(frame[2].contains("7d 13%"), "{frame:#?}");
+        assert!(frame[2].contains("7d 87% left"), "{frame:#?}");
     }
 
     // covers: UC-cockpit-observability-52
@@ -2261,13 +2314,20 @@ mod tests {
         assert_eq!(lines.len(), 3, "{lines:#?}");
         for want in [
             "Claude builder ",
-            "5h 40% resets 13:00",
-            "7d 99% resets Sun 21:00",
-            "3m ago",
+            "5h 60% left resets 13:00",
+            "7d 1% left resets Sun 21:00",
         ] {
             assert!(lines[0].contains(want), "{want}: {lines:#?}");
         }
-        for want in ["Claude builder2 ", "7d 93% resets Sat 06:00", "(60m ago)"] {
+        assert!(
+            !lines[0].contains("ago") && !lines[0].contains("full in"),
+            "fresh reading omits age and unknown estimate: {lines:#?}"
+        );
+        for want in [
+            "Claude builder2 ",
+            "7d 7% left resets Sat 06:00",
+            "(60m ago)",
+        ] {
             assert!(lines[1].contains(want), "{want}: {lines:#?}");
         }
         assert!(!lines[1].contains("5h"), "{lines:#?}");
@@ -2303,22 +2363,51 @@ mod tests {
             NOW + 8_970 * 60
         ));
         assert!(
-            holds.contains("7d 13% resets Sun 11:16 · not full before reset ·"),
+            holds.contains("7d 87% left resets Sun 11:16 · not full before reset"),
             "{holds}"
         );
         let full = read(&format!(
             "SP_RATELIM0_7D_PCT='100'\nSP_RATELIM0_7D_ETA='0'\n{observed}"
         ));
-        assert!(full.contains("7d 100% resets ? · FULL"), "{full}");
+        assert!(full.contains("7d 0% left resets ? · FULL"), "{full}");
+        let eta = read(&format!(
+            "SP_RATELIM0_7D_PCT='23'\nSP_RATELIM0_7D_ETA='{}'\n{observed}",
+            18 * 3600 + 5 * 60
+        ));
+        assert!(
+            eta.contains("7d 77% left resets ? · full in 18h")
+                && !eta.contains('~')
+                && !eta.contains("18h5m"),
+            "{eta}"
+        );
+        for (secs, want) in [
+            (20, "full in <1m"),
+            (45 * 60, "full in 45m"),
+            (59 * 60 + 30, "full in 1h"),
+            (18 * 3600 + 5 * 60, "full in 18h"),
+            (18 * 3600 + 40 * 60, "full in 19h"),
+            (23 * 3600 + 30 * 60, "full in 1d"),
+            (36 * 3600, "full in 2d"),
+        ] {
+            assert_eq!(
+                full_in_text(FullAt::At(NOW + secs), NOW).as_deref(),
+                Some(want),
+                "{secs}"
+            );
+        }
+        assert_eq!(full_in_text(FullAt::Unknown, NOW), None);
         let slope = read(&format!(
             "SP_RATELIM0_7D_PCT='13'\nSP_RATELIM0_7D_ETA='?'\n{observed}"
         ));
-        assert!(slope.contains("· full in ? ·"), "{slope}");
+        assert!(
+            slope.contains("7d 87% left") && !slope.contains("full in"),
+            "{slope}"
+        );
         let failed = read(&format!(
             "SP_RATELIM0_7D_PCT='13'\nSP_RATELIM0_7D_ETA='?'\nSP_RATELIM0_FAILED='1'\n{observed}"
         ));
         assert!(
-            failed.contains("7d 13%") && failed.contains("read failed"),
+            failed.contains("7d 87% left") && failed.contains("read failed"),
             "{failed}"
         );
         assert!(!slope.contains("read failed"), "{slope}");
@@ -2340,12 +2429,12 @@ mod tests {
             )
         };
         assert!(
-            aged(3600).contains("full in ~1d4h (60m ago)"),
+            aged(3600).contains("full in 1d (60m ago)"),
             "{}",
             aged(3600)
         );
         let bound = crate::health::sections::RATELIM_STALE_SECS;
-        assert!(aged(bound).contains("ago)") && !aged(bound - 1).contains("ago)"));
+        assert!(aged(bound).contains("(15m ago)") && !aged(bound - 1).contains("ago"));
     }
 
     // covers: UC-cockpit-observability-52
@@ -2363,8 +2452,9 @@ mod tests {
                 .clone()
         };
         for (p, colour) in [(69, GRN), (70, YEL), (89, YEL), (90, RED)] {
+            let left = 100 - p;
             assert!(
-                line(p).starts_with(&format!("Claude builder 7d {colour}{p}%")),
+                line(p).starts_with(&format!("Claude builder 7d {colour}{left}% left")),
                 "{p}: {:?}",
                 line(p)
             );
@@ -2377,7 +2467,7 @@ mod tests {
     fn the_longest_week_line_still_fits_84_columns_with_every_reading_on_it() {
         let day = 23 * 3600 + 59 * 60;
         let window = UsageWindow {
-            pct: Some(99),
+            pct: Some(0),
             resets_at: Some(NOW + day),
         };
         for name in ["builder3", "a-config-directory-with-a-long-name"] {
@@ -2398,8 +2488,8 @@ mod tests {
                 let line = strip(&rows(&week_view(vec![account]))[0]);
                 assert!(line.chars().count() <= 78, "{line}");
                 assert!(
-                    line.contains("5h 99%")
-                        && line.contains("7d 99%")
+                    line.contains("5h 100% left")
+                        && line.contains("7d 100% left")
                         && line.matches("Tue 05:45").count() == 2
                         && line.contains("(99999m"),
                     "{line}"
@@ -2419,13 +2509,13 @@ mod tests {
             no_usage: true,
             ..live_account()
         };
-        let line = account_line(&used, NOW);
+        let line = account_line(&used, NOW, true);
         let probe = pacific_clock(NOW + 3_600, NOW).unwrap();
         assert!(
             line.contains("USED UP") && line.contains(&format!("probe {probe}")),
             "{line}"
         );
-        assert!(!account_line(&live_account(), NOW).contains("USED UP"));
+        assert!(!account_line(&live_account(), NOW, true).contains("USED UP"));
     }
 
     // covers: UC-cockpit-observability-52
@@ -2474,16 +2564,27 @@ mod tests {
             "Claude  2 in rotation · 1 out",
             "Gemini  1 in rotation · 0 out",
             "later  2 in rotation · 0 out",
-            "Claude gone OUT of rotation",
-            "Gemini agy-home reports no usage",
-            "later new-home usage not read yet",
-            "later broken last usage read failed",
+            "gone OUT of rotation",
+            "agy-home reports no usage",
+            "new-home usage not read yet",
+            "broken last usage read failed",
         ] {
             assert!(has(&open, want), "{want}: {open:#?}");
         }
+        for forbid in [
+            "Claude builder ",
+            "Claude gone",
+            "Gemini agy-home",
+            "later new-home",
+            "later broken",
+        ] {
+            assert!(!has(&open, forbid), "repeated kind {forbid}: {open:#?}");
+        }
         let short = text(&layout(&v, &Ui::default(), 100, 8));
         assert!(
-            short.iter().any(|l| l.contains("Gemini agy-home")),
+            short
+                .iter()
+                .any(|l| l.contains("agy-home reports no usage")),
             "a short pane never folds it: {short:#?}"
         );
         let mut ui = Ui::default();
@@ -2511,6 +2612,11 @@ mod tests {
         assert_eq!(f.rows[0], (2, "capacity".to_string()));
         let one_kind = capacity_node(&week_view(vec![live_account()]));
         assert_eq!(one_kind.kids[0].key, "capacity/0", "no kind level");
+        assert!(
+            strip(&one_kind.kids[0].line).starts_with("Claude builder "),
+            "single kind keeps its kind: {}",
+            strip(&one_kind.kids[0].line)
+        );
     }
 
     #[test_id(tm5asba)]

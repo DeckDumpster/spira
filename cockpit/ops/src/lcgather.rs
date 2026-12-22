@@ -2646,11 +2646,10 @@ mod tests {
         for now in (1_000..=2_230).step_by(15) {
             probe(now, 13);
             due = passes.at(now);
-            assert!(
-                line(&passes, now).ends_with("0m ago"),
-                "{now}: {}",
-                line(&passes, now)
-            );
+            let shown = line(&passes, now);
+            assert!(!shown.contains("ago"), "{now}: {shown}");
+            let age = now - passes.view(now).accounts[0].observed_at.unwrap();
+            assert!(age < 60, "{now}: age {age}");
         }
         assert_eq!(
             passes.writes, 21,
