@@ -23,6 +23,29 @@ pub fn to_operator(s: &Snapshot, id: &str) -> bool {
     }
 }
 
+const PAUSE_REASON_CUT: usize = 60;
+
+/// A timed snooze, in words: when it ends and why; it names no blocker.
+pub fn paused(s: &Snapshot, r: &Row) -> Option<String> {
+    if !r.holds.iter().any(|h| h == "wait") {
+        return None;
+    }
+    let reason = r.reason.as_deref()?;
+    let until = spira_store::lc_state::snooze_until(reason)?;
+    let why = reason
+        .trim_start()
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, rest)| rest.trim());
+    let why: String = why.chars().take(PAUSE_REASON_CUT).collect();
+    let clock = crate::lctui::pacific_clock(until, s.now).unwrap_or_default();
+    let head = format!("paused until {clock}").trim_end().to_string();
+    Some(if why.is_empty() {
+        head
+    } else {
+        format!("{head}, {why}")
+    })
+}
+
 /// The unfinished blockers the claim judgement counts for `r`, in the order it names them.
 pub fn blockers_of(s: &Snapshot, r: &Row) -> Vec<String> {
     let has = |h: &str| r.holds.iter().any(|x| x == h);
@@ -30,6 +53,9 @@ pub fn blockers_of(s: &Snapshot, r: &Row) -> Vec<String> {
         return Vec::new();
     }
     if has("wait") {
+        if paused(s, r).is_some() {
+            return Vec::new();
+        }
         let mut ids = bead_ids_in(r.reason.as_deref().unwrap_or(""));
         ids.dedup();
         ids.retain(|id| {
@@ -234,5 +260,28 @@ mod tests {
         assert!(to_operator(&s, "sp-q"));
         assert!(!to_operator(&s, "sp-c"));
         assert!(!to_operator(&s, "sp-w"));
+    }
+
+    #[test_id(tp4use1)]
+    #[test]
+    fn a_snoozed_item_is_paused_until_a_clock_time_and_blocked_by_nothing() {
+        let mut s = snap();
+        s.now = 1_797_890_000;
+        let mut r = row("sp-own", "READY", None);
+        r.holds = vec!["wait".into()];
+        r.reason = Some("snooze-until:1797894864 no-progress: sp-own could not file".into());
+        s.rows.push(r.clone());
+        let said = paused(&s, &r).unwrap();
+        assert!(
+            said.starts_with("paused until ")
+                && said.ends_with(", no-progress: sp-own could not file"),
+            "{said}"
+        );
+        assert!(!said.contains("1797894864"), "{said}");
+        assert!(blockers_of(&s, &r).is_empty());
+        assert_eq!(note(&s, &r), "");
+        r.reason = Some("sp-w".into());
+        assert!(paused(&s, &r).is_none());
+        assert_eq!(blockers_of(&s, &r), ["sp-w"]);
     }
 }

@@ -1826,6 +1826,9 @@ fn place(s: &Snapshot, r: &Row, in_batch: &HashMap<&str, &BatchRow>) -> (String,
             if let Some(b) = in_batch.get(r.id.as_str()) {
                 return ("in a round".into(), format!("in {} (should not be)", b.id));
             }
+            if let Some(p) = crate::blockers::paused(s, r) {
+                return ("paused".into(), p);
+            }
             if r.holds.iter().any(|h| h == "wait") {
                 let ids = bead_ids_in(r.reason.as_deref().unwrap_or(""));
                 let by = if ids.is_empty() {
@@ -1934,7 +1937,9 @@ fn state_machine(s: &Snapshot, on_base: &dyn Fn(&str) -> bool) -> Vec<SmState> {
                     ask += 1;
                 } else if r.holds.iter().any(|h| h == "poison") {
                     poison += 1;
-                } else if r.holds.iter().any(|h| h == "wait") {
+                } else if r.holds.iter().any(|h| h == "wait")
+                    && crate::blockers::paused(s, r).is_none()
+                {
                     blocked += 1;
                     for b in bead_ids_in(r.reason.as_deref().unwrap_or("")) {
                         *blockers.entry(b).or_default() += 1;
@@ -2950,6 +2955,9 @@ pub fn view(s: &Snapshot) -> View {
     let claim_of = |r: &Row| -> String {
         if is_ask(&r.id) {
             return "ask: see WAITING ON YOU".into();
+        }
+        if let Some(p) = crate::blockers::paused(s, r) {
+            return p;
         }
         if let Some(b) = r.blocker.as_deref().filter(|b| !b.is_empty()) {
             return format!("blocked: {b} ({})", crate::blockers::state_words(s, b));

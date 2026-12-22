@@ -195,6 +195,10 @@ fn run_send(args: &[String]) -> ExitCode {
             }
             Err(e) => fail(format!("send: {e}")),
         },
+        Err(e) if mail::repeat::is_refusal(&e) => {
+            eprintln!("mail: send: {e}");
+            ExitCode::from(mail::repeat::REFUSED_EXIT)
+        }
         Err(e) => fail(format!("send: {e}")),
     }
 }

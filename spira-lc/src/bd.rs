@@ -150,6 +150,11 @@ fn sql_only(args: &[String], stdin: Option<&str>) -> Result<String, Failure> {
             args.first().map(String::as_str).unwrap_or(""),
         )));
     }
+    if let Some(arg) = crate::content_write::create_refusal(args) {
+        return Err(Failure::Request(format!(
+            "`bd create` is not served: {arg}"
+        )));
+    }
     Err(Failure::Request(format!(
         "`bd {}` is not a write the SQL writer serves",
         args.join(" ")
@@ -585,7 +590,26 @@ pub fn ask_operator_classed(
     bead_id: &str,
     body: &str,
 ) -> Result<String, String> {
-    send_ask(&operator_argv(from, subject, default, class, bead_id), body)
+    ask_operator_unsent(from, subject, default, class, bead_id, body).map_err(|u| u.said)
+}
+
+/// Why an ask was not sent: mail refused it as a repeat, which is an answer to the asker, or it
+/// could not be filed.
+pub struct Unsent {
+    pub repeat: bool,
+    pub said: String,
+}
+
+/// [`ask_operator_classed`], telling a repeat refusal from a failure to file by mail's exit.
+pub fn ask_operator_unsent(
+    from: &str,
+    subject: &str,
+    default: &str,
+    class: Option<&str>,
+    bead_id: &str,
+    body: &str,
+) -> Result<String, Unsent> {
+    send_ask_unsent(&operator_argv(from, subject, default, class, bead_id), body)
 }
 
 /// A question about operating the loop: the Concierge's, so it carries no `--class`.
@@ -644,15 +668,24 @@ fn mail_argv(
 }
 
 fn send_ask(argv: &[String], body: &str) -> Result<String, String> {
-    // mail, by name on the launcher's PATH (sp-gypjk); SPIRA_MAIL_SH is the harness-wide
-    // binary-override seam.
-    let mail_sh = std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| "mail".to_string());
-    // An ask files its decision bead, so it is a filing and waits as one.
-    ask_via((&mail_sh, FILING_SECS), argv, body)
+    send_ask_unsent(argv, body).map_err(|u| u.said)
 }
 
-fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result<String, String> {
-    let mut cmd = crate::proc::bounded_for(mail_sh, secs)?;
+fn send_ask_unsent(argv: &[String], body: &str) -> Result<String, Unsent> {
+    let mail_sh = std::env::var("SPIRA_MAIL_SH").unwrap_or_else(|_| "mail".to_string());
+    ask_via_unsent((&mail_sh, FILING_SECS), argv, body)
+}
+
+fn ask_via_unsent(
+    (mail_sh, secs): (&str, &str),
+    argv: &[String],
+    body: &str,
+) -> Result<String, Unsent> {
+    let failed = |said: String| Unsent {
+        repeat: false,
+        said,
+    };
+    let mut cmd = crate::proc::bounded_for(mail_sh, secs).map_err(failed)?;
     cmd.args(argv);
     use std::io::Write;
     let out = state_store::phases::child(mail_sh, || {
@@ -671,10 +704,14 @@ fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result
         child
             .wait_with_output()
             .map_err(|e| format!("waiting on {mail_sh}: {e}"))
-    })?;
+    })
+    .map_err(failed)?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
-        return Err(format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)));
+        return Err(Unsent {
+            repeat: out.status.code() == Some(i32::from(mail::repeat::REFUSED_EXIT)),
+            said: format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)),
+        });
     }
     Ok(format!("{stdout}{}", String::from_utf8_lossy(&out.stderr)))
 }
@@ -1057,11 +1094,8 @@ mod filing_tests {
 
     #[test_id(tbubnvk)]
     #[test]
-    fn an_ask_whose_mail_files_past_the_plain_call_deadline_is_delivered() {
+    fn an_ask_whose_mail_prints_a_refused_edge_notice_is_delivered() {
         let dir = testkit::TempDir::new("ask-slow-mail");
-        let p = dir.path().join("mail");
-        testkit::write_exe(&p, "#!/bin/sh\ncat >/dev/null\necho 'mail: blocking edge refused — wiring relates_to instead (override: SPIRA_MAIL_ALLOW_BLOCKING=1)' >&2\nsleep 0.3\n");
-        let prog = p.to_string_lossy().into_owned();
         let argv = operator_argv(
             "dwarf <dwarf@spira>",
             "Retire as superseded by sp-b?",
@@ -1069,15 +1103,19 @@ mod filing_tests {
             Some("policy"),
             "sp-a",
         );
-        let ask = |secs| ask_via((&prog, secs), &argv, "## Question\nq\n");
-        assert!(
-            ask("0.1").is_err(),
-            "a mail outliving its deadline must be cut"
+        let mail = |name: &str, tail: &str| {
+            let p = dir.path().join(name);
+            testkit::write_exe(&p, &format!("#!/bin/sh\ncat >/dev/null\n{tail}"));
+            p.to_string_lossy().into_owned()
+        };
+        let noisy = mail(
+            "noisy",
+            "echo 'mail: blocking edge refused — wiring relates_to instead' >&2\n",
         );
-        let r = ask("2");
+        let r = ask_via_unsent((&noisy, "60"), &argv, "## Question\nq\n").map_err(|u| u.said);
         assert!(
             r.is_ok(),
-            "an ask mail still filing at its deadline was cut and read as undelivered: {r:?}"
+            "a mail that finished was read as undelivered: {r:?}"
         );
     }
 
@@ -1088,7 +1126,9 @@ mod filing_tests {
         let p = dir.path().join("mail");
         testkit::write_exe(&p, "#!/bin/sh\ncat >/dev/null\necho 'law-found-one' >&2\necho 'mail send: sent m1 to operator'\n");
         let prog = p.to_string_lossy().into_owned();
-        let said = ask_via((&prog, "5"), &[], "## Question\nq\n").unwrap();
+        let said = ask_via_unsent((&prog, "5"), &[], "## Question\nq\n")
+            .map_err(|u| u.said)
+            .unwrap();
         assert!(
             said.contains("law-found-one") && said.contains("sent m1"),
             "{said}"

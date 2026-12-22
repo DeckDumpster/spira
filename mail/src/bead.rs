@@ -565,12 +565,26 @@ pub fn open_ask_ids(bd: &dyn Bd, ask_label: &str) -> Result<Vec<String>, String>
 /// What a title says after the rulings found for its question; the repeat checks read past it.
 const FOUND_MARK: &str = " — rulings found: ";
 
-pub fn titled_with_rulings(subject: &str, slugs: &[String]) -> String {
-    if slugs.is_empty() {
-        subject.to_string()
-    } else {
-        format!("{subject}{FOUND_MARK}{}", slugs.join(", "))
+/// The longest title the store's writer serves.
+pub const TITLE_MAX: usize = 500;
+
+fn cut_to(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
+    &text[..end]
+}
+
+/// The subject, then the rulings found, in at most `TITLE_MAX` bytes: the subject gives way first.
+pub fn titled_with_rulings(subject: &str, slugs: &[String]) -> String {
+    let found = if slugs.is_empty() {
+        String::new()
+    } else {
+        format!("{FOUND_MARK}{}", slugs.join(", "))
+    };
+    let found = cut_to(&found, TITLE_MAX / 2);
+    format!("{}{found}", cut_to(subject, TITLE_MAX - found.len()))
 }
 
 fn without_rulings(title: &str) -> &str {
@@ -1146,5 +1160,16 @@ mod title_tests {
         assert_eq!(t, "Grow the disk? — rulings found: law-a, law-b");
         assert_eq!(without_rulings(&t), "Grow the disk?");
         assert_eq!(titled_with_rulings("Grow the disk?", &[]), "Grow the disk?");
+    }
+
+    #[test_id(tt7c2zf)]
+    #[test]
+    fn a_long_question_with_rulings_still_fits_the_title_the_store_serves() {
+        let slugs: Vec<String> = (0..5).map(|i| format!("law-ruling-number-{i}")).collect();
+        for subject in ["q".repeat(500), "é".repeat(300)] {
+            let t = titled_with_rulings(&subject, &slugs);
+            assert!(t.len() <= TITLE_MAX, "{}", t.len());
+            assert!(t.contains("rulings found: law-ruling-number-0"), "{t}");
+        }
     }
 }
