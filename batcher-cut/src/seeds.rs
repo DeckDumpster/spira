@@ -401,11 +401,11 @@ pub fn await_verdict(file: &Path, head: &str, within: std::time::Duration) -> Op
             .and_then(|t| t.lines().next().map(str::to_string))
     };
     let dir = file.parent().unwrap_or(file);
-    let mut ino = inotify::Inotify::init().ok()?;
+    let mut ino = file_watch::Inotify::init().ok()?;
     ino.watches()
         .add(
             dir,
-            inotify::WatchMask::MOVED_TO | inotify::WatchMask::CLOSE_WRITE,
+            file_watch::WatchMask::MOVED_TO | file_watch::WatchMask::CLOSE_WRITE,
         )
         .ok()?;
     let deadline = std::time::Instant::now() + within;

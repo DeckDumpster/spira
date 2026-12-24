@@ -23,40 +23,10 @@ pub(crate) fn bind_socket(socket_path: &str) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-#[repr(C)]
-struct Ucred {
-    pid: i32,
-    uid: u32,
-    gid: u32,
-}
-
-extern "C" {
-    fn getsockopt(fd: i32, level: i32, name: i32, val: *mut Ucred, len: *mut u32) -> i32;
-}
-
 /// The process and user at the other end of `stream`, as the kernel reports them.
 pub(crate) fn peer_of(stream: &impl AsRawFd) -> Peer {
-    const SOL_SOCKET: i32 = 1;
-    const SO_PEERCRED: i32 = 17;
-    let mut cred = Ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<Ucred>() as u32;
-    let known = unsafe {
-        getsockopt(
-            stream.as_raw_fd(),
-            SOL_SOCKET,
-            SO_PEERCRED,
-            &mut cred,
-            &mut len,
-        )
-    } == 0;
-    Peer {
-        pid: known.then_some(cred.pid),
-        uid: known.then_some(cred.uid),
-    }
+    let (pid, uid) = spira_provider_sdk::host::peer(stream);
+    Peer { pid, uid }
 }
 
 #[cfg(test)]

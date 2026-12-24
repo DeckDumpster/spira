@@ -18,4 +18,6 @@ platform = "linux"
 integration = []
 
 [dependencies]
+file-watch = { path = "../file-watch" }
+spira-provider-sdk = { path = "../spira-provider-sdk" }
 libc = "0.2"

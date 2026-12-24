@@ -6,7 +6,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{
@@ -266,15 +266,11 @@ fn refusal(e: &io::Error, bad_deadline: bool) -> Option<ExitStatus> {
     Some(ExitStatus::from_raw(code << 8))
 }
 
-/// One watchdog thread per child: sleeps in `poll` on the child's pidfd, so it costs nothing
+/// One watchdog thread per child: sleeps in `poll` on the child's exit, so it costs nothing
 /// until the deadline, and kills the group if the child is still running then.
 fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -> io::Result<()> {
     let pid = child.id() as libc::pid_t;
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let pidfd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    let ended = crate::exit_fd::exit_fd(child.id())?;
     let end = Instant::now() + limit;
     std::thread::Builder::new()
         .name("bounded-watchdog".into())
@@ -284,7 +280,7 @@ fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -
                 .as_millis()
                 .saturating_add(u128::from(left.subsec_nanos() % 1_000_000 != 0));
             let mut p = libc::pollfd {
-                fd: pidfd.as_raw_fd(),
+                fd: ended.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
@@ -312,10 +308,44 @@ fn expire(pid: libc::pid_t, tree: bool) {
     unsafe { libc::kill(-pid, libc::SIGKILL) };
 }
 
+#[cfg(target_os = "linux")]
 pub fn children(pid: u32) -> Vec<u32> {
     children_in(Path::new(crate::paths::PROC), pid)
 }
 
+#[cfg(target_os = "macos")]
+pub fn children(pid: u32) -> Vec<u32> {
+    const PROC_PPID_ONLY: u32 = 6;
+    const WIDTH: usize = std::mem::size_of::<libc::pid_t>();
+    let mut pids: Vec<libc::pid_t> = vec![0; 256];
+    loop {
+        // SAFETY: the pointer and byte length are those of `pids`.
+        let bytes = unsafe {
+            libc::proc_listpids(
+                PROC_PPID_ONLY,
+                pid,
+                pids.as_mut_ptr().cast(),
+                (pids.len() * WIDTH) as libc::c_int,
+            )
+        };
+        let n = usize::try_from(bytes).unwrap_or(0) / WIDTH;
+        if n < pids.len() {
+            pids.truncate(n);
+            break;
+        }
+        // A full buffer may have left some out.
+        pids.resize(pids.len() * 2, 0);
+    }
+    let mut out: Vec<u32> = pids
+        .into_iter()
+        .filter_map(|p| u32::try_from(p).ok().filter(|p| *p > 0))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn children_in(proc: &Path, pid: u32) -> Vec<u32> {
     let Ok(tasks) = std::fs::read_dir(proc.join(pid.to_string()).join("task")) else {
         return Vec::new();

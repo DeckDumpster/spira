@@ -2225,7 +2225,7 @@ impl Host for RealHost {
         if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
             return "?".into();
         }
-        human(st.f_bavail.saturating_mul(st.f_frsize))
+        human(u64::from(st.f_bavail).saturating_mul(st.f_frsize))
     }
     fn free_mem(&self) -> String {
         std::fs::read_to_string(format!("{}/meminfo", system_paths::PROC))

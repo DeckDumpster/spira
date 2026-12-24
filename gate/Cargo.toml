@@ -19,6 +19,7 @@ test-bins = ["testenv", "gate", "spira-config", "spira-pub"]
 [features]
 integration = ["alert-routes/integration", "batcher/integration", "incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration", "source-reads/integration", "lifecycle/integration", "spira-lc/integration", "spira-store/integration"]
 [dependencies]
+spira-provider-sdk = { path = "../spira-provider-sdk" }
 alert-routes = { path = "../alert-routes" }
 batcher = { path = "../batcher" }
 libc = "0.2"

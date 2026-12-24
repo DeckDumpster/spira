@@ -28,8 +28,9 @@ required-features = ["integration"]
 integration = ["deciders/integration", "mail/integration", "release/integration", "runtime/integration", "runtime-host/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-submission/integration", "spira-test-id/integration", "task-kernel/integration", "testkit/integration"]
 
 [dependencies]
+spira-provider-sdk = { path = "../spira-provider-sdk" }
 deciders = { path = "../deciders" }
-inotify = { version = "0.11", default-features = false }
+file-watch = { path = "../file-watch" }
 libc = "0.2"
 mail = { path = "../mail" }
 runtime = { path = "../runtime" }

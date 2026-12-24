@@ -28,11 +28,20 @@ pub fn named_user() -> Vec<u8> {
     v
 }
 
+#[cfg(target_os = "linux")]
 fn c_path(p: &Path) -> CString {
     CString::new(p.as_os_str().as_bytes()).unwrap()
 }
 
 /// False, having said that nothing was checked, when the filesystem refuses the ACL.
+#[cfg(not(target_os = "linux"))]
+pub fn set(path: &Path, _: &CStr, _: &[u8]) -> bool {
+    eprintln!("NOT CHECKED: {}: POSIX ACLs are Linux only", path.display());
+    false
+}
+
+/// False, having said that nothing was checked, when the filesystem refuses the ACL.
+#[cfg(target_os = "linux")]
 pub fn set(path: &Path, which: &CStr, acl: &[u8]) -> bool {
     // SAFETY: NUL-terminated strings and a value of the stated length.
     let rc = unsafe {
@@ -55,6 +64,13 @@ pub fn set(path: &Path, which: &CStr, acl: &[u8]) -> bool {
 }
 
 /// The access ACL on `path`, if it has one.
+#[cfg(not(target_os = "linux"))]
+pub fn access(_: &Path) -> Option<Vec<u8>> {
+    None
+}
+
+/// The access ACL on `path`, if it has one.
+#[cfg(target_os = "linux")]
 pub fn access(path: &Path) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; 1024];
     // SAFETY: NUL-terminated strings and a buffer of the stated length.

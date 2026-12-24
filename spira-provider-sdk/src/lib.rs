@@ -9,6 +9,8 @@ pub mod adapter;
 pub mod bounded;
 pub mod compile_clock;
 pub mod env_names;
+pub mod exit_fd;
+pub mod host;
 pub mod ids;
 pub mod paths;
 pub mod tally;

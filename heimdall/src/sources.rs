@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use inotify::{Inotify, WatchMask};
+use file_watch::{Inotify, WatchMask};
 use spira_store::lc_call::LcClient;
 
 use crate::serve::Cause;

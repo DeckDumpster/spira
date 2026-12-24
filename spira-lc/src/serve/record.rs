@@ -361,16 +361,8 @@ impl Record {
 
 /// A fresh memory file, named for the descriptor store.
 pub(crate) fn memory_file() -> Result<OwnedFd, String> {
-    // SAFETY: memfd_create takes a NUL-terminated name and flags, and returns a new descriptor or -1.
-    let fd = unsafe { libc::memfd_create(c"spira-lc-requests".as_ptr(), libc::MFD_CLOEXEC) };
-    if fd < 0 {
-        return Err(format!(
-            "cannot make the memory record: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: fd is a new descriptor nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    spira_provider_sdk::host::unnamed_file(c"spira-lc-requests")
+        .map_err(|e| format!("cannot make the memory record: {e}"))
 }
 
 /// What the service manager's descriptor store gives and takes: the record's memory file left by

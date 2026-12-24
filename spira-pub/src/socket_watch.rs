@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 
-use inotify::{EventMask, Inotify, WatchMask};
+use file_watch::{EventMask, Inotify, WatchMask};
 
 pub struct SocketWatch {
     inotify: Option<Inotify>,

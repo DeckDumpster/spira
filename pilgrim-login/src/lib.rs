@@ -80,8 +80,8 @@ impl Pty {
                 &mut m,
                 &mut s,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
+                std::ptr::null::<libc::termios>().cast_mut().cast(),
+                std::ptr::null::<libc::winsize>().cast_mut().cast(),
             )
         } != 0
         {

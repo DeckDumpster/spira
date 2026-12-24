@@ -286,6 +286,7 @@ pub fn run(silence: Duration, command: &str) -> i32 {
 
 fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
     // SAFETY: prctl with integer arguments.
+    #[cfg(target_os = "linux")]
     if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -295,15 +296,12 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
     cmd.env(compile_clock::DIR_ENV, &marks.dir);
     let start = Instant::now();
     let mut child = cmd.counted().spawn()?;
-    // SAFETY: pidfd_open returns a new descriptor that we own.
-    let pidfd = unsafe {
-        let fd = libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0);
-        if fd < 0 {
-            let e = std::io::Error::last_os_error();
+    let pidfd = match spira_provider_sdk::host::exit_fd(child.id()) {
+        Ok(fd) => fd,
+        Err(e) => {
             end_tree(&children);
             return Err(e);
         }
-        OwnedFd::from_raw_fd(fd as i32)
     };
 
     // Nothing is printed: the client has already taken the output, and says "timed out" itself.

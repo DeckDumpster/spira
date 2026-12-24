@@ -41,7 +41,9 @@ fn main() -> ExitCode {
 }
 
 const NICE_FLOOR: libc::c_int = 19;
+#[cfg(target_os = "linux")]
 const IOPRIO_CLASS_IDLE: i64 = 3;
+#[cfg(target_os = "linux")]
 const IOPRIO_WHO_PROCESS: i64 = 1;
 
 /// Sets `id` to nice 19 and the idle IO class, so the build the shell goes on to run (its children
@@ -50,6 +52,7 @@ fn lower_priority(id: i32) {
     // SAFETY: setpriority takes integers and touches no memory of ours.
     unsafe { libc::setpriority(libc::PRIO_PROCESS, id as libc::id_t, NICE_FLOOR) };
     // SAFETY: ioprio_set takes three integers and touches no memory of ours.
+    #[cfg(target_os = "linux")]
     unsafe {
         libc::syscall(
             libc::SYS_ioprio_set,
@@ -269,6 +272,7 @@ mod tests {
     use super::*;
     use spira_test_id::test_id;
 
+    #[cfg(target_os = "linux")]
     #[test_id(toyp9tf)]
     #[test]
     fn a_lease_lowers_its_pid_to_nice_19_and_the_idle_io_class() {

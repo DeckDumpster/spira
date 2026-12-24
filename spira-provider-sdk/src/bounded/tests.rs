@@ -1,7 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 
@@ -170,9 +169,7 @@ fn the_deadline_watchdog_kills_the_tree_when_kill_tree_is_set() {
         .expect("no sleep on PATH");
     let sleep = CString::new(sleep.into_os_string().into_vec()).unwrap();
     let (name, secs) = (CString::new("sleep").unwrap(), CString::new("300").unwrap());
-    let mut fds = [0; 2];
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-    let (read, write) = unsafe { (File::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let (read, write) = std::os::unix::net::UnixStream::pair().unwrap();
     let (r, w) = (read.as_raw_fd(), write.as_raw_fd());
     // Only async-signal-safe calls and no allocation after the fork.
     let hook = move || unsafe {

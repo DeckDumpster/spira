@@ -27,6 +27,7 @@ required-features = ["integration"]
 docker-rootless = []
 integration = ["batcher/integration", "ports/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-desired-state/integration", "reconciler-engine/integration", "gate/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "round-codes/integration"]
 [dependencies]
+spira-provider-sdk = { path = "../spira-provider-sdk" }
 spira-config = { path = "../spira-config" }
 round-codes = { path = "../round-codes" }
 spira-store = { path = "../spira-store" }

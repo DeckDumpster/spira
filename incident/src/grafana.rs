@@ -479,7 +479,19 @@ pub fn listen_addr(spec: &str) -> Result<String, String> {
     Ok(addr)
 }
 
+/// A socket that reads once for each change of an address or route.
+#[cfg(not(target_os = "linux"))]
+fn address_events() -> std::io::Result<OwnedFd> {
+    let socket = spira_provider_sdk::host::address_changes()?;
+    // SAFETY: clears the flags of a descriptor this frame owns; `next_event` waits in `recv`.
+    match unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, 0) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        _ => Ok(socket),
+    }
+}
+
 /// A netlink socket that reads once for each change of an IPv4 address or route.
+#[cfg(target_os = "linux")]
 fn address_events() -> std::io::Result<OwnedFd> {
     // SAFETY: socket(2) returns a descriptor nothing else owns, or -1.
     let fd = unsafe {

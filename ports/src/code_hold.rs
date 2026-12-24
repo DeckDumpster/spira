@@ -227,6 +227,18 @@ pub fn hold_process() -> Record {
     }
 }
 
+#[cfg(target_os = "linux")]
+unsafe fn lock_when_used(start: usize, len: usize) -> libc::c_long {
+    libc::syscall(libc::SYS_mlock2, start, len, libc::MLOCK_ONFAULT)
+}
+
+/// Only Linux holds a page from its first use on; `mlock` would read every one in.
+#[cfg(not(target_os = "linux"))]
+unsafe fn lock_when_used(_: usize, _: usize) -> libc::c_long {
+    *libc::__error() = libc::ENOTSUP;
+    -1
+}
+
 /// Raises the soft locked-memory limit to the hard one, then holds `regions` in order up to the
 /// limit. A page already resident is held now, any other when first used; none is read in.
 /// Failures go in the record; the caller carries on.
@@ -264,14 +276,7 @@ pub fn hold(regions: &[Region]) -> Record {
     let mut held = Vec::new();
     for slice in plan(regions, budget, page) {
         // SAFETY: mlock2 only changes the residency policy of a range of this process's own mappings.
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_mlock2,
-                slice.start,
-                slice.len,
-                libc::MLOCK_ONFAULT,
-            )
-        };
+        let rc = unsafe { lock_when_used(slice.start, slice.len) };
         if rc != 0 {
             errors.push(errno_text(&format!(
                 "mlock2({:#x}, {})",

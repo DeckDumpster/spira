@@ -2,7 +2,7 @@
 //! socket's identity, and the tmux hooks that stamp a change. `layout ensure` installs the hooks,
 //! and the reconciler holds no answer about a server that lacks one.
 
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -89,20 +89,13 @@ fn accepts(socket: &Path) -> bool {
         .iter_mut()
         .zip(bytes)
         .for_each(|(d, s)| *d = *s as libc::c_char);
-    let fd = unsafe {
-        libc::socket(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-            0,
-        )
-    };
-    if fd < 0 {
+    let Ok(socket) = spira_provider_sdk::host::quiet_socket(libc::AF_UNIX, libc::SOCK_STREAM, 0)
+    else {
         return false;
-    }
-    let _close = unsafe { OwnedFd::from_raw_fd(fd) };
+    };
     let rc = unsafe {
         libc::connect(
-            fd,
+            socket.as_raw_fd(),
             std::ptr::addr_of!(addr).cast(),
             std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
         )

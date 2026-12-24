@@ -656,7 +656,16 @@ pub fn supervise(argv: &[String]) -> i32 {
             Ok(None) => {}
             Err(_) => return 1,
         }
+        // `sigwait` names no sender.
+        #[cfg(not(target_os = "linux"))]
+        // SAFETY: `got` is written by the call; the set is the one blocked above.
+        let sig = unsafe {
+            let mut got = 0;
+            let rc = libc::sigwait(&set, &mut got);
+            (rc == 0 && got != libc::SIGCHLD).then_some((got, 0))
+        };
         // SAFETY: `info` is written by the kernel; the set is the one blocked above.
+        #[cfg(target_os = "linux")]
         let sig = unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             let got = libc::sigwaitinfo(&set, &mut info);
@@ -769,7 +778,7 @@ pub fn run(
     // dies with testenv, and the sandbox with it.
     unsafe {
         cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            spira_provider_sdk::host::die_with_parent();
             Ok(())
         });
     }

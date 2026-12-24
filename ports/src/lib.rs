@@ -301,7 +301,14 @@ pub fn os_seed() -> Result<u64, String> {
     let mut bytes = [0u8; 8];
     loop {
         // SAFETY: the pointer and length are those of `bytes`.
+        #[cfg(target_os = "linux")]
         let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+        // SAFETY: as above.
+        #[cfg(not(target_os = "linux"))]
+        let got = match unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } {
+            0 => bytes.len() as isize,
+            _ => -1,
+        };
         if got == bytes.len() as isize {
             return Ok(u64::from_ne_bytes(bytes));
         }

@@ -32,6 +32,7 @@ pub(crate) fn copy(from: &Path, meta: &Metadata, to: &File) -> io::Result<()> {
 }
 
 /// `Ok` for the errors that mean there is no ACL: none set, or none on this filesystem.
+#[cfg(target_os = "linux")]
 fn none_there(e: io::Error) -> io::Result<()> {
     match e.raw_os_error() {
         Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(()),
@@ -39,6 +40,21 @@ fn none_there(e: io::Error) -> io::Result<()> {
     }
 }
 
+/// A POSIX ACL is Linux's: elsewhere no file has one.
+#[cfg(not(target_os = "linux"))]
+fn read_acl(_: &Path) -> io::Result<Option<Vec<u8>>> {
+    Ok(None)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_acl(_: &File, acl: Option<&[u8]>) -> io::Result<()> {
+    match acl {
+        Some(_) => Err(io::ErrorKind::Unsupported.into()),
+        None => Ok(()),
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn read_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     let mut value = vec![0u8; XATTR_SIZE_MAX];
@@ -58,6 +74,7 @@ fn read_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(value))
 }
 
+#[cfg(target_os = "linux")]
 fn set_acl(file: &File, acl: Option<&[u8]>) -> io::Result<()> {
     let fd = file.as_raw_fd();
     // SAFETY: an open descriptor, a NUL-terminated name and a value of the stated length.

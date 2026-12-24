@@ -2078,13 +2078,60 @@ impl UnitCompletions for ScriptedUnits {
     }
 }
 
+/// What the manager states of one unit: its invocation id (hex; empty when it has none, `None`
+/// when it says nothing of it) and `ActiveState`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitChange {
+    pub unit: String,
+    pub invocation: Option<String>,
+    pub active: Option<String>,
+}
+
+/// A unit's `ActiveState`, `Result` and `Type` as the manager states them; `result` and
+/// `kind` are empty for a unit type that has no such property.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShownState {
+    pub active: String,
+    pub result: String,
+    pub kind: String,
+}
+
+/// Where there is no systemd there is nothing to watch: [`UnitWatch::open`] says so.
+#[cfg(not(target_os = "linux"))]
+pub enum UnitWatch {}
+
+#[cfg(not(target_os = "linux"))]
+impl UnitWatch {
+    pub fn open() -> std::result::Result<Self, String> {
+        Err("systemd is Linux only".into())
+    }
+    pub fn read(&mut self, _: &str) -> std::result::Result<UnitChange, String> {
+        match *self {}
+    }
+    pub fn state(&mut self, _: &str) -> std::result::Result<Option<ShownState>, String> {
+        match *self {}
+    }
+    pub fn stop_bound(
+        &mut self,
+        _: &str,
+    ) -> std::result::Result<Option<std::time::Duration>, String> {
+        match *self {}
+    }
+    pub fn next(
+        &mut self,
+        _: std::time::Duration,
+    ) -> std::result::Result<Option<UnitChange>, String> {
+        match *self {}
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // SystemdUnits: the user manager over D-Bus, with unit-run's connection and signal tracker.
 
 #[cfg(target_os = "linux")]
 pub use systemd::{
     encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with,
-    Arg, Bus, ShownState, SystemdUnits, UnitChange, UnitWatch, START_BUS_BUDGET,
+    Arg, Bus, SystemdUnits, UnitWatch, START_BUS_BUDGET,
 };
 
 #[cfg(target_os = "linux")]
@@ -2840,15 +2887,6 @@ mod systemd {
         }
     }
 
-    /// What the manager states of one unit: its invocation id (hex; empty when it has none, `None`
-    /// when it says nothing of it) and `ActiveState`.
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub struct UnitChange {
-        pub unit: String,
-        pub invocation: Option<String>,
-        pub active: Option<String>,
-    }
-
     fn change_of(unit: &str, d: &[(String, Val)]) -> UnitChange {
         UnitChange {
             unit: unit.into(),
@@ -2862,15 +2900,6 @@ mod systemd {
                 .and_then(Val::as_str)
                 .map(String::from),
         }
-    }
-
-    /// A unit's `ActiveState`, `Result` and `Type` as the manager states them; `result` and
-    /// `kind` are empty for a unit type that has no such property.
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub struct ShownState {
-        pub active: String,
-        pub result: String,
-        pub kind: String,
     }
 
     /// The user manager's property changes, for a caller that waits on one unit's invocation:
@@ -3547,6 +3576,22 @@ pub fn for_host(
         ))),
         _ => from_value(clock, value),
     }
+}
+
+/// The manager of the units every one of Spira's programs shares. [`ProcessUnits`] is not one:
+/// each process holds its own, so a program asking it about another's unit would be told that
+/// nothing runs.
+#[cfg(target_os = "linux")]
+pub fn session(clock: Arc<dyn AlarmClock>) -> Result<Arc<dyn Units>> {
+    Ok(Arc::new(SystemdUnits::connect(clock)?))
+}
+
+/// The manager of the units every one of Spira's programs shares.
+#[cfg(not(target_os = "linux"))]
+pub fn session(_: Arc<dyn AlarmClock>) -> Result<Arc<dyn Units>> {
+    Err(RuntimeError::refused(
+        "no backend manages shared units on this platform yet",
+    ))
 }
 
 /// A backend that could not be opened: every read says why, so a probe reports "unknown"

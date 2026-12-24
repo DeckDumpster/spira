@@ -766,26 +766,8 @@ pub fn push_oom_stop(metrics: &dyn Metrics, result: &str) {
 }
 
 fn exchange(a: &Path, b: &Path) -> Result<(), String> {
-    let ca = std::ffi::CString::new(a.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    let cb = std::ffi::CString::new(b.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    let rc = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            ca.as_ptr(),
-            libc::AT_FDCWD,
-            cb.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if rc != 0 {
-        return Err(format!(
-            "cannot exchange {} and {}: {}",
-            a.display(),
-            b.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
+    spira_provider_sdk::host::exchange(a, b)
+        .map_err(|e| format!("cannot exchange {} and {}: {e}", a.display(), b.display()))
 }
 
 /// The one collection statement. Dolt's default, archive level 1, needs tens of GB on a store whose

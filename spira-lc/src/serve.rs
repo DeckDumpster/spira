@@ -558,6 +558,7 @@ fn return_freed_memory(idle: bool) {
             .is_ok()
     {
         // SAFETY: malloc_trim only returns free pages to the system.
+        #[cfg(target_os = "linux")]
         unsafe {
             libc::malloc_trim(0);
         }
@@ -566,6 +567,7 @@ fn return_freed_memory(idle: bool) {
 
 pub fn run(args: &[String]) -> i32 {
     // SAFETY: mallopt only sets a glibc tunable, before any thread exists.
+    #[cfg(target_os = "linux")]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, MALLOC_ARENAS);
     }
@@ -2525,17 +2527,12 @@ fn write_raw(
 /// Either way the start is over here.
 pub fn notify_ready(socket: Option<&str>) -> Result<(), String> {
     crate::slow::server_ready();
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::{SocketAddr, UnixDatagram};
+    use std::os::unix::net::UnixDatagram;
     let Some(s) = socket.filter(|s| !s.is_empty()) else {
         return Ok(());
     };
     let fail = |e: std::io::Error| format!("cannot tell systemd READY=1 at {s}: {e}");
-    let addr = match s.strip_prefix('@') {
-        Some(name) => SocketAddr::from_abstract_name(name.as_bytes()),
-        None => SocketAddr::from_pathname(s),
-    }
-    .map_err(fail)?;
+    let addr = spira_provider_sdk::host::notify_address(s).map_err(fail)?;
     UnixDatagram::unbound()
         .and_then(|d| d.send_to_addr(b"READY=1", &addr))
         .map(|_| ())

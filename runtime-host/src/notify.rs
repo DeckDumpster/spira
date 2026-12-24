@@ -1,7 +1,6 @@
 //! sd_notify, sent only from the dispatch loop's own thread: a loop that hangs stops
 //! kicking, which is how systemd's watchdog sees a hang and not only a death. A send never blocks.
 
-use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -14,10 +13,7 @@ const WATCHDOG: &str = "WATCHDOG=1";
 
 fn destination(socket: Option<&str>) -> std::io::Result<Option<SocketAddr>> {
     match socket.filter(|s| !s.is_empty()) {
-        Some(s) => Ok(Some(match s.strip_prefix('@') {
-            Some(name) => SocketAddr::from_abstract_name(name.as_bytes())?,
-            None => SocketAddr::from_pathname(s)?,
-        })),
+        Some(s) => spira_provider_sdk::host::notify_address(s).map(Some),
         None => Ok(None),
     }
 }

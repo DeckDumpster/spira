@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::os::unix::io::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,18 +49,7 @@ pub fn install_signal_handlers() {
 fn close_inherited_fds(cmd: &mut Command) {
     unsafe {
         cmd.pre_exec(|| {
-            const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                libc::c_uint::MAX,
-                CLOSE_RANGE_CLOEXEC,
-            );
-            if r != 0 {
-                for fd in 3..4096 {
-                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
-            }
+            spira_provider_sdk::host::cloexec_above_stderr();
             Ok(())
         });
     }
@@ -216,14 +205,13 @@ impl Real {
     ) -> (i32, String) {
         let stall_ms = stall.as_ref().map(|w| w.bound_ms);
         let mut cpu_unreadable = false;
-        let mut fds = [0i32; 2];
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        let Ok((r, wr)) = std::io::pipe() else {
             return (
                 NOVERDICT_RC,
                 "gate: cannot open a pipe for the gate command".into(),
             );
-        }
-        let (r, wr) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+        };
+        let (r, wr) = (File::from(OwnedFd::from(r)), File::from(OwnedFd::from(wr)));
         let Ok(wr2) = wr.try_clone() else {
             return (NOVERDICT_RC, "gate: cannot duplicate the pipe".into());
         };
