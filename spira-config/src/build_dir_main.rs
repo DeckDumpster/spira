@@ -267,12 +267,11 @@ fn take(
     Ok(lease)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use spira_test_id::test_id;
 
-    #[cfg(target_os = "linux")]
     #[test_id(toyp9tf)]
     #[test]
     fn a_lease_lowers_its_pid_to_nice_19_and_the_idle_io_class() {

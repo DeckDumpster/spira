@@ -1,6 +1,9 @@
 //! POSIX ACLs as the kernel's extended attributes, for tests of who may read a file.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
+#[cfg(target_os = "linux")]
+use std::ffi::CString;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 

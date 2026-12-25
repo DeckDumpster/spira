@@ -5,7 +5,7 @@
 use crate::pipeline;
 use crate::ports::World;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// One bd query carries the recorded ids as a literal list, and argv is bounded.
 const MAX_RECORDED_IDS: usize = 4000;

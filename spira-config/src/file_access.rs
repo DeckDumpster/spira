@@ -1,14 +1,19 @@
 //! Who may read a file: its permission bits and its POSIX access ACL.
 
+#[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString};
 use std::fs::{File, Metadata, Permissions};
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
 const ACL: &CStr = c"system.posix_acl_access";
+#[cfg(target_os = "linux")]
 const XATTR_SIZE_MAX: usize = 65536;
 
 /// Gives `to` the permission bits in `meta` and the access ACL of `from`, which `meta`

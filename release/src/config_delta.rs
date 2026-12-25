@@ -13,7 +13,6 @@ use spira_config::writers::{self, Records, Writer};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use toml::map::Map;
 use toml::Value;
 

@@ -5,7 +5,7 @@
 use file_watch::{EventMask, Inotify, WatchMask};
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 

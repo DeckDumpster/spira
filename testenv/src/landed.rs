@@ -7,7 +7,7 @@
 //! from (round 198's reaped dwarves) can no longer read as landed.
 
 use spira_config::bounded::Counted as _;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// spira-lc's own exit for "the record holds no row" (callers.rs NO_ROW).
 const NO_ROW: i32 = 1;

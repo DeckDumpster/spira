@@ -49,11 +49,10 @@ pub fn read_calls_since(before: u64) -> Option<u64> {
     Some(thread_read_calls()?.saturating_sub(before + 1))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test_id(tfhbfyn)]
     #[test]
     fn the_threads_read_calls_rise_with_each_read_and_a_sample_does_not_count_itself() {

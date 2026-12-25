@@ -1,6 +1,7 @@
 //! Space actually available to this user on a path: the smaller of the filesystem's free
 //! space and the user's quota headroom. A per-user quota binds before statvfs does.
 
+#[cfg(target_os = "linux")]
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 

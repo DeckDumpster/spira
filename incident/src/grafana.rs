@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -505,7 +505,7 @@ fn address_events() -> std::io::Result<OwnedFd> {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: fd is the open descriptor just returned.
-    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    let socket: OwnedFd = unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) };
     // SAFETY: sockaddr_nl is plain data, valid zeroed; bind reads exactly its size.
     let bound = unsafe {
         let mut at: libc::sockaddr_nl = std::mem::zeroed();

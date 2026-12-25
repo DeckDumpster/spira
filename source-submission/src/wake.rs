@@ -2,12 +2,12 @@
 //! that a TCP socket was destroyed or an address added, and the expiry of the `TIME_WAIT` sockets
 //! that hold its port, which the kernel reports to nobody and so is a deadline.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::net::{IpAddr, SocketAddr};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -124,8 +124,6 @@ pub struct Kernel;
 
 #[cfg(target_os = "linux")]
 mod netlink;
-#[cfg(target_os = "linux")]
-use netlink::*;
 #[cfg(not(target_os = "linux"))]
 mod route;
 
@@ -344,30 +342,5 @@ mod tests {
         }
         holders.push(listening("0.0.0.0:2525", false));
         assert_eq!(lapses(&holders, ours), None);
-    }
-
-    /// The parser against the kernel's own bytes: a dump answers in the form an addition is
-    /// reported in.
-    #[test_id(tgfdfu3)]
-    #[tokio::test]
-    async fn the_kernels_address_messages_are_read() {
-        let mut netlink = Netlink::open(libc::NETLINK_ROUTE, &RTNL_IFADDR, parse_added).unwrap();
-        let mut request = [0u8; 24];
-        request[..4].copy_from_slice(&24u32.to_ne_bytes());
-        request[4..6].copy_from_slice(&libc::RTM_GETADDR.to_ne_bytes());
-        let flags = (libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16;
-        request[6..8].copy_from_slice(&flags.to_ne_bytes());
-        // SAFETY: the buffer is readable for the length given.
-        let sent = unsafe {
-            libc::send(
-                netlink.fd.as_raw_fd(),
-                request.as_ptr().cast(),
-                request.len(),
-                0,
-            )
-        };
-        assert_eq!(sent, 24);
-        let loopback = Report::Added("127.0.0.1".parse().unwrap());
-        while netlink.next().await.unwrap() != loopback {}
     }
 }

@@ -1,6 +1,9 @@
 //! The kernel's reports over netlink.
 
 use super::*;
+use std::collections::VecDeque;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::os::fd::FromRawFd;
 
 pub(super) const SOCK_DIAG_TCP_DESTROY: [u32; 2] = [1, 3]; // SKNLGRP_INET_TCP_DESTROY, SKNLGRP_INET6_TCP_DESTROY
 pub(super) const RTNL_IFADDR: [u32; 2] = [libc::RTNLGRP_IPV4_IFADDR, libc::RTNLGRP_IPV6_IFADDR];
@@ -270,5 +273,35 @@ impl Netlink {
 impl Reports for Netlink {
     fn next(&mut self) -> Pending<'_, Result<Report, String>> {
         Box::pin(self.read())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The parser against the kernel's own bytes: a dump answers in the form an addition is
+    /// reported in.
+    #[test_id(tgfdfu3)]
+    #[tokio::test]
+    async fn the_kernels_address_messages_are_read() {
+        let mut netlink = Netlink::open(libc::NETLINK_ROUTE, &RTNL_IFADDR, parse_added).unwrap();
+        let mut request = [0u8; 24];
+        request[..4].copy_from_slice(&24u32.to_ne_bytes());
+        request[4..6].copy_from_slice(&libc::RTM_GETADDR.to_ne_bytes());
+        let flags = (libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16;
+        request[6..8].copy_from_slice(&flags.to_ne_bytes());
+        // SAFETY: the buffer is readable for the length given.
+        let sent = unsafe {
+            libc::send(
+                netlink.fd.as_raw_fd(),
+                request.as_ptr().cast(),
+                request.len(),
+                0,
+            )
+        };
+        assert_eq!(sent, 24);
+        let loopback = Report::Added("127.0.0.1".parse().unwrap());
+        while netlink.next().await.unwrap() != loopback {}
     }
 }
