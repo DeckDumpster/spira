@@ -2077,6 +2077,7 @@ fn a_retired_mail_client_key_still_set_is_never_checked() {
 }
 
 #[test_id(tj1fldf)]
+#[cfg(target_os = "linux")]
 #[test]
 fn operator_channel_missing_inotify_fails_when_operated() {
     let f = Fake::default();
@@ -2087,6 +2088,7 @@ fn operator_channel_missing_inotify_fails_when_operated() {
 }
 
 #[test_id(t6vmao1)]
+#[cfg(target_os = "linux")]
 #[test]
 fn operator_channel_missing_inotify_warns_when_not_operated() {
     let f = Fake::default();

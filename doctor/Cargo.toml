@@ -31,6 +31,9 @@ system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }
 runtime = { path = "../runtime" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

@@ -88,7 +88,11 @@ pub mod boxed {
 /// The dovecot unit drop-in the mail host carries.
 pub const DOVECOT_DROPIN: &str = "/etc/systemd/system/dovecot.service.d/spira-tailnet.conf";
 /// The coding agent client's root-owned settings, which apply to every session on the host.
+#[cfg(not(target_os = "macos"))]
 pub const CLAUDE_MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
+#[cfg(target_os = "macos")]
+pub const CLAUDE_MANAGED_SETTINGS: &str =
+    "/Library/Application Support/ClaudeCode/managed-settings.json";
 /// A unit condition path that never exists, so the store stays frozen.
 pub const FROZEN_CONDITION: &str = "/nonexistent/spira-store-frozen-thaw-with-world-thaw-store";
 

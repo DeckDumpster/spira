@@ -702,11 +702,17 @@ impl World for Real {
         judge_placement(p, Path::new(system_paths::ROOT), &mounts)
     }
 
+    #[cfg(target_os = "linux")]
     fn mounted_disks(&self) -> Result<Vec<String>, String> {
         runtime::usage::mounted_disks(
             &Path::new(system_paths::PROC_SELF).join("mountinfo"),
             Path::new(system_paths::SYS),
         )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mounted_disks(&self) -> Result<Vec<String>, String> {
+        mounted_disks()
     }
 
     fn root_writers(&self) -> RootScan {
@@ -1397,4 +1403,45 @@ pub(crate) fn dangling_in(
     ];
     spira_config::dangling_links::scan(&bin, &roots)
         .map_err(|e| format!("cannot read {}: {e}", bin.display()))
+}
+
+/// The disks behind `/` and every volume a person could keep data on: not the system's hidden
+/// ones, nor what is mounted read-only.
+#[cfg(target_os = "macos")]
+fn mounted_disks() -> Result<Vec<String>, String> {
+    let text = |s: &[libc::c_char]| {
+        let bytes: Vec<u8> = s
+            .iter()
+            .take_while(|c| **c != 0)
+            .map(|c| *c as u8)
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let mut table: *mut libc::statfs = std::ptr::null_mut();
+    // SAFETY: getmntinfo points `table` at memory of its own, holding as many entries as it says.
+    let mounts = unsafe {
+        let n = libc::getmntinfo(&mut table, libc::MNT_NOWAIT);
+        if n <= 0 || table.is_null() {
+            return Err("cannot read the mount table".into());
+        }
+        std::slice::from_raw_parts(table, n as usize)
+    };
+    let mut out = Vec::new();
+    for m in mounts {
+        let hidden = m.f_flags & (libc::MNT_DONTBROWSE | libc::MNT_RDONLY) as u32 != 0;
+        let from = text(&m.f_mntfromname);
+        let Some(number) = from.strip_prefix("/dev/disk") else {
+            continue;
+        };
+        if hidden && text(&m.f_mntonname) != "/" {
+            continue;
+        }
+        let digits = number
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(number.len());
+        out.push(format!("disk{}", &number[..digits]));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
