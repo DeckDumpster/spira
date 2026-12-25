@@ -699,7 +699,8 @@ const SUPERVISE_AT_LOAD: &str = "";
 /// the process must reach the one thread that blocks it.
 #[cfg(test)]
 #[used]
-#[link_section = ".init_array"]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
 static SUPERVISE_ON_LOAD: extern "C" fn() = {
     extern "C" fn supervise_at_load() {
         if std::env::var_os(SUPERVISE_AT_LOAD).is_none() {

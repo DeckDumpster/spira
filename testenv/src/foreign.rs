@@ -1861,7 +1861,19 @@ mod tests {
 
     const PLANTED: &CStr = c"user.t";
 
+    /// `strip_xattrs` has nothing to do on a Mac, so there is nothing to plant.
+    #[cfg(target_os = "macos")]
+    fn set_user_xattr(_: &Path) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn planted_xattr_errno(_: &Path) -> Option<i32> {
+        None
+    }
+
     /// False when the temp filesystem refuses user xattrs.
+    #[cfg(not(target_os = "macos"))]
     fn set_user_xattr(p: &Path) -> bool {
         // SAFETY: NUL-terminated strings and a value of the stated length.
         unsafe {
@@ -1876,6 +1888,7 @@ mod tests {
     }
 
     /// Why reading the planted key failed; `None` when the file still carries it.
+    #[cfg(not(target_os = "macos"))]
     fn planted_xattr_errno(p: &Path) -> Option<i32> {
         let (path, none) = (c_path(p), std::ptr::null_mut());
         // SAFETY: NUL-terminated strings; a size query writes nothing.

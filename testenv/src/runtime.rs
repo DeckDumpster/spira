@@ -421,6 +421,11 @@ pub(crate) fn tree_remover_through(
         if !run.exists() {
             return true;
         }
+        if cfg!(target_os = "macos") {
+            open_folders(run);
+            let _ = fs::remove_dir_all(run);
+            return !run.exists();
+        }
         // batch-job: removing a multi-gigabyte run directory takes as long as its size
         match podman() {
             Ok(mut c) => {
@@ -430,6 +435,19 @@ pub(crate) fn tree_remover_through(
         }
         !run.exists()
     })
+}
+
+/// Gives the owner every folder under `dir`. A Mac's containers run in a virtual machine, so what
+/// they write there is the caller's own, but overlayfs leaves its work folder closed to everyone.
+fn open_folders(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        // Not followed: a link's target is not this tree's.
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            open_folders(&entry.path());
+        }
+    }
 }
 
 /// The run-directory remover of the backend the config file selects.
@@ -978,6 +996,26 @@ mod tests {
             .find(|(k, _)| *k == "TMPDIR")
             .and_then(|(_, v)| v)
             .map(std::path::PathBuf::from)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_removes_a_closed_overlay_work_folder_without_podman_and_follows_no_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = testkit::TempDir::new("closed-work");
+        let (run, outside) = (root.join("run"), root.join("outside"));
+        let closed = run.join("work/work");
+        std::fs::create_dir_all(closed.join("inner")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::set_permissions(&outside, PermissionsExt::from_mode(0o500)).unwrap();
+        std::os::unix::fs::symlink(&outside, run.join("link")).unwrap();
+        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+        let remove = super::tree_remover_through(|| panic!("a Mac's podman has no unshare"));
+        assert!(remove(&run));
+        assert_eq!(
+            std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+            0o500
+        );
     }
 
     #[test_id(th30drm)]
