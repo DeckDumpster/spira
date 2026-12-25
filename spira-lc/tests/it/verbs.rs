@@ -1,7 +1,7 @@
 const DISPATCHED: &str = "\
     abandon-batch absolve admin-archive-put admin-backup-times admin-close-root admin-create-beads \
     admin-create-store admin-dolt-assemble admin-dolt-ship admin-drill admin-ensure-indexes admin-history \
-    admin-provision-reader admin-provision-writer admin-restore admin-store \
+    admin-provision-reader admin-provision-writer admin-restore admin-ship-drain admin-store \
     admin-store-compact admin-store-gc ask-attempt attempt-audit attempt-output audits await-attempt \
     backfill-claim-inputs backfill-history-audits backfill-repo batch-progress batches-of \
     bd-note bd-supersede bias bind-attempt cancel-attempt certify change-duty check-config \

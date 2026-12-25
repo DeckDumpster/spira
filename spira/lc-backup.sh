@@ -184,6 +184,15 @@ _lcb_run_registry() {
     file="$dir/$stamp.sqlite"; key="$_LCB_REGISTRY-$stamp.sqlite"
     out="$(test-registry backup --out "$file" 2>&1)" \
         || { echo "lc-backup: $_LCB_REGISTRY: backup step failed: $out" >&2; return 1; }
+    for f in "$dir"/*.sqlite; do
+        [ "$f" != "$file" ] && cmp -s "$f" "$file" || continue
+        key="$_LCB_REGISTRY-$(basename "$f")"; rm -f "$file"
+        printf '%s %s -\n' "$(date +%s)" "$key" > "$(_lcb_stamp "$_LCB_REGISTRY").tmp" \
+            && mv "$(_lcb_stamp "$_LCB_REGISTRY").tmp" "$(_lcb_stamp "$_LCB_REGISTRY")" \
+            || { echo "lc-backup: $_LCB_REGISTRY: stamp step failed: unchanged since $key but the stamp cannot be written" >&2; return 1; }
+        echo "lc-backup: $_LCB_REGISTRY is unchanged since $key"
+        return 0
+    done
     out="$(spira-lc admin-archive-put --file "$file" --key "$key" 2>&1)" \
         || { echo "lc-backup: $_LCB_REGISTRY: upload step failed: $out" >&2; return 1; }
     { printf '%s %s -\n' "$(date +%s)" "$key" > "$(_lcb_stamp "$_LCB_REGISTRY").tmp" \
@@ -378,6 +387,15 @@ _lcb_io_counts() {
     printf 'read %s B, wrote %s B' "$rd" "$wr"
 }
 
+# A dolt home of its own at $1, whose user is the harness's git identity.
+_lcb_dolt_user() {
+    mkdir -p "$1" || return 1
+    local pair
+    for pair in "user.name $SPIRA_GIT_NAME" "user.email $SPIRA_GIT_EMAIL" "metrics.disabled true"; do
+        ( cd "$1" && DOLT_ROOT_PATH="$1" dolt config --global --add "${pair%% *}" "${pair#* }" ) || return 1
+    done
+}
+
 # The restore an operator runs and the drill proves: assemble a fresh source under $work from what
 # the assemble arguments name, restore it as $data/$db, and require the manifest's head in the
 # restored history. $admit (a function) may refuse the assembled set before anything is restored.
@@ -394,7 +412,11 @@ _lcb_restore() {
     _LCB_MANIFEST="$(basename "${_LCB_MANIFEST:-?}")"
     "$admit" "$work" || return 1
     # batch-job: restoring the manifest's file set
-    io="$( { cd "$data" && dolt backup restore "file://$work/snap" "$db"; } >"$work/restore.log" 2>&1; rc=$?; _lcb_io_counts; exit "$rc" )"; rc=$?
+    # dolt commits as it restores, and a machine that never ran it has no user to commit as.
+    _lcb_dolt_user "$work/dolt-user" >"$work/restore.log" 2>&1 \
+        || { _LCB_WHY="$db: dolt cannot be told who restores: $(_lcb_text "$work/restore.log" "(no output)")"; return 1; }
+    io="$( { cd "$data" && DOLT_ROOT_PATH="$work/dolt-user" \
+        dolt backup restore "file://$work/snap" "$db"; } >"$work/restore.log" 2>&1; rc=$?; _lcb_io_counts; exit "$rc" )"; rc=$?
     _lcb_lap restore
     _LCB_PHASES="$_LCB_PHASES (${io:-read ? B, wrote ? B})"
     _LCB_RESTORED=1

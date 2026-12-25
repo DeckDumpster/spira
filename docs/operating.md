@@ -495,7 +495,7 @@ independent fold of the audited writes.
 starts it again.
 
 **Planning store.** `lc-backup.sh run` uploads each database's new table files and a manifest (the unit
-`lc-backup.timer` runs it twice a day). `lc-backup.sh age` exits 0 while every database's newest good
+`lc-backup.timer` runs it every five minutes). `lc-backup.sh age` exits 0 while every database's newest good
 backup is within `spira.lc_backup_max_age`. `lc-backup.sh drill` runs once a week
 (`lc-backup-drill.timer`). It restores both stores with the two restore commands below, over the local
 copies laid out as the destination is, then compares each database's row counts with the live store's.
@@ -504,6 +504,10 @@ defers.
 
 `run` and `drill` end by pushing each store's last good backup and last passed drill (`0` for none) to
 the metrics store, where Grafana pages when either is stale or has never been told.
+
+The scheduler uploads what the control store's server stages, and a halt holds that too. On a halted
+installation, `spira-lc admin-ship-drain` uploads what is staged; run it and `lc-backup.sh run`, with
+the upload credential in the environment, before another machine takes over.
 
 The upload credential can only add objects. Nothing in the harness reads, lists or deletes the
 destination, so you download a backup under your own identity, then restore the local copy. A `file://`
