@@ -497,6 +497,7 @@ fn live_deadline(
 /// Run `cmd` with stdout+stderr into `out` (created), bounded by `timeout` and `deadline`;
 /// SIGTERM then, 10 s later, SIGKILL on expiry (rc 124), on the deadline (rc
 /// [`RC_DEADLINE`]; the timeout wins a tie) or on cancellation (rc 130).
+/// A program that cannot be started is [`RC_BACKEND`], never a code a test could have given.
 pub fn run_bounded(
     cmd: Command,
     out: &Path,
@@ -517,13 +518,18 @@ fn run_bounded_live(
         Ok(f) => f,
         Err(_) => return 127,
     };
-    let Ok(err) = file.try_clone() else {
+    let (Ok(err), Ok(mut said)) = (file.try_clone(), file.try_clone()) else {
         return 127;
     };
     cmd.stdin(Stdio::null()).stdout(file).stderr(err);
     let mut child = match cmd.counted().spawn() {
         Ok(c) => c,
-        Err(_) => return 127,
+        Err(e) => {
+            let program = cmd.get_program().to_string_lossy();
+            use std::io::Write as _;
+            let _ = writeln!(said, "testenv: cannot start {program}: {e}");
+            return RC_BACKEND;
+        }
     };
     let start = Instant::now();
     let mut killed: Option<(i32, Instant)> = None;
@@ -996,6 +1002,22 @@ mod tests {
             .find(|(k, _)| *k == "TMPDIR")
             .and_then(|(_, v)| v)
             .map(std::path::PathBuf::from)
+    }
+
+    #[test]
+    fn a_container_program_that_is_not_there_is_the_backends_fault_and_the_log_names_it() {
+        let root = testkit::TempDir::new("no-client");
+        let out = root.join("log");
+        let absent = std::process::Command::new(root.join("podman"));
+        assert_eq!(
+            super::run_bounded(absent, &out, None, None),
+            super::RC_BACKEND
+        );
+        let log = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            log.contains("cannot start") && log.contains("podman"),
+            "{log}"
+        );
     }
 
     #[cfg(target_os = "macos")]
