@@ -96,6 +96,8 @@ pub struct Conf {
     pub spira_conf: Option<String>,
     /// The user runtime directory the ops pane reads the scheduler's document under.
     pub runtime_dir: Option<String>,
+    /// The pinned tools' folder, ahead of the system's in every pane: a Mac's own bash is 3.2.
+    pub env_bin: String,
 }
 
 impl Conf {
@@ -200,6 +202,9 @@ impl Conf {
             spira_repo,
             spira_conf,
             runtime_dir: env_nonempty("XDG_RUNTIME_DIR"),
+            env_bin: spira_config::spira_env_bin(
+                &env_nonempty("HOME").ok_or("cockpit: HOME is not set")?,
+            ),
         })
     }
 
@@ -215,8 +220,9 @@ impl Conf {
             p.push_str(&format!("XDG_RUNTIME_DIR='{d}' "));
         }
         p.push_str(&format!(
-            "SPIRA_RELEASE='{r}' PATH='{r}/bin:{r}/spira:/usr/local/bin:/usr/bin:/bin' ",
-            r = self.spira_release
+            "SPIRA_RELEASE='{r}' PATH='{r}/bin:{r}/spira:{e}:/usr/local/bin:/usr/bin:/bin' ",
+            r = self.spira_release,
+            e = self.env_bin
         ));
         p
     }
@@ -1488,6 +1494,7 @@ mod tests {
             spira_repo: repo.into(),
             spira_conf: None,
             runtime_dir: None,
+            env_bin: "env/bin".into(),
         }
     }
 
@@ -1530,6 +1537,7 @@ mod tests {
             spira_repo: String::new(),
             spira_conf: Some("etc/spira-custom.conf".into()),
             runtime_dir: Some("run/u7".into()),
+            env_bin: "env/bin".into(),
         };
         let p = c.rel_prefix();
         assert!(
@@ -1538,7 +1546,7 @@ mod tests {
         );
         assert!(p.contains("SPIRA_CONF='etc/spira-custom.conf'"));
         assert!(p.contains("SPIRA_RELEASE='rel'"));
-        assert!(p.contains("PATH='rel/bin:rel/spira:/usr/local/bin:/usr/bin:/bin'"));
+        assert!(p.contains("PATH='rel/bin:rel/spira:env/bin:/usr/local/bin:/usr/bin:/bin'"));
     }
 
     const TEST_RUN: &str = "run";

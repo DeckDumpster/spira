@@ -87,6 +87,7 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
         spira_repo: String::new(),
         spira_conf: None,
         runtime_dir: None,
+        env_bin: "env/bin".into(),
     };
     let health_pid = tmux
         .run(&["display-message", "-p", "-t", &health, "#{pane_pid}"])
@@ -224,6 +225,7 @@ fn ensure_over_a_real_tmux_closes_a_mail_pane_and_the_session_pane_takes_its_row
         spira_repo: String::new(),
         spira_conf: None,
         runtime_dir: None,
+        env_bin: "env/bin".into(),
     };
     let layout = Layout {
         tmux: Tmux::with_bin(wrapper.to_str().unwrap()),

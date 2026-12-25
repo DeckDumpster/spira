@@ -336,7 +336,7 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let (mut master, mut slave) = (0, 0);
-    let size = libc::winsize {
+    let mut size = libc::winsize {
         ws_row: 50,
         ws_col: 160,
         ws_xpixel: 0,
@@ -348,8 +348,8 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                &size,
+                std::ptr::null_mut(),
+                &mut size,
             )
         },
         0
@@ -368,7 +368,7 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     unsafe {
         c.pre_exec(|| {
             libc::setsid();
-            libc::ioctl(0, libc::TIOCSCTTY, 0);
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
             Ok(())
         });
     }
@@ -414,6 +414,7 @@ fn the_ops_pane_start_command_resolves_its_config_and_draws_the_lifecycle_view()
         spira_repo: String::new(),
         spira_conf: None,
         runtime_dir: Some(rig.dir.join("xdg").display().to_string()),
+        env_bin: "env/bin".into(),
     };
     let document =
         cockpit_ops::lcview::document_path(&spira_config::cockpit_view_dir(&rig.dir.join("xdg")));
