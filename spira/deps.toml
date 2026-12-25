@@ -14,6 +14,8 @@
 #   host_reason   on a "host" row, why nix cannot supply it
 #   absent        what actually happens when the program is missing, if more
 #                 than one named feature going off — doctor.sh prints this
+#   os            "linux" or "macos": the row is for that system alone. A [[compat]] row takes
+#                 it too
 #
 # Tiers:
 #   runtime   the loop cannot run at all without this
@@ -57,6 +59,7 @@ version_probe = "git --version"
 
 [[dep]]
 name = "hostname"
+os = "linux"
 tier = "optional"
 provider = "spira-env"
 purpose = "incident's systemd-unit evidence gathering names the host it ran on; missing it degrades to an empty host field, never a failure to file"
@@ -65,6 +68,7 @@ version_probe = "hostname --version"
 
 [[dep]]
 name = "journalctl"
+os = "linux"
 tier = "optional"
 provider = "host"
 host_reason = "it must match the running systemd"
@@ -207,6 +211,7 @@ version_probe = "rust-code-analysis-cli --version"
 
 [[dep]]
 name = "eu-stack"
+os = "linux"
 tier = "optional"
 provider = "spira-env"
 purpose = "spira-config's stall-capture wrapper's userspace backtrace of a test killed at its slow timeout; without it the capture says the backtrace is unavailable and every other part still prints"
@@ -315,6 +320,7 @@ absent = "with SPIRA_CONTAINER_BACKEND = docker, every testenv run ends as a con
 
 [[dep]]
 name = "bwrap"
+os = "linux"
 tier = "dev"
 provider = "host"
 host_reason = "only the binaries an AppArmor profile names may create user namespaces where unprivileged ones are restricted; a /nix/store copy has no profile, so it cannot start the sandbox"
@@ -335,6 +341,7 @@ absent = "the test-sandbox suite bails: it cannot build its probe, so nothing pr
 
 [[dep]]
 name = "inotifywait"
+os = "linux"
 tier = "operator"
 provider = "spira-env"
 purpose = "delivering mail the moment it arrives (inotify-tools); without it mail waits for the next session start. Provided by spira-env (flake.nix). When none is on PATH, install's phase -1 vendors inotify-tools' own static release binary into ~/.local/bin: install carries no sudo, so apt cannot be the provisioning path."
@@ -774,8 +781,14 @@ alias = "slay.sh"
 name = "mail"
 alias = "mail.sh"
 
+[[compat]]
+name = "unitctl"
+alias = "systemctl"
+os = "macos"
+
 [[dep]]
 name = "systemd-analyze"
+os = "linux"
 tier = "optional"
 provider = "host"
 host_reason = "it must match the running systemd"
@@ -785,6 +798,7 @@ version_probe = "systemd-analyze --version"
 
 [[dep]]
 name = "ionice"
+os = "linux"
 tier = "optional"
 provider = "spira-env"
 purpose = "runs the landing gate in the idle I/O class so its checkouts yield to production I/O"

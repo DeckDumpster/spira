@@ -54,6 +54,16 @@ pub enum Kind {
     Oneshot,
 }
 
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Simple => "simple",
+            Kind::Notify => "notify",
+            Kind::Oneshot => "oneshot",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Restart {
     #[default]
@@ -208,6 +218,20 @@ pub struct End {
     /// It ended too often too soon, and is left down.
     #[serde(default)]
     pub given_up: bool,
+}
+
+impl End {
+    /// systemd's `Result`.
+    pub fn result(&self) -> &'static str {
+        match self.how {
+            _ if self.given_up => "start-limit-hit",
+            how if !crate::supervise::failure(how) => "success",
+            How::Code(_) => "exit-code",
+            How::Signal(_) => "signal",
+            How::TimedOut(_) => "timeout",
+            How::Unknown => "resources",
+        }
+    }
 }
 
 pub(crate) fn members(coalition: u64, but: u32) -> Vec<u32> {

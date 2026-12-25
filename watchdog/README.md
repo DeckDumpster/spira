@@ -56,7 +56,7 @@ with the unit's state and the last eight lines of the unit's log. A page that co
 again on the next pass. The alarm is set on every unhealthy pass and cleared on every healthy one, and the
 incident file is removed when the scheduler is healthy.
 
-`render` prints a service and timer for the unit manager, a job definition for launchd, or a crontab line.
+`render` prints a service and timer for the unit manager, or a crontab line.
 
 ## How it fails
 

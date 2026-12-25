@@ -1277,7 +1277,7 @@ impl Txn {
     ) -> Result<(), String> {
         let spec = self.stage(scratch)?;
         // batch-job: the new binary's config load, bounded at 60 s by timeout(1).
-        let mut cmd = Command::new("timeout");
+        let mut cmd = spira_config::bounded::timeout();
         cmd.arg("60")
             .arg(bin)
             .arg("validate")
@@ -1296,7 +1296,7 @@ impl Txn {
             ));
         }
         // batch-job: the new binary's resolution of every key, bounded at 60 s by timeout(1).
-        let mut cmd = Command::new("timeout");
+        let mut cmd = spira_config::bounded::timeout();
         cmd.arg("60")
             .arg(bin)
             .args(["resolve", "--sh-all"])

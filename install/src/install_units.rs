@@ -183,7 +183,7 @@ pub fn watchdog_files(
 }
 
 /// One watchdog row's file for this host's platform. This installer writes systemd units, so a
-/// platform whose files carry other names (a launchd plist, a crontab line) is refused here.
+/// platform whose files carry other names (a crontab line) is refused here.
 fn render_watchdog_row(ctx: &Ctx, row: &str) -> Result<String, String> {
     let platform = watchdog::render::Platform::for_os(std::env::consts::OS);
     let inst = inst_name(row, &ctx.host.instance);
@@ -2076,7 +2076,7 @@ mod tests {
 
     #[test_id(twq9l77)]
     #[test]
-    fn the_watchdog_renders_a_service_and_timer_on_linux_and_a_plist_on_macos() {
+    fn the_watchdog_renders_a_service_and_timer() {
         let h = watchdog_host("rel/current/spira");
         let env = "Environment=SPIRA_RELEASE=rel/current\nEnvironment=SPIRA_TOML=h/cfg.toml\nEnvironment=SPIRA_HOME=rel/current/spira\nEnvironment=SPIRA_RUN=run\nEnvironment=PATH=rel/current/bin:rel/current/spira:h/.local/lib/spira-env/bin:/usr/local/bin:/usr/bin:/bin\n";
         assert_eq!(
@@ -2085,13 +2085,6 @@ mod tests {
                 ("spira-watchdog-prod.service".to_string(), format!("[Unit]\nDescription=spira-watchdog-prod — one pass: restart and page when the scheduler is wedged or absent\n\n[Service]\nType=oneshot\n{env}ExecStart=rel/current/bin/spira-watchdog pass\nTimeoutStartSec=60\n")),
                 ("spira-watchdog-prod.timer".to_string(), "[Unit]\nDescription=spira-watchdog-prod timer\n\n[Timer]\nOnBootSec=60s\nOnUnitActiveSec=60s\nAccuracySec=1s\nUnit=spira-watchdog-prod.service\n\n[Install]\nWantedBy=timers.target\n".to_string()),
             ]
-        );
-        let plist = watchdog_files(watchdog::render::Platform::Launchd, &h).unwrap();
-        assert_eq!(plist.len(), 1);
-        assert_eq!(plist[0].0, "spira-watchdog-prod.plist");
-        assert_eq!(
-            plist[0].1,
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>spira-watchdog-prod</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>rel/current/bin/spira-watchdog</string>\n    <string>pass</string>\n  </array>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>SPIRA_RELEASE</key>\n    <string>rel/current</string>\n    <key>SPIRA_TOML</key>\n    <string>h/cfg.toml</string>\n    <key>SPIRA_HOME</key>\n    <string>rel/current/spira</string>\n    <key>SPIRA_RUN</key>\n    <string>run</string>\n    <key>PATH</key>\n    <string>rel/current/bin:rel/current/spira:h/.local/lib/spira-env/bin:/usr/local/bin:/usr/bin:/bin</string>\n  </dict>\n  <key>StartInterval</key>\n  <integer>60</integer>\n  <key>RunAtLoad</key>\n  <true/>\n</dict>\n</plist>\n"
         );
         let unset = HostValues {
             watchdog_every_s: String::new(),

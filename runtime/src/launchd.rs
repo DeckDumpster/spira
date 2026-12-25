@@ -1,10 +1,10 @@
 //! [`LaunchdUnits`]: the units every program on a Mac shares, over `launchd-units`.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use launchd_units::{End, Fault, How, Record, Spec, Store, Watch};
+use launchd_units::{End, Fault, How, Installed, Record, Spec, State, Store, Watch};
 
 use crate::ports::Clock;
 use crate::units::*;
@@ -57,6 +57,21 @@ fn refused(p: &UnitProps) -> Vec<&'static str> {
     .collect()
 }
 
+/// Every unit that runs, each one's death now listened for.
+fn living(store: &Store, watch: &Watch) -> std::result::Result<Vec<Record>, Fault> {
+    loop {
+        let live = store.all()?;
+        // One that died between the two is read again, which settles it.
+        let mut heard = true;
+        for r in &live {
+            heard &= watch.follow(r.supervisor) || r.supervisor.running();
+        }
+        if heard {
+            return Ok(live);
+        }
+    }
+}
+
 /// The ends this reader is not owed again, by invocation.
 #[derive(Default)]
 struct Told {
@@ -66,8 +81,7 @@ struct Told {
 }
 
 pub struct LaunchdUnits {
-    store: Store,
-    supervisor: Option<PathBuf>,
+    units: Installed,
     watch: Watch,
     told: Mutex<Told>,
     pending: Arc<tokio::sync::Notify>,
@@ -76,16 +90,14 @@ pub struct LaunchdUnits {
 impl LaunchdUnits {
     /// The units every program of this user shares.
     pub fn connect(_: Arc<dyn Clock>) -> Result<Self> {
-        Self::over(Store::shared().map_err(fault)?, None)
+        Self::over(Installed::shared().map_err(fault)?)
     }
 
-    /// Those in `store`, started under `supervisor` or else the one released with this program.
-    pub fn over(store: Store, supervisor: Option<PathBuf>) -> Result<Self> {
-        let watch = Watch::open(&store).map_err(fault)?;
-        let before = store.ended().map_err(fault)?.into_iter().collect();
+    pub fn over(units: Installed) -> Result<Self> {
+        let watch = Watch::open(&units.store).map_err(fault)?;
+        let before = units.store.ended().map_err(fault)?.into_iter().collect();
         let units = LaunchdUnits {
-            store,
-            supervisor,
+            units,
             watch,
             told: Mutex::new(Told {
                 before,
@@ -101,19 +113,8 @@ impl LaunchdUnits {
         self.told.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Every unit that runs, each one's death now listened for.
     fn living(&self) -> Result<Vec<Record>> {
-        loop {
-            let live = self.store.all().map_err(fault)?;
-            // One that died between the two is read again, which settles it.
-            let mut heard = true;
-            for r in &live {
-                heard &= self.watch.follow(r.supervisor) || r.supervisor.running();
-            }
-            if heard {
-                return Ok(live);
-            }
-        }
+        living(&self.units.store, &self.watch).map_err(fault)
     }
 
     fn launch(&self, spec: &UnitSpec, props: &UnitProps, capture: bool) -> Result<UnitHandle> {
@@ -146,42 +147,63 @@ impl LaunchdUnits {
     }
 
     fn run(&self, spec: Spec) -> Result<()> {
-        let supervisor = match &self.supervisor {
-            Some(s) => s.clone(),
-            None => launchd_units::supervisor().map_err(fault)?,
-        };
-        self.store.start(spec, &supervisor).map_err(fault)?;
+        let supervisor = self.units.supervisor().map_err(fault)?;
+        self.units.store.start(spec, &supervisor).map_err(fault)?;
         Ok(())
     }
 
-    fn detail_of(&self, r: &Record) -> UnitDetail {
-        let state = if r.phase == launchd_units::Phase::Stopping {
-            UnitState::Deactivating
-        } else {
-            UnitState::Active
-        };
-        let (active, sub) = match state {
-            UnitState::Active => ("active", "running"),
-            _ => ("deactivating", "stop"),
-        };
-        let env = self.store.spec(&r.name).map(|s| s.env).unwrap_or_default();
-        UnitDetail {
-            name: r.name.clone(),
-            state,
-            exit: None,
-            since_ms: Some(r.started_ms),
-            load_state: Some("loaded".into()),
-            unit_file_state: Some("transient".into()),
-            active_state: Some(active.into()),
-            sub_state: Some(sub.into()),
-            result: Some("success".into()),
-            main_pid: r.main.filter(|m| m.running()).map(|m| m.pid),
-            n_restarts: Some(0),
-            invocation_id: Some(r.invocation.clone()),
-            exec_main_start_ms: Some(r.started_ms),
-            control_group: None,
-            environment: env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
+    /// How `name` stands; one that has ended and has no file is absent, as systemd collects a
+    /// transient one.
+    fn read(&self, name: &str) -> std::result::Result<UnitDetail, Fault> {
+        let live = self.units.store.live(name)?;
+        let file_state = self.units.file_state(name)?;
+        if live.is_none() && file_state.is_none() {
+            return Ok(UnitDetail::absent(name));
         }
+        let last = self.units.store.last(name)?;
+        let state = self.units.state(name)?;
+        let spec = self.units.store.spec(name).ok();
+        let started = live.as_ref().map(|r| r.started_ms);
+        let ran = live.as_ref().map(|r| r.invocation.clone());
+        Ok(UnitDetail {
+            name: name.into(),
+            state: match state {
+                State::Activating => UnitState::Activating,
+                State::Active => UnitState::Active,
+                State::Deactivating => UnitState::Deactivating,
+                State::Inactive => UnitState::Inactive,
+                State::Failed => UnitState::Failed,
+            },
+            exit: last
+                .as_ref()
+                .filter(|_| live.is_none())
+                .map(|e| exit_of(e.how)),
+            since_ms: match (&live, &last) {
+                (Some(r), _) if file_state.is_some() => Some(r.since_ms),
+                (Some(r), _) => Some(r.started_ms),
+                (None, last) => last.as_ref().map(|e| e.at_ms),
+            },
+            load_state: Some("loaded".into()),
+            unit_file_state: Some(file_state.unwrap_or("transient").into()),
+            active_state: Some(state.word().into()),
+            sub_state: Some(self.units.sub_state(name)?.into()),
+            result: Some(last.as_ref().map_or("success", End::result).into()),
+            main_pid: live
+                .as_ref()
+                .and_then(|r| r.main)
+                .filter(|m| m.running())
+                .map(|m| m.pid),
+            n_restarts: Some(live.as_ref().map_or(0, |r| r.restarts)),
+            invocation_id: ran.or(last.as_ref().map(|e| e.invocation.clone())),
+            exec_main_start_ms: started.or(last.as_ref().map(|e| e.started_ms)),
+            control_group: None,
+            environment: spec
+                .map(|s| s.env)
+                .unwrap_or_default()
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect(),
+        })
     }
 
     fn ran_of(e: &End) -> UnitRan {
@@ -190,14 +212,6 @@ impl LaunchdUnits {
             exit: exit_of(e.how),
             duration_ms: e.at_ms.saturating_sub(e.started_ms),
         }
-    }
-
-    /// Installed units need what launchd is not yet given here.
-    fn no_files<T>(&self, what: &str, h: &UnitHandle) -> Result<T> {
-        Err(RuntimeError::refused(format!(
-            "{NAME} cannot {what} {}: it has no installed units yet",
-            h.name
-        )))
     }
 }
 
@@ -214,19 +228,28 @@ impl Units for LaunchdUnits {
 
     /// Asks, as `StopUnit` does; the unit's end says it has.
     fn stop(&self, h: &UnitHandle) -> Result<()> {
-        self.store.stop(&h.name).map_err(fault)
+        self.units.ask_down(&h.name).map_err(fault)
     }
 
     /// Returns once the new run has begun, so it waits for the old one to end.
     fn restart(&self, h: &UnitHandle) -> Result<()> {
+        if self.units.read(&h.name).map_err(fault)?.is_some() {
+            return self.units.restart(&h.name).map_err(fault);
+        }
         let not_running = || RuntimeError::refused(format!("{} is not running", h.name));
-        let live = self.store.live(&h.name).map_err(fault)?;
+        let live = self.units.store.live(&h.name).map_err(fault)?;
         let live = live.ok_or_else(not_running)?;
-        let spec = self.store.spec(&h.name).map_err(fault)?;
+        let spec = self.units.store.spec(&h.name).map_err(fault)?;
         self.stop(h)?;
         let until = std::time::Instant::now()
             + std::time::Duration::from_millis(spec.stop_ms.saturating_mul(2));
-        while self.store.end(&live.invocation).map_err(fault)?.is_none() {
+        while self
+            .units
+            .store
+            .end(&live.invocation)
+            .map_err(fault)?
+            .is_none()
+        {
             if std::time::Instant::now() >= until {
                 return Err(RuntimeError::new(format!("{} would not end", h.name)));
             }
@@ -239,35 +262,56 @@ impl Units for LaunchdUnits {
         self.detail(h).map(|d| d.facts())
     }
 
-    /// A unit that has ended is absent, as systemd collects a transient one.
     fn detail(&self, h: &UnitHandle) -> Result<UnitDetail> {
-        let live = self.store.live(&h.name).map_err(fault)?;
-        Ok(live.map_or_else(|| UnitDetail::absent(&h.name), |r| self.detail_of(&r)))
+        self.read(&h.name).map_err(fault)
     }
 
     fn list(&self, glob: &str) -> Result<Vec<UnitDetail>> {
-        let live = self.store.all().map_err(fault)?;
-        Ok(live
-            .iter()
-            .filter(|r| glob_match(glob, &r.name))
-            .map(|r| self.detail_of(r))
-            .collect())
+        let mut out = Vec::new();
+        for n in self.units.names().map_err(fault)? {
+            if glob_match(glob, &n) {
+                out.push(self.read(&n).map_err(fault)?);
+            }
+        }
+        out.retain(|d| d.state != UnitState::Absent);
+        Ok(out)
+    }
+
+    fn timers(&self, glob: &str) -> Result<Vec<TimerFacts>> {
+        let mut out = Vec::new();
+        for r in self.units.store.all().map_err(fault)? {
+            if !r.name.ends_with(".timer") || !glob_match(glob, &r.name) {
+                continue;
+            }
+            let spec = self.units.store.spec(&r.name).ok();
+            out.push(TimerFacts {
+                unit: spec.and_then(|s| s.timer).map(|t| t.unit),
+                active_state: Some(self.units.state(&r.name).map_err(fault)?.word().into()),
+                next_elapse_ms: r.next_ms,
+                next_elapse_monotonic_ms: None,
+                last_trigger_ms: self.units.last_elapse(&r.name),
+                name: r.name,
+            });
+        }
+        Ok(out)
     }
 
     fn start_installed(&self, h: &UnitHandle) -> Result<()> {
-        self.no_files("start", h)
+        self.units.request(&h.name).map_err(fault)
     }
 
     fn enable(&self, h: &UnitHandle) -> Result<()> {
-        self.no_files("enable", h)
+        self.units.enable(&h.name).map_err(fault)
     }
 
     fn disable(&self, h: &UnitHandle) -> Result<()> {
-        self.no_files("disable", h)
+        self.units.disable(&h.name).map_err(fault)
     }
 
-    /// A failed run leaves nothing to forget.
-    fn reset_failed(&self, _: &UnitHandle) -> Result<()> {
+    fn reset_failed(&self, h: &UnitHandle) -> Result<()> {
+        if self.units.store.live(&h.name).map_err(fault)?.is_none() {
+            self.units.store.forget_last(&h.name);
+        }
         Ok(())
     }
 
@@ -283,7 +327,7 @@ impl Units for LaunchdUnits {
     }
 
     fn processes(&self, h: &UnitHandle) -> Result<Vec<UnitProcess>> {
-        let live = self.store.live(&h.name).map_err(fault)?;
+        let live = self.units.store.live(&h.name).map_err(fault)?;
         let pids = live.map(|r| r.members()).unwrap_or_default();
         Ok(pids
             .into_iter()
@@ -312,11 +356,11 @@ impl UnitCompletions for LaunchdUnits {
         for r in self.living()? {
             left.remove(r.name.as_str());
         }
-        for id in self.store.ended().map_err(fault)?.iter().rev() {
+        for id in self.units.store.ended().map_err(fault)?.iter().rev() {
             if left.is_empty() {
                 break;
             }
-            let Some(end) = self.store.end(id).map_err(fault)? else {
+            let Some(end) = self.units.store.end(id).map_err(fault)? else {
                 continue;
             };
             if left.remove(end.name.as_str()) {
@@ -330,7 +374,7 @@ impl UnitCompletions for LaunchdUnits {
     }
 
     fn following(&self) -> Result<Vec<String>> {
-        let live = self.store.all().map_err(fault)?;
+        let live = self.units.store.all().map_err(fault)?;
         Ok(live.into_iter().map(|r| r.name).collect())
     }
 
@@ -345,13 +389,13 @@ impl UnitCompletions for LaunchdUnits {
             .map_err(|e| RuntimeError::new(format!("hearing of units: {e}")))?;
         // Read first: it writes the end of a unit whose supervisor was killed.
         self.living()?;
-        let kept = self.store.ended().map_err(fault)?;
+        let kept = self.units.store.ended().map_err(fault)?;
         let mut out = Vec::new();
         for id in &kept {
             if told.before.contains(id) || told.reported.contains(id) {
                 continue;
             }
-            match self.store.end(id) {
+            match self.units.store.end(id) {
                 Ok(Some(end)) => {
                     let said = end.output.as_ref();
                     let said = said.map(|(o, e)| RanOutput::captured(o, e));
@@ -397,6 +441,129 @@ impl UnitChanges for LaunchdUnits {
             self.living()?;
         }
         Ok(any)
+    }
+}
+
+type Said<T> = std::result::Result<T, String>;
+
+/// Each unit's invocation and state as they change.
+pub struct UnitWatch {
+    units: Installed,
+    watch: Watch,
+    seen: BTreeMap<String, UnitChange>,
+    news: VecDeque<UnitChange>,
+}
+
+impl UnitWatch {
+    pub fn open() -> Said<Self> {
+        Self::over(Installed::shared().map_err(|e| e.to_string())?)
+    }
+
+    pub fn over(units: Installed) -> Said<Self> {
+        let watch = Watch::open(&units.store).map_err(|e| e.to_string())?;
+        let mut w = UnitWatch {
+            units,
+            watch,
+            seen: BTreeMap::new(),
+            news: VecDeque::new(),
+        };
+        w.look()?;
+        w.news.clear();
+        Ok(w)
+    }
+
+    fn look(&mut self) -> Said<()> {
+        let live = living(&self.units.store, &self.watch).map_err(|e| e.to_string())?;
+        let mut names: BTreeSet<String> = self.seen.keys().cloned().collect();
+        names.extend(live.into_iter().map(|r| r.name));
+        for n in names {
+            let now = self.read(&n)?;
+            if self.seen.get(&n) != Some(&now) {
+                self.news.push_back(now.clone());
+                self.seen.insert(n, now);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read(&mut self, unit: &str) -> Said<UnitChange> {
+        let read = || {
+            let live = self.units.store.live(unit)?.map(|r| r.invocation);
+            let invocation = match live {
+                Some(i) => Some(i),
+                None => self.units.store.last(unit)?.map(|e| e.invocation),
+            };
+            Ok(UnitChange {
+                unit: unit.into(),
+                invocation,
+                active: Some(self.units.state(unit)?.word().into()),
+            })
+        };
+        read().map_err(|e: Fault| e.to_string())
+    }
+
+    pub fn state(&mut self, unit: &str) -> Said<Option<ShownState>> {
+        let read = || {
+            let file = self.units.read(unit)?;
+            if file.is_none() && self.units.store.live(unit)?.is_none() {
+                return Ok(None);
+            }
+            let service = file.filter(|f| f.name.ends_with(".service"));
+            let kind = match service {
+                Some(f) => f.spec()?.kind.word(),
+                None => "",
+            };
+            let last = self.units.store.last(unit)?;
+            Ok(Some(ShownState {
+                active: self.units.state(unit)?.word().into(),
+                result: last.as_ref().map_or("success", End::result).into(),
+                kind: kind.into(),
+            }))
+        };
+        read().map_err(|e: Fault| e.to_string())
+    }
+
+    pub fn stop_bound(&mut self, unit: &str) -> Said<Option<Duration>> {
+        let running = self.units.store.spec(unit).ok();
+        let spec = match running {
+            Some(s) => s,
+            None => {
+                let file = self.units.read(unit).map_err(|e| e.to_string())?;
+                let file = file.ok_or_else(|| format!("{unit}: there is no such unit"))?;
+                file.spec().map_err(|e| e.to_string())?
+            }
+        };
+        Ok(Some(Duration::from_millis(spec.stop_ms)))
+    }
+
+    pub fn next(&mut self, wait: Duration) -> Said<Option<UnitChange>> {
+        let until = Instant::now().checked_add(wait);
+        let hearing = |e: std::io::Error| format!("hearing of units: {e}");
+        loop {
+            if let Some(c) = self.news.pop_front() {
+                return Ok(Some(c));
+            }
+            self.watch.clear().map_err(hearing)?;
+            self.look()?;
+            if !self.news.is_empty() {
+                continue;
+            }
+            let left = until.map(|u| u.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|l| l.is_zero()) {
+                return Ok(None);
+            }
+            let ms = left.map_or(-1, |l| {
+                i32::try_from(l.as_micros().div_ceil(1000)).unwrap_or(i32::MAX)
+            });
+            let fd = self.watch.fd().map_err(hearing)?;
+            let mut p = libc::pollfd {
+                fd: std::os::fd::AsRawFd::as_raw_fd(&fd),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one pollfd for the length of the call.
+            unsafe { libc::poll(&mut p, 1, ms) };
+        }
     }
 }
 

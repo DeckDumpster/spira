@@ -36,12 +36,16 @@ struct RawDep {
     host_reason: Option<String>,
     #[serde(default)]
     version_min: Option<String>,
+    #[serde(default)]
+    os: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawCompat {
     name: String,
     alias: String,
+    #[serde(default)]
+    os: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -92,11 +96,18 @@ pub fn load(path: &Path) -> Vec<Dep> {
 /// Strict parse of `deps.toml` text: `Err` carries the parser's message. Callers that must
 /// refuse on an unreadable manifest use this; the lenient readers wrap it.
 pub fn parse(text: &str) -> Result<Manifest, String> {
+    parse_for(text, std::env::consts::OS)
+}
+
+/// [`parse`] as a host that runs `os` reads it: without the rows for another system.
+pub fn parse_for(text: &str, os: &str) -> Result<Manifest, String> {
+    let here = |row: &Option<String>| row.as_deref().is_none_or(|o| o == os);
     let raw = toml::from_str::<RawManifest>(text).map_err(|e| e.to_string())?;
     Ok(Manifest {
         deps: raw
             .dep
             .into_iter()
+            .filter(|d| here(&d.os))
             .map(|d| Dep {
                 name: d.name,
                 tier: d
@@ -119,6 +130,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         compat: raw
             .compat
             .into_iter()
+            .filter(|c| here(&c.os))
             .map(|c| Compat {
                 name: c.name,
                 alias: c.alias,
@@ -418,7 +430,7 @@ version_probe = ""
     fn shipped() -> Vec<Dep> {
         let text =
             std::fs::read_to_string(crate::process::fixture_home().join("deps.toml")).unwrap();
-        parse(&text).unwrap().deps
+        parse_for(&text, "linux").unwrap().deps
     }
 
     #[test_id(t34axfo)]
@@ -548,5 +560,18 @@ version_probe = ""
                 attr_of(program)
             );
         }
+    }
+
+    #[test]
+    fn a_row_for_another_system_is_not_read() {
+        let text = "[[dep]]\nname = \"both\"\n[[dep]]\nname = \"one\"\nos = \"linux\"\n\
+            [[compat]]\nname = \"a\"\nalias = \"b\"\nos = \"macos\"\n";
+        let read = |os| {
+            let m = parse_for(text, os).unwrap();
+            let deps: Vec<String> = m.deps.into_iter().map(|d| d.name).collect();
+            (deps.join(" "), m.compat.len())
+        };
+        assert_eq!(read("linux"), ("both one".into(), 0));
+        assert_eq!(read("macos"), ("both".into(), 1));
     }
 }

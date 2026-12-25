@@ -2097,11 +2097,14 @@ pub struct ShownState {
     pub kind: String,
 }
 
+#[cfg(target_os = "macos")]
+pub use crate::launchd::UnitWatch;
+
 /// Where there is no systemd there is nothing to watch: [`UnitWatch::open`] says so.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub enum UnitWatch {}
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl UnitWatch {
     pub fn open() -> std::result::Result<Self, String> {
         Err("systemd is Linux only".into())

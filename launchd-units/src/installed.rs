@@ -24,6 +24,18 @@ pub enum State {
     Failed,
 }
 
+impl State {
+    pub fn word(self) -> &'static str {
+        match self {
+            State::Activating => "activating",
+            State::Active => "active",
+            State::Deactivating => "deactivating",
+            State::Inactive => "inactive",
+            State::Failed => "failed",
+        }
+    }
+}
+
 pub struct Installed {
     pub store: Store,
     dir: PathBuf,
@@ -164,7 +176,8 @@ impl Installed {
         replace(&file, agent(&program).as_bytes()).map_err(at)
     }
 
-    fn supervisor(&self) -> Result<PathBuf, Fault> {
+    /// The program that runs each unit.
+    pub fn supervisor(&self) -> Result<PathBuf, Fault> {
         match &self.supervisor {
             Some(s) => Ok(s.clone()),
             None => supervisor(),
@@ -254,6 +267,20 @@ impl Installed {
         }
     }
 
+    /// Has it started after what it wants, and waits for that alone.
+    pub fn request(&self, name: &str) -> Result<(), Fault> {
+        let u = self.known(name)?;
+        for n in u.needs() {
+            if self.store.live(&n)?.is_none() && self.read(&n)?.is_some() {
+                let _ = self.start(&n);
+            }
+        }
+        match self.store.live(name)? {
+            Some(_) => Ok(()),
+            None => self.begin(name),
+        }
+    }
+
     /// Those that go down and come back with `name`.
     fn parts(&self, name: &str) -> Result<Vec<String>, Fault> {
         let mut out = Vec::new();
@@ -271,16 +298,30 @@ impl Installed {
 
     /// Returns once it is down.
     pub fn stop(&self, name: &str) -> Result<(), Fault> {
+        self.may_stop(name)?;
+        for p in self.parts(name)? {
+            self.bring_down(&p)?;
+        }
+        self.bring_down(name)
+    }
+
+    fn may_stop(&self, name: &str) -> Result<(), Fault> {
         if self.read(name)?.is_some_and(|u| u.refuses_stop()) {
             return Err(Fault::Refused(format!(
                 "Failed to stop {name}: Operation refused, unit {name} may be requested by \
                  dependency only (it is configured to refuse manual start/stop)."
             )));
         }
+        Ok(())
+    }
+
+    /// Asks it to end, and waits for nothing.
+    pub fn ask_down(&self, name: &str) -> Result<(), Fault> {
+        self.may_stop(name)?;
         for p in self.parts(name)? {
-            self.bring_down(&p)?;
+            self.store.stop(&p)?;
         }
-        self.bring_down(name)
+        self.store.stop(name)
     }
 
     fn bring_down(&self, name: &str) -> Result<(), Fault> {
@@ -329,6 +370,22 @@ impl Installed {
         Ok(match self.store.last(name)? {
             Some(e) if failure(e.how) || e.given_up => State::Failed,
             _ => State::Inactive,
+        })
+    }
+
+    /// systemd's `SubState`.
+    pub fn sub_state(&self, name: &str) -> Result<&'static str, Fault> {
+        let live = self.store.live(name)?;
+        Ok(match live.map(|r| r.phase) {
+            Some(Phase::Up) if name.ends_with(".timer") => "waiting",
+            Some(Phase::Up) => "running",
+            Some(Phase::Starting) => "start",
+            Some(Phase::Stopping) => "stop-sigterm",
+            Some(Phase::Waiting) => "auto-restart",
+            None => match self.state(name)? {
+                State::Failed => "failed",
+                _ => "dead",
+            },
         })
     }
 

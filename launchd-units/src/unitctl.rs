@@ -14,7 +14,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use launchd_units::{Cmd, End, Fault, How, Installed, Kind, Phase, Record, Restart, State};
+    use launchd_units::{Cmd, End, Fault, How, Installed, Phase, Restart, State};
 
     /// `is-active` and `status` of what is not running.
     const NOT_ACTIVE: u8 = 3;
@@ -166,7 +166,7 @@ mod mac {
                     if state == State::Active {
                         code = 0;
                     }
-                    say(a, word(state));
+                    say(a, state.word());
                 }
                 Ok(code)
             }
@@ -177,7 +177,7 @@ mod mac {
                     if state == State::Failed {
                         code = 0;
                     }
-                    say(a, word(state));
+                    say(a, state.word());
                 }
                 Ok(code)
             }
@@ -283,48 +283,6 @@ mod mac {
         unsafe { libc::fnmatch(pattern.as_ptr(), name.as_ptr(), 0) == 0 }
     }
 
-    fn word(s: State) -> &'static str {
-        match s {
-            State::Activating => "activating",
-            State::Active => "active",
-            State::Deactivating => "deactivating",
-            State::Inactive => "inactive",
-            State::Failed => "failed",
-        }
-    }
-
-    fn sub(units: &Installed, name: &str, live: Option<&Record>) -> Result<&'static str, String> {
-        let timer = name.ends_with(".timer");
-        Ok(match live.map(|r| r.phase) {
-            Some(Phase::Up) if timer => "waiting",
-            Some(Phase::Up) => "running",
-            Some(Phase::Starting) => "start",
-            Some(Phase::Stopping) => "stop-sigterm",
-            Some(Phase::Waiting) => "auto-restart",
-            None => match units.state(name).map_err(said)? {
-                State::Failed => "failed",
-                _ => "dead",
-            },
-        })
-    }
-
-    fn result(last: Option<&End>) -> &'static str {
-        match last {
-            None => "success",
-            Some(e) if e.given_up => "start-limit-hit",
-            Some(e) => match e.how {
-                How::Code(0) => "success",
-                How::Signal(libc::SIGTERM | libc::SIGINT | libc::SIGHUP | libc::SIGPIPE) => {
-                    "success"
-                }
-                How::Code(_) => "exit-code",
-                How::Signal(_) => "signal",
-                How::TimedOut(_) => "timeout",
-                How::Unknown => "resources",
-            },
-        }
-    }
-
     /// A moment as systemd words it, or `@seconds`; empty for never.
     fn moment(ms: Option<u64>, a: &Asked) -> String {
         let Some(ms) = ms else {
@@ -417,9 +375,12 @@ mod mac {
             ("Id", name.to_string()),
             ("Names", name.to_string()),
             ("LoadState", loaded.into()),
-            ("ActiveState", word(state).into()),
-            ("SubState", sub(units, name, live.as_ref())?.into()),
-            ("Result", result(last.as_ref()).into()),
+            ("ActiveState", state.word().into()),
+            ("SubState", units.sub_state(name).map_err(said)?.into()),
+            (
+                "Result",
+                last.as_ref().map_or("success", End::result).into(),
+            ),
             ("MainPID", main.to_string()),
             ("InvocationID", invocation.unwrap_or_default()),
             (
@@ -467,17 +428,12 @@ mod mac {
             may_fail: false,
         };
         let env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        let kind = match spec.kind {
-            Kind::Simple => "simple",
-            Kind::Notify => "notify",
-            Kind::Oneshot => "oneshot",
-        };
         let restart = match spec.restart {
             Restart::No => "no",
             Restart::OnFailure => "on-failure",
             Restart::Always => "always",
         };
-        out.push(("Type", kind.into()));
+        out.push(("Type", spec.kind.word().into()));
         out.push(("Restart", restart.into()));
         out.push(("RestartUSec", span(Some(spec.restart_ms))));
         out.push(("TimeoutStartUSec", span(spec.start_ms)));
@@ -563,18 +519,17 @@ mod mac {
                 continue;
             }
             let state = units.state(&n).map_err(said)?;
-            let live = units.store.live(&n).map_err(said)?;
-            let sub = sub(units, &n, live.as_ref())?;
+            let sub = units.sub_state(&n).map_err(said)?;
             let shown = match a.states.is_empty() {
                 true => a.all || state != State::Inactive,
-                false => a.states.iter().any(|s| s == word(state) || s == sub),
+                false => a.states.iter().any(|s| s == state.word() || s == sub),
             };
             if !shown {
                 continue;
             }
             let about = units.read(&n).map_err(said)?;
             let about = about.map_or_else(|| n.clone(), |u| u.description());
-            println!("{n} loaded {} {sub} {about}", word(state));
+            println!("{n} loaded {} {sub} {about}", state.word());
         }
         Ok(0)
     }

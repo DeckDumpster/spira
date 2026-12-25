@@ -1,5 +1,5 @@
-//! The watchdog's timer, from one description: a systemd service and timer on Linux, a launchd
-//! plist on macOS, a crontab line anywhere else.
+//! The watchdog's timer, from one description: a systemd service and timer where units are
+//! installed from systemd's files, which is Linux and macOS, and a crontab line anywhere else.
 
 use std::path::PathBuf;
 
@@ -33,7 +33,6 @@ impl TimerSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Systemd,
-    Launchd,
     Cron,
 }
 
@@ -41,8 +40,7 @@ impl Platform {
     /// From `std::env::consts::OS`.
     pub fn for_os(os: &str) -> Platform {
         match os {
-            "linux" => Platform::Systemd,
-            "macos" => Platform::Launchd,
+            "linux" | "macos" => Platform::Systemd,
             _ => Platform::Cron,
         }
     }
@@ -59,7 +57,6 @@ pub fn render(p: Platform, t: &TimerSpec) -> Result<Vec<(String, String)>, Strin
         .ok_or_else(|| format!("{} is not UTF-8", t.program.display()))?;
     Ok(match p {
         Platform::Systemd => systemd(t, prog),
-        Platform::Launchd => vec![(format!("{}.plist", t.label), launchd(t, prog))],
         Platform::Cron => vec![(format!("{}.crontab", t.label), cron(t, prog)?)],
     })
 }
@@ -106,39 +103,6 @@ fn systemd(t: &TimerSpec, prog: &str) -> Vec<(String, String)> {
         (format!("{}.service", t.label), service),
         (format!("{}.timer", t.label), timer),
     ]
-}
-
-fn xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-fn launchd(t: &TimerSpec, prog: &str) -> String {
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n");
-    out += &format!(
-        "  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n",
-        xml(&t.label)
-    );
-    for a in std::iter::once(prog).chain(t.args.iter().map(String::as_str)) {
-        out += &format!("    <string>{}</string>\n", xml(a));
-    }
-    out += "  </array>\n";
-    if !t.env.is_empty() {
-        out += "  <key>EnvironmentVariables</key>\n  <dict>\n";
-        for (k, v) in &t.env {
-            out += &format!(
-                "    <key>{}</key>\n    <string>{}</string>\n",
-                xml(k),
-                xml(v)
-            );
-        }
-        out += "  </dict>\n";
-    }
-    out += &format!("  <key>StartInterval</key>\n  <integer>{}</integer>\n  <key>RunAtLoad</key>\n  <true/>\n</dict>\n</plist>\n", t.every_s);
-    out
 }
 
 fn sh_quote(s: &str) -> String {
@@ -208,8 +172,9 @@ mod tests {
 
     #[test_id(t5j9gn1)]
     #[test]
-    fn linux_gets_a_oneshot_service_and_its_timer() {
+    fn linux_and_macos_get_a_oneshot_service_and_its_timer() {
         let files = render(Platform::for_os("linux"), &spec()).unwrap();
+        assert_eq!(files, render(Platform::for_os("macos"), &spec()).unwrap());
         assert_eq!(files.len(), 2);
         assert_eq!(
             file(&files, "spira-watchdog.service"),
@@ -218,16 +183,6 @@ mod tests {
         assert_eq!(
             file(&files, "spira-watchdog.timer"),
             "[Unit]\nDescription=spira-watchdog timer\n\n[Timer]\nOnBootSec=120s\nOnUnitActiveSec=120s\nAccuracySec=1s\nUnit=spira-watchdog.service\n\n[Install]\nWantedBy=timers.target\n"
-        );
-    }
-
-    #[test_id(tml3zq3)]
-    #[test]
-    fn macos_gets_a_launchd_plist_on_a_start_interval() {
-        let files = render(Platform::for_os("macos"), &spec()).unwrap();
-        assert_eq!(
-            file(&files, "spira-watchdog.plist"),
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>spira-watchdog</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>opt/spira/bin/spira-watchdog</string>\n    <string>pass</string>\n  </array>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>SPIRA_SITE</key>\n    <string>etc/spira dir/site.conf</string>\n  </dict>\n  <key>StartInterval</key>\n  <integer>120</integer>\n  <key>RunAtLoad</key>\n  <true/>\n</dict>\n</plist>\n"
         );
     }
 
@@ -274,8 +229,6 @@ mod tests {
         };
         assert!(file(&render(Platform::Systemd, &t).unwrap(), "w.service")
             .contains("ExecStart=b/w \"50%%\" a&b \"it's\"\n"));
-        assert!(file(&render(Platform::Launchd, &t).unwrap(), "w.plist")
-            .contains("<string>a&amp;b</string>\n    <string>it&apos;s</string>"));
         assert!(file(&render(Platform::Cron, &t).unwrap(), "w.crontab")
             .contains("b/w '50\\%' 'a&b' 'it'\\''s' # w"));
     }

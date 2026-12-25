@@ -28,6 +28,18 @@ const EXIT_BAD_DEADLINE: i32 = 125;
 pub const EXIT_NOT_EXECUTABLE: i32 = 126;
 pub const EXIT_NOT_FOUND: i32 = 127;
 
+/// `timeout`, found on this process's own `PATH`: a command is otherwise looked up on the `PATH`
+/// it is given, and not every host has one outside the pinned tools.
+pub fn timeout() -> Command {
+    use std::os::unix::process::CommandExt;
+    const NAME: &str = "timeout";
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut found = std::env::split_paths(&path).map(|d| d.join(NAME));
+    let mut c = Command::new(found.find(|p| p.is_file()).unwrap_or_else(|| NAME.into()));
+    c.arg0(NAME);
+    c
+}
+
 pub fn bounded(program: impl AsRef<OsStr>) -> Bounded {
     bounded_for(program, CALL_TIMEOUT_SECS)
 }

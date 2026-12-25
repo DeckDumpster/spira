@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use launchd_units::Store;
+use launchd_units::{Installed, Store};
 use runtime::launchd::LaunchdUnits;
 use runtime::units::*;
 
@@ -44,8 +44,13 @@ impl Fixture {
         Fixture { root, tag }
     }
 
+    fn installed(&self) -> Installed {
+        let store = Store::at(self.root.clone());
+        Installed::at(store, self.root.join("files"), Some(supervisor())).unwrap()
+    }
+
     fn units(&self) -> LaunchdUnits {
-        LaunchdUnits::over(Store::at(self.root.clone()), Some(supervisor())).unwrap()
+        LaunchdUnits::over(self.installed()).unwrap()
     }
 
     fn sh(&self, key: &str, script: &str) -> UnitSpec {
@@ -195,4 +200,81 @@ fn changes_are_heard_and_quiet_is_none() {
     assert!(!u.drain_changes().unwrap());
     f.units().start(&f.sh("a", "sleep 60")).unwrap();
     assert!(u.drain_changes().unwrap());
+}
+
+#[test]
+fn installed_units_go_through_the_same_port_and_their_changes_are_heard() {
+    let f = Fixture::new("inst");
+    let files = f.root.join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    let name = |u: &str| UnitHandle::named(&format!("spira-{}-{u}", f.tag));
+    let put = |h: &UnitHandle, text: &str| std::fs::write(files.join(&h.name), text).unwrap();
+    let (service, timer) = (name("a.service"), name("a.timer"));
+    put(
+        &service,
+        "[Service]\nExecStart=/bin/sleep 60\nTimeoutStopSec=7\nRestart=always\nRestartSec=0\n[Install]\nWantedBy=default.target\n",
+    );
+    put(&timer, "[Timer]\nOnCalendar=*-*-* 03:00:00\n");
+    let u = f.units();
+    let mut watch = UnitWatch::over(f.installed()).unwrap();
+
+    let idle = u.detail(&service).unwrap();
+    assert_eq!(idle.state, UnitState::Inactive);
+    assert_eq!(idle.unit_file_state.as_deref(), Some("disabled"));
+    assert_eq!(
+        u.detail(&name("b.service")).unwrap().state,
+        UnitState::Absent
+    );
+    u.enable(&service).unwrap();
+    assert_eq!(
+        u.detail(&service).unwrap().unit_file_state.as_deref(),
+        Some("enabled")
+    );
+    u.start_installed(&service).unwrap();
+    u.start_installed(&timer).unwrap();
+
+    let mut hear = |want: &dyn Fn(&UnitChange) -> bool| loop {
+        let c = watch
+            .next(Duration::from_secs(15))
+            .unwrap()
+            .expect("no news");
+        if want(&c) {
+            return c;
+        }
+    };
+    let up = |c: &UnitChange| c.unit == service.name && c.active.as_deref() == Some("active");
+    let first = hear(&up);
+    let pid = u.detail(&service).unwrap().main_pid.unwrap();
+    // SAFETY: a process this test's unit started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let second = hear(&|c| up(c) && c.invocation != first.invocation);
+    let now = u.detail(&service).unwrap();
+    assert_eq!(
+        (now.n_restarts, now.invocation_id),
+        (Some(1), second.invocation)
+    );
+
+    let glob = format!("spira-{}-*", f.tag);
+    let timers = u.timers(&glob).unwrap();
+    assert_eq!(timers[0].unit.as_ref(), Some(&service.name));
+    assert!(timers[0].next_elapse_ms.is_some());
+    assert_eq!(u.list(&glob).unwrap().len(), 2);
+
+    u.stop(&service).unwrap();
+    hear(&|c| c.unit == service.name && c.active.as_deref() == Some("inactive"));
+    u.disable(&service).unwrap();
+    assert_eq!(
+        u.detail(&service).unwrap().unit_file_state.as_deref(),
+        Some("disabled")
+    );
+    let shown = watch.state(&service.name).unwrap().unwrap();
+    assert_eq!(
+        (shown.active.as_str(), shown.kind.as_str()),
+        ("inactive", "simple")
+    );
+    assert_eq!(
+        watch.stop_bound(&service.name).unwrap(),
+        Some(Duration::from_secs(7))
+    );
+    assert_eq!(watch.next(Duration::ZERO).unwrap(), None);
 }
