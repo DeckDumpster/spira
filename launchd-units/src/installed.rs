@@ -62,8 +62,8 @@ impl Installed {
     pub fn at(store: Store, dir: PathBuf, supervisor: Option<PathBuf>) -> Result<Installed, Fault> {
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
         let home = PathBuf::from(home.ok_or_else(|| Fault::Refused("HOME is not set".into()))?);
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|r| !r.is_empty());
-        let runtime = runtime.map_or_else(|| home.join(".local/run"), PathBuf::from);
+        // SAFETY: takes nothing and cannot fail.
+        let runtime = spira_provider_sdk::host::runtime_dir(unsafe { libc::getuid() });
         Ok(Installed {
             store,
             dir,
@@ -184,7 +184,9 @@ impl Installed {
         }
     }
 
+    /// What login does. A drop-in in the runtime folder lasts no longer than the last one.
     pub fn start_enabled(&self) -> Result<(), Fault> {
+        let _ = std::fs::remove_dir_all(self.place.runtime.join(crate::unit_file::RUNTIME_UNITS));
         let mut said = Vec::new();
         for name in self.enabled() {
             if self.store.live(&name)?.is_none() {

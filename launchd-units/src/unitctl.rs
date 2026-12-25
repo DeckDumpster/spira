@@ -3,7 +3,15 @@
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
-    std::process::ExitCode::from(mac::main(std::env::args().skip(1).collect()))
+    let mut args = std::env::args();
+    let name = args.next().unwrap_or_default();
+    let args = args.collect();
+    // Released under systemd-notify's name too, for the scripts a unit runs.
+    std::process::ExitCode::from(if name.ends_with("systemd-notify") {
+        mac::notify(args)
+    } else {
+        mac::main(args)
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -73,6 +81,33 @@ mod mac {
         Ok(a)
     }
 
+    /// Tells the unit's supervisor what `args` say; `--ready` is the one flag used.
+    pub fn notify(args: Vec<String>) -> u8 {
+        let mut lines = Vec::new();
+        for a in args {
+            match a.as_str() {
+                "--ready" => lines.push("READY=1".to_string()),
+                a if !a.starts_with('-') && a.contains('=') => lines.push(a.into()),
+                a => {
+                    eprintln!("systemd-notify: unrecognized option '{a}'");
+                    return 1;
+                }
+            }
+        }
+        let Some(to) = std::env::var_os("NOTIFY_SOCKET") else {
+            return 1;
+        };
+        let said = std::os::unix::net::UnixDatagram::unbound()
+            .and_then(|s| s.send_to(lines.join("\n").as_bytes(), &to));
+        match said {
+            Ok(_) => 0,
+            Err(e) => {
+                eprintln!("systemd-notify: {}: {e}", to.to_string_lossy());
+                1
+            }
+        }
+    }
+
     pub fn main(args: Vec<String>) -> u8 {
         let done = parse(args).and_then(|mut a| {
             if a.words.is_empty() {
@@ -111,7 +146,7 @@ mod mac {
         let names = named(units, &a.words)?;
         match verb {
             // A unit's file is read at each start, so there is nothing to read again.
-            "daemon-reload" => Ok(0),
+            "daemon-reload" | "daemon-reexec" => Ok(0),
             "start-enabled" => units.start_enabled().map(|()| 0).map_err(said),
             "start" if a.no_block => every(&names, |n| match units.store.live(n)? {
                 Some(_) => Ok(()),

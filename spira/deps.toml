@@ -786,6 +786,11 @@ name = "unitctl"
 alias = "systemctl"
 os = "macos"
 
+[[compat]]
+name = "unitctl"
+alias = "systemd-notify"
+os = "macos"
+
 [[dep]]
 name = "systemd-analyze"
 os = "linux"

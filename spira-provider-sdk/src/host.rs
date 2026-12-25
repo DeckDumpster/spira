@@ -204,6 +204,19 @@ pub fn peer(stream: &impl AsRawFd) -> (Option<i32>, Option<u32>) {
     (known.then_some(pid), named.then_some(uid))
 }
 
+/// Where a user's services keep their sockets, whatever this process's environment says of it:
+/// every caller of one operator must land on the one folder. macOS has none of its own.
+pub fn runtime_dir(uid: u32) -> std::path::PathBuf {
+    #[cfg(not(target_os = "macos"))]
+    let dir = std::path::Path::new(crate::paths::RUN_USER).join(uid.to_string());
+    #[cfg(target_os = "macos")]
+    let dir = {
+        let _ = uid;
+        std::env::home_dir().unwrap_or_default().join(".local/run")
+    };
+    dir
+}
+
 /// The address `$NOTIFY_SOCKET` names. A leading `@` is Linux's abstract namespace, refused
 /// where there is none.
 pub fn notify_address(socket: &str) -> io::Result<std::os::unix::net::SocketAddr> {

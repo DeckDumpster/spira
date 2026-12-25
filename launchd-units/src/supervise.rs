@@ -82,6 +82,7 @@ fn run(store: &Store, name: &str) -> Result<Option<File>, Fault> {
         spec: &spec,
         asked,
         stopped: false,
+        unmet: false,
         says: None,
         env: Vec::new(),
     };
@@ -133,6 +134,8 @@ struct Supervisor<'a> {
     asked: OwnedFd,
     /// It was asked to end, so it is not started again.
     stopped: bool,
+    /// A condition of its start is not met, so starting it again would change nothing.
+    unmet: bool,
     /// Where its processes say they are ready, and still well.
     says: Option<(UnixDatagram, PathBuf)>,
     env: Vec<(String, String)>,
@@ -156,6 +159,7 @@ impl Supervisor<'_> {
             starts.push_back(Instant::now());
             let how = self.once()?;
             let again = !self.stopped
+                && !self.unmet
                 && match self.spec.restart {
                     Restart::No => false,
                     Restart::Always => true,
@@ -229,6 +233,7 @@ impl Supervisor<'_> {
             };
             if Path::new(path).exists() != wanted {
                 eprintln!("unit-supervise: {}: not run, for {c}", spec.name);
+                self.unmet = true;
                 return Ok(How::Code(0));
             }
         }

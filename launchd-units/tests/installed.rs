@@ -237,9 +237,10 @@ fn a_oneshot_is_waited_for_and_its_failure_is_told() {
     );
     let skipped = h.unit(
         "skipped.service",
-        "[Unit]\nConditionPathExists=@/absent\n[Service]\nType=oneshot\nExecStart=/usr/bin/false\n",
+        "[Unit]\nConditionPathExists=@/absent\n[Service]\nRestart=always\nRestartSec=0\nExecStart=/usr/bin/false\n",
     );
     h.units.start(&skipped).unwrap();
+    assert_eq!(h.units.state(&skipped).unwrap(), State::Inactive);
 }
 
 #[test]

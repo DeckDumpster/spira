@@ -42,7 +42,7 @@ pub fn dropin() -> String {
 /// The user manager's runtime unit directory, `/run/user/<uid>/systemd/user`, derived from the
 /// uid as the socket path is, so every caller of one operator names the same directory.
 pub fn runtime_unit_dir(uid: u32) -> PathBuf {
-    PathBuf::from(format!("{}/{uid}/systemd/user", system_paths::RUN_USER))
+    spira_config::resolve::runtime_dir(uid).join("systemd/user")
 }
 
 /// What a store hold acts on: the held service, and the runtime that wants it.

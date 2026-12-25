@@ -22,6 +22,11 @@ const NOT_HELD: [&str; 12] = [
     "RuntimeDirectoryPreserve",
 ];
 
+/// Where, in the runtime folder, drop-ins that do not outlast a login are.
+pub(crate) const RUNTIME_UNITS: &str = "systemd/user";
+/// Settings here stand in for the same ones of `[Service]`; systemd reads no `X-` section.
+const OURS: &str = "X-Launchd";
+
 /// Lines of a unit file by section, a drop-in's after the file's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lines(Vec<(String, String, String)>);
@@ -52,6 +57,11 @@ impl Lines {
 
     /// Each value of `key`; an empty one takes back those before it.
     pub fn all(&self, section: &str, key: &str) -> Vec<&str> {
+        let ours = self.0.iter().any(|(s, k, _)| s == OURS && k == key);
+        let section = match section {
+            "Service" if ours => OURS,
+            other => other,
+        };
         let mut out = Vec::new();
         for (s, k, v) in &self.0 {
             if s == section && k == key {
@@ -117,7 +127,9 @@ impl UnitFile {
         let mut lines = Lines::default();
         lines.parse(&read(&file)?);
         let mut files = vec![file];
-        for owner in general.iter().map(String::as_str).chain([name]) {
+        let runtime = place.runtime.join(RUNTIME_UNITS);
+        let owners = general.iter().map(String::as_str).chain([name]);
+        for (owner, dir) in owners.flat_map(|o| [(o, dir), (o, runtime.as_path())]) {
             let drop = std::fs::read_dir(dir.join(format!("{owner}.d")));
             let mut parts: Vec<PathBuf> = drop
                 .into_iter()
@@ -534,6 +546,13 @@ mod tests {
         let get = |n: &str| (n == "A").then(|| "1 2".to_string());
         let argv = ["$A", "${A}x", "$$A", "p$B", "$B", "${MAINPID:-0}"].map(String::from);
         assert_eq!(expand(&argv, &get), ["1", "2", "1 2x", "$A", "p$B", ""]);
+    }
+
+    #[test]
+    fn what_a_mac_needs_otherwise_stands_in_for_the_service_section() {
+        let text = "[Service]\nType=notify\nExecStart=/a\n[X-Launchd]\nType=simple\n";
+        let s = unit("a.service", text).spec().unwrap();
+        assert_eq!((s.kind, s.argv[0].as_str()), (Kind::Simple, "/a"));
     }
 
     #[test]

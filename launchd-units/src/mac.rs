@@ -577,7 +577,7 @@ impl Store {
         ];
         let args: String = args.iter().map(|a| string(a)).collect();
         // launchd gives a job its user's home, which need not be the one this unit was read from.
-        let env: String = ["HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"]
+        let env: String = ["HOME", "XDG_CONFIG_HOME"]
             .iter()
             .filter_map(|k| Some((k, std::env::var(k).ok()?)))
             .map(|(k, v)| format!("<key>{k}</key>{}", string(&v)))
