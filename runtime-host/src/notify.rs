@@ -181,6 +181,7 @@ mod tests {
         assert_eq!(a.as_pathname(), Some(Path::new("run/notify.sock")));
     }
 
+    #[cfg(target_os = "linux")]
     #[test_id(td1lfpc)]
     #[test]
     fn an_at_prefixed_destination_is_an_abstract_address() {
