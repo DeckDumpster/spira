@@ -239,3 +239,41 @@ fn a_nicer_unit_runs_nicer_in_its_directory_and_appends_to_its_file() {
     assert_eq!(&lines[..3], ["before", "5", "/usr"]);
     assert!(lines[3] == "unlimited" || lines[3].parse::<u64>().unwrap() > 1024);
 }
+
+#[test]
+fn a_scope_holds_its_command_and_what_that_started_and_goes_when_the_command_does() {
+    use std::os::unix::process::CommandExt as _;
+    let f = Fixture::new("scope");
+    let name = format!("spira-test-{}.scope", f.tag);
+    let pids = f.file("pids");
+    let (store, scope) = (f.store.clone(), name.clone());
+    let mut c = std::process::Command::new("/bin/sh");
+    c.args(["-c", "sleep 600 & echo $! > \"$PIDS\"; wait"])
+        .env("PIDS", &pids);
+    // SAFETY: the child runs alone between fork and exec and holds none of the test's locks.
+    unsafe {
+        c.pre_exec(move || {
+            store
+                .enter_scope(&scope)
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        });
+    }
+    let mut child = c.spawn().unwrap();
+    let grandchild: u32 = wait_for(&pids).trim().parse().unwrap();
+    let live = f.store.live(&name).unwrap().unwrap();
+    assert_eq!(live.main.unwrap().pid, child.id());
+    let mut members = live.members();
+    members.sort_unstable();
+    let mut want = vec![child.id(), grandchild];
+    want.sort_unstable();
+    assert_eq!(members, want);
+    assert!(matches!(f.store.enter_scope(&name), Err(Fault::Refused(_))));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(f.store.live(&name).unwrap(), None);
+    // What outlived the command is not the scope's to end.
+    assert!(runs(grandchild));
+    let _ = std::process::Command::new("/bin/kill")
+        .arg(grandchild.to_string())
+        .status();
+}

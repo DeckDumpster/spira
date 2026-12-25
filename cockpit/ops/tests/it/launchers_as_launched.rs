@@ -608,6 +608,8 @@ impl RotateRig {
         std::fs::create_dir_all(&stubs).unwrap();
         testkit::write_exe(stubs.join("tmux"), STUB_TMUX);
         testkit::write_exe(stubs.join("systemctl"), STUB_BUSY_SYSTEMCTL);
+        #[cfg(target_os = "macos")]
+        testkit::write_exe(stubs.join("timeout"), "#!/bin/sh\nshift 2\nexec \"$@\"\n");
         let notes = rig.dir.join("run/concierge-notes");
         std::fs::create_dir_all(notes.join("detached")).unwrap();
         std::fs::write(notes.join("rotations.jsonl"), OLD_ROTATION).unwrap();

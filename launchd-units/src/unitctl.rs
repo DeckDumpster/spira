@@ -139,9 +139,21 @@ mod mac {
         }
         if scope {
             use std::os::unix::process::CommandExt as _;
+            let units = Installed::shared().map_err(said)?;
+            let name = name.map(|n| match n.ends_with(".scope") {
+                true => n,
+                false => format!("{n}.scope"),
+            });
+            if let Some(n) = &name {
+                units.store.enter_scope(n).map_err(said)?;
+            }
             // batch-job: exec-replaced
             let mut c = std::process::Command::new(program);
-            return Err(format!("{program}: {}", c.args(rest).envs(env).exec()));
+            let why = c.args(rest).envs(env).exec();
+            if let Some(n) = &name {
+                units.store.leave_scope(n);
+            }
+            return Err(format!("{program}: {why}"));
         }
         let name = name.unwrap_or_else(|| format!("run-{}", std::process::id()));
         let name = match name.ends_with(".service") {

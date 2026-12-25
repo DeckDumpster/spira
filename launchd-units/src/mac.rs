@@ -186,6 +186,10 @@ pub struct Record {
     /// When a timer next elapses, and last did.
     pub next_ms: Option<u64>,
     pub last_ms: Option<u64>,
+    /// It holds a command somebody else started, who is `supervisor` and `main` both, with what
+    /// descends from it, and lasts as long as the command. `coalition` is then nobody's.
+    #[serde(default)]
+    pub scope: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,8 +207,31 @@ impl Record {
         if process::boot_id().as_ref() != Some(&self.boot) {
             return Vec::new();
         }
+        if self.scope {
+            return match self.supervisor.running() {
+                true => descent(self.supervisor.pid),
+                false => Vec::new(),
+            };
+        }
         members(self.coalition, self.supervisor.pid)
     }
+}
+
+/// `root` and all that descends from it.
+fn descent(root: u32) -> Vec<u32> {
+    let living = |pid| process::info(pid).filter(|i| !i.ended);
+    let parents: Vec<(u32, u32)> = process::all()
+        .into_iter()
+        .filter_map(|p| Some((p, living(p)?.parent)))
+        .collect();
+    let mut out = vec![root];
+    let mut at = 0;
+    while let Some(&parent) = out.get(at) {
+        let children = parents.iter().filter(|(p, of)| *of == parent && *p != root);
+        out.extend(children.map(|(p, _)| *p));
+        at += 1;
+    }
+    out
 }
 
 /// How one run ended.
@@ -408,6 +435,9 @@ impl Store {
         if r.supervisor.running() {
             return Ok(());
         }
+        if r.scope {
+            return self.gone(name);
+        }
         for pid in r.members() {
             signal(pid, libc::SIGKILL);
         }
@@ -437,7 +467,7 @@ impl Store {
         if let Ok(_held) = self.lock(&r.name, Duration::ZERO) {
             self.settle(&r.name)?;
             // launchd keeps a job whose program was killed; only one to be kept up is wanted.
-            if self.spec(&r.name).is_err() {
+            if !r.scope && self.spec(&r.name).is_err() {
                 self.bootout(&r.name);
             }
         }
@@ -469,11 +499,11 @@ impl Store {
         read_json(&self.end_file(invocation))
     }
 
-    /// The live unit `pid` runs in.
+    /// The live unit `pid` runs in, a scope inside it left out.
     pub fn unit_of(&self, pid: u32) -> Option<String> {
         let coalition = process::coalition(pid)?;
         let all = self.all().ok()?;
-        let mine = |r: &Record| r.coalition == coalition;
+        let mine = |r: &Record| !r.scope && r.coalition == coalition;
         all.into_iter().find(mine).map(|r| r.name)
     }
 
@@ -539,6 +569,39 @@ impl Store {
             spec.name,
             log.trim()
         )))
+    }
+
+    /// Holds this process, and the command that takes its place, as the scope `name`.
+    pub fn enter_scope(&self, name: &str) -> Result<(), Fault> {
+        self.prepare()?;
+        let _lock = self.lock(name, ANSWER)?;
+        self.settle(name)?;
+        if self.live(name)?.is_some() {
+            return Err(Fault::Refused(format!("{name} is already running")));
+        }
+        let me = Proc::of(std::process::id());
+        let me = me.ok_or_else(|| failed(name, "this process is not listed"))?;
+        self.write(&Record {
+            name: name.into(),
+            invocation: invocation().map_err(|e| failed("an invocation id", e))?,
+            started_ms: now_ms(),
+            supervisor: me,
+            boot: process::boot_id().ok_or_else(|| failed(name, "this boot has no id"))?,
+            coalition: 0,
+            main: Some(me),
+            phase: Phase::Up,
+            since_ms: now_ms(),
+            installed: false,
+            restarts: 0,
+            next_ms: None,
+            last_ms: None,
+            scope: true,
+        })
+    }
+
+    /// Lets go of a scope whose command could not be run.
+    pub fn leave_scope(&self, name: &str) {
+        let _ = self.gone(name);
     }
 
     /// A desktop session's own domain, or the user's where nobody is logged in at the screen.
@@ -619,7 +682,13 @@ impl Store {
     /// Asks a unit to end; it has once it is no longer live. One that does not run is left so.
     pub fn stop(&self, name: &str) -> Result<(), Fault> {
         if let Some(r) = self.live(name)? {
-            signal(r.supervisor.pid, libc::SIGTERM);
+            let asked = match r.scope {
+                true => r.members(),
+                false => vec![r.supervisor.pid],
+            };
+            for pid in asked {
+                signal(pid, libc::SIGTERM);
+            }
         } else if std::fs::remove_file(self.spec_file(name)).is_ok() {
             // Its supervisor was killed, and launchd is about to start another.
             self.bootout(name);

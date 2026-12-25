@@ -77,6 +77,7 @@ fn run(store: &Store, name: &str) -> Result<Option<File>, Fault> {
             restarts: 0,
             next_ms: None,
             last_ms: None,
+            scope: false,
         },
         store,
         spec: &spec,

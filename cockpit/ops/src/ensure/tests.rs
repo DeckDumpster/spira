@@ -533,6 +533,23 @@ fn rotate_refuses_while_round_work_runs_in_the_session_and_names_force() {
 }
 
 // covers: UC-operator-launchers-10
+#[test]
+fn a_session_that_is_live_outside_its_scope_is_not_rotated_around() {
+    let mut rig = Rig::new();
+    rig.world.0.borrow_mut().scope.clear();
+    assert_eq!(rig.rotate(in_unit()), 1, "{}", rig.term.all());
+    let (outcome, why) = rig.outcome().unwrap();
+    assert_eq!(outcome, Outcome::Refused);
+    assert!(why.contains("holds no claude"), "{why}");
+    assert!(rig.conf.session_record().exists());
+    let log = rig.log();
+    assert!(
+        !log.iter().any(|l| l.starts_with("concierge.sh start")),
+        "{log:?}"
+    );
+}
+
+// covers: UC-operator-launchers-10
 #[test_id(txbfy5j)]
 #[test]
 fn rotate_returns_at_once_after_starting_the_rotation_as_a_unit_of_its_own() {
