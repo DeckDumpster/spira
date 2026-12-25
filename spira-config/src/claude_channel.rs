@@ -74,10 +74,12 @@ pub fn admits_spira_sub(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The one command that writes [`MANAGED_SETTINGS_JSON`] to `path`. It replaces the file.
+/// The one command that writes [`MANAGED_SETTINGS_JSON`] to `path`. It replaces the file. macOS's
+/// `install` has no `-D` for this, and the folder there has a space in its name.
 pub fn sudo_command(path: &str) -> String {
+    let dir = Path::new(path).parent().unwrap_or(Path::new("/")).display();
     format!(
-        "printf '%s\\n' '{}' | sudo install -D -m 0644 /dev/stdin {path}",
+        "printf '%s\\n' '{}' | (sudo mkdir -p '{dir}' && sudo tee '{path}' >/dev/null)",
         MANAGED_SETTINGS_JSON.trim()
     )
 }
@@ -102,7 +104,7 @@ mod tests {
         assert_eq!(admits_spira_sub(MANAGED_SETTINGS_JSON), Ok(()));
         let command = sudo_command("etc/managed.json");
         assert!(
-            command.contains("sudo install -D -m 0644 /dev/stdin etc/managed.json"),
+            command.ends_with("(sudo mkdir -p 'etc' && sudo tee 'etc/managed.json' >/dev/null)"),
             "{command}"
         );
         let quoted = command

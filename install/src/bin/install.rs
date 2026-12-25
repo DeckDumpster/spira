@@ -3606,7 +3606,7 @@ mod channel_plugin_tests {
             .collect();
         assert_eq!(calls.lines().collect::<Vec<_>>(), want);
         assert!(
-            warned.contains("sudo install") && warned.contains("\"channelsEnabled\": true"),
+            warned.contains("sudo tee") && warned.contains("\"channelsEnabled\": true"),
             "{warned}"
         );
         let (_, _, quiet) = ran(
