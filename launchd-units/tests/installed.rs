@@ -309,6 +309,13 @@ fn unitctl_speaks_as_systemctl_does() {
         "w.service",
         "[Unit]\nDescription=The whole\n[Service]\nExecStart=/bin/sleep 60\nTimeoutStopSec=90\nRestartSec=5\nCPUQuota=5%\n[Install]\nWantedBy=default.target\n",
     );
+    let homed = h.unit(
+        "h.service",
+        "[Service]\nType=oneshot\nExecStart=/bin/sh -c 'echo $$HOME > @/home'\n",
+    );
+    assert_eq!(h.ctl(&["start", &homed]).0, 0);
+    assert_eq!(h.said("home").trim(), h.dir.display().to_string());
+    std::fs::remove_file(h.file(".config/systemd/user").join(&homed)).unwrap();
     let part = h.unit(
         "p.service",
         &format!(

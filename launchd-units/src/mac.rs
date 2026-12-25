@@ -576,6 +576,12 @@ impl Store {
             domain.into(),
         ];
         let args: String = args.iter().map(|a| string(a)).collect();
+        // launchd gives a job its user's home, which need not be the one this unit was read from.
+        let env: String = ["HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"]
+            .iter()
+            .filter_map(|k| Some((k, std::env::var(k).ok()?)))
+            .map(|(k, v)| format!("<key>{k}</key>{}", string(&v)))
+            .collect();
         let patience = spec.stop_ms / 1000 + 30;
         // A supervisor that ends well has ended its unit too; one that was killed has not.
         let kept = match spec.restart {
@@ -590,6 +596,7 @@ impl Store {
                 "<plist version=\"1.0\"><dict>\n",
                 "<key>Label</key>{label}\n",
                 "<key>ProgramArguments</key><array>{args}</array>\n",
+                "<key>EnvironmentVariables</key><dict>{env}</dict>\n",
                 "<key>RunAtLoad</key><true/>\n",
                 "<key>LimitLoadToSessionType</key>",
                 "<array><string>Aqua</string><string>Background</string></array>\n",
@@ -600,6 +607,7 @@ impl Store {
             ),
             label = string(&spec.name),
             args = args,
+            env = env,
             patience = patience,
             kept = kept,
             log = string(&log.to_string_lossy()),
