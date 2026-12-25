@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["deciders/integration", "mail/integration", "release/integration", "runtime/integration", "runtime-host/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-submission/integration", "spira-test-id/integration", "task-kernel/integration", "testkit/integration"]
+integration = ["deciders/integration", "mail/integration", "release/integration", "runtime/integration", "runtime-host/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-submission/integration", "spira-test-id/integration", "task-kernel/integration", "testkit/integration", "file-watch/integration", "spira-provider-sdk/integration"]
 
 [dependencies]
 spira-provider-sdk = { path = "../spira-provider-sdk" }

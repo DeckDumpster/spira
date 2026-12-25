@@ -8,11 +8,15 @@ fn main() -> std::process::ExitCode {
     let args = args.collect();
     // Released under each of these names, for the programs that call them.
     let name = name.rsplit('/').next().unwrap_or_default();
-    std::process::ExitCode::from(match name {
+    let to = spira_config::process::metrics_endpoint();
+    spira_otel::metrics::process::begin(to.as_deref(), "unitctl", name);
+    let code = match name {
         "systemd-notify" => mac::notify(args),
         "systemd-run" => mac::transient(args),
         _ => mac::main(args),
-    })
+    };
+    spira_otel::metrics::process::finish(code.into());
+    std::process::ExitCode::from(code)
 }
 
 #[cfg(not(target_os = "macos"))]

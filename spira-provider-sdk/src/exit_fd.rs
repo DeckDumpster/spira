@@ -84,6 +84,7 @@ mod tests {
         unsafe { libc::poll(&mut p, 1, ms) > 0 }
     }
 
+    #[test_id(t70psqq)]
     #[test]
     fn a_running_child_is_quiet_until_it_ends() {
         let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
@@ -95,6 +96,7 @@ mod tests {
         assert!(readable(&fd, 0));
     }
 
+    #[test_id(thx4caf)]
     #[test]
     fn a_child_that_ended_first_reads_as_ended_until_it_is_reaped() {
         let mut child = Command::new("true").spawn().unwrap();

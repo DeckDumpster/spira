@@ -693,6 +693,7 @@ mod tests {
     #[test_id(t9mss7b)]
     #[test]
     fn a_child_is_seen_whole_and_a_pid_nobody_has_is_not() {
+        let began = std::time::Instant::now();
         let child = cat();
         let pid = child.0.id();
         let seen = info(pid).unwrap();
@@ -709,7 +710,7 @@ mod tests {
         assert_eq!(cmdline(pid).unwrap(), b"cat\0-\0a b\0");
         assert_eq!(name(pid).as_deref(), Some("cat"));
         assert!(all().contains(&pid) && exists_named(&pid.to_string()));
-        assert!(age_secs(seen.start).unwrap() <= 5);
+        assert!(age_secs(seen.start).unwrap() <= began.elapsed().as_secs() as i64 + 1);
         let gone = u32::try_from(i32::MAX).unwrap() - 1;
         assert!(info(gone).is_none() && !exists(gone) && cmdline(gone).is_err());
         assert!(!exists_named("") && !exists_named("12x") && !exists_named("-1"));
@@ -744,7 +745,8 @@ mod tests {
     #[test_id(tz4gj63)]
     #[test]
     fn a_file_held_open_is_named() {
-        let path = std::env::temp_dir().join(format!("process-open-{}", std::process::id()));
+        let dir = testkit::TempDir::new("process-open");
+        let path = dir.join("held");
         let held = std::fs::File::create(&path).unwrap();
         let real = std::fs::canonicalize(&path).unwrap();
         assert!(open_files(std::process::id()).unwrap().contains(&real));
@@ -758,7 +760,8 @@ mod tests {
     fn cpu_and_writes_rise_with_work() {
         let me = std::process::id();
         let (cpu, wrote) = (cpu_ticks(me).unwrap(), written(me).unwrap());
-        let path = std::env::temp_dir().join(format!("process-write-{me}"));
+        let dir = testkit::TempDir::new("process-write");
+        let path = dir.join("write");
         let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
         while std::time::Instant::now() < until {
             std::fs::write(&path, [1u8; 65536]).unwrap();
@@ -781,7 +784,8 @@ mod tests {
     #[test]
     fn the_sockets_a_process_accepts_on_are_named_and_a_connected_one_is_not() {
         let me = std::process::id();
-        let path = std::env::temp_dir().join(format!("process-listen-{me}"));
+        let dir = testkit::TempDir::new("process-listen");
+        let path = dir.join("listen");
         let unix = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = tcp.local_addr().unwrap().port();
@@ -834,7 +838,7 @@ mod tests {
     #[test]
     fn the_arguments_end_where_the_variables_begin() {
         let mut raw = 2i32.to_ne_bytes().to_vec();
-        raw.extend_from_slice(b"/bin/x\0\0\0\0x\0one two\0A=1\0B=2\0\0apple=hidden\0");
+        raw.extend_from_slice(b"bin/x\0\0\0\0x\0one two\0A=1\0B=2\0\0apple=hidden\0");
         let (args, vars) = sys::split_args(&raw).unwrap();
         assert_eq!(
             (&args[..], &vars[..]),

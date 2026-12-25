@@ -1,5 +1,4 @@
 //! Installed units under this user's launchd, each test with a home of its own.
-#![cfg(target_os = "macos")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,7 +9,7 @@ use launchd_units::{How, Installed, Phase, Record, State, Store};
 const READY: &str = "perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type => SOCK_DGRAM, Peer => $ENV{NOTIFY_SOCKET})->send(shift)'";
 
 struct Home {
-    dir: PathBuf,
+    dir: testkit::TempDir,
     units: Installed,
     tag: String,
 }
@@ -18,11 +17,11 @@ struct Home {
 impl Home {
     fn new(tag: &str) -> Home {
         let tag = format!("{tag}{}", std::process::id());
-        let dir = std::env::temp_dir().join(format!("lu-{tag}"));
+        let dir = testkit::TempDir::new("lu");
         let files = dir.join(".config/systemd/user");
         std::fs::create_dir_all(&files).unwrap();
         let store = Store::at(dir.join("Library/Application Support/spira/units"));
-        let supervisor = PathBuf::from(env!("CARGO_BIN_EXE_unit-supervise"));
+        let supervisor = testkit::bin_exe("unit-supervise");
         let units = Installed::at(store, files, Some(supervisor)).unwrap();
         Home { dir, units, tag }
     }
@@ -45,7 +44,7 @@ impl Home {
             script.len() * 31 + script.as_bytes()[0] as usize
         ));
         std::fs::write(&f, script).unwrap();
-        format!("/bin/sh {}", f.display())
+        format!("{} {}", spira_provider_sdk::paths::BIN_SH, f.display())
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -61,8 +60,8 @@ impl Home {
     }
 
     fn ctl(&self, args: &[&str]) -> (i32, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_unitctl"))
-            .env("HOME", &self.dir)
+        let out = Command::new(testkit::bin_exe("unitctl"))
+            .env("HOME", &*self.dir)
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_RUNTIME_DIR")
             .arg("--user")
@@ -90,7 +89,6 @@ impl Drop for Home {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -114,6 +112,7 @@ fn signal(pid: u32, sig: i32) {
     unsafe { libc::kill(pid as i32, sig) };
 }
 
+#[test_id(tnsjn4x)]
 #[test]
 fn a_service_is_up_when_it_says_so_and_is_kept_up() {
     let h = Home::new("up");
@@ -157,6 +156,7 @@ fn a_service_is_up_when_it_says_so_and_is_kept_up() {
     );
 }
 
+#[test_id(t91m6kd)]
 #[test]
 fn a_service_that_goes_quiet_is_ended_and_run_again() {
     let h = Home::new("dog");
@@ -172,6 +172,7 @@ fn a_service_that_goes_quiet_is_ended_and_run_again() {
     until("another run", || h.live(&a).filter(|r| r.restarts == 1));
 }
 
+#[test_id(tufpoui)]
 #[test]
 fn a_service_that_keeps_failing_is_left_down() {
     let h = Home::new("lim");
@@ -192,6 +193,7 @@ fn a_service_that_keeps_failing_is_left_down() {
     assert_eq!(h.units.state(&a).unwrap(), State::Inactive);
 }
 
+#[test_id(tlhs23i)]
 #[test]
 fn a_service_outlives_its_supervisor_only_as_a_new_run() {
     let h = Home::new("sup");
@@ -214,6 +216,7 @@ fn a_service_outlives_its_supervisor_only_as_a_new_run() {
     assert!(!runs(second.main.unwrap().pid));
 }
 
+#[test_id(tcqel4p)]
 #[test]
 fn a_oneshot_is_waited_for_and_its_failure_is_told() {
     let h = Home::new("one");
@@ -243,6 +246,7 @@ fn a_oneshot_is_waited_for_and_its_failure_is_told() {
     assert_eq!(h.units.state(&skipped).unwrap(), State::Inactive);
 }
 
+#[test_id(tf42qa4)]
 #[test]
 fn a_mixed_stop_asks_only_the_main_process() {
     let h = Home::new("mix");
@@ -258,6 +262,7 @@ fn a_mixed_stop_asks_only_the_main_process() {
     assert!(!members.into_iter().any(runs));
 }
 
+#[test_id(tvekuuy)]
 #[test]
 fn a_timer_starts_its_unit_again_and_again() {
     let h = Home::new("tim");
@@ -283,6 +288,7 @@ fn a_timer_starts_its_unit_again_and_again() {
     assert_eq!(h.units.last_elapse(&t), Some(last));
 }
 
+#[test_id(t5h4e9m)]
 #[test]
 fn a_persistent_timer_makes_up_for_an_elapse_it_was_down_for() {
     let h = Home::new("per");
@@ -303,6 +309,7 @@ fn a_persistent_timer_makes_up_for_an_elapse_it_was_down_for() {
     until("the one missed", || (h.said("log") == "x\n").then_some(()));
 }
 
+#[test_id(tpj5qrj)]
 #[test]
 fn unitctl_speaks_as_systemctl_does() {
     let h = Home::new("ctl");
@@ -377,6 +384,7 @@ fn unitctl_speaks_as_systemctl_does() {
     assert_eq!(h.ctl(&["show", "--sideways", w]).0, 1);
 }
 
+#[test_id(t38hyi4)]
 #[test]
 fn a_command_given_no_file_runs_as_told_and_what_it_leaves_stays_until_stopped() {
     let h = Home::new("run");
@@ -388,7 +396,7 @@ fn a_command_given_no_file_runs_as_told_and_what_it_leaves_stays_until_stopped()
         format!("StandardOutput=append:{}", h.file("out").display()),
     ];
     let argv = [
-        "/bin/sh",
+        spira_provider_sdk::paths::BIN_SH,
         "-c",
         "echo \"$A\" $(ps -o nice= -p $$); sleep 600 &",
     ];

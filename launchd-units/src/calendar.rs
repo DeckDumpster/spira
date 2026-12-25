@@ -156,6 +156,7 @@ mod tests {
         (t.tm_wday, t.tm_hour, t.tm_min, t.tm_sec)
     }
 
+    #[test_id(tmti2lj)]
     #[test]
     fn the_harnesses_own_calendars_elapse_when_they_say() {
         let c = Calendar::parse("*-*-* 02,14:35:00").unwrap();
@@ -171,6 +172,7 @@ mod tests {
         assert_eq!(said(c.next(at).unwrap()), (0, 4, 50, 0));
     }
 
+    #[test_id(tlvtuzm)]
     #[test]
     fn steps_ranges_and_words_are_read_and_nonsense_is_not() {
         let c = Calendar::parse("Mon..Fri *:0/15").unwrap();

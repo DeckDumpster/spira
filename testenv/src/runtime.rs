@@ -1004,6 +1004,7 @@ mod tests {
             .map(std::path::PathBuf::from)
     }
 
+    #[test_id(t0rfbce)]
     #[test]
     fn a_container_program_that_is_not_there_is_the_backends_fault_and_the_log_names_it() {
         let root = testkit::TempDir::new("no-client");
@@ -1021,6 +1022,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test_id(tgfhplb)]
     #[test]
     fn a_mac_removes_a_closed_overlay_work_folder_without_podman_and_follows_no_link() {
         use std::os::unix::fs::PermissionsExt;

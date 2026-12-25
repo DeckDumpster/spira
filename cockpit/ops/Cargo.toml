@@ -63,7 +63,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["saga/integration", "saga-claude/integration", "bead/integration", "ctx-meter/integration", "hel/integration", "mail/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "release/integration", "cockpit-collect/integration", "round-vm/integration", "statute-check/integration"]
+integration = ["saga/integration", "saga-claude/integration", "bead/integration", "ctx-meter/integration", "hel/integration", "mail/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "release/integration", "cockpit-collect/integration", "round-vm/integration", "statute-check/integration", "file-watch/integration", "spira-provider-sdk/integration"]
 
 [dependencies]
 file-watch = { path = "../../file-watch" }

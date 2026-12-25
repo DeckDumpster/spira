@@ -747,7 +747,8 @@ pub fn supervisor() -> Result<PathBuf, Fault> {
         let real = e.canonicalize().ok()?;
         Some(real.parent()?.join(NAME))
     });
-    let released = std::env::var_os("SPIRA_RELEASE").map(|r| Path::new(&r).join("bin").join(NAME));
+    let released = std::env::var_os(spira_provider_sdk::env_names::RELEASE)
+        .map(|r| Path::new(&r).join("bin").join(NAME));
     let looked: Vec<PathBuf> = beside.into_iter().chain(released).collect();
     let found = looked.iter().find(|p| p.is_file()).cloned();
     found.ok_or_else(|| Fault::Refused(format!("no {NAME} at any of {looked:?}")))
@@ -868,7 +869,7 @@ fn domains() -> [String; 2] {
 }
 
 pub(crate) fn launchctl(args: &[&str]) -> Result<(), String> {
-    let mut child = Command::new("/bin/launchctl")
+    let mut child = Command::new(spira_provider_sdk::paths::BIN_LAUNCHCTL)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

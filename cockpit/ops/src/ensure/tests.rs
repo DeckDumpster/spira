@@ -533,6 +533,7 @@ fn rotate_refuses_while_round_work_runs_in_the_session_and_names_force() {
 }
 
 // covers: UC-operator-launchers-10
+#[test_id(twsc8a0)]
 #[test]
 fn a_session_that_is_live_outside_its_scope_is_not_rotated_around() {
     let mut rig = Rig::new();

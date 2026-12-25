@@ -758,13 +758,14 @@ mod tests {
         .unwrap()
     }
 
+    #[test_id(tiwx8k9)]
     #[test]
     fn the_hook_finds_the_pinned_tools_before_the_systems() {
         let dir = testkit::TempDir::new("session-hook-path");
         let path = executable_release(&dir).path;
         let at = |entry: &str| path.split(':').position(|e| e == entry);
         assert!(at("env/bin").is_some(), "{path}");
-        assert!(at("env/bin") < at("/usr/bin"), "{path}");
+        assert!(at("env/bin") < at(system_paths::USR_BIN), "{path}");
     }
 
     #[test_id(t4mtpre)]

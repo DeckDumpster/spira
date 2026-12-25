@@ -1,52 +1,41 @@
 //! The unit port over this user's real launchd, each test with a store of its own.
 #![cfg(target_os = "macos")]
 
+#[macro_use]
+extern crate spira_test_id;
+
 use std::path::PathBuf;
-use std::process::Command;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use launchd_units::{Installed, Store};
 use runtime::launchd::LaunchdUnits;
 use runtime::units::*;
 
-/// `unit-supervise` is another package's program, so cargo is asked where it built it.
-fn supervisor() -> PathBuf {
-    static AT: OnceLock<PathBuf> = OnceLock::new();
-    AT.get_or_init(|| {
-        let built = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-q",
-                "-p",
-                "launchd-units",
-                "--bin",
-                "unit-supervise",
-            ])
-            .status()
-            .unwrap();
-        assert!(built.success());
-        let deps = std::env::current_exe().unwrap();
-        deps.ancestors().nth(2).unwrap().join("unit-supervise")
-    })
-    .clone()
-}
-
 struct Fixture {
     root: PathBuf,
     tag: String,
+    _dir: testkit::TempDir,
 }
 
 impl Fixture {
     fn new(tag: &str) -> Fixture {
         let tag = format!("test{tag}{}", std::process::id());
-        let root = std::env::temp_dir().join(format!("runtime-launchd-{tag}"));
-        Fixture { root, tag }
+        let dir = testkit::TempDir::new("runtime-launchd");
+        Fixture {
+            root: dir.join("units"),
+            tag,
+            _dir: dir,
+        }
     }
 
     fn installed(&self) -> Installed {
         let store = Store::at(self.root.clone());
-        Installed::at(store, self.root.join("files"), Some(supervisor())).unwrap()
+        Installed::at(
+            store,
+            self.root.join("files"),
+            Some(testkit::bin_exe("unit-supervise")),
+        )
+        .unwrap()
     }
 
     fn units(&self) -> LaunchdUnits {
@@ -57,7 +46,9 @@ impl Fixture {
         UnitSpec {
             task: self.tag.clone(),
             key: key.into(),
-            argv: ["/bin/sh", "-c", script].map(String::from).to_vec(),
+            argv: [system_paths::BIN_SH, "-c", script]
+                .map(String::from)
+                .to_vec(),
             ..UnitSpec::default()
         }
     }
@@ -73,7 +64,6 @@ impl Drop for Fixture {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -101,6 +91,7 @@ async fn next_ends(u: &LaunchdUnits) -> Vec<(UnitRan, RanOutput)> {
         .unwrap()
 }
 
+#[test_id(tz5meqc)]
 #[tokio::test]
 async fn an_end_wakes_every_reader_and_is_told_to_each_once() {
     let f = Fixture::new("ends");
@@ -124,6 +115,7 @@ async fn an_end_wakes_every_reader_and_is_told_to_each_once() {
     assert!(ends[0].1.is_empty());
 }
 
+#[test_id(tnybgcd)]
 #[tokio::test]
 async fn a_new_reader_is_told_only_the_ends_it_takes_up() {
     let f = Fixture::new("follow");
@@ -142,6 +134,7 @@ async fn a_new_reader_is_told_only_the_ends_it_takes_up() {
     assert_eq!((&ends[0].0.handle, ends[0].0.exit), (&a, Exit::Code(4)));
 }
 
+#[test_id(ttcbh7h)]
 #[tokio::test]
 async fn a_unit_is_listed_read_restarted_and_stopped_by_name() {
     let f = Fixture::new("read");
@@ -174,6 +167,7 @@ async fn a_unit_is_listed_read_restarted_and_stopped_by_name() {
     other.stop(&h).unwrap();
 }
 
+#[test_id(ts09aks)]
 #[tokio::test]
 async fn a_lighter_weight_runs_nicer_and_what_no_mac_can_hold_refuses() {
     let f = Fixture::new("props");
@@ -192,6 +186,7 @@ async fn a_lighter_weight_runs_nicer_and_what_no_mac_can_hold_refuses() {
     assert!(u.list("*").unwrap().is_empty());
 }
 
+#[test_id(tlfb6ps)]
 #[test]
 fn changes_are_heard_and_quiet_is_none() {
     let f = Fixture::new("changes");
@@ -202,6 +197,7 @@ fn changes_are_heard_and_quiet_is_none() {
     assert!(u.drain_changes().unwrap());
 }
 
+#[test_id(tjlk83h)]
 #[test]
 fn installed_units_go_through_the_same_port_and_their_changes_are_heard() {
     let f = Fixture::new("inst");

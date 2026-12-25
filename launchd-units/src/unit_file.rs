@@ -165,7 +165,8 @@ impl UnitFile {
     }
 
     pub fn masked(&self) -> bool {
-        std::fs::canonicalize(&self.files[0]).is_ok_and(|p| p == Path::new("/dev/null"))
+        std::fs::canonicalize(&self.files[0])
+            .is_ok_and(|p| p == Path::new(spira_provider_sdk::paths::DEV_NULL))
     }
 
     pub fn wanted_by(&self) -> Vec<String> {
@@ -247,7 +248,7 @@ impl UnitFile {
     fn output(&self, key: &str) -> Result<Option<PathBuf>, Fault> {
         match self.lines.last("Service", key) {
             None | Some("journal" | "inherit") => Ok(None),
-            Some("null") => Ok(Some("/dev/null".into())),
+            Some("null") => Ok(Some(spira_provider_sdk::paths::DEV_NULL.into())),
             Some(v) => match v.strip_prefix("append:") {
                 Some(p) => Ok(Some(self.fill(p).into())),
                 None => Err(self.bad(key, v)),
@@ -261,10 +262,10 @@ impl UnitFile {
             Calendar::parse(c).ok_or_else(|| self.bad("OnCalendar", c))?;
             calendars.push(c.to_string());
         }
-        let stem = self.name.trim_end_matches(".timer");
+        let stem = Path::new(&self.name).with_extension("service");
         let unit = self.lines.last("Timer", "Unit").map(|u| self.fill(u));
         let t = Timer {
-            unit: unit.unwrap_or_else(|| format!("{stem}.service")),
+            unit: unit.unwrap_or_else(|| stem.display().to_string()),
             calendars,
             boot_ms: self.span("Timer", "OnBootSec", None)?,
             start_ms: match self.span("Timer", "OnActiveSec", None)? {
@@ -511,26 +512,27 @@ mod tests {
 
     fn unit(name: &str, text: &str) -> UnitFile {
         let place = Place {
-            home: "/h".into(),
-            runtime: "/r".into(),
+            home: "h".into(),
+            runtime: "r".into(),
         };
         UnitFile::of_text(name, text, &place)
     }
 
+    #[test_id(t9kohk7)]
     #[test]
     fn a_service_is_read_whole() {
         let text = "[Unit]\nDescription=Sub %i\nStartLimitIntervalSec=300\nStartLimitBurst=5\nWants=a.service x.target\n\
             [Service]\n# no\nEnvironment=A=1 \"B=two words\"\nEnvironment=\"C=%%x\"\nEnvironmentFile=-%h/e\nType=notify\n\
-            ExecStartPre=-/bin/rm -f %t/s\nExecStart=/bin/x --as %i \\\n  'a b'\nExecStop=/bin/sh -c 'echo $$${MAINPID:-0}'\n\
+            ExecStartPre=-bin/rm -f %t/s\nExecStart=bin/x --as %i \\\n  'a b'\nExecStop=bin/sh -c 'echo $$${MAINPID:-0}'\n\
             Restart=always\nRestartSec=5\nTimeoutStopSec=1min 30s\nWatchdogSec=30\nKillMode=mixed\nRuntimeDirectory=lc\n\
-            RuntimeDirectoryMode=0700\nStandardOutput=append:/l\nCPUQuota=5%\n[X-Spira]\nPlane=o\n";
+            RuntimeDirectoryMode=0700\nStandardOutput=append:l\nCPUQuota=5%\n[X-Spira]\nPlane=o\n";
         let u = unit("sub@one.service", text);
         let s = u.spec().unwrap();
-        assert_eq!(s.argv, ["/bin/x", "--as", "one", "a b"]);
+        assert_eq!(s.argv, ["bin/x", "--as", "one", "a b"]);
         let env: Vec<String> = s.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        assert_eq!(env, ["XDG_RUNTIME_DIR=/r", "A=1", "B=two words", "C=%x"]);
-        assert_eq!(s.env_files, ["-/h/e"]);
-        assert!(s.pre[0].may_fail && s.pre[0].argv == ["/bin/rm", "-f", "/r/s"]);
+        assert_eq!(env, ["XDG_RUNTIME_DIR=r", "A=1", "B=two words", "C=%x"]);
+        assert_eq!(s.env_files, ["-h/e"]);
+        assert!(s.pre[0].may_fail && s.pre[0].argv == ["bin/rm", "-f", "r/s"]);
         assert_eq!(s.stop[0].argv[2], "echo $$${MAINPID:-0}");
         assert_eq!((s.kind, s.restart), (Kind::Notify, Restart::Always));
         assert_eq!(
@@ -538,14 +540,15 @@ mod tests {
             (5_000, 300_000, 5)
         );
         assert_eq!((s.stop_ms, s.watchdog_ms), (90_000, Some(30_000)));
-        assert_eq!(s.runtime_dirs, [("/r/lc".into(), 0o700)]);
+        assert_eq!(s.runtime_dirs, [("r/lc".into(), 0o700)]);
         assert!(s.main_first);
-        assert_eq!(s.output_append, Some("/l".into()));
+        assert_eq!(s.output_append, Some("l".into()));
         assert_eq!(u.needs(), ["a.service"]);
         assert_eq!(u.not_held(), ["CPUQuota"]);
         assert_eq!(u.description(), "Sub one");
     }
 
+    #[test_id(tnp6l4l)]
     #[test]
     fn what_is_not_understood_is_refused_not_dropped() {
         for bad in [
@@ -554,7 +557,7 @@ mod tests {
             "KillMode=none",
             "RestartSec=soon",
         ] {
-            let text = format!("[Service]\nExecStart=/bin/x\n{bad}\n");
+            let text = format!("[Service]\nExecStart=bin/x\n{bad}\n");
             assert!(
                 matches!(unit("a.service", &text).spec(), Err(Fault::Refused(_))),
                 "{bad}"
@@ -562,6 +565,7 @@ mod tests {
         }
     }
 
+    #[test_id(tfot964)]
     #[test]
     fn variables_are_put_in_as_systemd_puts_them() {
         let get = |n: &str| (n == "A").then(|| "1 2".to_string());
@@ -569,19 +573,21 @@ mod tests {
         assert_eq!(expand(&argv, &get), ["1", "2", "1 2x", "$A", "p$B", ""]);
     }
 
+    #[test_id(tavpf8h)]
     #[test]
     fn what_a_mac_needs_otherwise_stands_in_for_the_service_section() {
-        let text = "[Service]\nType=notify\nExecStart=/a\n[X-Launchd]\nType=simple\n";
+        let text = "[Service]\nType=notify\nExecStart=a\n[X-Launchd]\nType=simple\n";
         let s = unit("a.service", text).spec().unwrap();
-        assert_eq!((s.kind, s.argv[0].as_str()), (Kind::Simple, "/a"));
+        assert_eq!((s.kind, s.argv[0].as_str()), (Kind::Simple, "a"));
     }
 
+    #[test_id(tdwxoks)]
     #[test]
     fn an_empty_value_takes_back_those_before_it() {
         let u = unit(
             "a.service",
-            "[Service]\nExecStart=/a\nExecStart=\nExecStart=/b\n",
+            "[Service]\nExecStart=a\nExecStart=\nExecStart=b\n",
         );
-        assert_eq!(u.spec().unwrap().argv, ["/b"]);
+        assert_eq!(u.spec().unwrap().argv, ["b"]);
     }
 }

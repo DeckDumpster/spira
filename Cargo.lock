@@ -901,6 +901,8 @@ version = "0.1.0"
 dependencies = [
  "inotify",
  "libc",
+ "spira-test-id",
+ "testkit",
 ]
 
 [[package]]
@@ -1779,7 +1781,11 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "spira-config",
+ "spira-otel",
  "spira-provider-sdk",
+ "spira-test-id",
+ "testkit",
 ]
 
 [[package]]

@@ -22,7 +22,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "conditions/integration", "round-codes/integration", "unit-model/integration"]
+integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "conditions/integration", "round-codes/integration", "unit-model/integration", "file-watch/integration"]
 
 [dependencies]
 round-codes = { path = "../round-codes" }

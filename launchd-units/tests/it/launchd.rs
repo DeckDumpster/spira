@@ -1,5 +1,4 @@
 //! Real units under this user's launchd, each test with a store of its own.
-#![cfg(target_os = "macos")]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -9,15 +8,17 @@ use launchd_units::{End, Fault, How, Record, Spec, Store, Watch};
 struct Fixture {
     store: Store,
     tag: String,
+    _dir: testkit::TempDir,
 }
 
 impl Fixture {
     fn new(tag: &str) -> Fixture {
         let tag = format!("{tag}-{}", std::process::id());
-        let root = std::env::temp_dir().join(format!("launchd-units-{tag}"));
+        let dir = testkit::TempDir::new("launchd-units");
         Fixture {
-            store: Store::at(root),
+            store: Store::at(dir.join("units")),
             tag,
+            _dir: dir,
         }
     }
 
@@ -28,7 +29,9 @@ impl Fixture {
     fn sh(&self, unit: &str, script: &str) -> Spec {
         Spec {
             name: self.name(unit),
-            argv: ["/bin/sh", "-c", script].map(String::from).to_vec(),
+            argv: [spira_provider_sdk::paths::BIN_SH, "-c", script]
+                .map(String::from)
+                .to_vec(),
             stop_ms: 2_000,
             ..Spec::default()
         }
@@ -40,8 +43,7 @@ impl Fixture {
     }
 
     fn start(&self, spec: Spec) -> Result<String, Fault> {
-        let supervisor = Path::new(env!("CARGO_BIN_EXE_unit-supervise"));
-        self.store.start(spec, supervisor)
+        self.store.start(spec, &testkit::bin_exe("unit-supervise"))
     }
 
     fn ended(&self, invocation: &str) -> End {
@@ -66,7 +68,6 @@ impl Drop for Fixture {
             let _ = self.store.stop(&r.name);
             self.ended(&r.invocation);
         }
-        let _ = std::fs::remove_dir_all(self.store.root());
     }
 }
 
@@ -85,6 +86,7 @@ fn runs(pid: u32) -> bool {
     spira_provider_sdk::process::info(pid).is_some_and(|i| !i.ended)
 }
 
+#[test_id(t7p3dej)]
 #[test]
 fn a_run_is_read_by_any_program_while_it_lives_and_after() {
     let f = Fixture::new("run");
@@ -124,6 +126,7 @@ fn a_run_is_read_by_any_program_while_it_lives_and_after() {
     assert!(!f.file("jobs").join(&spec.name).join("spec.json").exists());
 }
 
+#[test_id(tb3t1s7)]
 #[test]
 fn a_stop_ends_what_left_its_parent_and_what_will_not_listen() {
     let f = Fixture::new("stop");
@@ -148,6 +151,7 @@ fn a_stop_ends_what_left_its_parent_and_what_will_not_listen() {
     assert!(!runs(stray) && !runs(live.main.unwrap().pid));
 }
 
+#[test_id(tukzxy8)]
 #[test]
 fn a_run_past_its_bound_is_ended_and_what_follows_it_is_told() {
     let f = Fixture::new("bound");
@@ -158,7 +162,11 @@ fn a_run_past_its_bound_is_ended_and_what_follows_it_is_told() {
         "echo $SERVICE_RESULT $EXIT_CODE $EXIT_STATUS > '{}'",
         told.display()
     );
-    spec.stop_post = vec![vec!["/bin/sh".into(), "-c".into(), say]];
+    spec.stop_post = vec![vec![
+        spira_provider_sdk::paths::BIN_SH.into(),
+        "-c".into(),
+        say,
+    ]];
     let run = f.start(spec).unwrap();
     assert_eq!(f.ended(&run).how, How::TimedOut(libc::SIGTERM));
     // The end is said only once that has run.
@@ -168,6 +176,7 @@ fn a_run_past_its_bound_is_ended_and_what_follows_it_is_told() {
     );
 }
 
+#[test_id(tb5wmdm)]
 #[test]
 fn a_killed_supervisor_is_heard_of_and_leaves_nothing_running() {
     let f = Fixture::new("killed");
@@ -203,6 +212,7 @@ fn readable(w: &Watch) -> bool {
     unsafe { libc::poll(&mut p, 1, 5_000) == 1 }
 }
 
+#[test_id(tt7mmqw)]
 #[test]
 fn a_record_of_another_boot_names_no_process_to_end() {
     let f = Fixture::new("boot");
@@ -212,17 +222,22 @@ fn a_record_of_another_boot_names_no_process_to_end() {
     assert!(live.members().is_empty());
 }
 
+#[test_id(t4t5mpg)]
 #[test]
 fn a_command_that_cannot_run_ends_as_systemd_numbers_it_and_a_long_name_works() {
     let f = Fixture::new("none");
     let mut spec = f.sh(&"n".repeat(200), "");
-    spec.argv = vec!["/nonexistent/program".into()];
+    spec.argv = vec![format!(
+        "{}/program",
+        spira_provider_sdk::paths::NONEXISTENT
+    )];
     let run = f.start(spec.clone()).unwrap();
     assert_eq!(f.ended(&run).how, How::Code(203));
     spec.argv.clear();
     assert!(matches!(f.start(spec), Err(Fault::Refused(_))));
 }
 
+#[test_id(t3g2u5d)]
 #[test]
 fn a_nicer_unit_runs_nicer_in_its_directory_and_appends_to_its_file() {
     let f = Fixture::new("limits");
@@ -231,15 +246,19 @@ fn a_nicer_unit_runs_nicer_in_its_directory_and_appends_to_its_file() {
     std::fs::write(&log, "before\n").unwrap();
     let mut spec = f.sh("a", "ps -o nice= -p $$ | tr -d ' '; pwd; ulimit -n");
     spec.nice = 5;
-    spec.cwd = Some("/usr".into());
+    spec.cwd = Some(spira_provider_sdk::paths::USR_BIN.into());
     spec.output_append = Some(log.clone());
     f.ended(&f.start(spec).unwrap());
     let said = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = said.lines().collect();
-    assert_eq!(&lines[..3], ["before", "5", "/usr"]);
+    assert_eq!(
+        &lines[..3],
+        ["before", "5", spira_provider_sdk::paths::USR_BIN]
+    );
     assert!(lines[3] == "unlimited" || lines[3].parse::<u64>().unwrap() > 1024);
 }
 
+#[test_id(t6dzxrp)]
 #[test]
 fn a_scope_holds_its_command_and_what_that_started_and_goes_when_the_command_does() {
     use std::os::unix::process::CommandExt as _;
@@ -247,7 +266,7 @@ fn a_scope_holds_its_command_and_what_that_started_and_goes_when_the_command_doe
     let name = format!("spira-test-{}.scope", f.tag);
     let pids = f.file("pids");
     let (store, scope) = (f.store.clone(), name.clone());
-    let mut c = std::process::Command::new("/bin/sh");
+    let mut c = std::process::Command::new(spira_provider_sdk::paths::BIN_SH);
     c.args(["-c", "sleep 600 & echo $! > \"$PIDS\"; wait"])
         .env("PIDS", &pids);
     // SAFETY: the child runs alone between fork and exec and holds none of the test's locks.
@@ -273,7 +292,7 @@ fn a_scope_holds_its_command_and_what_that_started_and_goes_when_the_command_doe
     assert_eq!(f.store.live(&name).unwrap(), None);
     // What outlived the command is not the scope's to end.
     assert!(runs(grandchild));
-    let _ = std::process::Command::new("/bin/kill")
+    let _ = std::process::Command::new("kill")
         .arg(grandchild.to_string())
         .status();
 }

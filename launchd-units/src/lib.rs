@@ -3,6 +3,10 @@
 //! all it started. What became of a unit is a record on disk, so any program can read it: launchd
 //! itself tells nobody when a job ends.
 
+#[cfg(all(test, target_os = "macos"))]
+#[macro_use]
+extern crate spira_test_id;
+
 #[cfg(target_os = "macos")]
 mod calendar;
 #[cfg(target_os = "macos")]

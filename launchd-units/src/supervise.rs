@@ -45,7 +45,7 @@ pub fn supervise(store: &Store, name: &str, domain: &str) -> Fault {
         std::mem::forget(lock);
     }
     let job = format!("{domain}/{name}");
-    let e = Command::new("/bin/launchctl")
+    let e = Command::new(spira_provider_sdk::paths::BIN_LAUNCHCTL)
         .args(["bootout", &job])
         .exec();
     failed("launchctl bootout", e)

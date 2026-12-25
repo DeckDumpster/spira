@@ -20,6 +20,10 @@ pub const SYS_FS_CGROUP: &str = "/sys/fs/cgroup";
 pub const DEV: &str = "/dev";
 /// The null device.
 pub const DEV_NULL: &str = "/dev/null";
+/// What macOS names its disks under the device directory.
+pub const DEV_DISK: &str = "/dev/disk";
+/// The program that talks to launchd.
+pub const BIN_LAUNCHCTL: &str = "/bin/launchctl";
 /// The kernel random source.
 pub const DEV_URANDOM: &str = "/dev/urandom";
 /// The process's standard input as a path.

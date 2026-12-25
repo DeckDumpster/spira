@@ -74,9 +74,9 @@ mod tests {
                 55,
                 cmdline(&["opt/x/spira/gate.sh", "concierge/sp-1", "spira"]),
             ),
-            (56, cmdline(&["bash", "-c", "opt/x/spira/gate.sh x"])),
+            (56, cmdline(&["bash", "-c", "opt/x/bin/landing-pass x"])),
         ];
-        let found = live_workers(&table, &["opt/x/spira/gate.sh"]);
+        let found = live_workers(&table, &["opt/x/spira/gate.sh", "opt/x/bin/landing-pass"]);
         assert_eq!(found, vec!["55".to_string()]);
     }
 

@@ -1430,7 +1430,7 @@ fn mounted_disks() -> Result<Vec<String>, String> {
     for m in mounts {
         let hidden = m.f_flags & (libc::MNT_DONTBROWSE | libc::MNT_RDONLY) as u32 != 0;
         let from = text(&m.f_mntfromname);
-        let Some(number) = from.strip_prefix("/dev/disk") else {
+        let Some(number) = from.strip_prefix(system_paths::DEV_DISK) else {
             continue;
         };
         if hidden && text(&m.f_mntonname) != "/" {

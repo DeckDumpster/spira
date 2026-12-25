@@ -19,7 +19,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["hel/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "ports/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["hel/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "ports/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration", "file-watch/integration"]
 
 [dependencies]
 hel = { path = "../hel" }

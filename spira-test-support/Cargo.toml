@@ -15,7 +15,7 @@ include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
 platform = "linux"
 
 [features]
-integration = []
+integration = ["file-watch/integration", "spira-provider-sdk/integration"]
 
 [dependencies]
 file-watch = { path = "../file-watch" }

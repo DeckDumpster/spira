@@ -12,7 +12,7 @@ name = "runtime_host"
 path = "src/lib.rs"
 
 [features]
-integration = ["forge/integration", "hel/integration", "gh-intake/integration", "mail/integration", "reconciler-pure/integration", "desired-state-pure/integration", "spira-otel/integration", "watchdog/integration", "held-inputs/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "ports/integration"]
+integration = ["forge/integration", "hel/integration", "gh-intake/integration", "mail/integration", "reconciler-pure/integration", "desired-state-pure/integration", "spira-otel/integration", "watchdog/integration", "held-inputs/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "ports/integration", "spira-provider-sdk/integration"]
 
 [dependencies]
 spira-provider-sdk = { path = "../spira-provider-sdk" }

@@ -17,7 +17,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["mail/integration", "ports/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-world/integration", "strand/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["mail/integration", "ports/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-world/integration", "strand/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "file-watch/integration"]
 
 [dependencies]
 file-watch = { path = "../file-watch" }

@@ -6,8 +6,15 @@ edition = "2021"
 publish = false
 description = "file-watch — inotify's interface on every platform: the inotify crate itself on Linux, FSEvents and kqueue behind the same names on macOS."
 
+[features]
+integration = ["spira-test-id/integration", "testkit/integration"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 inotify = { version = "0.11", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

@@ -312,6 +312,7 @@ mod tests {
         unsafe { libc::poll(&mut p, 1, 50) > 0 }
     }
 
+    #[test_id(txvn6u2)]
     #[test]
     fn a_flag_is_quiet_until_raised_and_stays_raised() {
         let flag = Raised::new().unwrap();
@@ -320,6 +321,7 @@ mod tests {
         assert!(readable(&flag) && readable(&flag));
     }
 
+    #[test_id(ten4h10)]
     #[test]
     fn a_signal_is_heard_and_does_not_end_the_process() {
         let heard = on_signal(libc::SIGWINCH).unwrap();
@@ -329,6 +331,7 @@ mod tests {
         assert!(readable(&heard));
     }
 
+    #[test_id(tzg44jc)]
     #[test]
     fn the_peer_of_a_socket_is_named() {
         let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -337,6 +340,7 @@ mod tests {
         assert_eq!(peer(&a), (Some(me.0), Some(me.1)));
     }
 
+    #[test_id(tl92n3r)]
     #[test]
     fn an_unnamed_file_keeps_what_is_written() {
         let mut f = std::fs::File::from(unnamed_file(c"host-test").unwrap());
@@ -347,16 +351,16 @@ mod tests {
         assert_eq!(back, "kept");
     }
 
+    #[test_id(twu8fhl)]
     #[test]
     fn two_directories_trade_places() {
-        let d = std::env::temp_dir().join(format!("host-exchange-{}", std::process::id()));
+        let d = testkit::TempDir::new("host-exchange");
         for (name, holds) in [("a", "one"), ("b", "two")] {
             std::fs::create_dir_all(d.join(name)).unwrap();
             std::fs::write(d.join(name).join("f"), holds).unwrap();
         }
         exchange(&d.join("a"), &d.join("b")).unwrap();
         let now = std::fs::read_to_string(d.join("a/f")).unwrap();
-        let _ = std::fs::remove_dir_all(&d);
         assert_eq!(now, "two");
     }
 }
