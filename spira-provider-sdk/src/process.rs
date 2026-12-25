@@ -84,6 +84,12 @@ pub fn coalition(pid: u32) -> Option<u64> {
     sys::coalition(pid)
 }
 
+/// CPU spent by all that is or was in `coalition`, in microseconds.
+#[cfg(target_os = "macos")]
+pub fn coalition_cpu_usec(coalition: u64) -> Option<u64> {
+    sys::coalition_cpu_usec(coalition)
+}
+
 /// The kernel's short name for the program `pid` runs, cut to its fixed length.
 pub fn name(pid: u32) -> Option<String> {
     sys::name(pid)
@@ -443,7 +449,8 @@ mod sys {
         (rc == 0).then_some(u)
     }
 
-    pub fn cpu_ticks(pid: u32) -> Option<u64> {
+    /// Nanoseconds in `spent` of the kernel's own clock units.
+    fn nanos(spent: u128) -> Option<u128> {
         #[repr(C)]
         struct Timebase {
             numer: u32,
@@ -452,14 +459,17 @@ mod sys {
         extern "C" {
             fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
         }
-        let u = usage(pid)?;
         let mut base = Timebase { numer: 0, denom: 0 };
         // SAFETY: writes the two integers this frame owns.
         if unsafe { mach_timebase_info(&mut base) } != 0 || base.denom == 0 {
             return None;
         }
-        let spent = u128::from(u.ri_user_time) + u128::from(u.ri_system_time);
-        let nanos = spent * u128::from(base.numer) / u128::from(base.denom);
+        Some(spent * u128::from(base.numer) / u128::from(base.denom))
+    }
+
+    pub fn cpu_ticks(pid: u32) -> Option<u64> {
+        let u = usage(pid)?;
+        let nanos = nanos(u128::from(u.ri_user_time) + u128::from(u.ri_system_time))?;
         u64::try_from(nanos / 10_000_000).ok()
     }
 
@@ -607,6 +617,22 @@ mod sys {
         // SAFETY: the pointer and length are those of `out`.
         let got = unsafe { libc::proc_pidinfo(pid, FLAVOR, 0, out.as_mut_ptr().cast(), size) };
         (got == size && out[0] != 0).then_some(out[0])
+    }
+
+    extern "C" {
+        fn coalition_info_resource_usage(id: u64, out: *mut u64, size: usize) -> libc::c_int;
+    }
+
+    pub fn coalition_cpu_usec(coalition: u64) -> Option<u64> {
+        /// Of the kernel's `coalition_resource_usage`: started, exited, time not empty, CPU.
+        const CPU: usize = 3;
+        let mut out = [0u64; CPU + 1];
+        let size = std::mem::size_of_val(&out);
+        // SAFETY: the pointer and length are those of `out`; the kernel fills no more.
+        let rc = unsafe { coalition_info_resource_usage(coalition, out.as_mut_ptr(), size) };
+        (rc == 0)
+            .then(|| nanos(out[CPU].into()))?
+            .map(|n| (n / 1000) as u64)
     }
 
     pub fn started_epoch(start: u64) -> Option<i64> {
@@ -806,5 +832,26 @@ mod tests {
             (&args[..], &vars[..]),
             (&b"x\0one two\0"[..], &b"A=1\0B=2\0"[..])
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_coalition_is_charged_the_cpu_of_what_is_in_it_and_of_what_has_left() {
+        let own = coalition(std::process::id()).unwrap();
+        let (before, began) = (coalition_cpu_usec(own).unwrap(), std::time::Instant::now());
+        let burn = "my $t = times; 1 while times - $t < 0.3";
+        assert!(Command::new("perl")
+            .args(["-e", burn])
+            .status()
+            .unwrap()
+            .success());
+        let spent = coalition_cpu_usec(own).unwrap() - before;
+        let cores = std::thread::available_parallelism().unwrap().get() as u128;
+        assert!(spent >= 290_000, "{spent}");
+        assert!(
+            u128::from(spent) <= began.elapsed().as_micros() * cores,
+            "{spent}"
+        );
+        assert_eq!(coalition_cpu_usec(u64::MAX), None);
     }
 }

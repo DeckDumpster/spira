@@ -3082,7 +3082,7 @@ fn cmd_drop(args: &[String]) -> i32 {
 
     // batch-job: ejects from batches and closes the store, bounded by timeout(1)
     // FORK-EDGE: unserved verb drop-bead (the spira-lc CLI composes it; the socket does not serve it)
-    let status = Command::new("timeout")
+    let status = spira_config::bounded::timeout()
         .args([
             "120",
             match spira_store::lifecycle_row::lc_bin() {

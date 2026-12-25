@@ -305,7 +305,7 @@ impl World for Real {
         }
     }
     fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
-        let out = std::process::Command::new("timeout")
+        let out = spira_config::bounded::timeout()
             .arg("5")
             .arg("git")
             .arg("-C")
@@ -355,7 +355,7 @@ impl World for Real {
         std::fs::read_to_string(p).ok()
     }
     fn bd_list(&self, timeout_secs: u64) -> Result<String, String> {
-        let out = Command::new("timeout")
+        let out = spira_config::bounded::timeout()
             .arg(timeout_secs.to_string())
             .arg(&self.lc)
             .args(["content", "list", "--limit", "1", "--json"])
@@ -752,7 +752,7 @@ impl World for Real {
     }
 
     fn git_hooks_path(&self, repo: &Path) -> Option<String> {
-        let o = std::process::Command::new("timeout")
+        let o = spira_config::bounded::timeout()
             .arg("5")
             .arg("git")
             .arg("-C")

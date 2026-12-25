@@ -155,7 +155,7 @@ impl Real {
     /// The attempt-history facts the folds read, since `since`, from the lifecycle log.
     // batch-job: census report, bounded at 30 s.
     fn fact_rows(&self, since: Option<i64>) -> Result<Vec<crate::facts::FactRow>, String> {
-        let mut cmd = Command::new("timeout");
+        let mut cmd = spira_config::bounded::timeout();
         cmd.arg("30")
             .arg(&self.lc)
             .args(["fact", "list", "--kinds", &crate::facts::kinds()]);
@@ -404,7 +404,7 @@ impl World for Real {
         let mut rows = Vec::new();
         for chunk in ids.chunks(100) {
             // call-deadline: 5 s, like every other caller of the machine.
-            let o = Command::new("timeout")
+            let o = spira_config::bounded::timeout()
                 .args(["5", bin, "list", "--ids", &chunk.join(",")])
                 .envs(self.child_env.iter().cloned())
                 .stdin(Stdio::null())

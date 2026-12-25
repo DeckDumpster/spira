@@ -216,7 +216,7 @@ impl Real {
             return (NOVERDICT_RC, "gate: cannot duplicate the pipe".into());
         };
         let mut stall_note = String::new();
-        let mut c = Command::new("timeout");
+        let mut c = spira_config::bounded::timeout();
         if stall_ms.is_some() || deadline.is_some() {
             c.process_group(0);
         }
@@ -1149,7 +1149,7 @@ impl World for Real {
         spira_otel::ops::emit(&self.otlp_endpoint(), "spira-gate", op);
     }
     fn yield_sh(&self, y: &Path, run: &str, args: &[&str]) -> String {
-        Command::new("timeout")
+        spira_config::bounded::timeout()
             .arg(YIELD_DEADLINE_SECS)
             .arg("bash")
             .arg(y)
@@ -1976,6 +1976,14 @@ struct StallWatch<'a> {
     cpu: &'a dyn Fn() -> Option<u64>,
 }
 
+/// A Mac's coalition stands in for the cgroup: both are the unit this process runs in.
+#[cfg(target_os = "macos")]
+fn own_cgroup_cpu_usec() -> Option<u64> {
+    use spira_provider_sdk::process::{coalition, coalition_cpu_usec};
+    coalition_cpu_usec(coalition(std::process::id())?)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn own_cgroup_cpu_usec() -> Option<u64> {
     spira_otel::cgroup::Mark::own().map(|m| m.counters.cpu_usec)
 }
