@@ -76,6 +76,7 @@ impl Rig {
     fn paths(&self) -> Paths {
         resolve(
             &self.release,
+            "",
             &sys_path(),
             &self.toml.display().to_string(),
             self.dir.join("settings.json"),
