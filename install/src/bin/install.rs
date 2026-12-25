@@ -463,6 +463,10 @@ fn fetch_inotifywait(dry: bool, bin: &Path) -> Result<(), String> {
         skip("inotifywait on PATH");
         return Ok(());
     }
+    if !cfg!(target_os = "linux") {
+        skip("inotifywait is Linux's alone");
+        return Ok(());
+    }
     let arch = inotify_tools_arch(std::env::consts::ARCH)?;
     let url = inotify_tools_url(arch);
     let dest = bin.join("inotifywait");
@@ -1459,7 +1463,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    if cur_linger == "Linger=yes" {
+    if !cfg!(target_os = "linux") {
+        skip("no linger to enable: this host starts units at login");
+    } else if cur_linger == "Linger=yes" {
         skip(&format!("linger already enabled for {linger_user}"));
     } else if opts.dry {
         would(&format!("run: loginctl enable-linger {linger_user}"));
