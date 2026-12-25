@@ -496,11 +496,16 @@ version_probe = ""
         } else {
             paths
         };
-        let list = paths.split_once('[').unwrap().1;
-        list.split_once(';')
-            .unwrap()
-            .0
-            .split(|c: char| c.is_whitespace() || "[]+".contains(c))
+        // The programs one platform alone has stand in lists of their own.
+        let by_platform = ["linuxOnly =", "macOnly ="]
+            .into_iter()
+            .filter_map(|l| code.split_once(l).map(|(_, rest)| rest));
+        std::iter::once(paths)
+            .chain(by_platform)
+            .flat_map(|l| {
+                let list = l.split_once('[').unwrap().1.split_once(';').unwrap().0;
+                list.split(|c: char| c.is_whitespace() || "[]+".contains(c))
+            })
             .filter(|t| !t.is_empty())
             .map(str::to_string)
             .collect()
