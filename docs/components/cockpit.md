@@ -61,7 +61,8 @@ or `rebuild`.
 
 ## The Concierge session
 
-`concierge.sh` owns the Concierge's lifetime. `start` composes the brief: the Concierge rune (the persona
+`concierge.sh`, a shim over the [`concierge`](../../concierge/README.md) program, owns the Concierge's
+lifetime. `start` composes the brief: the Concierge rune (the persona
 prompt) with its placeholders filled, followed by the statute book in force. It refuses to start on a
 missing rune, an empty statute book or an unfilled placeholder. It then writes a launcher script and starts
 the client inside a tmux session on the concierge socket, as a transient systemd unit so it outlives the
@@ -80,7 +81,8 @@ it:
 
 `concierge.sh wake "<text>"` types a line into the Concierge's prompt. It looks at the pane twice, a moment
 apart, and exits 75 without typing when the input line is not empty or the cursor moved, so it never
-interleaves with the operator's typing. `status`, `attach`, `here`, `brief` and `stop` do what they say. The
+interleaves with the operator's typing. The faint example the client shows on an empty line does not count
+as text. `stop` returns once the client has ended. `status`, `attach`, `here` and `brief` do what they say. The
 scheduler's `concierge.ensure` task starts `concierge.service` (`concierge.sh start`) when the session is
 gone or one of its inputs changed.
 

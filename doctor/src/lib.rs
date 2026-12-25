@@ -1706,7 +1706,7 @@ pub fn check_concierge_singleton(w: &dyn World) -> Vec<Line> {
             .collect::<Vec<_>>()
             .join(", ");
         return vec![warn(
-            format!("no concierge.sh at {tried} — cannot check for a second concierge"),
+            format!("no concierge.sh; tried {tried} — cannot check for a second concierge"),
             "",
         )];
     };

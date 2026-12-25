@@ -1,0 +1,21 @@
+[package]
+name = "concierge"
+license.workspace = true
+version = "1.0.0"
+edition = "2021"
+description = "concierge — starts, stops, wakes and describes the one interactive session the operator talks to. Replaces concierge.sh."
+
+[features]
+integration = ["spira-config/integration", "spira-otel/integration", "spira-provider-sdk/integration", "spira-test-id/integration", "testkit/integration"]
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-provider-sdk = { path = "../spira-provider-sdk" }
+spira-test-id = { path = "../spira-test-id" }
+
+[dev-dependencies]
+testkit = { path = "../testkit" }

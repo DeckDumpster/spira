@@ -854,7 +854,7 @@ pub fn cmd_systemd(
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_else(|| "(systemctl unavailable)\n".to_string());
+        .unwrap_or_else(|| "(no answer from systemctl)\n".to_string());
     let payload = systemd_payload(unit, &hostname(), &when, &systemctl);
 
     let mut raised = with_alarm_label(payload_of(

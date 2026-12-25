@@ -361,7 +361,7 @@ launcher = { site = "release/src/session_hook.rs", needle = "hook_command" }
 id = "UC-operator-channel-49"
 tier = "T1"
 statement = "The Concierge session is given no Stop hook: its settings carry the two Bash PreToolUse hooks, and its liveness is the subscriber/concierge last will."
-launcher = { site = "concierge.sh", needle = "session_settings" }
+launcher = { site = "concierge/src/launch.rs", needle = "pub fn settings" }
 
 [[use_case]]
 id = "UC-operator-channel-50"

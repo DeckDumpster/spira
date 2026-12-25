@@ -54,6 +54,9 @@ name = "reply"
 path = "src/reply_main.rs"
 test = false
 
+[package.metadata.spira]
+test-bins = ["concierge"]
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"

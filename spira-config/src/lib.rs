@@ -432,6 +432,10 @@ fn union_into(
 /// the release deploy lands (sp-gkfg1) the harness checkout's root, which has `bin/` and
 /// `spira/` in the same places.
 pub const RELEASE_ENV: &str = spira_provider_sdk::env_names::RELEASE;
+/// The checkout a program works from: an identity fact of the caller's, never a config key.
+pub const REPO_ENV: &str = "SPIRA_REPO";
+/// `1` in the Concierge's session, and set nowhere else.
+pub const CONCIERGE_ENV: &str = "SPIRA_CONCIERGE";
 
 /// The system directories every launcher's PATH ends with (the release's name-clash rule
 /// checks these, `release::SYSTEM_DIRS`).
@@ -2215,7 +2219,7 @@ pub fn export_sh(doc: &SpiraToml) -> String {
     out
 }
 
-pub(crate) fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

@@ -833,7 +833,7 @@ fn tail(p: &Path, most: u64) -> Vec<u8> {
 /// 32 hex digits that sort by when they were made.
 pub(crate) fn invocation() -> io::Result<String> {
     let mut b = [0u8; 10];
-    File::open("/dev/urandom")?.read_exact(&mut b)?;
+    File::open(spira_provider_sdk::paths::DEV_URANDOM)?.read_exact(&mut b)?;
     let random: String = b.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("{:012x}{random}", now_ms()))
 }

@@ -1,21 +1,35 @@
-//! `concierge.sh` and the SessionStart hook are the subject, so they run under `bash`: the
-//! script is copied beside a stub `spira/lib.sh` (the config and statute-book seam), so the
-//! real brief composition, resume, holder detection and session recording run with no config
-//! layers, no tmux server and no systemd. No shell suite may grow.
+//! The built `concierge` is the subject, under the environment `concierge.sh` gives it, with a
+//! stub `spira-config` and `rule` (the config and statute-book seam): the real brief
+//! composition, resume, holder detection and session recording run with no config layers, no
+//! tmux server and no systemd. The SessionStart hook runs under `bash`.
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const LIB_STUB: &str = r#"spira_require() { :; }
-rune_get() { local v="STUB_$2"; printf '%s' "${!v:-$3}"; }
-render_memories() { printf '%s' "$STUB_STATUTES"; }
-persona_model() { printf '%s' "${STUB_PERSONA_MODEL:-}"; }
+/// `rune model <rune> <default>` and `rune get <rune> <VAR> <default>`.
+const CONFIG_STUB: &str = r#"#!/bin/sh
+case "$2" in
+model) printf '%s' "$STUB_PERSONA_MODEL" ;;
+get) eval "v=\${STUB_$4}"; printf '%s' "${v:-$5}" ;;
+esac
 "#;
+const RULE_STUB: &str = "#!/bin/sh\nprintf '%s' \"$STUB_STATUTES\"\n";
+const RULE_NAMING_ITSELF: &str = "#!/bin/sh\n[ -z \"$STUB_STATUTES\" ] || printf '%s\\n    %s\\n' \"$STUB_STATUTES\" \"$SPIRA_REPO/rule.sh show\"\n";
 const STATUTES: &str = "## law-rm-alpha\n\nAlpha fixture statute body.\n";
 
 fn repo() -> PathBuf {
     testkit::manifest_dir().parent().unwrap().to_path_buf()
+}
+
+/// Where the system's programs are; macOS itself has no `timeout`.
+fn tools() -> String {
+    match cfg!(target_os = "macos") {
+        true => std::env::var("PATH").unwrap(),
+        false => [system_paths::USR, ""]
+            .map(|r| format!("{r}/bin"))
+            .join(":"),
+    }
 }
 
 struct Fx {
@@ -34,23 +48,16 @@ impl Fx {
             tmp: testkit::TempDir::new("concierge-launcher"),
         };
         let d = fx.path();
-        for sub in [
-            "home/spira",
-            "home/runes",
-            "bin",
-            "run",
-            "projects/proj",
-            "brain",
-        ] {
+        for sub in ["home/runes", "bin", "run", "projects/proj", "brain"] {
             std::fs::create_dir_all(d.join(sub)).unwrap();
         }
-        std::fs::copy(repo().join("concierge.sh"), d.join("home/concierge.sh")).unwrap();
         std::fs::copy(
             repo().join("spira/runes/concierge.md"),
             d.join("home/runes/concierge.md"),
         )
         .unwrap();
-        std::fs::write(d.join("home/spira/lib.sh"), LIB_STUB).unwrap();
+        testkit::write_exe(d.join("bin/spira-config"), CONFIG_STUB);
+        testkit::write_exe(d.join("bin/rule"), RULE_STUB);
         testkit::write_exe(d.join("bin/tmux"), "#!/bin/sh\nexit 1\n");
         testkit::write_exe(d.join("bin/release"), "#!/bin/sh\nexit 0\n");
         testkit::write_exe(d.join("bin/systemctl"), "#!/bin/sh\necho inactive\n");
@@ -70,33 +77,48 @@ impl Fx {
         self.tmp.path()
     }
 
+    /// Each fixture's own: a client of that name anywhere on the machine is a stray.
+    fn session(&self) -> String {
+        let dir = self.path().file_name().unwrap();
+        format!("fixture-{}", dir.to_str().unwrap())
+    }
+
     fn concierge(&self, args: &[&str], env: &[(&str, &str)]) -> Out {
-        self.run_script(&self.path().join("home/concierge.sh"), args, env)
+        self.verb(None, &self.path().join("home"), args, env)
     }
 
     fn run_script(&self, script: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
-        self.run_script_under(None, script, args, env)
+        let mut cmd = Command::new("bash");
+        cmd.arg(script).args(args);
+        self.run(cmd, env)
+    }
+
+    /// `concierge.sh <args>` where the script stands in `root`.
+    fn verb(&self, umask: Option<&str>, root: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
+        let program = testkit::bin_exe("concierge");
+        let mut cmd = match umask {
+            None => Command::new(program),
+            Some(umask) => {
+                let mut c = Command::new("sh");
+                c.args(["-c", "umask \"$0\" && exec \"$@\"", umask])
+                    .arg(program);
+                c
+            }
+        };
+        cmd.arg("--root").arg(root);
+        cmd.arg("--home").arg(self.path().join("home"));
+        cmd.arg("--repo").arg(self.brain()).args(args);
+        self.run(cmd, env)
     }
 
     fn concierge_under_umask(&self, umask: &str, args: &[&str], env: &[(&str, &str)]) -> Out {
-        let script = self.path().join("home/concierge.sh");
-        self.run_script_under(Some(umask), &script, args, env)
+        self.verb(Some(umask), &self.path().join("home"), args, env)
     }
 
-    fn run_script_under(
-        &self,
-        umask: Option<&str>,
-        script: &Path,
-        args: &[&str],
-        env: &[(&str, &str)],
-    ) -> Out {
+    fn run(&self, mut cmd: Command, env: &[(&str, &str)]) -> Out {
         let d = self.path();
-        let mut cmd = Command::new("bash");
-        if let Some(umask) = umask {
-            cmd.args(["-c", "umask \"$0\" && exec bash \"$@\"", umask]);
-        }
-        cmd.arg(script).args(args).env_clear();
-        cmd.env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
+        cmd.env_clear();
+        cmd.env("PATH", format!("{}:{}", d.join("bin").display(), tools()))
             .env("SPIRA_HOME", d.join("home"))
             .env("SPIRA_REPO", d.join("brain"))
             .env("SPIRA_RUN", d.join("run"))
@@ -105,7 +127,7 @@ impl Fx {
             .env("SPIRA_RELEASE", d.join("home"))
             .env("SPIRA_TOKEN_PROJECTS", d.join("projects"))
             .env("CONCIERGE_SOCKET", "fixture-socket")
-            .env("CONCIERGE_SESSION", "fixture-session")
+            .env("CONCIERGE_SESSION", self.session())
             .env("STUB_STATUTES", STATUTES);
         for (k, v) in env {
             cmd.env(k, v);
@@ -253,29 +275,24 @@ impl Released {
         let release = releases.join(SHA);
         let home = release.join("spira");
         std::fs::create_dir_all(home.join("runes")).unwrap();
-        std::fs::copy(repo().join("concierge.sh"), release.join("concierge.sh")).unwrap();
         std::fs::copy(
             repo().join("spira/runes/concierge.md"),
             home.join("runes/concierge.md"),
         )
         .unwrap();
-        let stub = format!(
-            "{LIB_STUB}render_memories() {{ [ -z \"$STUB_STATUTES\" ] || printf '%s\\n    %s\\n' \"$STUB_STATUTES\" \"$SPIRA_REPO/rule.sh show\"; }}\n"
-        );
-        std::fs::write(home.join("lib.sh"), stub).unwrap();
+        testkit::write_exe(fx.path().join("bin/rule"), RULE_NAMING_ITSELF);
         let current = releases.join("current");
         std::os::unix::fs::symlink(SHA, &current).unwrap();
         Released { fx, current, home }
     }
 
     fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Out {
-        let script = self.current.join("concierge.sh");
         let mut env = vec![
             ("SPIRA_RELEASE", self.current.to_str().unwrap()),
             ("SPIRA_HOME", self.home.to_str().unwrap()),
         ];
         env.extend_from_slice(extra);
-        self.fx.run_script(&script, args, &env)
+        self.fx.verb(None, &self.current, args, &env)
     }
 }
 
@@ -337,7 +354,7 @@ fn session_hooks_are_registered_through_the_release_link() {
     let hooks = format!("{}/spira/hooks", r.current.display());
     for hook in ["concierge-raw-pr-fence.sh", "statute-check-hook.sh"] {
         assert!(
-            o.out.contains(&format!("\"command\": \"{hooks}/{hook}\"")),
+            o.out.contains(&format!("\"command\":\"{hooks}/{hook}\"")),
             "{hook}: {}",
             o.out
         );
@@ -425,14 +442,12 @@ fn holder(argv0: &str, transcript: &Path, detached: bool) -> Holder {
         }
     }
     let child = Holder(cmd.spawn().unwrap());
-    let cmdline = format!("{}/{}/cmdline", system_paths::PROC, child.id());
-    let held = format!("{}/{}/fd/3", system_paths::PROC, child.id());
-    while !std::fs::read(&cmdline)
-        .map(|c| c.starts_with(argv0.as_bytes()))
-        .unwrap_or(false)
-        || std::fs::read_link(&held)
-            .map(|l| l != transcript)
-            .unwrap_or(true)
+    use spira_config::proc_table;
+    let transcript = transcript.canonicalize().unwrap();
+    let named = |c: Vec<u8>| c.starts_with(argv0.as_bytes());
+    let holds = |f: Vec<PathBuf>| f.contains(&transcript);
+    while !proc_table::cmdline(child.id()).is_ok_and(named)
+        || !proc_table::open_files(child.id()).is_ok_and(holds)
     {
         std::thread::yield_now();
     }
@@ -499,7 +514,7 @@ fn start_exits_3_headless_when_a_live_holder_has_no_tmux_session_or_tty() {
     );
     assert!(!o.out.contains("STUB_CLAUDE_RAN"));
     assert!(
-        std::fs::metadata(format!("{}/{}", system_paths::PROC, claude.id())).is_ok(),
+        spira_config::proc_table::info(claude.id()).is_some_and(|i| !i.ended),
         "the holder was killed without recovery"
     );
     drop(claude);
@@ -543,7 +558,7 @@ fn the_session_start_hook_records_nothing_and_reports_a_session_the_record_does_
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        cmd.env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
+        cmd.env("PATH", format!("{}:{}", d.join("bin").display(), tools()))
             .env("SPIRA_HOME", d)
             .env("SPIRA_PROD", prod)
             .env("SPIRA_RUN", d.join("run"))
@@ -742,8 +757,17 @@ fn the_launcher_starts_claude_in_the_concierge_session_scope() {
 /// A unit manager whose `spira-concierge-session.scope` is active and holds `leftover` (a
 /// non-`claude` pid): it refuses a new scope of that name while the name is held, frees the name
 /// when its members are moved to another scope, and logs every call it gets.
+#[cfg(not(target_os = "macos"))]
 fn hold_scope_with_leftover(fx: &Fx, leftover: u32) {
     let d = fx.path();
+    let program = testkit::bin_exe("concierge");
+    testkit::write_exe(
+        d.join("home/concierge.sh"),
+        &format!(
+            "#!/bin/sh\nexec '{}' --home . --repo . \"$@\"\n",
+            program.display()
+        ),
+    );
     std::fs::write(d.join("scope-state"), "active\n").unwrap();
     std::fs::write(d.join("scope-pid"), format!("{leftover}\n")).unwrap();
     let sh = |body: &str| format!("#!/bin/sh\nD={}\n{body}", d.display());
@@ -772,6 +796,7 @@ exec \"$@\"
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test_id(tl3q8vd)]
 #[test]
 fn a_scope_held_only_by_leftovers_is_moved_aside_and_claude_still_launches() {
@@ -805,7 +830,10 @@ fn a_scope_held_only_by_leftovers_is_moved_aside_and_claude_still_launches() {
     assert!(!ran.err.contains("already loaded"), "{}", ran.err);
     let argv = std::fs::read_to_string(d.join("run/claude-argv")).unwrap();
     assert!(
-        argv.contains("--remote-control\0fixture-session\0--dangerously-skip-permissions"),
+        argv.contains(&format!(
+            "--remote-control\0{}\0--dangerously-skip-permissions",
+            fx.session()
+        )),
         "{argv:?}"
     );
     assert!(alive, "the leftover process was killed");
@@ -816,11 +844,12 @@ fn a_scope_held_only_by_leftovers_is_moved_aside_and_claude_still_launches() {
         "{calls}"
     );
     assert!(
-        !calls.contains("systemctl --user stop") && !calls.contains("kill"),
+        !calls.contains("stop spira-concierge-session.scope") && !calls.contains("kill"),
         "{calls}"
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test_id(tz8w2mf)]
 #[test]
 fn a_scope_that_never_frees_fails_at_the_deadline_without_signalling_the_leftover() {
@@ -1037,7 +1066,7 @@ fn stub_systemd_run_and_fast_sleep(fx: &Fx) {
         d.join("bin/systemd-run"),
         "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
     );
-    testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexec /usr/bin/sleep 0.2\n");
+    testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexec /bin/sleep 0.2\n");
 }
 
 #[test_id(tgd1m3k)]
@@ -1048,7 +1077,7 @@ fn two_overlapping_starts_launch_claude_once_and_the_second_finds_it_running() {
     stub_systemd_run_and_fast_sleep(&fx);
     testkit::write_exe(
         d.join("bin/tmux"),
-        "#!/bin/sh\nfor a; do case $a in\n  has-session) /usr/bin/sleep 0.3; [ -e \"$SPIRA_RUN/tmux-session\" ]; exit $?;;\n  list-panes) echo 0; exit 0;;\n  new-session) echo launch >> \"$SPIRA_RUN/launches\"; : > \"$SPIRA_RUN/tmux-session\"; exit 0;;\nesac; done\nexit 0\n",
+        "#!/bin/sh\nfor a; do case $a in\n  has-session) /bin/sleep 0.3; [ -e \"$SPIRA_RUN/tmux-session\" ]; exit $?;;\n  list-panes) echo 0; exit 0;;\n  new-session) echo launch >> \"$SPIRA_RUN/launches\"; : > \"$SPIRA_RUN/tmux-session\"; exit 0;;\nesac; done\nexit 0\n",
     );
     let env = start_env(&fx);
     let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -1160,7 +1189,7 @@ fn a_process_the_start_left_running_does_not_keep_the_start_lock() {
     stub_systemd_run_and_fast_sleep(&fx);
     testkit::write_exe(
         d.join("bin/tmux"),
-        "#!/bin/sh\nfor a; do case $a in\n  has-session) exit 1;;\n  new-session) /usr/bin/sleep 30 >/dev/null 2>&1 & echo $! > \"$SPIRA_RUN/server-pid\"; exit 0;;\nesac; done\nexit 0\n",
+        "#!/bin/sh\nfor a; do case $a in\n  has-session) exit 1;;\n  new-session) /bin/sleep 30 >/dev/null 2>&1 & echo $! > \"$SPIRA_RUN/server-pid\"; exit 0;;\nesac; done\nexit 0\n",
     );
     let env = start_env(&fx);
     let mut envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -1177,6 +1206,108 @@ fn a_process_the_start_left_running_does_not_keep_the_start_lock() {
         .unwrap();
     let _ = Command::new("kill").arg(pid.trim()).status();
     assert!(free.success(), "a surviving child holds the start lock");
+}
+
+/// The units a start stops when `run/server` holds the server's pid before it and `after` is
+/// the pid once the session is there. `old` is the unit of the start before.
+fn units_stopped(after: &str) -> (Vec<String>, String) {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    stub_systemd_run_and_fast_sleep(&fx);
+    std::fs::write(d.join("run/server"), "41").unwrap();
+    std::fs::write(d.join("run/concierge-tmux.unit"), "old\n").unwrap();
+    testkit::write_exe(
+        d.join("bin/tmux"),
+        &format!("#!/bin/sh\nfor a; do case $a in\n  has-session) [ -e \"$SPIRA_RUN/up\" ]; exit $?;;\n  list-panes) echo 0; exit 0;;\n  list-sessions) echo other; exit 0;;\n  display-message) cat \"$SPIRA_RUN/server\"; exit 0;;\n  new-session) printf {after} > \"$SPIRA_RUN/server\"; : > \"$SPIRA_RUN/up\"; exit 0;;\nesac; done\nexit 0\n"),
+    );
+    testkit::write_exe(
+        d.join("bin/systemctl"),
+        "#!/bin/sh\n[ \"$2\" != stop ] || echo \"$3\" >> \"$SPIRA_RUN/stopped\"\n",
+    );
+    let env = start_env(&fx);
+    let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let o = fx.concierge(&["start"], &envr);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    let read = |f: &str| std::fs::read_to_string(d.join("run").join(f)).unwrap();
+    let stopped = read("stopped").lines().map(String::from).collect();
+    (stopped, read("concierge-tmux.unit").trim().to_string())
+}
+
+#[test_id(tioh68n)]
+#[test]
+fn a_session_opened_in_the_server_that_was_there_keeps_that_servers_unit() {
+    let (stopped, kept) = units_stopped("41");
+    assert_eq!(kept, "old");
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    assert!(
+        stopped[0].starts_with("spira-concierge-tmux-"),
+        "{stopped:?}"
+    );
+}
+
+#[test_id(tckt4rc)]
+#[test]
+fn a_session_that_brought_its_own_server_keeps_its_own_unit() {
+    let (stopped, kept) = units_stopped("42");
+    assert!(kept.starts_with("spira-concierge-tmux-"), "{kept}");
+    assert_eq!(stopped, ["old.service"]);
+}
+
+#[test_id(tdxrfht)]
+#[test]
+fn a_client_its_pane_started_is_no_stray_and_one_of_no_pane_is() {
+    use std::io::BufRead as _;
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    // The client reads its input until this test lets it go.
+    let script = "exec 3<&0; sh -c 'read x' x --remote-control \"$1\" <&3 & echo $!; wait";
+    let mut pane = Command::new("sh")
+        .args(["-c", script, "sh"])
+        .arg(fx.session())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = String::new();
+    std::io::BufReader::new(pane.stdout.take().unwrap())
+        .read_line(&mut client)
+        .unwrap();
+    let named = |c: Vec<u8>| c.windows(16).any(|w| w == b"--remote-control");
+    let pid = client.trim().parse().unwrap();
+    while !spira_config::proc_table::cmdline(pid).is_ok_and(named) {
+        std::thread::yield_now();
+    }
+    let stray = fx.concierge(&["_stray-holders"], &[]);
+    testkit::write_exe(
+        d.join("bin/tmux"),
+        &format!("#!/bin/sh\necho {}\n", pane.id()),
+    );
+    let managed = fx.concierge(&["_stray-holders"], &[]);
+    drop(pane.stdin.take());
+    let _ = pane.wait();
+    assert_eq!(stray.out, client, "{}", stray.err);
+    assert_eq!(managed.out, "", "{}", managed.err);
+}
+
+#[test_id(tuemkxc)]
+#[test]
+fn a_stop_returns_once_the_client_has_ended() {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    let mut client = Command::new("sleep").arg("60").spawn().unwrap();
+    testkit::write_exe(
+        d.join("bin/tmux"),
+        &format!(
+            "#!/bin/sh\nfor a; do case $a in\n  list-panes) echo {pid}; exit 0;;\n  kill-session) (/bin/sleep 0.5; kill {pid}) >/dev/null 2>&1 & exit 0;;\nesac; done\nexit 0\n",
+            pid = client.id()
+        ),
+    );
+    let o = fx.concierge(&["stop"], &[]);
+    let ended = client.try_wait().unwrap().is_some();
+    let _ = client.kill();
+    let _ = client.wait();
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(ended, "stop returned while the client still ran");
 }
 
 #[test_id(tk8d3pa)]

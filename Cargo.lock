@@ -455,6 +455,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "concierge"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-provider-sdk",
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
 name = "conditions"
 version = "0.1.0"
 dependencies = [

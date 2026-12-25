@@ -24,7 +24,7 @@ output of `spira-config resolve` and exports the result. The set of legal keys i
 read one registry.
 
 **3. A shim hands over to the binary.** Many scripts (`gate.sh`, `gate-diag.sh`,
-`incident.sh`, `bead.sh`, `loom.sh`, `rule.sh`) do nothing but source `conf.sh` and run the binary of the
+`incident.sh`, `bead.sh`, `loom.sh`, `rule.sh`, `concierge.sh`) do nothing but source `conf.sh` and run the binary of the
 same name. They exist so that callers, runes and the repository map can name one path that does not change
 when the implementation does. A shim exits 75 when its binary is not on `PATH`; callers read 75 as "no
 verdict", never as a failure of the work.
@@ -110,7 +110,8 @@ nothing; `resume` first lifts a drain left by a planned reboot; `--force` clears
 ### `concierge.sh`
 
 Launches and manages the Concierge: the single interactive agent session the operator talks to, in its own
-terminal-multiplexer server. It renders the session's system prompt from the Concierge rune and the statute
+terminal-multiplexer server. The script is a shim over the [`concierge`](../../concierge/README.md)
+program. It renders the session's system prompt from the Concierge rune and the statute
 book, writes the session settings that register two pre-tool hooks
 (`spira/hooks/concierge-raw-pr-fence.sh` and `spira/hooks/statute-check-hook.sh`) and enable the
 `spira-sub` channel plugin, and starts the agent client.
@@ -123,7 +124,7 @@ book, writes the session settings that register two pre-tool hooks
 | `brief` | Render the system prompt and print its path. |
 | `status` | Say whether it is up. |
 | `wake "<text>"` | One attempt to type a prompt into the session; exits 75 when the input line is busy. |
-| `stop` | Kill the session. |
+| `stop` | End the session and wait until its client has ended; exits 1 when it does not. |
 
 `start` refuses when `SPIRA_RELEASE` is unset, which is why it is started from `concierge.service`.
 

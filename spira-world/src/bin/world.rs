@@ -756,7 +756,7 @@ fn drain(parsed: DrainArgs) -> i32 {
     let dfor = parsed.for_secs.unwrap_or(ttl);
     let reboot = parsed.reboot;
     let until = parsed.until.unwrap_or_default();
-    let owner = parsed.owner.unwrap_or_else(|| "concierge".to_string());
+    let owner = parsed.owner.unwrap_or_else(|| "concierge".into());
     let owner_pid = parsed.owner_pid;
     let owner_unit = parsed.owner_unit.filter(|v| !v.is_empty());
 

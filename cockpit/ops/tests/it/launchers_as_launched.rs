@@ -811,7 +811,8 @@ done
 [ -n "$unit" ] || unit="run-u$$"
 mkdir -p "$STUB_UNITS/$unit"
 echo "$remain" > "$STUB_UNITS/$unit/remain"
-STUB_UNIT="$unit" setsid "$@" > /dev/null 2>&1 &
+own=; command -v setsid > /dev/null && own=setsid
+STUB_UNIT="$unit" $own "$@" > /dev/null 2>&1 &
 echo "$!" > "$STUB_UNITS/$unit/pid"
 "#;
 const UNIT_SYSTEMCTL: &str = r#"#!/bin/sh
@@ -820,6 +821,8 @@ case "$1" in
 stop)
     unit="${2%.service}"
     touch "$STUB_UNITS/$unit/stopped"
+    [ -d /proc ] || ps -axEww -o pid=,command= | grep "STUB_UNIT=$unit " |
+        while read -r pid _; do kill "$pid" 2>/dev/null; done
     for env in /proc/[0-9]*/environ; do
         if tr '\0' '\n' < "$env" 2>/dev/null | grep -qx "STUB_UNIT=$unit"; then
             pid="${env#/proc/}"; kill "${pid%/environ}" 2>/dev/null
@@ -887,6 +890,7 @@ impl UnitRig {
         ] {
             testkit::write_exe(bin.join(name), body);
         }
+        link_built(&rig, "concierge");
         std::fs::create_dir_all(rig.dir.join("units")).unwrap();
         std::fs::create_dir_all(rig.dir.join("projects")).unwrap();
         let socket = format!("concierge-{tag}-{}", std::process::id());
@@ -967,7 +971,7 @@ impl UnitRig {
     fn server_unit(&self) -> Option<String> {
         let pid = self.tmux(&["display-message", "-p", "#{pid}"]);
         let pid = String::from_utf8_lossy(&pid.stdout).trim().to_string();
-        let env = std::fs::read(Path::new(system_paths::PROC).join(&pid).join("environ")).ok()?;
+        let env = spira_config::proc_table::environ(pid.parse().ok()?).ok()?;
         env.split(|b| *b == 0)
             .filter_map(|kv| {
                 std::str::from_utf8(kv)

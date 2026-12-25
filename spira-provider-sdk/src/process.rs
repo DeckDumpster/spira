@@ -690,6 +690,7 @@ mod tests {
         Held(c.spawn().unwrap())
     }
 
+    #[test_id(t9mss7b)]
     #[test]
     fn a_child_is_seen_whole_and_a_pid_nobody_has_is_not() {
         let child = cat();
@@ -714,6 +715,7 @@ mod tests {
         assert!(!exists_named("") && !exists_named("12x") && !exists_named("-1"));
     }
 
+    #[test_id(toxi0z2)]
     #[test]
     fn a_process_of_another_user_exists_and_names_its_parent() {
         let first = info(1).unwrap();
@@ -721,6 +723,7 @@ mod tests {
         assert!(started_epoch(first.start).unwrap() > 0);
     }
 
+    #[test_id(ty8zh1r)]
     #[test]
     fn an_ended_child_exists_until_it_is_reaped_and_reads_as_ended() {
         let mut child = Command::new("true").spawn().unwrap();
@@ -738,6 +741,7 @@ mod tests {
         assert!(!exists(child.id()));
     }
 
+    #[test_id(tz4gj63)]
     #[test]
     fn a_file_held_open_is_named() {
         let path = std::env::temp_dir().join(format!("process-open-{}", std::process::id()));
@@ -749,6 +753,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test_id(t8u1b3l)]
     #[test]
     fn cpu_and_writes_rise_with_work() {
         let me = std::process::id();
@@ -762,6 +767,7 @@ mod tests {
         assert!(cpu_ticks(me).unwrap() > cpu && written(me).unwrap() > wrote);
     }
 
+    #[test_id(tdkccw1)]
     #[test]
     fn the_host_answers_for_itself() {
         assert!(memory_available_kib().unwrap() > 1024);
@@ -771,6 +777,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test_id(tsg7s7a)]
     #[test]
     fn the_sockets_a_process_accepts_on_are_named_and_a_connected_one_is_not() {
         let me = std::process::id();
@@ -823,6 +830,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test_id(t1iynv8)]
     #[test]
     fn the_arguments_end_where_the_variables_begin() {
         let mut raw = 2i32.to_ne_bytes().to_vec();
@@ -835,19 +843,20 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test_id(tai72b6)]
     #[test]
     fn a_coalition_is_charged_the_cpu_of_what_is_in_it_and_of_what_has_left() {
         let own = coalition(std::process::id()).unwrap();
         let (before, began) = (coalition_cpu_usec(own).unwrap(), std::time::Instant::now());
-        let burn = "my $t = times; 1 while times - $t < 0.3";
-        assert!(Command::new("perl")
-            .args(["-e", burn])
+        let burn = "ulimit -t 1; while :; do :; done";
+        assert!(!Command::new("sh")
+            .args(["-c", burn])
             .status()
             .unwrap()
             .success());
         let spent = coalition_cpu_usec(own).unwrap() - before;
         let cores = std::thread::available_parallelism().unwrap().get() as u128;
-        assert!(spent >= 290_000, "{spent}");
+        assert!(spent >= 900_000, "{spent}");
         assert!(
             u128::from(spent) <= began.elapsed().as_micros() * cores,
             "{spent}"
