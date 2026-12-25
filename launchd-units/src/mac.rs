@@ -438,7 +438,10 @@ impl Store {
         if r.scope {
             return self.gone(name);
         }
-        for pid in r.members() {
+        // launchd starts a job anew in the coalition of the run that was killed, so the new
+        // supervisor is among that run's processes.
+        let left = r.members();
+        for pid in left.into_iter().filter(|p| !self.supervises(*p, name)) {
             signal(pid, libc::SIGKILL);
         }
         // launchd is about to start anew one that is to be kept up, by the same spec.
@@ -447,6 +450,15 @@ impl Store {
             return self.gone(name);
         }
         self.finish(&r, How::Unknown, None, false)
+    }
+
+    /// Whether `pid` is a `unit-supervise` of `name`: its arguments are this store and the unit.
+    fn supervises(&self, pid: u32, name: &str) -> bool {
+        let line = process::cmdline(pid).unwrap_or_default();
+        let mut args = line.split(|b| *b == 0).skip(1);
+        pid == std::process::id()
+            || (args.next() == Some(self.root.as_os_str().as_encoded_bytes())
+                && args.next() == Some(name.as_bytes()))
     }
 
     /// The unit's record while it runs.

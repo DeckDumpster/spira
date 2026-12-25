@@ -45,7 +45,7 @@ fn bwrap() -> String {
     if let Some(stand_in) = BWRAP_STAND_IN.with(|b| b.borrow().clone()) {
         return stand_in;
     }
-    "bwrap".into()
+    crate::sandbox::PROGRAM.into()
 }
 
 #[cfg(test)]
@@ -3691,7 +3691,9 @@ fn run_sandboxed(
     let ran = match crate::sandbox::run(
         &bwrap(),
         &profile,
-        &crate::sandbox::mounted_script(script),
+        &crate::sandbox::tree_inside(&bwrap(), tree)
+            .join("spira")
+            .join(script),
         &out,
         args.deadline.map(Duration::from_secs),
         Some(&building.compile()),
@@ -3704,8 +3706,11 @@ fn run_sandboxed(
     };
     let hung = building.finish();
     let noted = began.and_then(|began| {
-        let mount = Path::new(crate::sandbox::TREE_MOUNT);
-        spira_config::build_dir::note_mounted_units(&target, began, mount, tree)
+        let mount = crate::sandbox::tree_inside(&bwrap(), tree);
+        if mount == tree {
+            return Ok(());
+        }
+        spira_config::build_dir::note_mounted_units(&target, began, &mount, tree)
     });
     if let Err(e) = noted {
         deps.log(&format!("unit-tests: cannot record the tree this run compiled, so a release will rebuild its units: {e}"));

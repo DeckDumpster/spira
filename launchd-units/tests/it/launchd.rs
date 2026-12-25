@@ -201,6 +201,33 @@ fn a_killed_supervisor_is_heard_of_and_leaves_nothing_running() {
     assert_ne!(f.live(&spec).invocation, live.invocation);
 }
 
+#[test_id(t08iepm)]
+#[test]
+fn a_unit_kept_up_runs_again_when_all_of_it_was_killed() {
+    let f = Fixture::new("again");
+    let mains = f.file("mains");
+    let script = format!("echo $$ >> '{}'; exec sleep 60", mains.display());
+    let spec = Spec {
+        restart: launchd_units::Restart::Always,
+        ..f.sh("again", &script)
+    };
+    let first = f.live(&spec);
+    wait_for(&mains);
+    for pid in [first.supervisor.pid, first.main.unwrap().pid] {
+        // SAFETY: signals this unit's own processes.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+    // Only the file is read: a look at the unit would clear the killed run's record, and the
+    // new supervisor is to find it.
+    let until = Instant::now() + Duration::from_secs(25);
+    while std::fs::read_to_string(&mains).unwrap().lines().count() < 2 {
+        assert!(Instant::now() < until, "it never ran again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = f.store.live(&spec.name).unwrap().unwrap();
+    assert!(again.supervisor != first.supervisor && runs(again.main.unwrap().pid));
+}
+
 fn readable(w: &Watch) -> bool {
     let fd = w.fd().unwrap();
     let mut p = libc::pollfd {

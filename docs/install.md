@@ -91,8 +91,9 @@ and has launchd run them. Units run while the account is signed in to the deskto
   system's own on `PATH`.
 - Containers run in Podman's own Linux machine. `podman` and `claude` are often outside a login shell's reach
   for a unit: `spira.path` names the folders they are in.
-- `bwrap` has no counterpart, so the host tier of `testenv` does not run. Give a repository checks that name an
-  `image` instead. A boxed session mounts the host's own programs in a Linux container, so it does not run either.
+- macOS's own Seatbelt stands in for `bwrap` around tests. It hides the same things but mounts nothing: a test sees
+  its tree where it is, and there is no `/tmp` for it but the one `TMPDIR` names. A boxed session mounts the host's
+  own programs in a Linux container, so it does not run.
 
 ## Where the first programs come from
 

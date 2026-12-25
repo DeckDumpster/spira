@@ -24,6 +24,14 @@ pub const DEV_NULL: &str = "/dev/null";
 pub const DEV_DISK: &str = "/dev/disk";
 /// The program that talks to launchd.
 pub const BIN_LAUNCHCTL: &str = "/bin/launchctl";
+/// macOS's process lister, which is setuid.
+pub const BIN_PS: &str = "/bin/ps";
+/// macOS's program that runs another under a Seatbelt policy.
+pub const USR_BIN_SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+/// Where macOS keeps each user's temp and cache directories.
+pub const VAR_FOLDERS: &str = "/var/folders";
+/// The socket macOS looks names up through.
+pub const MDNS_RESPONDER: &str = "/private/var/run/mDNSResponder";
 /// The kernel random source.
 pub const DEV_URANDOM: &str = "/dev/urandom";
 /// The process's standard input as a path.
