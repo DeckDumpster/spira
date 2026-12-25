@@ -186,7 +186,8 @@ mod tests {
     #[test]
     fn an_at_prefixed_destination_is_an_abstract_address() {
         let a = destination(Some("@notify")).unwrap().unwrap();
-        assert_eq!(a.as_abstract_name(), Some(&b"notify"[..]));
+        let name = std::os::linux::net::SocketAddrExt::as_abstract_name(&a);
+        assert_eq!(name, Some(&b"notify"[..]));
     }
 
     #[test_id(tlg3xsm)]
