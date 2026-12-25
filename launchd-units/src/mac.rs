@@ -36,6 +36,45 @@ pub(crate) fn failed(what: &str, e: impl std::fmt::Display) -> Fault {
     Fault::Failed(format!("{what}: {e}"))
 }
 
+/// One command of a unit; one that may fail stops nothing by failing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cmd {
+    pub argv: Vec<String>,
+    pub may_fail: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    /// Up as soon as it runs.
+    #[default]
+    Simple,
+    /// Up once it says so.
+    Notify,
+    /// Runs to its end, and is not up before.
+    Oneshot,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Restart {
+    #[default]
+    No,
+    OnFailure,
+    Always,
+}
+
+/// When a timer starts its unit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timer {
+    pub unit: String,
+    pub calendars: Vec<String>,
+    pub boot_ms: Option<u64>,
+    pub start_ms: Option<u64>,
+    pub every_ms: Option<u64>,
+    /// An elapse the host slept or was off through is made up for.
+    pub persistent: bool,
+    pub random_ms: u64,
+}
+
 /// What a unit runs and what holds it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -58,6 +97,34 @@ pub struct Spec {
     /// The reader of its end is owed the tails of its output.
     pub capture: bool,
     pub invocation: String,
+
+    /// It stands in a unit file, so what became of it is kept.
+    pub installed: bool,
+    pub kind: Kind,
+    pub pre: Vec<Cmd>,
+    /// What a oneshot runs after `argv`.
+    pub more: Vec<Cmd>,
+    pub post: Vec<Cmd>,
+    pub stop: Vec<Cmd>,
+    /// Read anew at each run; a leading `-` lets one be missing.
+    pub env_files: Vec<String>,
+    /// Where stderr goes when not where stdout does.
+    pub error_append: Option<PathBuf>,
+    pub restart: Restart,
+    pub restart_ms: u64,
+    /// More than `limit_burst` starts within this and it is left down; 0 for no limit.
+    pub limit_ms: u64,
+    pub limit_burst: usize,
+    pub start_ms: Option<u64>,
+    pub watchdog_ms: Option<u64>,
+    /// Only the main process is asked to end; the rest are killed once it has.
+    pub main_first: bool,
+    pub runtime_dirs: Vec<(PathBuf, u32)>,
+    /// Paths that must exist, or with a leading `!` must not.
+    pub only_if: Vec<String>,
+    pub timer: Option<Timer>,
+    /// The folder of unit files a timer finds its unit in.
+    pub units: Option<PathBuf>,
 }
 
 /// A process, named so that a reused pid is not taken for it.
@@ -99,7 +166,23 @@ pub struct Record {
     pub boot: String,
     pub coalition: u64,
     pub main: Option<Proc>,
-    pub stopping: bool,
+    pub phase: Phase,
+    /// When it entered `phase`.
+    pub since_ms: u64,
+    pub installed: bool,
+    pub restarts: u32,
+    /// When a timer next elapses, and last did.
+    pub next_ms: Option<u64>,
+    pub last_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    Starting,
+    Up,
+    Stopping,
+    /// Between a run that ended and the next.
+    Waiting,
 }
 
 impl Record {
@@ -122,6 +205,9 @@ pub struct End {
     pub how: How,
     /// The last of each stream, for a run whose reader is owed it.
     pub output: Option<(Vec<u8>, Vec<u8>)>,
+    /// It ended too often too soon, and is left down.
+    #[serde(default)]
+    pub given_up: bool,
 }
 
 pub(crate) fn members(coalition: u64, but: u32) -> Vec<u32> {
@@ -198,6 +284,9 @@ impl Store {
             self.ends(),
             self.root.join("jobs"),
             self.root.join("locks"),
+            self.root.join("last"),
+            self.root.join("stamps"),
+            self.root.join("say"),
         ] {
             let made = DirBuilder::new().recursive(true).mode(0o700).create(&d);
             made.map_err(|e| failed(&d.display().to_string(), e))?;
@@ -216,29 +305,39 @@ impl Store {
         replace(&to, &whole).map_err(|e| failed(&to.display().to_string(), e))
     }
 
+    fn last_file(&self, name: &str) -> PathBuf {
+        self.root.join("last").join(json_name(&file_name(name)))
+    }
+
+    /// How an installed unit that is down last ended.
+    pub fn last(&self, name: &str) -> Result<Option<End>, Fault> {
+        read_json(&self.last_file(name))
+    }
+
+    pub fn forget_last(&self, name: &str) {
+        let _ = std::fs::remove_file(self.last_file(name));
+    }
+
+    pub(crate) fn stamp_file(&self, name: &str) -> PathBuf {
+        self.root.join("stamps").join(file_name(name))
+    }
+
     /// Says once how `r` ended, then that it no longer runs. Its lock is held.
     pub(crate) fn finish(
         &self,
         r: &Record,
         how: How,
         output: Option<(Vec<u8>, Vec<u8>)>,
+        given_up: bool,
     ) -> Result<(), Fault> {
-        let end = End {
-            name: r.name.clone(),
-            invocation: r.invocation.clone(),
-            started_ms: r.started_ms,
-            at_ms: now_ms(),
-            how,
-            output,
-        };
-        let to = self.end_file(&r.invocation);
-        if !to.exists() {
-            let whole = serde_json::to_vec(&end).map_err(|e| failed(&r.name, e))?;
-            replace(&to, &whole).map_err(|e| failed(&to.display().to_string(), e))?;
-        }
+        self.tell_end(r, how, output, given_up)?;
         // It holds the environment, which may hold secrets, and a unit that has ended needs none.
         let _ = std::fs::remove_file(self.spec_file(&r.name));
-        let f = self.record_file(&r.name);
+        self.gone(&r.name)
+    }
+
+    fn gone(&self, name: &str) -> Result<(), Fault> {
+        let f = self.record_file(name);
         match std::fs::remove_file(&f) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 Err(failed(&f.display().to_string(), e))
@@ -247,8 +346,36 @@ impl Store {
         }
     }
 
+    pub(crate) fn tell_end(
+        &self,
+        r: &Record,
+        how: How,
+        output: Option<(Vec<u8>, Vec<u8>)>,
+        given_up: bool,
+    ) -> Result<(), Fault> {
+        let end = End {
+            name: r.name.clone(),
+            invocation: r.invocation.clone(),
+            started_ms: r.started_ms,
+            at_ms: now_ms(),
+            how,
+            output,
+            given_up,
+        };
+        if r.installed {
+            let whole = serde_json::to_vec(&end).map_err(|e| failed(&r.name, e))?;
+            replace(&self.last_file(&r.name), &whole).map_err(|e| failed(&r.name, e))?;
+        }
+        let to = self.end_file(&r.invocation);
+        if !to.exists() {
+            let whole = serde_json::to_vec(&end).map_err(|e| failed(&r.name, e))?;
+            replace(&to, &whole).map_err(|e| failed(&to.display().to_string(), e))?;
+        }
+        Ok(())
+    }
+
     /// Ends for a supervisor that was killed what it could not. The unit's lock is held.
-    fn settle(&self, name: &str) -> Result<(), Fault> {
+    pub(crate) fn settle(&self, name: &str) -> Result<(), Fault> {
         let Some(r) = read_json::<Record>(&self.record_file(name))? else {
             return Ok(());
         };
@@ -258,7 +385,12 @@ impl Store {
         for pid in r.members() {
             signal(pid, libc::SIGKILL);
         }
-        self.finish(&r, How::Unknown, None)
+        // launchd is about to start anew one that is to be kept up, by the same spec.
+        if self.spec(name).is_ok_and(|s| s.restart != Restart::No) {
+            self.tell_end(&r, How::Unknown, None, false)?;
+            return self.gone(name);
+        }
+        self.finish(&r, How::Unknown, None, false)
     }
 
     /// The unit's record while it runs.
@@ -278,6 +410,10 @@ impl Store {
         // Whoever holds the lock is starting it anew, and settles this run first.
         if let Ok(_held) = self.lock(&r.name, Duration::ZERO) {
             self.settle(&r.name)?;
+            // launchd keeps a job whose program was killed; only one to be kept up is wanted.
+            if self.spec(&r.name).is_err() {
+                self.bootout(&r.name);
+            }
         }
         Ok(None)
     }
@@ -324,7 +460,7 @@ impl Store {
 
     /// Has launchd start `spec` under `supervisor`; returns its invocation once it runs or has run.
     pub fn start(&self, mut spec: Spec, supervisor: &Path) -> Result<String, Fault> {
-        if spec.argv.is_empty() {
+        if spec.argv.is_empty() && spec.timer.is_none() {
             return Err(Fault::Refused(format!("{} has an empty argv", spec.name)));
         }
         if !supervisor.is_file() {
@@ -342,6 +478,7 @@ impl Store {
         if self.live(&spec.name)?.is_some() {
             return Err(running());
         }
+        self.forget_last(&spec.name);
         spec.invocation = invocation().map_err(|e| failed("an invocation id", e))?;
         let job = self.job(&spec.name);
         let at = |e| failed(&job.display().to_string(), e);
@@ -358,7 +495,10 @@ impl Store {
         let until = Instant::now() + ANSWER;
         while Instant::now() < until {
             let runs = self.live(&spec.name)?;
-            if runs.is_some_and(|r| r.invocation == spec.invocation)
+            // What comes before the command may take as long as it likes; the command may not.
+            let begun =
+                |r: &Record| r.main.is_some() || r.phase != Phase::Starting || !spec.pre.is_empty();
+            if runs.is_some_and(|r| r.invocation == spec.invocation && begun(&r))
                 || self.end_file(&spec.invocation).exists()
             {
                 return Ok(spec.invocation);
@@ -413,6 +553,11 @@ impl Store {
         ];
         let args: String = args.iter().map(|a| string(a)).collect();
         let patience = spec.stop_ms / 1000 + 30;
+        // A supervisor that ends well has ended its unit too; one that was killed has not.
+        let kept = match spec.restart {
+            Restart::No => "",
+            _ => "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n",
+        };
         format!(
             concat!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
@@ -426,12 +571,13 @@ impl Store {
                 "<array><string>Aqua</string><string>Background</string></array>\n",
                 "<key>ProcessType</key><string>Interactive</string>\n",
                 "<key>ExitTimeOut</key><integer>{patience}</integer>\n",
-                "<key>StandardErrorPath</key>{log}\n",
+                "<key>StandardErrorPath</key>{log}\n{kept}",
                 "</dict></plist>\n"
             ),
             label = string(&spec.name),
             args = args,
             patience = patience,
+            kept = kept,
             log = string(&log.to_string_lossy()),
         )
     }
@@ -440,6 +586,9 @@ impl Store {
     pub fn stop(&self, name: &str) -> Result<(), Fault> {
         if let Some(r) = self.live(name)? {
             signal(r.supervisor.pid, libc::SIGTERM);
+        } else if std::fs::remove_file(self.spec_file(name)).is_ok() {
+            // Its supervisor was killed, and launchd is about to start another.
+            self.bootout(name);
         }
         Ok(())
     }
@@ -556,7 +705,7 @@ fn json_name(stem: &str) -> String {
     format!("{stem}.json")
 }
 
-fn replace(to: &Path, whole: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(to: &Path, whole: &[u8]) -> io::Result<()> {
     let tmp = to.with_extension(format!("tmp.{}", std::process::id()));
     let mut f = OpenOptions::new()
         .create(true)
@@ -579,7 +728,7 @@ fn tail(p: &Path, most: u64) -> Vec<u8> {
 }
 
 /// 32 hex digits that sort by when they were made.
-fn invocation() -> io::Result<String> {
+pub(crate) fn invocation() -> io::Result<String> {
     let mut b = [0u8; 10];
     File::open("/dev/urandom")?.read_exact(&mut b)?;
     let random: String = b.iter().map(|b| format!("{b:02x}")).collect();

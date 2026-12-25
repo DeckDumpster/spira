@@ -140,7 +140,7 @@ impl LaunchdUnits {
             stop_post: props.exec_stop_post.clone(),
             output_append: props.output_append.clone(),
             capture,
-            invocation: String::new(),
+            ..Spec::default()
         })?;
         Ok(h)
     }
@@ -155,7 +155,7 @@ impl LaunchdUnits {
     }
 
     fn detail_of(&self, r: &Record) -> UnitDetail {
-        let state = if r.stopping {
+        let state = if r.phase == launchd_units::Phase::Stopping {
             UnitState::Deactivating
         } else {
             UnitState::Active

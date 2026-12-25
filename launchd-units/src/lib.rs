@@ -4,11 +4,21 @@
 //! itself tells nobody when a job ends.
 
 #[cfg(target_os = "macos")]
+mod calendar;
+#[cfg(target_os = "macos")]
+mod installed;
+#[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
 mod supervise;
+#[cfg(target_os = "macos")]
+mod unit_file;
 
+#[cfg(target_os = "macos")]
+pub use installed::{Installed, State};
 #[cfg(target_os = "macos")]
 pub use mac::*;
 #[cfg(target_os = "macos")]
 pub use supervise::supervise;
+#[cfg(target_os = "macos")]
+pub use unit_file::UnitFile;
