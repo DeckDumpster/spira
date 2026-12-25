@@ -387,7 +387,11 @@ fn a_command_given_no_file_runs_as_told_and_what_it_leaves_stays_until_stopped()
         "MemoryMax=1".into(),
         format!("StandardOutput=append:{}", h.file("out").display()),
     ];
-    let argv = ["/bin/sh", "-c", "echo \"$A\" $(ps -o nice= -p $$); sleep 600 &"];
+    let argv = [
+        "/bin/sh",
+        "-c",
+        "echo \"$A\" $(ps -o nice= -p $$); sleep 600 &",
+    ];
     let argv = argv.map(String::from).to_vec();
     let env = vec![("A".into(), "$A 'as is'".into())];
     let not_held = h.units.run(&name, &settings, env, argv).unwrap();
