@@ -161,6 +161,7 @@ findings and a coverage ledger.
 |---|---|---|
 | `cockpit` | The crate `cockpit/ops` (`cockpit-ops`). The layout (`layout`, `rebuild`), the ops pane (`lc-view`), the ops document's reads, `reply` / `resolve`, and the unstarted `health` renderer; plus the tmux scripts | [cockpit/ops/README.md](../../cockpit/ops/README.md) |
 | `cockpit-collect` | The probes and the tier machinery that produce the cockpit snapshot | [cockpit-collect/README.md](../../cockpit-collect/README.md) |
+| `concierge` | The program behind `concierge.sh`: starts, rotates, wakes and stops the Concierge session | [concierge/README.md](../../concierge/README.md) |
 | `ctx-meter` | Duration and clock-time formats, write-by-rename and the client's project-directory name | [ctx-meter/README.md](../../ctx-meter/README.md) |
 | `cr` | Code review draws, from pick to findings | [cr/README.md](../../cr/README.md) |
 | `margin-client` | The client library for the Margin reader | [margin-client/README.md](../../margin-client/README.md) |

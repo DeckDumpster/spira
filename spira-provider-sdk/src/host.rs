@@ -326,8 +326,17 @@ mod tests {
     fn a_signal_is_heard_and_does_not_end_the_process() {
         let heard = on_signal(libc::SIGWINCH).unwrap();
         assert!(!readable(&heard));
-        // SAFETY: signals this process with a signal it now holds.
-        unsafe { libc::kill(libc::getpid(), libc::SIGWINCH) };
+        // A signalfd hears its own thread, and the test harness's others would take the signal; a
+        // kqueue hears only what is sent to the process.
+        // SAFETY: sends a signal this thread, or on a Mac this process, now holds.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::raise(libc::SIGWINCH)
+        };
+        #[cfg(target_os = "macos")]
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGWINCH)
+        };
         assert!(readable(&heard));
     }
 
