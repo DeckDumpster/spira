@@ -77,6 +77,13 @@ pub fn listening(pid: u32) -> Vec<Listening> {
     sys::listening(pid)
 }
 
+/// The coalition `pid` belongs to. launchd gives every job one of its own, and what a job starts
+/// stays in it, a process that left its parent and its session included.
+#[cfg(target_os = "macos")]
+pub fn coalition(pid: u32) -> Option<u64> {
+    sys::coalition(pid)
+}
+
 /// The kernel's short name for the program `pid` runs, cut to its fixed length.
 pub fn name(pid: u32) -> Option<String> {
     sys::name(pid)
@@ -590,6 +597,16 @@ mod sys {
         let got =
             unsafe { libc::proc_pidinfo(pid, fdinfo::DIRS, 0, out.as_mut_ptr().cast(), size) };
         (got == size).then(|| path_at(&out, fdinfo::CWD_AT))
+    }
+
+    pub fn coalition(pid: u32) -> Option<u64> {
+        const FLAVOR: libc::c_int = 20;
+        let mut out = [0u64; 5];
+        let size = std::mem::size_of_val(&out) as libc::c_int;
+        let pid = libc::c_int::try_from(pid).ok()?;
+        // SAFETY: the pointer and length are those of `out`.
+        let got = unsafe { libc::proc_pidinfo(pid, FLAVOR, 0, out.as_mut_ptr().cast(), size) };
+        (got == size && out[0] != 0).then_some(out[0])
     }
 
     pub fn started_epoch(start: u64) -> Option<i64> {

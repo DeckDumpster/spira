@@ -1758,6 +1758,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "launchd-units"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "spira-provider-sdk",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2644,6 +2654,7 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "decider",
+ "launchd-units",
  "libc",
  "lifecycle",
  "ports",

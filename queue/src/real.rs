@@ -1777,8 +1777,7 @@ impl Scripts for RealScripts {
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
         let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
             .map_err(|e| e.0)?;
-        let cgroup = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF))
-            .unwrap_or_default();
+        let cgroup = runtime::units::cgroup_of(std::process::id());
         runtime::units::stop_round_legs(&*units, repo, batch, &|name| cgroup.contains(name))
     }
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {

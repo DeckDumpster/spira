@@ -734,18 +734,8 @@ impl UnitsPort {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn host_units() -> Option<Arc<dyn Units>> {
-    runtime::units::SystemdUnits::connect(Arc::new(runtime::ports::WallClock))
-        .ok()
-        .map(|u| Arc::new(u) as Arc<dyn Units>)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn host_units() -> Option<Arc<dyn Units>> {
-    Some(Arc::new(runtime::units::ProcessUnits::new(Arc::new(
-        runtime::ports::WallClock,
-    ))))
+    runtime::units::session(Arc::new(runtime::ports::WallClock)).ok()
 }
 
 /// Stop whatever still works on `id`: the claim's holder file first, then the unit of every

@@ -1,0 +1,21 @@
+[package]
+name = "launchd-units"
+license.workspace = true
+version = "1.0.0"
+edition = "2021"
+description = "launchd-units — units shared by every program on macOS: launchd starts each, a supervisor holds it to its spec and ends all it started, and its record on disk says what became of it."
+
+[lib]
+name = "launchd_units"
+path = "src/lib.rs"
+
+[[bin]]
+name = "unit-supervise"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-provider-sdk = { path = "../spira-provider-sdk" }

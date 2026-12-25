@@ -1354,12 +1354,27 @@ pub fn reap_landed_branch(
     ReapOutcome::Done
 }
 
+#[cfg(not(target_os = "macos"))]
+fn cgroup_of(proc_root: &Path, pid: u32) -> String {
+    std::fs::read_to_string(proc_root.join(pid.to_string()).join("cgroup")).unwrap_or_default()
+}
+
+/// macOS has no such folder of its own, so one that is there was given.
+#[cfg(target_os = "macos")]
+fn cgroup_of(proc_root: &Path, pid: u32) -> String {
+    if proc_root.is_dir() {
+        let given = proc_root.join(pid.to_string()).join("cgroup");
+        return std::fs::read_to_string(given).unwrap_or_default();
+    }
+    runtime::units::cgroup_of(pid)
+}
+
 /// The dwarf units the given pids run under, from their cgroups, by either name
 /// (`runtime::units::is_dwarf_unit`).
 pub fn dwarf_units(proc_root: &Path, pids: &[u32]) -> Vec<String> {
     let mut units: Vec<String> = pids
         .iter()
-        .filter_map(|p| std::fs::read_to_string(proc_root.join(p.to_string()).join("cgroup")).ok())
+        .map(|p| cgroup_of(proc_root, *p))
         .flat_map(|t| {
             runtime::units::dwarf_units_in_cgroup(&t)
                 .into_iter()

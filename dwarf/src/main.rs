@@ -699,9 +699,7 @@ fn operation_of(args: &[String]) -> String {
 /// (`runtime::units::is_dwarf_unit`): `spira-dwarf-*` or the scheduler's
 /// `spira-run-sentinel_2dcall-*` (sp-li4zys).
 fn own_unit_from_cgroup() -> String {
-    own_unit_in(
-        &std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default(),
-    )
+    own_unit_in(&runtime::units::cgroup_of(std::process::id()))
 }
 
 fn own_unit_in(t: &str) -> String {

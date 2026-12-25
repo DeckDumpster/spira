@@ -615,23 +615,13 @@ pub fn unit_active_on(units: &dyn runtime::units::Units, unit: &str) -> Option<b
 
 /// This process's connection to the user manager, opened once; `None` when there is none.
 fn units() -> Option<&'static dyn runtime::units::Units> {
-    #[cfg(target_os = "linux")]
-    {
-        static UNITS: OnceLock<Option<Box<dyn runtime::units::Units>>> = OnceLock::new();
-        UNITS
-            .get_or_init(|| {
-                let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(
-                    runtime::ports::WallClock,
-                ))
-                .ok()?;
-                Some(Box::new(units) as Box<dyn runtime::units::Units>)
-            })
-            .as_deref()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    static UNITS: OnceLock<Option<runtime::units::SessionUnits>> = OnceLock::new();
+    UNITS
+        .get_or_init(|| {
+            runtime::units::connect(std::sync::Arc::new(runtime::ports::WallClock)).ok()
+        })
+        .as_ref()
+        .map(|u| u as &dyn runtime::units::Units)
 }
 
 /// Run an already-on-`PATH` tool by bare name (release/overrides.sh/
