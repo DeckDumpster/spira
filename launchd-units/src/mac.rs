@@ -98,6 +98,8 @@ pub struct Spec {
     /// Its disk use gives way to everything else's.
     pub background_io: bool,
     pub runtime_max_ms: Option<u64>,
+    /// Up until asked to end, once its command has ended well: what that left running stays.
+    pub remain: bool,
     /// How long what it started has to end once asked, before it is killed.
     pub stop_ms: u64,
     /// Each runs once the command has ended, however it ended.

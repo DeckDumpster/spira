@@ -152,6 +152,18 @@ impl UnitFile {
         }))
     }
 
+    /// A unit that stands in no file.
+    pub fn of_text(name: &str, text: &str, place: &Place) -> UnitFile {
+        let mut lines = Lines::default();
+        lines.parse(text);
+        UnitFile {
+            name: name.into(),
+            files: vec![name.into()],
+            lines,
+            place: place.clone(),
+        }
+    }
+
     pub fn masked(&self) -> bool {
         std::fs::canonicalize(&self.files[0]).is_ok_and(|p| p == Path::new("/dev/null"))
     }
@@ -351,7 +363,12 @@ impl UnitFile {
             let n: i32 = n.parse().map_err(|_| self.bad("Nice", n))?;
             spec.nice = n.max(0);
         }
+        if let Some(w) = get("CPUWeight") {
+            let w = w.parse().map_err(|_| self.bad("CPUWeight", w))?;
+            spec.nice = spec.nice.max(nice_of(w));
+        }
         spec.background_io = get("IOSchedulingClass") == Some("idle");
+        spec.remain = get("RemainAfterExit").is_some_and(yes);
         let mode = get("RuntimeDirectoryMode").unwrap_or("0755");
         let mode = u32::from_str_radix(mode, 8);
         let mode = mode.map_err(|_| self.bad("RuntimeDirectoryMode", ""))?;
@@ -366,6 +383,16 @@ impl UnitFile {
         spec.env.insert(0, ("XDG_RUNTIME_DIR".into(), runtime));
         Ok(spec)
     }
+}
+
+/// systemd's own default share.
+pub const EVEN_WEIGHT: u64 = 100;
+
+/// The nice value that gives about `weight`'s share against an even one: each step is a factor
+/// of 1.25. A greater share than even takes root.
+pub fn nice_of(weight: u64) -> i32 {
+    let ratio = EVEN_WEIGHT as f64 / weight.max(1) as f64;
+    (ratio.ln() / 1.25f64.ln()).round().clamp(0.0, 20.0) as i32
 }
 
 fn yes(v: &str) -> bool {
@@ -483,17 +510,11 @@ mod tests {
     use super::*;
 
     fn unit(name: &str, text: &str) -> UnitFile {
-        let mut lines = Lines::default();
-        lines.parse(text);
-        UnitFile {
-            name: name.into(),
-            files: vec![name.into()],
-            lines,
-            place: Place {
-                home: "/h".into(),
-                runtime: "/r".into(),
-            },
-        }
+        let place = Place {
+            home: "/h".into(),
+            runtime: "/r".into(),
+        };
+        UnitFile::of_text(name, text, &place)
     }
 
     #[test]

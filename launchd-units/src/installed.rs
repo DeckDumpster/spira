@@ -184,6 +184,26 @@ impl Installed {
         }
     }
 
+    /// Starts `argv` under `name` as `settings`, lines of a `[Service]` section, say. `argv` and
+    /// `env` are taken as they are. Returns the settings a Mac does not hold it to.
+    pub fn run(
+        &self,
+        name: &str,
+        settings: &[String],
+        env: Vec<(String, String)>,
+        argv: Vec<String>,
+    ) -> Result<Vec<&'static str>, Fault> {
+        // Its command is given apart, so that no word of it is read as a setting.
+        let text = format!("[Service]\nExecStart=/\n{}\n", settings.join("\n"));
+        let unit = UnitFile::of_text(name, &text, &self.place);
+        let mut spec = unit.spec()?;
+        spec.argv = argv;
+        spec.env.extend(env);
+        spec.installed = false;
+        self.store.start(spec, &self.supervisor()?)?;
+        Ok(unit.not_held())
+    }
+
     /// What login does. A drop-in in the runtime folder lasts no longer than the last one.
     pub fn start_enabled(&self) -> Result<(), Fault> {
         let _ = std::fs::remove_dir_all(self.place.runtime.join(crate::unit_file::RUNTIME_UNITS));

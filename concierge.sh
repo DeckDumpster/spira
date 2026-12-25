@@ -255,11 +255,16 @@ concierge_claude_ancestor() {
     local root="${CONCIERGE_PROC:-/proc}" pid="$PPID" argv0 stat
     while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
         argv0=""
-        IFS= read -r -d '' argv0 < "$root/$pid/cmdline" 2>/dev/null || true
+        if [ ! -d "$root" ]; then
+            stat="$(ps -ww -o ppid=,args= -p "$pid" 2>/dev/null)" || { printf '%s' "$pid"; return 2; }
+            read -r stat argv0 _ <<< "$stat"
+        fi
+        [ ! -d "$root" ] || IFS= read -r -d '' argv0 < "$root/$pid/cmdline" 2>/dev/null || true
         if [ "${argv0##*/}" = claude ]; then
             printf '%s %s' "$pid" "$argv0"
             return 0
         fi
+        [ -d "$root" ] || { pid="$stat"; continue; }
         stat="$(cat "$root/$pid/stat" 2>/dev/null)" || { printf '%s' "$pid"; return 2; }
         stat="${stat##*) }"
         set -- $stat
@@ -296,6 +301,25 @@ sys.stdout.write(model)
 PY
 }
 
+new_uuid() {
+    if [ -r /proc/sys/kernel/random/uuid ]; then cat /proc/sys/kernel/random/uuid; else uuidgen | tr A-F a-f; fi
+}
+
+# open_files <pid> -> the files it has open, one per line.
+open_files() {
+    local fd
+    if [ -d /proc/self ]; then
+        for fd in /proc/"$1"/fd/*; do readlink "$fd" 2>/dev/null; done
+    else
+        /usr/sbin/lsof -nP -w -a -p "$1" -Fn 2>/dev/null | sed -n 's/^n//p'
+    fi
+}
+
+# claude_pids -> the processes whose program is claude, one per line.
+claude_pids() {
+    ps -axww -o pid=,args= | awk '{ n = split($2, p, "/"); if (p[n] == "claude") print $1 }'
+}
+
 # concierge_live_pid <session-id> -> pid holding that session id, or non-zero.
 #
 # IDENTITY IS THE OPEN TRANSCRIPT, NOT ARGV (sp-epe0m). A bare `claude --resume` resolved via
@@ -303,28 +327,15 @@ PY
 # keeps the transcript file open for as long as it runs, which argv cannot dodge. argv0 is
 # still checked below to narrow to a claude process (law-a-pattern-match-is-not-an-identity-check).
 concierge_live_pid() {
-    local sid="$1" transcript f pid
+    local sid="$1" transcript pid
     transcript="$(find "$SPIRA_TOKEN_PROJECTS" -name "$sid.jsonl" -print -quit 2>/dev/null)"
     [ -n "$transcript" ] || return 1
-    for f in /proc/*/cmdline; do
-        pid="${f%/cmdline}"; pid="${pid##*/}"
-        case "$pid" in *[!0-9]*) continue ;; esac
-        [ "$pid" = "$$" ] && continue
-        # guard the read: the glob races process exit, and the shell's own error precedes tr's.
-        [ -r "$f" ] || continue
-        # argv0 STILL NARROWS TO A claude EXECUTABLE. The open-file check alone would match a
-        # `tail -F` of the transcript just as readily; requiring both is a stronger identity
-        # check than either alone (law-a-pattern-match-is-not-an-identity-check).
-        local argv0 args fd link
-        args="$( { tr '\0' '\n' < "$f"; } 2>/dev/null )" || continue
-        argv0="${args%%$'\n'*}"
-        [ "${argv0##*/}" = claude ] || continue
-        for fd in /proc/"$pid"/fd/*; do
-            link="$(readlink "$fd" 2>/dev/null)" || continue
-            [ "$link" = "$transcript" ] || continue
-            printf '%s' "$pid"
-            return 0
-        done
+    # BOTH: argv0 is a claude, and it holds the transcript, which a `tail -F` of it does too
+    # (law-a-pattern-match-is-not-an-identity-check).
+    for pid in $(claude_pids); do
+        open_files "$pid" | grep -qxF "$transcript" || continue
+        printf '%s' "$pid"
+        return 0
     done
     return 1
 }
@@ -335,6 +346,10 @@ concierge_live_pid() {
 concierge_fd_holders() {
     local target="$1" pid fd link
     [ -e "$target" ] || return 0
+    if [ ! -d /proc/self ]; then
+        /usr/sbin/lsof -nP -w -t -- "$target" 2>/dev/null | grep -vx "$$"
+        return 0
+    fi
     for fd in /proc/[0-9]*/fd/*; do
         [ -e "$fd" ] || continue
         link="$(readlink "$fd" 2>/dev/null)" || continue
@@ -404,22 +419,12 @@ SHIM
 # and the same phone session list as the managed one (sp-rig42). This scans for the NAME
 # instead of an id, wherever the process is running.
 concierge_stray_holders() {
-    local managed f pid args
+    local managed
     managed="$($TM list-panes -t "$SESSION" -F '#{pane_pid}' 2>/dev/null | head -1)"
-    for f in /proc/*/cmdline; do
-        pid="${f%/cmdline}"; pid="${pid##*/}"
-        case "$pid" in *[!0-9]*) continue ;; esac
-        [ "$pid" = "$$" ] && continue
-        [ -n "$managed" ] && [ "$pid" = "$managed" ] && continue
-        [ -r "$f" ] || continue
-        args="$(tr '\0' '\n' < "$f" 2>/dev/null)" || continue
-        printf '%s\n' "$args" | awk -v s="$SESSION" '
-            $0 == "--remote-control" { want = 1; next }
-            want { if ($0 == s) found = 1; want = 0 }
-            END  { exit !found }
-        ' || continue
-        printf '%s\n' "$pid"
-    done
+    ps -axww -o pid=,args= | awk -v s="$SESSION" -v me="$$" -v managed="$managed" '
+        $1 == me || $1 == managed { next }
+        { for (i = 2; i < NF; i++) if ($i == "--remote-control" && $(i + 1) == s) { print $1; next } }
+    '
 }
 
 # free_session_scope: a scope lives while any process is in it, so what an earlier session
@@ -449,7 +454,7 @@ free_session_scope() {
         echo "concierge: $scope holds no claude, only ${#pids[@]} process(es) an earlier session left; moving them aside" >&2
         busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
             org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
-            "spira-concierge-leftovers-$(cat /proc/sys/kernel/random/uuid).scope" fail 1 PIDs au "${#pids[@]}" "${pids[@]}" 0 \
+            "spira-concierge-leftovers-$(new_uuid).scope" fail 1 PIDs au "${#pids[@]}" "${pids[@]}" 0 \
             || { [ -z "${MON_PID:-}" ] || kill "$MON_PID" 2>/dev/null; echo "concierge: could not move the leftovers out of $scope" >&2; return 1; }
     else
         systemctl --user stop "$scope" 2>/dev/null
@@ -586,8 +591,8 @@ start)
             [ "${CONCIERGE_RECOVER_HEADLESS:-0}" = 1 ] || exit 3
             printf '  recovering: killing headless pid %s\n' "$_live" >&2
             kill "$_live" 2>/dev/null
-            for _i in 1 2 3 4 5 6 7 8 9 10; do [ -d "/proc/$_live" ] || break; sleep 0.5; done
-            [ -d "/proc/$_live" ] && { printf '  pid %s did not exit; not starting a second\n' "$_live" >&2; exit 3; }
+            for _i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$_live" 2>/dev/null || break; sleep 0.5; done
+            kill -0 "$_live" 2>/dev/null && { printf '  pid %s did not exit; not starting a second\n' "$_live" >&2; exit 3; }
         }
     fi
     command -v claude >/dev/null || { echo "concierge: claude not on PATH" >&2; exit 1; }
@@ -653,7 +658,7 @@ start)
     # id of this launcher's choosing, a resume keeps the one already recorded. The hook never
     # writes the record, so a crashed client's SessionEnd not running changes nothing.
     FRESH_ID=""
-    [ -n "$RESUME_ID" ] || FRESH_ID="$(cat /proc/sys/kernel/random/uuid)"
+    [ -n "$RESUME_ID" ] || FRESH_ID="$(new_uuid)"
     write_launcher "$RESUME_ID" "$FRESH_ID"
     [ -z "$FRESH_ID" ] || concierge_record "$FRESH_ID" || { echo "concierge: cannot write the session record" >&2; exit 1; }
     # concierge.service is Type=oneshot/KillMode=control-group: when start exits, systemd
@@ -677,7 +682,7 @@ start)
     # A unit started while the server was already up holds nothing, and --remain-after-exit
     # would keep it active; settle_tmux_units stops it and any earlier unit the server left.
     launch_tmux_unit() {
-        LAUNCH_UNIT="$TMUX_UNIT_PREFIX-$(cat /proc/sys/kernel/random/uuid)"
+        LAUNCH_UNIT="$TMUX_UNIT_PREFIX-$(new_uuid)"
         LAUNCH_PRIOR="$(cat "$TMUX_UNIT_FILE" 2>/dev/null)"
         LAUNCH_SERVER_WAS_UP=0
         $TM list-sessions >/dev/null 2>&1 && LAUNCH_SERVER_WAS_UP=1
@@ -713,7 +718,7 @@ start)
         # there is nothing left to resume. The id it replaces is kept as the record's `previous:`.
         printf 'concierge: --resume %s has no transcript any more — starting fresh\n' "$RESUME_ID" >&2
         # Regenerate rather than filter: the launcher is one line, so grep -v would delete it.
-        FRESH_ID="$(cat /proc/sys/kernel/random/uuid)"
+        FRESH_ID="$(new_uuid)"
         write_launcher "" "$FRESH_ID"
         concierge_record "$FRESH_ID" || { echo "concierge: cannot write the session record" >&2; exit 1; }
         $TM kill-session -t "$SESSION" 2>/dev/null

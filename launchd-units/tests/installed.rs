@@ -376,3 +376,28 @@ fn unitctl_speaks_as_systemctl_does() {
     assert_eq!(h.ctl(&["freeze", w]).0, 1);
     assert_eq!(h.ctl(&["show", "--sideways", w]).0, 1);
 }
+
+#[test]
+fn a_command_given_no_file_runs_as_told_and_what_it_leaves_stays_until_stopped() {
+    let h = Home::new("run");
+    let name = h.name("a.service");
+    let settings = [
+        "RemainAfterExit=yes".to_string(),
+        "CPUWeight=20".into(),
+        "MemoryMax=1".into(),
+        format!("StandardOutput=append:{}", h.file("out").display()),
+    ];
+    let argv = ["/bin/sh", "-c", "echo \"$A\" $(ps -o nice= -p $$); sleep 600 &"];
+    let argv = argv.map(String::from).to_vec();
+    let env = vec![("A".into(), "$A 'as is'".into())];
+    let not_held = h.units.run(&name, &settings, env, argv).unwrap();
+    assert_eq!(not_held, ["MemoryMax"]);
+    until("its command to leave one process", || {
+        let left = h.live(&name)?.members().len();
+        (left == 1 && !h.said("out").is_empty() && h.units.state(&name).unwrap() == State::Active)
+            .then_some(())
+    });
+    assert_eq!(h.said("out"), "$A 'as is' 7\n");
+    h.units.stop(&name).unwrap();
+    assert_eq!(h.units.state(&name).unwrap(), State::Inactive);
+}

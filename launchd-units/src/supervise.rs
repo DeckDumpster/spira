@@ -262,8 +262,13 @@ impl Supervisor<'_> {
         for c in std::iter::once(&main).chain(&spec.more) {
             how = self.main(&c.argv, began, start)?;
             if self.stopped || (failure(how) && !c.may_fail) {
-                break;
+                return Ok(how);
             }
+        }
+        if spec.remain && !failure(how) {
+            let up = self.enter(Phase::Up);
+            up.map_err(|e| io::Error::other(e.to_string()))?;
+            while !self.asked_within(Duration::from_secs(3600)) {}
         }
         Ok(how)
     }

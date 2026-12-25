@@ -21,4 +21,4 @@ pub use mac::*;
 #[cfg(target_os = "macos")]
 pub use supervise::supervise;
 #[cfg(target_os = "macos")]
-pub use unit_file::UnitFile;
+pub use unit_file::{nice_of, UnitFile, EVEN_WEIGHT};

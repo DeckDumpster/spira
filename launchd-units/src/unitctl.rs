@@ -6,11 +6,12 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args();
     let name = args.next().unwrap_or_default();
     let args = args.collect();
-    // Released under systemd-notify's name too, for the scripts a unit runs.
-    std::process::ExitCode::from(if name.ends_with("systemd-notify") {
-        mac::notify(args)
-    } else {
-        mac::main(args)
+    // Released under each of these names, for the programs that call them.
+    let name = name.rsplit('/').next().unwrap_or_default();
+    std::process::ExitCode::from(match name {
+        "systemd-notify" => mac::notify(args),
+        "systemd-run" => mac::transient(args),
+        _ => mac::main(args),
     })
 }
 
@@ -79,6 +80,83 @@ mod mac {
             }
         }
         Ok(a)
+    }
+
+    /// `systemd-run --user`: a command as a unit of its own. A Mac has no scopes, so with
+    /// `--scope` the command takes this process's place, in the unit that called.
+    pub fn transient(args: Vec<String>) -> u8 {
+        launch(args).unwrap_or_else(|e| {
+            eprintln!("systemd-run: {e}");
+            1
+        })
+    }
+
+    fn launch(args: Vec<String>) -> Result<u8, String> {
+        let (mut name, mut scope, mut quiet) = (None, false, false);
+        let (mut settings, mut env) = (Vec::new(), Vec::new());
+        let mut args = args.into_iter().peekable();
+        while let Some(arg) = args.next_if(|a| a.starts_with('-')) {
+            if arg == "--" {
+                break;
+            }
+            let (flag, given) = match arg.split_once('=') {
+                Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
+                _ => (arg, None),
+            };
+            let mut value = || {
+                let v = given.clone().or_else(|| args.next());
+                v.ok_or_else(|| format!("{flag} needs a value"))
+            };
+            match flag.as_str() {
+                "--unit" | "-u" => name = Some(value()?),
+                "--property" | "-p" => settings.push(value()?),
+                "--setenv" | "-E" => {
+                    let v = value()?;
+                    env.push(match v.split_once('=') {
+                        Some((k, v)) => (k.to_string(), v.to_string()),
+                        None => (v.clone(), std::env::var(&v).unwrap_or_default()),
+                    });
+                }
+                "--working-directory" => settings.push(format!("WorkingDirectory={}", value()?)),
+                "--description" => drop(value()?),
+                "--remain-after-exit" | "-r" => settings.push("RemainAfterExit=yes".into()),
+                "--scope" => scope = true,
+                "--quiet" | "-q" => quiet = true,
+                // One that has ended is always let go.
+                "--user" | "--collect" | "-G" => {}
+                _ => return Err(format!("unrecognized option '{flag}'")),
+            }
+        }
+        let argv: Vec<String> = args.collect();
+        let Some((program, rest)) = argv.split_first() else {
+            return Err("Command line to execute required.".into());
+        };
+        if let Some(bad) = settings
+            .iter()
+            .find(|s| s.contains('\n') || !s.contains('='))
+        {
+            return Err(format!("not a property: {bad:?}"));
+        }
+        if scope {
+            use std::os::unix::process::CommandExt as _;
+            // batch-job: exec-replaced
+            let mut c = std::process::Command::new(program);
+            return Err(format!("{program}: {}", c.args(rest).envs(env).exec()));
+        }
+        let name = name.unwrap_or_else(|| format!("run-{}", std::process::id()));
+        let name = match name.ends_with(".service") {
+            true => name,
+            false => format!("{name}.service"),
+        };
+        let units = Installed::shared().map_err(said)?;
+        let not_held = units.run(&name, &settings, env, argv).map_err(said)?;
+        if !quiet {
+            eprintln!("Running as unit: {name}");
+        }
+        if !not_held.is_empty() {
+            eprintln!("systemd-run: {name}: not held to {}", not_held.join(", "));
+        }
+        Ok(0)
     }
 
     /// Tells the unit's supervisor what `args` say; `--ready` is the one flag used.

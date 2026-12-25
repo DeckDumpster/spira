@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use launchd_units::{End, Fault, How, Installed, Record, Spec, State, Store, Watch};
+use launchd_units::{
+    nice_of, End, Fault, How, Installed, Record, Spec, State, Store, Watch, EVEN_WEIGHT,
+};
 
 use crate::ports::Clock;
 use crate::units::*;
@@ -13,8 +15,6 @@ use crate::{Result, RuntimeError};
 const NAME: &str = "launchd";
 /// What systemd gives a unit by default between asking it to end and killing it.
 const STOP_MS: u64 = 90_000;
-/// systemd's own default share.
-const EVEN_WEIGHT: u64 = 100;
 
 fn fault(f: Fault) -> RuntimeError {
     match f {
@@ -29,13 +29,6 @@ fn exit_of(how: How) -> Exit {
         How::Signal(s) | How::TimedOut(s) => Exit::Signal(s),
         How::Unknown => Exit::Unknown,
     }
-}
-
-/// The nice value that gives about `weight`'s share against an even one: each step is a factor
-/// of 1.25. A greater share than even takes root.
-fn nice_of(weight: u64) -> i32 {
-    let ratio = EVEN_WEIGHT as f64 / weight.max(1) as f64;
-    (ratio.ln() / 1.25f64.ln()).round().clamp(0.0, 20.0) as i32
 }
 
 /// What no Mac can hold a process to.

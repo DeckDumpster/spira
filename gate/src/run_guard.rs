@@ -64,6 +64,9 @@ fn in_own_scope(args: &[&str]) -> std::process::Command {
 
 /// Err is why nothing here can leave the run's unit.
 fn user_manager() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        return Err("a Mac has no scopes".into());
+    }
     let out = in_own_scope(&["true"])
         .output()
         .map_err(|e| format!("systemd-run: {e}"))?;
