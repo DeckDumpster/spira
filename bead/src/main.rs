@@ -1089,12 +1089,7 @@ fn with_target_line(target: &str, body_file: Option<&str>) -> Result<String, Str
 
 /// The calling process's command line, NUL-separated; empty when it cannot be read.
 fn parent_cmdline() -> Vec<u8> {
-    std::fs::read(format!(
-        "{}/{}/cmdline",
-        system_paths::PROC,
-        std::os::unix::process::parent_id()
-    ))
-    .unwrap_or_default()
+    spira_config::proc_table::cmdline(std::os::unix::process::parent_id()).unwrap_or_default()
 }
 
 fn cmd_file(home: &str, args: &[String], _parent_cmdline: &[u8]) -> i32 {

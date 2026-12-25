@@ -916,7 +916,7 @@ fn drain(parsed: DrainArgs) -> i32 {
 
 fn owner_alive(d: &spira_world::drain::Drain) -> Option<bool> {
     if let Some(pid) = d.owner_pid {
-        return Some(std::path::Path::new(&format!("{}/{pid}", system_paths::PROC)).exists());
+        return Some(spira_config::proc_table::exists_named(&pid.to_string()));
     }
     d.owner_unit
         .as_deref()
@@ -1381,7 +1381,7 @@ fn cmd_status() -> i32 {
             let worker_paths = spira_world::live_worker_paths(&home, &prod);
             let worker_refs: Vec<&str> = worker_paths.iter().map(String::as_str).collect();
             let wcount = spira_world::proc::live_workers(
-                std::path::Path::new(system_paths::PROC),
+                &spira_config::proc_table::cmdlines(),
                 &worker_refs,
             )
             .len();

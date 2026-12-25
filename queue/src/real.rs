@@ -3728,7 +3728,7 @@ impl Env for SysEnv {
         let pid = facts
             .main_pid
             .ok_or_else(|| format!("{unit} has no running process"))?;
-        let environ = fs::read(format!("{}/{pid}/environ", system_paths::PROC))
+        let environ = spira_config::proc_table::environ(pid)
             .map_err(|e| format!("cannot read the environment of {unit} (pid {pid}): {e}"))?;
         Ok(unit_environment(&environ))
     }

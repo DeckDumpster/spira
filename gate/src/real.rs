@@ -602,12 +602,7 @@ fn trim_nl(s: String) -> String {
 
 /// This box's one-minute load average.
 pub fn load1() -> Option<f64> {
-    std::fs::read_to_string(format!("{}/loadavg", system_paths::PROC))
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+    spira_config::proc_table::load_average()
 }
 
 /// An unreadable key sends nothing, as an empty one does.
@@ -1366,19 +1361,7 @@ impl World for Real {
         }
     }
     fn mem_avail_mib(&self) -> u64 {
-        fs::read_to_string(format!("{}/meminfo", system_paths::PROC))
-            .ok()
-            .and_then(|m| {
-                m.lines()
-                    .find(|l| l.starts_with("MemAvailable"))
-                    .and_then(|l| {
-                        l.split_whitespace()
-                            .nth(1)
-                            .and_then(|k| k.parse::<u64>().ok())
-                    })
-            })
-            .map(|kib| kib / 1024)
-            .unwrap_or(1600)
+        spira_config::proc_table::memory_available_kib().map_or(1600, |kib| kib / 1024)
     }
     fn admission_try(&self, dir: &Path, slot: u64, who: &str) -> bool {
         let Ok(f) = OpenOptions::new()

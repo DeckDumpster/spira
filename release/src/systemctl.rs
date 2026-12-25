@@ -269,11 +269,10 @@ pub fn unanswered(e: &str) -> bool {
     e.contains("no reply within")
 }
 
-/// Where each of `pids` is executing from, as `/proc/<pid>/exe` resolves; a pid that is gone
-/// or unreadable is left out.
+/// The program file each of `pids` runs; a pid that is gone or unreadable is left out.
 pub fn exes_of(pids: &[u32]) -> Vec<std::path::PathBuf> {
     pids.iter()
-        .filter_map(|p| std::fs::read_link(format!("{}/{p}/exe", system_paths::PROC)).ok())
+        .filter_map(|p| spira_config::proc_table::exe(*p))
         .collect()
 }
 

@@ -1070,9 +1070,7 @@ fn forget_if_gone(session: &Session, deps: &Deps) {
 }
 
 fn pid_alive(pid: &str) -> bool {
-    !pid.is_empty()
-        && pid.chars().all(|c| c.is_ascii_digit())
-        && Path::new(system_paths::PROC).join(pid).exists()
+    spira_config::proc_table::exists_named(pid)
 }
 
 #[derive(Debug, PartialEq)]
@@ -2791,7 +2789,7 @@ fn run_recorded(
         nproc: util::nproc(),
         ceiling: s.maxpar_ceiling,
         mem_avail_mib: s.mem_avail_mib.unwrap_or_else(|| {
-            util::meminfo_kb(&meminfo, "MemAvailable").unwrap_or(0) as i64 / 1024
+            spira_config::proc_table::memory_available_kib().unwrap_or(0) as i64 / 1024
         }),
         mem_reserve_mib: s.mem_reserve_mib,
         mem_per_suite_mib: s.mem_per_suite_mib,

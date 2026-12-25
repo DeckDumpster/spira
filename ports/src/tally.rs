@@ -53,6 +53,7 @@ pub fn read_calls_since(before: u64) -> Option<u64> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test_id(tfhbfyn)]
     #[test]
     fn the_threads_read_calls_rise_with_each_read_and_a_sample_does_not_count_itself() {

@@ -678,36 +678,11 @@ pub fn mtime_age_secs(path: &Path) -> Option<i64> {
     Some((now() - secs).max(0))
 }
 
-/// When `pid` started, in epoch seconds: the boot time plus its start offset. Both are fixed
-/// for the life of the process, so every read of one process answers the same second.
+/// When `pid` started, in epoch seconds. It is fixed for the life of the process, so every read
+/// of one process answers the same second.
 pub fn proc_started(pid: i64) -> Option<i64> {
-    let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    let system = std::fs::read_to_string(format!("{}/stat", system_paths::PROC)).ok()?;
-    started_from(&stat, &system, clock_ticks()?)
-}
-
-fn start_ticks(stat: &str) -> Option<i64> {
-    stat[stat.rfind(')')? + 1..]
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
-}
-
-fn started_from(stat: &str, system_stat: &str, ticks: i64) -> Option<i64> {
-    let boot: i64 = system_stat
-        .lines()
-        .find_map(|l| l.strip_prefix("btime "))?
-        .trim()
-        .parse()
-        .ok()?;
-    Some(boot + start_ticks(stat)? / ticks.max(1))
-}
-
-fn clock_ticks() -> Option<i64> {
-    // SAFETY: sysconf reads a constant and has no preconditions.
-    let t = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    (t > 0).then_some(t as i64)
+    let seen = spira_config::proc_table::info(u32::try_from(pid).ok()?)?;
+    spira_config::proc_table::started_epoch(seen.start)
 }
 
 pub fn sleep(d: Duration) {
@@ -758,13 +733,7 @@ mod tests {
 
     #[test_id(tnttjuj)]
     #[test]
-    fn a_start_time_is_the_boot_time_plus_the_start_tick_and_does_not_move_between_reads() {
-        let stat = "4242 (a (weird) name) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 50000 1000 200";
-        assert_eq!(
-            started_from(stat, "cpu 1 2\nbtime 1800000000\n", 100),
-            Some(1_800_000_500)
-        );
-        assert_eq!(started_from(stat, "cpu 1 2\n", 100), None);
+    fn a_start_time_does_not_move_between_reads() {
         let me = std::process::id() as i64;
         assert!(proc_started(me).is_some());
         assert_eq!(proc_started(me), proc_started(me));

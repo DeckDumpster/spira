@@ -121,23 +121,14 @@ fn stirred(
 /// Whether `pid` has begun to exit. Its `io` is unreadable from then on, so a window reads it as
 /// still; the pidfd says so only once it has finished.
 fn exiting(pid: u32) -> bool {
-    const PF_EXITING: u64 = 0x4;
-    // Field 9 of `stat`, the flags; the list starts at field 3.
-    compile_clock::process_stat_fields(pid)
-        .and_then(|f| f.get(6)?.parse::<u64>().ok())
-        .is_some_and(|flags| flags & PF_EXITING != 0)
+    spira_config::proc_table::info(pid).is_some_and(|i| i.exiting)
 }
 
 /// The CPU ticks each compiler in `tree` has used.
 fn compiler_cpu(tree: &[Proc]) -> Vec<(u32, u64)> {
     tree.iter()
         .filter(|p| is_compiler(p.argv.split(' ').next().unwrap_or_default()))
-        .filter_map(|p| {
-            // Fields 14 and 15 of `stat`, utime and stime; the list starts at field 3.
-            let f = compile_clock::process_stat_fields(p.pid)?;
-            let tick = |i: usize| f.get(i)?.parse::<u64>().ok();
-            Some((p.pid, tick(11)? + tick(12)?))
-        })
+        .filter_map(|p| Some((p.pid, spira_config::proc_table::cpu_ticks(p.pid)?)))
         .collect()
 }
 

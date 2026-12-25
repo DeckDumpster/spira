@@ -1338,21 +1338,8 @@ fn session_of(window: &str) -> &str {
 /// MUST NEVER answer 0 for "could not tell": every caller compares this against a file
 /// mtime, and 0 reads as "running code from before the file existed", forcing a respawn.
 fn proc_start(pid: i32) -> Option<i64> {
-    let stat = fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    let close = stat.rfind(')')?;
-    let rest = stat.get(close + 1..)?;
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    // state(0) ppid(1) pgrp(2) session(3) tty_nr(4) tpgid(5) flags(6) minflt(7) cminflt(8)
-    // majflt(9) cmajflt(10) utime(11) stime(12) cutime(13) cstime(14) priority(15) nice(16)
-    // num_threads(17) itrealvalue(18) starttime(19) — field 21 overall, index 19 after the
-    // `)`. Converted to wall-clock via the kernel boot time and clock ticks/sec.
-    let starttime_ticks: i64 = fields.get(19)?.parse().ok()?;
-    let hz = 100i64; // sysconf(_SC_CLK_TCK); 100 on every Linux this harness targets.
-    let uptime = fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?;
-    let uptime_secs: f64 = uptime.split_whitespace().next()?.parse().ok()?;
-    let now = now_epoch();
-    let boot_time = now - uptime_secs as i64;
-    Some(boot_time + starttime_ticks / hz)
+    let seen = spira_config::proc_table::info(u32::try_from(pid).ok()?)?;
+    spira_config::proc_table::started_epoch(seen.start)
 }
 
 fn chrono_like_timestamp() -> String {

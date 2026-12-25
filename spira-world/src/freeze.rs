@@ -31,9 +31,7 @@ pub fn read_maintenance(run_dir: &Path) -> Option<Maintenance> {
 }
 
 pub fn owner_alive(m: &Maintenance) -> bool {
-    Path::new(system_paths::PROC)
-        .join(m.pid.to_string())
-        .exists()
+    spira_config::proc_table::exists_named(&m.pid.to_string())
 }
 
 /// The drop-in written beside the frozen unit.

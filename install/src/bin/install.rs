@@ -1952,20 +1952,10 @@ fn conflicts(instance: &str, sites: &Sites) -> Result<(), install::guards::Confl
 }
 
 fn proc_cmdlines() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(system_paths::PROC) else {
-        return out;
-    };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if !name.chars().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        if let Ok(cmd) = std::fs::read(e.path().join("cmdline")) {
-            out.push((name, String::from_utf8_lossy(&cmd).to_string()));
-        }
-    }
-    out
+    spira_config::proc_table::cmdlines()
+        .into_iter()
+        .map(|(pid, cmd)| (pid.to_string(), String::from_utf8_lossy(&cmd).into_owned()))
+        .collect()
 }
 
 fn flock_free(path: &Path) -> Result<bool, String> {

@@ -286,7 +286,7 @@ pub trait Inputs {
     }
     /// `pid`'s argv; None when it cannot be read.
     fn command_line(&self, pid: u32) -> Option<Vec<String>> {
-        let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).ok()?;
+        let raw = spira_config::proc_table::cmdline(pid).ok()?;
         Some(
             raw.split(|b| *b == 0)
                 .map(|a| String::from_utf8_lossy(a).into_owned())

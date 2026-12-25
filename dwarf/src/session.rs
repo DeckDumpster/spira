@@ -428,13 +428,13 @@ pub trait Beat: Send + Sync {
 /// capacity slot free within this window.
 const IDENTITY_TTL_FLOOR: i64 = 90;
 
-/// One process under the agent, as `/proc` tells it.
+/// One process under the agent, as the kernel tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
     pub pid: u32,
-    /// `stat` field 22: clock ticks after boot. With `pid`, names the process across reuse.
+    /// [`spira_config::proc_table::Info::start`]. With `pid`, names the process across reuse.
     pub start: u64,
-    /// Bytes it has written, to files, pipes and sockets alike; `None` when unreadable.
+    /// [`spira_config::proc_table::written`]; `None` when unreadable.
     pub wchar: Option<u64>,
     pub argv: String,
 }
@@ -443,14 +443,9 @@ const ARGV_MAX: usize = 200;
 
 /// `None` when the process is gone.
 fn read_proc(pid: u32) -> Option<Proc> {
-    let file = |name: &str| std::fs::read(format!("{}/{pid}/{name}", system_paths::PROC)).ok();
     let start = RealProcs.start_of(pid)?;
-    let wchar = file("io").and_then(|io| {
-        String::from_utf8_lossy(&io)
-            .lines()
-            .find_map(|l| l.strip_prefix("wchar:")?.trim().parse().ok())
-    });
-    let cmdline = file("cmdline").unwrap_or_default();
+    let wchar = spira_config::proc_table::written(pid);
+    let cmdline = spira_config::proc_table::cmdline(pid).unwrap_or_default();
     let mut argv: String = String::from_utf8_lossy(&cmdline)
         .trim_end_matches('\0')
         .chars()
@@ -485,19 +480,7 @@ pub fn descendants(agent: i32) -> Vec<Proc> {
 
 /// How long a process of this host has been running, in seconds.
 pub fn local_age_secs(p: &Proc) -> Option<i64> {
-    // SAFETY: sysconf reads a constant.
-    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    age_from(
-        &std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?,
-        p.start,
-        hz,
-    )
-}
-
-/// Seconds since a process that started `start` ticks after boot, from `/proc/uptime`'s text.
-fn age_from(uptime: &str, start: u64, hz: u64) -> Option<i64> {
-    let up = uptime.split_whitespace().next()?.parse::<f64>().ok()? as i64;
-    Some((up - i64::try_from(start.checked_div(hz)?).ok()?).max(0))
+    spira_config::proc_table::age_secs(p.start)
 }
 
 /// Whether the reading shows a new process, or output from one that was there before.
@@ -1695,19 +1678,6 @@ mod tests {
                 "at {t}"
             );
         }
-    }
-
-    #[test_id(t09i5ag)]
-    #[test]
-    fn an_age_is_uptime_less_the_start_and_unreadable_uptime_is_no_age() {
-        assert_eq!(age_from("5000.75 9000.00\n", 200_000, 100), Some(3000));
-        assert_eq!(
-            age_from("10.00 1.00", 200_000, 100),
-            Some(0),
-            "a start after the reading"
-        );
-        assert_eq!(age_from("", 200_000, 100), None);
-        assert_eq!(age_from("5000.75", 200_000, 0), None);
     }
 
     #[test_id(tds2j1d)]

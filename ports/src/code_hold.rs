@@ -213,7 +213,20 @@ pub fn vm_lck() -> Result<u64, String> {
         .ok_or_else(|| "no VmLck in /proc/self/status".to_string())
 }
 
+/// Only Linux holds a process's code, so nothing is locked and nothing is short.
+#[cfg(not(target_os = "linux"))]
+pub fn hold_process() -> Record {
+    Record {
+        bytes: 0,
+        held_bytes: 0,
+        held_through: None,
+        short_by: None,
+        errors: Vec::new(),
+    }
+}
+
 /// Holds this process's own code: see [`hold`].
+#[cfg(target_os = "linux")]
 pub fn hold_process() -> Record {
     let maps = std::fs::read_to_string(format!("{}/maps", system_paths::PROC_SELF));
     let exe = std::fs::read_link(format!("{}/exe", system_paths::PROC_SELF));

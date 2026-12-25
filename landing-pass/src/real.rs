@@ -2149,10 +2149,7 @@ pub struct RealProcs {
 }
 
 pub fn pid_alive(pid: &str) -> bool {
-    let pid = pid.trim();
-    !pid.is_empty()
-        && pid.chars().all(|c| c.is_ascii_digit())
-        && Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+    spira_config::proc_table::exists_named(pid.trim())
 }
 
 impl Procs for RealProcs {

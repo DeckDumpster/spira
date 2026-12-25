@@ -13,6 +13,7 @@ pub mod exit_fd;
 pub mod host;
 pub mod ids;
 pub mod paths;
+pub mod process;
 pub mod tally;
 pub mod test_id;
 pub mod toolkit;

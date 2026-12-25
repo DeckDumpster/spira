@@ -31,9 +31,7 @@ pub enum Holder {
 /// The pid recorded in a pidfile, if that process is alive.
 fn live_pid(pidfile: &Path) -> Option<u32> {
     let pid: u32 = std::fs::read_to_string(pidfile).ok()?.trim().parse().ok()?;
-    Path::new(&format!("{}/{pid}", system_paths::PROC))
-        .is_dir()
-        .then_some(pid)
+    spira_config::proc_table::exists(pid).then_some(pid)
 }
 
 /// Witnesses that somebody is working bead `id`; Some(why) when any says so.

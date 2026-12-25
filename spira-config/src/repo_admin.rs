@@ -1441,24 +1441,7 @@ fn worktree_root_under(run: &Path) -> PathBuf {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only probes for the pid; nothing is delivered.
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    let probe = rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-    probe && !is_dead_or_zombie(pid)
-}
-
-fn is_dead_or_zombie(pid: u32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)) else {
-        return false;
-    };
-    stat_state_is_gone(&stat)
-}
-
-fn stat_state_is_gone(stat: &str) -> bool {
-    let state = stat
-        .rsplit_once(')')
-        .and_then(|(_, r)| r.split_whitespace().next());
-    matches!(state, Some("Z" | "X"))
+    crate::proc_table::info(pid).is_some_and(|i| !i.ended)
 }
 
 /// A killed check leaves its registration locked, and `git worktree prune` skips a locked one.
@@ -2411,9 +2394,8 @@ mod tests {
             }
         };
         assert!(pid > 0);
-        let stat = format!("{}/{pid}/stat", system_paths::PROC);
         let mut polls = 0u64;
-        while !std::fs::read_to_string(&stat).is_ok_and(|s| stat_state_is_gone(&s)) {
+        while !crate::proc_table::info(pid as u32).is_some_and(|i| i.ended) {
             polls += 1;
             assert!(polls < 50_000_000, "child never became a zombie");
             std::thread::yield_now();
@@ -2445,15 +2427,6 @@ mod tests {
                 && lines[1].ends_with("repo-check-222-2 (pid 222 still running)"),
             "{lines:?}"
         );
-    }
-
-    #[test_id(tjfqc12)]
-    #[test]
-    fn a_stat_line_is_gone_only_in_state_z_or_x() {
-        assert!(stat_state_is_gone("5 (a) b) Z 1 2"));
-        assert!(stat_state_is_gone("5 (sleep) X 1 2"));
-        assert!(!stat_state_is_gone("5 (x Z) S 1 2"));
-        assert!(!stat_state_is_gone("garbage"));
     }
 
     fn local_checkout(d: &Path, with_origin: bool) -> PathBuf {

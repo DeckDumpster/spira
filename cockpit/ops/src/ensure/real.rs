@@ -301,13 +301,7 @@ impl RealPanes {
 }
 
 fn ppid(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
+    spira_config::proc_table::info(pid).map(|i| i.parent)
 }
 
 impl Panes for RealPanes {

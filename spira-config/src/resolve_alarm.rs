@@ -122,14 +122,7 @@ pub fn caller_of_process() -> String {
     let cgroup = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("cgroup"))
         .unwrap_or_default();
     let bead = std::env::var(BEAD_ENV).ok();
-    // SAFETY: getppid has no preconditions.
-    let ppid = unsafe { libc::getppid() };
-    let comm = std::fs::read_to_string(
-        Path::new(system_paths::PROC)
-            .join(ppid.to_string())
-            .join("comm"),
-    )
-    .ok();
+    let comm = crate::proc_table::name(std::os::unix::process::parent_id());
     caller(&cgroup, bead.as_deref(), comm.as_deref())
 }
 
@@ -147,22 +140,21 @@ pub fn program_of(cmdline: &[u8]) -> Option<String> {
 /// What names the failing process: its program, pid, its parent's program, and the two
 /// variables it resolved with; a variable that is not set reads `<unset>`.
 pub fn process_labels() -> Vec<(&'static str, String)> {
-    let program_at = |pid: &str| {
-        std::fs::read(Path::new(system_paths::PROC).join(pid).join("cmdline"))
+    let program_at = |pid: u32| {
+        crate::proc_table::cmdline(pid)
             .ok()
             .and_then(|c| program_of(&c))
             .unwrap_or_else(|| UNSET.to_string())
     };
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| UNSET.to_string());
-    // SAFETY: getpid and getppid have no preconditions.
-    let (pid, ppid) = unsafe { (libc::getpid(), libc::getppid()) };
+    let (pid, ppid) = (std::process::id(), std::os::unix::process::parent_id());
     vec![
         (
             "program",
             std::env::args().next().unwrap_or_else(|| UNSET.to_string()),
         ),
         ("pid", pid.to_string()),
-        ("parent_program", program_at(&ppid.to_string())),
+        ("parent_program", program_at(ppid)),
         (
             "spira_home",
             Some(crate::process::spira_home().display().to_string())

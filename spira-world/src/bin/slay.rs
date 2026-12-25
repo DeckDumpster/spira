@@ -35,8 +35,8 @@ fn epoch() -> u64 {
         .unwrap_or(0)
 }
 
-fn proc_dir(pid: &str) -> bool {
-    Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+fn pid_exists(pid: &str) -> bool {
+    spira_config::proc_table::exists_named(pid)
 }
 
 fn read_trim(p: &Path) -> String {
@@ -224,7 +224,7 @@ struct RealDwarf {
 
 impl Dwarf for RealDwarf {
     fn alive(&self, pid: &str) -> bool {
-        proc_dir(pid)
+        pid_exists(pid)
     }
 
     fn pidfile_remains(&self, id: &str) -> bool {
@@ -283,13 +283,13 @@ impl Dwarf for RealDwarf {
                 let _ = std::fs::remove_file(unit_model::fleet::start_record(pf));
             }
         };
-        if s.pid.is_empty() || !proc_dir(&s.pid) {
+        if s.pid.is_empty() || !pid_exists(&s.pid) {
             if let Some(pid) = holder.and_then(|h| slay::live_holder_pid(h, &RealProcs)) {
                 s.pid = pid.to_string();
                 forget(&pf);
             }
         }
-        if s.pid.is_empty() || !proc_dir(&s.pid) {
+        if s.pid.is_empty() || !pid_exists(&s.pid) {
             say.push(format!("dwarf: none running for {id} (no live pid file) — setting the bead and the work only"));
             forget(&pf);
             return s;
@@ -317,7 +317,7 @@ impl Dwarf for RealDwarf {
         let t0 = epoch();
         loop {
             let pf_exists = pf.as_ref().is_some_and(|p| p.is_file());
-            if !pf_exists && !proc_dir(&s.pid) {
+            if !pf_exists && !pid_exists(&s.pid) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_secs(1)); // waits-on: the dwarf's exit; KILL after 60s
@@ -329,7 +329,7 @@ impl Dwarf for RealDwarf {
                 break;
             }
         }
-        if proc_dir(&s.pid) {
+        if pid_exists(&s.pid) {
             say.push(format!(
                 "dwarf: pid {} SURVIVED a KILL — investigate by hand",
                 s.pid

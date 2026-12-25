@@ -1208,15 +1208,10 @@ fn group_live(pgid: i32) -> bool {
 }
 
 fn leader_is_zombie(pid: i32) -> bool {
-    let stat = fs::read_to_string(
-        Path::new(system_paths::PROC)
-            .join(pid.to_string())
-            .join("stat"),
-    )
-    .unwrap_or_default();
-    stat.rsplit_once(')')
-        .and_then(|(_, rest)| rest.trim_start().chars().next())
-        == Some('Z')
+    u32::try_from(pid)
+        .ok()
+        .and_then(spira_config::proc_table::info)
+        .is_some_and(|i| i.ended)
 }
 
 /// When the process started, which tells a pid's reuse.

@@ -67,7 +67,7 @@ pub fn spira_caller() -> Option<String> {
         if pid == 1 {
             break;
         }
-        let Ok(raw) = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)) else {
+        let Ok(raw) = spira_config::proc_table::cmdline(pid) else {
             break;
         };
         let cmd: Vec<String> = raw
@@ -89,20 +89,10 @@ pub fn spira_caller() -> Option<String> {
         if let Some(name) = first {
             out.push(name);
         }
-        let Ok(stat) = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)) else {
+        let Some(seen) = spira_config::proc_table::info(pid) else {
             break;
         };
-        let Some(ppid) = stat
-            .rsplit(')')
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
-            break;
-        };
-        pid = ppid;
+        pid = seen.parent;
     }
     if out.is_empty() {
         None
@@ -171,10 +161,7 @@ pub fn worktree_of(repo: &Path, br: &str) -> Option<PathBuf> {
 }
 
 fn pid_alive(pid: &str) -> bool {
-    let pid = pid.trim();
-    !pid.is_empty()
-        && pid.chars().all(|c| c.is_ascii_digit())
-        && Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+    spira_config::proc_table::exists_named(pid.trim())
 }
 
 /// lib.sh `hold_alive <pidfile>`: 0 if the recorded pid is a live process. Unlike
@@ -1711,7 +1698,7 @@ mod tests {
 
         let run = tempdir();
         let mut child = Kill(Some(
-            Command::new(format!("{}/cat", system_paths::USR_BIN))
+            Command::new("cat")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
