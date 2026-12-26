@@ -169,7 +169,8 @@ state="$STUB_STATE"
 case "$verb" in
 info)
     case "$*" in
-    *DockerRootDir*) [ -n "${STUB_NO_STORAGE:-}" ] || echo "$STUB_STORAGE" ;;
+    *DockerRootDir*) [ -z "${STUB_INFO_ERRS:-}" ] || { echo "$STUB_INFO_ERRS" >&2; exit 1; }
+        [ -n "${STUB_NO_STORAGE:-}" ] || echo "$STUB_STORAGE" ;;
     *) if [ -n "${STUB_ROOTFUL:-}" ]; then echo '{"SecurityOptions":["name=seccomp"]}'; else echo '{"SecurityOptions":["name=seccomp","name=rootless"]}'; fi ;;
     esac ;;
 run)
@@ -236,7 +237,9 @@ ps)
         if [ "$seen" -lt "$STUB_PS_REFUSES" ]; then echo $((seen + 1)) > "$state/../ps-refused"; echo "Error: the listing is busy" >&2; exit 125; fi
     fi
     f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; [ ! -p "${STUB_LISTED:-}" ] || echo "$f" > "$STUB_LISTED"; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
-image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac
+image) [ -z "${STUB_IMAGE_HANGS:-}" ] || case "$*" in *"$STUB_IMAGE_HANGS"*) exec sleep 600 ;; esac
+    [ -z "${STUB_IMAGE_ERRS:-}" ] || case "$*" in *"$STUB_IMAGE_ERRS"*) echo "Error: the image store is locked" >&2; [ "$me" = docker ] && exit 1 || exit 125 ;; esac
+    [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) [ "$me" = podman ] || { for last; do :; done; echo "Error: No such image: $last" >&2; }; exit 1 ;; esac
     case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
 exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
 *) ;;
@@ -1023,8 +1026,11 @@ fn a_host_with_no_installed_plugin_copy_still_gives_a_verdict_and_mounts_no_plug
 #[test_id(tqkdaz9)]
 #[test]
 fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing() {
-    for fence in ["grafana", "metrics"] {
-        let mut rig = Rig::new(Backend::Podman);
+    for (b, fence) in BOTH
+        .into_iter()
+        .flat_map(|b| [(b, "grafana"), (b, "metrics")])
+    {
+        let mut rig = Rig::new(b);
         write(rig.dir.join("logs"), PROVISIONED);
         rig.set("STUB_IMAGE_ABSENT", "1");
         let (rc, out) = if fence == "grafana" {
@@ -1034,8 +1040,14 @@ fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing
         };
         assert_eq!(rc, 75, "{fence}: {out}");
         assert!(
-            out.contains(": could not run: podman has no docker.io/")
-                && out.contains("pulls nothing"),
+            out.contains(&format!(
+                ": could not run: {} has no docker.io/",
+                if b == Backend::Docker {
+                    "docker"
+                } else {
+                    "podman"
+                }
+            )) && out.contains("pulls nothing"),
             "{fence}: {out}"
         );
         assert!(
@@ -1078,6 +1090,77 @@ fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing
             "{:?}",
             rig.calls()
         );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tk4w8rd)]
+#[test]
+fn a_client_that_hangs_or_errs_on_the_image_check_is_asked_once_more_and_is_the_hosts_fault() {
+    let image = "docker.io/grafana/grafana:";
+    let cases = [
+        (Backend::Podman, "STUB_IMAGE_HANGS", "no answer within 5s"),
+        (
+            Backend::Podman,
+            "STUB_IMAGE_ERRS",
+            "Error: the image store is locked",
+        ),
+        (
+            Backend::Docker,
+            "STUB_IMAGE_ERRS",
+            "Error: the image store is locked",
+        ),
+    ];
+    for (b, knob, cause) in cases {
+        for fence in ["grafana", "metrics"] {
+            let mut rig = Rig::new(b);
+            write(rig.dir.join("logs"), PROVISIONED);
+            rig.set(knob, "grafana/grafana");
+            write(
+                rig.dir.join("run-out"),
+                "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+            );
+            let (rc, out) = if fence == "grafana" {
+                rig.grafana(&["--force"])
+            } else {
+                rig.metrics(&["--force"])
+            };
+            assert_eq!(rc, 75, "{fence} {knob}: {out}");
+            let said = format!("could not say whether it has {image}");
+            let (_, why) = gate::parse::fence_could_not_run(
+                out.lines().find(|l| l.contains(&said)).unwrap_or(""),
+            )
+            .unwrap_or_else(|| panic!("{fence} {knob}: {out}"));
+            assert!(
+                why.starts_with(&format!(
+                    "{} {said}",
+                    if b == Backend::Docker {
+                        "docker"
+                    } else {
+                        "podman"
+                    }
+                )) && why.contains(cause)
+                    && why.contains("this is the host, not the branch"),
+                "{fence} {knob}: {out}"
+            );
+            assert!(
+                !out.contains(&format!("has no {image}")) && !out.contains("pulls nothing"),
+                "{fence} {knob}: {out}"
+            );
+            let asked: Vec<String> = rig
+                .calls()
+                .into_iter()
+                .filter(|c| c.contains(" image ") && c.contains(image))
+                .collect();
+            assert_eq!(asked.len(), 2, "{fence} {knob}: {asked:?}");
+            assert!(
+                !rig.calls()
+                    .iter()
+                    .any(|c| c.contains(" pull ") || (c.contains(" run ") && c.contains(image))),
+                "{:?}",
+                rig.calls()
+            );
+        }
     }
 }
 
@@ -1639,18 +1722,24 @@ fn round_image_preflight_and_metrics_ready_leave_no_container_at_their_time_limi
 #[test_id(tx2b9ge)]
 #[test]
 fn round_image_preflight_refuses_a_daemon_that_reports_no_storage_directory() {
-    let mut rig = Rig::new(Backend::Docker);
-    rig.disk("1:1", 0);
-    rig.set("STUB_NO_STORAGE", "1");
-    let (rc, out) = rig.preflight(&["--force"]);
-    assert_eq!(rc, 75, "{out}");
-    assert!(
-        out.contains("docker")
-            && out.contains(&rig.endpoint)
-            && out.contains("no storage directory"),
-        "{out}"
-    );
-    assert!(!rig.calls().iter().any(|c| c.contains(" run ")));
+    for (knob, said) in [
+        ("STUB_NO_STORAGE", "the daemon reports no storage directory"),
+        (
+            "STUB_INFO_ERRS",
+            "the daemon did not say where it keeps its storage (Error: the daemon is busy)",
+        ),
+    ] {
+        let mut rig = Rig::new(Backend::Docker);
+        rig.disk("1:1", 0);
+        rig.set(knob, "Error: the daemon is busy");
+        let (rc, out) = rig.preflight(&["--force"]);
+        assert_eq!(rc, 75, "{out}");
+        assert!(
+            out.contains("docker") && out.contains(&rig.endpoint) && out.contains(said),
+            "{out}"
+        );
+        assert!(!rig.calls().iter().any(|c| c.contains(" run ")));
+    }
 }
 
 // covers: UC-safety-fences-36
