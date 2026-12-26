@@ -21,8 +21,8 @@ mod source_text;
 pub mod stall;
 pub use source_text::{rejoined_calls, unwrapped_source};
 pub use spira_test_support::{
-    alive, await_file, env_read, gone, gone_in, manifest_dir, write_exe, ChildGuard, Deadline,
-    EnvGuard, EnvReadGuard, Signal, TempDir,
+    alive, await_file, env_read, gone, gone_in, manifest_dir, write_exe, write_exe_answering,
+    ChildGuard, Deadline, EnvGuard, EnvReadGuard, Signal, TempDir,
 };
 
 thread_local! {

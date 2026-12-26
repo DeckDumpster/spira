@@ -60,16 +60,32 @@ ctr_remove() {   # ctr_remove <name>...: removes each container, asking again af
     return "$left"
 }
 
-ctr_image_present() {   # ctr_image_present <image>
-    if [ "$CTR_BACKEND" = podman ]; then timeout 5 "${CTR[@]}" image exists "$1" 2>/dev/null
-    else timeout 5 "${CTR[@]}" image inspect "$1" >/dev/null 2>&1; fi
+ctr_unanswered() {   # ctr_unanswered <rc> <output>: the client's own last line, or that it gave none in time
+    if [ "$1" = 124 ]; then echo "no answer within 5s"; else local o="${2##*$'\n'}"; echo "${o:-exit $1}"; fi
+}
+
+ctr_image_present() {   # ctr_image_present <fence> <image>: 0 present, 1 absent, 2 after saying why the backend could not tell
+    local out rc try
+    for try in 1 2; do
+        if [ "$CTR_BACKEND" = podman ]; then
+            out="$(timeout 5 "${CTR[@]}" image exists "$2" 2>&1 >/dev/null)"; rc=$?
+            case "$rc" in 0|1) return "$rc" ;; esac
+        else
+            out="$(timeout 5 "${CTR[@]}" image inspect "$2" 2>&1 >/dev/null)"; rc=$?
+            [ "$rc" = 0 ] && return 0
+            case "$out" in *"No such image"*) return 1 ;; esac   # docker ends 1 on any error, so only its words say absent
+        fi
+    done
+    echo "$1: could not run: $CTR_BACKEND could not say whether it has $2, asked twice ($(ctr_unanswered "$rc" "$out")); this is the host, not the branch" >&2
+    return 2
 }
 
 ctr_storage_dir() {   # prints the directory the daemon keeps its layers in, none for a backend whose storage the caller names; 1 when the daemon will not say
-    local dir
+    local dir rc
     [ "$CTR_BACKEND" = docker ] || return 0
-    dir="$(timeout 5 "${CTR[@]}" info --format '{{.DockerRootDir}}' 2>/dev/null)" && [ -n "$dir" ] \
-        || { echo "$1: container backend docker at $CTR_ENDPOINT: the daemon reports no storage directory" >&2; return 1; }
+    dir="$(timeout 5 "${CTR[@]}" info --format '{{.DockerRootDir}}' 2>&1)"; rc=$?
+    [ "$rc" = 0 ] || { echo "$1: container backend docker at $CTR_ENDPOINT: the daemon did not say where it keeps its storage ($(ctr_unanswered "$rc" "$dir"))" >&2; return 1; }
+    [ -n "$dir" ] || { echo "$1: container backend docker at $CTR_ENDPOINT: the daemon reports no storage directory" >&2; return 1; }
     printf '%s\n' "$dir"
 }
 

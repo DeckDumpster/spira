@@ -12,8 +12,10 @@ use rumqttc::Transport;
 use crate::MAX_PAYLOAD;
 
 const MAX_PACKET: usize = MAX_PAYLOAD + (4 << 10);
-/// rumqttc's MQTT 5 client has no way to turn keep-alive off; this is the longest the wire holds.
-const V5_KEEP_ALIVE: Duration = Duration::from_secs(u16::MAX as u64);
+/// rumqttc's MQTT 5 client has no way to turn keep-alive off, so this is long. It is not the longest
+/// the wire holds: mosquitto 2.0 files a client under the second its time runs out, in a ring as long
+/// as the longest time, and at the longest that is the second just past, so it drops the client.
+const V5_KEEP_ALIVE: Duration = Duration::from_secs(u16::MAX as u64 / 2);
 /// Between connects while a broker that has just made its socket is not yet listening on it.
 pub const LISTEN_PAUSE: Duration = Duration::from_millis(5);
 
@@ -188,6 +190,17 @@ pub fn poll_readable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tc5orxl)]
+    #[test]
+    fn a_client_does_not_ask_for_the_longest_keep_alive_which_a_broker_ends_at_once() {
+        let asked = options_v5("c", "s", Duration::from_secs(1)).keep_alive();
+        assert!(asked >= Duration::from_secs(3600), "{asked:?}");
+        assert!(
+            asked < Duration::from_secs(u64::from(u16::MAX)),
+            "{asked:?}"
+        );
+    }
 
     #[test_id(tz1g496)]
     #[test]
