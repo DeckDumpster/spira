@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use testkit::ClearedEnv as _;
 
 use saga::{Body, Entry, Kind, Outcome, Sort, Speaker, Told};
 use serde_json::Value;
@@ -104,14 +105,13 @@ impl Lake {
         let mut c = Command::new("bash");
         c.arg(script())
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env(
                 "PATH",
                 format!(
-                    "{}:{}:{}",
+                    "{}:{}",
                     self.dir.join("bin").display(),
-                    system_paths::USR_BIN,
-                    system_paths::BIN
+                    testkit::script_path()
                 ),
             )
             .env("HOME", &*self.dir)
@@ -225,10 +225,10 @@ fn with_the_reader_settings_unset_it_says_so_and_reads_nothing() {
     let o = Command::new("bash")
         .arg(script())
         .arg("sessions")
-        .env_clear()
+        .env_cleared()
         .env(
             "PATH",
-            format!("{}:{}", l.dir.join("bin").display(), system_paths::BIN),
+            format!("{}:{}", l.dir.join("bin").display(), testkit::script_path()),
         )
         .env("HOME", &*l.dir)
         .env("SPIRA_TOML", &l.toml)

@@ -4,8 +4,8 @@ use crate::daemon_lock::{self, script_part as part};
 use round_vm::run::keep_top_files;
 use spira_test_id::test_id;
 use std::fs::{self, File};
-use std::path::Path as Path_;
 use std::process::Command;
+use testkit::ClearedEnv as _;
 use testkit::TempDir;
 
 fn functions() -> String {
@@ -70,13 +70,6 @@ fn pass_running(path: Path, info: &str, run: &str, held_at: Option<&str>) -> Pas
 /// As `pass`, with a daemon whose `docker import` does `import` and whose `docker run` of the
 /// probe container does `run`.
 fn pass_probing(path: Path, info: &str, import: &str, run: &str, held_at: Option<&str>) -> Pass {
-    assert!(
-        std::env::var("PATH")
-            .unwrap()
-            .split(':')
-            .any(|d| Path_::new(d).join("busybox").exists()),
-        "need busybox on PATH: the daemon probe builds its image from it"
-    );
     let d = TempDir::new("daemon-ready");
     d.mkdir("sock");
     d.mkdir("round-vm");
@@ -104,9 +97,9 @@ fn pass_probing(path: Path, info: &str, import: &str, run: &str, held_at: Option
     let out = Command::new("bash")
         .args(["-c", &script])
         .current_dir(d.path())
-        .env_clear()
+        .env_cleared()
         .env("HOME", d.path())
-        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("PATH", testkit::with_busybox(&d))
         .env(
             "ROUND_TEST_DOCKER_HOST",
             format!("unix://{}/sock/docker.sock", d.path().display()),

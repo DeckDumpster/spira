@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use testkit::ClearedEnv as _;
 use testkit::TempDir;
 
 fn script_fn(name: &str) -> String {
@@ -60,8 +61,8 @@ impl Daemon {
         let mut c = Command::new("bash");
         c.args(["-c", &script])
             .current_dir(self.dir.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env_cleared()
+            .env("PATH", testkit::with_busybox(self.dir.path()))
             .env("INV", invocation)
             .stderr(Stdio::piped());
         c
@@ -292,7 +293,7 @@ fn bash(script: &str) -> (Option<i32>, String) {
     let dir = TempDir::new("daemon-rc");
     let out = Command::new("bash")
         .args(["-c", &format!("set -uo pipefail\n{script}")])
-        .env_clear()
+        .env_cleared()
         .env("HOME", dir.path())
         .env("PATH", std::env::var_os("PATH").unwrap())
         .output()

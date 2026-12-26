@@ -6,6 +6,7 @@ use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use testkit::ClearedEnv as _;
 
 use saga::{Call, Kind, Speaker, Told};
 use serde_json::{json, Value};
@@ -196,7 +197,7 @@ impl World {
     fn spawn(&self, command: &str) -> Child {
         Command::new("bash")
             .args(["-c", command])
-            .env_clear()
+            .env_cleared()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.tree())
             .stdin(Stdio::piped())
@@ -518,7 +519,7 @@ fn descendants(pid: u32, out: &mut Vec<u32>) {
 }
 
 fn is_judge(pid: u32) -> bool {
-    std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC))
+    spira_config::proc_table::cmdline(pid)
         .is_ok_and(|c| c.split(|b| *b == 0).any(|a| a == b"--judge"))
 }
 

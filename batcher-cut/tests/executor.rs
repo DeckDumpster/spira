@@ -237,9 +237,10 @@ impl Fixture {
     fn process_env(&self) -> testkit::EnvGuard {
         let at = |name: &str| self.dir.path().join(name).display().to_string();
         let path = format!(
-            "{}:{}:/usr/bin:/bin",
+            "{}:{}:{}",
             at("bin"),
-            testkit::bin_exe("testenv").parent().unwrap().display()
+            testkit::bin_exe("testenv").parent().unwrap().display(),
+            testkit::script_path()
         );
         let (home, config) = (at(""), at("config.toml"));
         testkit::env(&[

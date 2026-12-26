@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use release::programs::{faults, problems, Limits, HUNG};
 
+/// A Mac inspects a script it has not run before, one at a time across the machine.
+const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 4000 } else { 400 });
 const LIMITS: Limits = Limits {
-    answer: Duration::from_millis(400),
-    exit: Duration::from_millis(400),
+    answer: LIMIT,
+    exit: LIMIT,
 };
 
 /// Reads one message and answers it on the socket, as a program does.

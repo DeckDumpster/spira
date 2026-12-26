@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
+use testkit::ClearedEnv as _;
 use testkit::TempDir;
 
 /// The client's time limit for a command that is expected to end well inside it.
@@ -182,7 +183,7 @@ impl Session {
         let child = Command::new("bash")
             .args(["-c", &line])
             .current_dir(&*self.dir)
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap())))
             .envs(driven.iter().map(|(d, _)| (dwarf::bound::TICKS_ENV, d)))

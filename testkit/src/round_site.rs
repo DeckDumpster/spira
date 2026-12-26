@@ -19,7 +19,7 @@ done
 echo "$verb $a_name $a_round" >> "$EX/calls"
 [ -e "$EX/down-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
 export SPIRA_TOML="$EX/config.toml" SPIRA_HOME=@SPIRA_HOME@
-export PATH="$EX/cargo/bin:/usr/bin:/bin"
+export PATH="$EX/cargo/bin:@PATH@"
 home="$EX/homes/$a_round"
 case $verb in
 driver) "$RV" driver ;;
@@ -184,6 +184,7 @@ impl Site {
             at("adapter"),
             &fill(ADAPTER)
                 .replace("@RV@", &format!("{:?}", round_vm.display().to_string()))
+                .replace("@PATH@", &crate::script_path())
                 .replace(
                     "@SPIRA_HOME@",
                     &format!("{:?}", spira_home.display().to_string()),

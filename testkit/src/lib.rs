@@ -1510,6 +1510,47 @@ mod tests {
     }
 }
 
+/// A child's cleared environment.
+pub trait ClearedEnv {
+    /// `env_clear`, but for the temp folder of a Mac's test: the sandbox there has no `/tmp` of
+    /// its own to give, so a child that is not told of the folder has none.
+    fn env_cleared(&mut self) -> &mut Self;
+}
+
+impl ClearedEnv for std::process::Command {
+    fn env_cleared(&mut self) -> &mut Self {
+        self.env_clear();
+        if cfg!(target_os = "macos") {
+            self.env("TMPDIR", std::env::temp_dir());
+        }
+        self
+    }
+}
+
+/// This process's PATH after a folder of `dir` holding a `busybox`, which a probe of a container
+/// daemon copies into its image; no Mac has one.
+pub fn with_busybox(dir: &Path) -> String {
+    let tools = dir.join("busybox-only");
+    std::fs::create_dir_all(&tools).unwrap();
+    write_exe(tools.join("busybox"), "#!/bin/sh\n");
+    format!("{}:{}", tools.display(), std::env::var("PATH").unwrap())
+}
+
+/// Gives `home` the pinned tools an installation puts there, which a program of the release looks
+/// for ahead of the system's: a Mac's own are too old, or absent.
+pub fn pinned_tools_in(home: &Path) {
+    if cfg!(target_os = "macos") {
+        let pinned = script_path();
+        let bin = pinned
+            .split(':')
+            .next()
+            .expect("the pinned folder is first");
+        let env = home.join(".local/lib/spira-env");
+        std::fs::create_dir_all(&env).unwrap();
+        std::os::unix::fs::symlink(bin, env.join("bin")).unwrap();
+    }
+}
+
 /// The PATH of a script run as a round would run it: the system's folders. A Mac's own shell and
 /// tools are not the ones the scripts are written for, so there the folder of the pinned ones,
 /// which this process's PATH holds, comes first.

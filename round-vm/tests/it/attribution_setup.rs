@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use testkit::ClearedEnv as _;
 
 use testkit::round_site::Site;
 
@@ -97,13 +98,14 @@ impl World {
     fn round_vm(&self, args: &[&str]) -> Command {
         let mut c = Command::new(testkit::bin_exe("round-vm"));
         c.args(args)
-            .env_clear()
+            .env_cleared()
             .env("HOME", self.dir.path())
             .env(
                 "PATH",
                 format!(
-                    "{}:/usr/bin:/bin",
-                    testkit::bin_exe("testenv").parent().unwrap().display()
+                    "{}:{}",
+                    testkit::bin_exe("testenv").parent().unwrap().display(),
+                    testkit::script_path()
                 ),
             )
             .env("TMPDIR", self.dir.path())

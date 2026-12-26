@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use testkit::ClearedEnv as _;
 
 use spira_otel::metrics::fixture::Capture;
 use testkit::{await_file, write_exe, TempDir};
@@ -118,16 +119,15 @@ impl Rig {
         let d = self.dir.path();
         let mut c = Command::new(repo().join("spira").join("lc-backup.sh"));
         c.args(args)
-            .env_clear()
+            .env_cleared()
             .env("HOME", d)
             .env(
                 "PATH",
                 format!(
-                    "{}:{}:{}:{}",
+                    "{}:{}:{}",
                     d.join("stubs").display(),
                     d.join("rel/bin").display(),
-                    system_paths::USR_BIN,
-                    system_paths::BIN
+                    testkit::script_path()
                 ),
             )
             .env("SPIRA_TOML", d.join(spira_config::FILE_NAME))

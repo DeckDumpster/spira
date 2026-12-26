@@ -7,6 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
+use testkit::ClearedEnv as _;
 
 const BUDGET_MS: &str = "1000";
 
@@ -149,7 +150,7 @@ impl Seed {
         let path = format!(
             "{}:{}",
             bins.parent().unwrap().display(),
-            system_paths::SYSTEM_PATH_MIN
+            testkit::script_path()
         );
         let Output {
             status,
@@ -158,7 +159,7 @@ impl Seed {
         } = Command::new("bash")
             .arg(self.tree.join("seed.sh"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .envs(lc.get_envs().filter_map(|(k, v)| Some((k, v?))))
             .env("PATH", path)
             .env("SPIRA_HOME", &self.tree)

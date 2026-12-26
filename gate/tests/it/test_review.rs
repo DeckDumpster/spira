@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use testkit::ClearedEnv as _;
 use testkit::TempDir;
 
 const OLD: &str = "told0001";
@@ -570,8 +571,8 @@ fn with_no_harness_home_the_command_still_names_each_id() {
         let out = std::process::Command::new(testkit::bin_exe("gate"))
             .arg("test-review")
             .args(ids)
-            .env_clear()
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env_cleared()
+            .env("PATH", testkit::script_path())
             .env("HOME", dir.path())
             .stdin(std::process::Stdio::null())
             .output()
@@ -598,8 +599,8 @@ fn the_detached_entry_takes_a_child_id_and_refuses_an_unsafe_one_as_usage() {
     let start = |bead: &str| {
         let out = std::process::Command::new(testkit::bin_exe("gate"))
             .args(["test-review-run", "not-the-home-repo", bead, "abc123"])
-            .env_clear()
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env_cleared()
+            .env("PATH", testkit::script_path())
             .env("HOME", repo.dir.path())
             .env("SPIRA_HOME", repo.root().join("spira"))
             .env("SPIRA_REPO", repo.root())

@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use testkit::ClearedEnv as _;
 use testkit::{git, TempDir};
 
 fn sys_path() -> String {
-    format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
+    testkit::script_path()
 }
 
 pub(crate) fn spira() -> PathBuf {
@@ -539,7 +540,7 @@ impl Rig {
         let mut c = Command::new("bash");
         c.arg(spira().join(script))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env(
                 "PATH",
                 format!(
@@ -1457,7 +1458,7 @@ fn decoy_log(rig: &Rig) -> String {
 fn assert_decoy_is_resolved_by_the_unfiltered_path(rig: &Rig, client: &str) {
     let o = Command::new("bash")
         .args(["-c", &format!("{client} info")])
-        .env_clear()
+        .env_cleared()
         .env(
             "PATH",
             format!("{}:{}", rig.dir.join("bin").display(), rig.system_path),

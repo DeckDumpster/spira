@@ -48,6 +48,7 @@ impl HeldLane {
         let toml = dir.join("config.toml");
         let bins = crate::bin_exe("bead");
         vec![
+            ("HOME", path(dir.join("home"))),
             ("SPIRA_TOML", path(toml)),
             ("SPIRA_HOME", path(home())),
             ("SPIRA_RELEASE", path(dir.join("release"))),

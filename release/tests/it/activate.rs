@@ -11,6 +11,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use testkit::ClearedEnv as _;
 
 use release::manifest::Manifest;
 use testkit::TempDir;
@@ -68,8 +69,9 @@ impl Install {
         testkit::write_exe(
             dir.join("systemctl"),
             &format!(
-                "#!/bin/sh\nshift\ncase \"$1\" in\nrestart) echo \"$2\" >> {}/restarts ;;\nesac\n",
-                dir.path().display()
+                "#!/bin/sh\nshift\ncase \"$1\" in\nrestart) echo \"$2\" >> {0}/restarts\n[ ! -e {0}/again/$2.json ] || mv {0}/again/$2.json \"{1}\" ;;\nesac\n",
+                dir.path().display(),
+                live_units(&dir).display(),
             ),
         );
         std::fs::write(
@@ -82,6 +84,8 @@ impl Install {
         .unwrap();
         let bus = dir.join("bus");
         serve_user_manager(UnixListener::bind(&bus).unwrap());
+        #[cfg(target_os = "macos")]
+        plant_live_units(&dir);
         let sha = sha.to_string();
         let install = Install { dir, bus, sha };
         install.seal();
@@ -116,7 +120,7 @@ impl Install {
     /// `command` with the fixture's environment and no other but `PATH`.
     fn isolated(&self, mut command: Command) -> Command {
         command
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.dir.join("home"))
             .env("SPIRA_UNIT_DIR", self.dir.join("units"))
@@ -168,7 +172,8 @@ impl Install {
     fn assert_activated(&self, out: Output) {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{}: {said}", out.status);
-        let restarts = std::fs::read_to_string(self.dir.join("restarts")).unwrap();
+        let restarts = std::fs::read_to_string(self.dir.join("restarts"))
+            .unwrap_or_else(|e| panic!("no restarts ({e}): {said}"));
         for unit in UNITS {
             assert!(restarts.lines().any(|l| l == unit), "{restarts}: {said}");
         }
@@ -280,6 +285,10 @@ fn verifying_then_activating_a_release_that_adds_a_key_counts_no_resolve_failure
     std::os::unix::fs::symlink(&older, install.dir.join("releases/current")).unwrap();
     let xdg = install.dir.join("xdg");
     std::fs::create_dir_all(xdg.join("systemd/user")).unwrap();
+    for unit in UNITS {
+        let own = xdg.join("systemd/user").join(unit);
+        std::os::unix::fs::symlink(install.dir.join("units").join(unit), own).unwrap();
+    }
     let spec = format!(
         "{}:{}",
         install.dir.join("base.toml").display(),
@@ -443,6 +452,35 @@ fn an_activation_inheriting_the_own_unit_redrives_locked_fd_succeeds() {
 
 /// Enough of the user manager's bus for `release` to watch a restart: every unit is `active`, and
 /// reading one is followed by the signal that a new invocation of it is up.
+/// Where a Mac's units say they run, in this install's home.
+fn live_units(dir: &Path) -> PathBuf {
+    dir.join("home/Library/Application Support/spira/units/live")
+}
+
+/// What the message bus answers on Linux, where a Mac's reader looks: both units up under this
+/// process, and beside them the run each has once it is restarted.
+#[cfg(target_os = "macos")]
+fn plant_live_units(dir: &Path) {
+    use spira_provider_sdk::process;
+    let config = dir.join("home/.config/systemd");
+    std::fs::create_dir_all(&config).unwrap();
+    std::os::unix::fs::symlink(dir.join("units"), config.join("user")).unwrap();
+    let own = std::process::id();
+    let start = process::info(own).unwrap().start;
+    for (at, run) in [(live_units(dir), 1), (dir.join("again"), 2)] {
+        std::fs::create_dir_all(&at).unwrap();
+        for unit in UNITS {
+            let record = serde_json::json!({
+                "name": unit, "invocation": format!("{unit}-{run}"), "started_ms": run,
+                "supervisor": {"pid": own, "start": start}, "boot": process::boot_id(),
+                "coalition": 0, "main": null, "phase": "Up", "since_ms": run,
+                "installed": true, "restarts": 0, "next_ms": null, "last_ms": null,
+            });
+            std::fs::write(at.join(format!("{unit}.json")), record.to_string()).unwrap();
+        }
+    }
+}
+
 fn serve_user_manager(listener: UnixListener) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {

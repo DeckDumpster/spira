@@ -426,6 +426,10 @@ fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
 
 #[test_id(togrycq)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "it is handed a rootless Docker, which only Linux runs"
+)]
 fn the_sandbox_hands_in_a_test_only_daemon_and_refuses_any_other() {
     let _env = testkit::env_read();
     let host = sandboxed(&[(DOCKER_HOST_KEY, "unix:///host/docker.sock")]);

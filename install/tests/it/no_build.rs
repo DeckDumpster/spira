@@ -2,6 +2,7 @@
 // programs its release carries, on a host that may have no `make` and no Rust toolchain.
 
 use std::process::Command;
+use testkit::ClearedEnv as _;
 
 #[test_id(tpnnzxg)]
 #[test]
@@ -50,12 +51,9 @@ fn an_install_reaches_the_database_phase_without_building_anything() {
     );
 
     let out = Command::new(testkit::bin_exe("spira-install"))
-        .env_clear()
+        .env_cleared()
         .env("HOME", &home)
-        .env(
-            "PATH",
-            format!("{}:{}", system_paths::USR_BIN, system_paths::BIN),
-        )
+        .env("PATH", testkit::script_path())
         .env("SPIRA_TOML", &config)
         .env("SPIRA_RELEASE", &release)
         // The conflict checks read this host's own processes and ports.

@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use testkit::ClearedEnv as _;
 
 use spira_config::writers::Writer;
 use testkit::TempDir;
@@ -78,7 +79,7 @@ fn install_tarball_over_a_release_converges_the_config_it_located_and_prints_wha
     let out = Command::new(testkit::bin_exe("release"))
         .args(["install-tarball", "--skip-restart"])
         .arg(&tarball)
-        .env_clear()
+        .env_cleared()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", dir.join("home"))
         .env("XDG_CONFIG_HOME", dir.join("xdg"))

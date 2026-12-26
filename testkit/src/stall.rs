@@ -71,6 +71,13 @@ pub fn timeout_block<'a>(log: &'a str, test: &str) -> Option<&'a str> {
 pub fn assert_capture(log: &str, test: &str) {
     let block =
         timeout_block(log, test).unwrap_or_else(|| panic!("no TIMEOUT line for {test}: {log}"));
+    if cfg!(target_os = "macos") {
+        // Its kernel publishes none of the rest.
+        for want in ["is being ended at its slow timeout", "threads: thread "] {
+            assert!(block.contains(want), "the block lacks {want:?}: {log}");
+        }
+        return;
+    }
     for want in [
         "is being ended at its slow timeout",
         "stall-capture: wchan: thread ",

@@ -84,7 +84,8 @@ impl Process {
     #[cfg(not(target_os = "linux"))]
     fn reported_ready(&self, _notify: &UnixDatagram, exit: &OwnedFd) -> bool {
         let deadline = crate::Deadline::after(FAILSAFE);
-        while std::os::unix::net::UnixStream::connect(self.listening()).is_err() {
+        let listens = |socket: &PathBuf| UnixStream::connect(socket).is_ok();
+        while !self.socket.as_ref().is_some_and(listens) {
             deadline.left("mosquitto never listened");
             if readable([exit.as_raw_fd()], POLL)[0] {
                 return false;

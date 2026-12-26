@@ -2,6 +2,7 @@
 //! run that shows real `tar` yields a release the native verify accepts.
 
 use std::process::{Command, Output};
+use testkit::ClearedEnv as _;
 
 use release::fsutil;
 use release::install::{RealUnpack, Unpack};
@@ -103,7 +104,7 @@ fn an_imported_real_tarball_verifies() {
             .arg(&releases)
             .arg("--run")
             .arg(dir.join("run"))
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", dir.join("home"))
             .env("SPIRA_TOML", &config)
@@ -348,7 +349,7 @@ fn a_release_binds_to_a_snapshot_commit_only_when_its_source_tree_is_exactly_the
             .arg(&releases)
             .arg("--run")
             .arg(dir.join("run"))
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", dir.join("home"))
             .env("SPIRA_TOML", &config)
@@ -454,7 +455,7 @@ fn a_release_whose_source_tracks_a_symlink_binds_to_a_snapshot_with_the_same_lin
             .arg(&releases)
             .arg("--run")
             .arg(dir.join("run"))
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", dir.join("home"))
             .env("SPIRA_TOML", &config)
