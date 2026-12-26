@@ -277,11 +277,9 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// A process with this pid exists (`[ -d /proc/$pid ]`).
+/// A process with this pid exists.
 pub fn pid_alive(pid: &str) -> bool {
-    !pid.is_empty()
-        && pid.chars().all(|c| c.is_ascii_digit())
-        && Path::new(system_paths::PROC).join(pid).is_dir()
+    spira_config::proc_table::exists_named(pid)
 }
 
 #[cfg(test)]

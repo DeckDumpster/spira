@@ -15,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use inotify::{EventMask, Inotify, WatchMask};
+use file_watch::{EventMask, Inotify, WatchMask};
 use serde::{Deserialize, Serialize};
 
 use super::archive::{self, Paths};

@@ -765,7 +765,7 @@ pub fn arm(cap: Cap) -> Armed {
 }
 
 pub(crate) fn argv_of(pid: u32) -> Option<Vec<String>> {
-    let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).ok()?;
+    let raw = spira_config::proc_table::cmdline(pid).ok()?;
     Some(argv_from(&raw))
 }
 

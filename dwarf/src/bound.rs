@@ -3,7 +3,7 @@
 //! the client ends the command at its time limit or when the command has been still too long.
 
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -121,23 +121,14 @@ fn stirred(
 /// Whether `pid` has begun to exit. Its `io` is unreadable from then on, so a window reads it as
 /// still; the pidfd says so only once it has finished.
 fn exiting(pid: u32) -> bool {
-    const PF_EXITING: u64 = 0x4;
-    // Field 9 of `stat`, the flags; the list starts at field 3.
-    compile_clock::process_stat_fields(pid)
-        .and_then(|f| f.get(6)?.parse::<u64>().ok())
-        .is_some_and(|flags| flags & PF_EXITING != 0)
+    spira_config::proc_table::info(pid).is_some_and(|i| i.exiting)
 }
 
 /// The CPU ticks each compiler in `tree` has used.
 fn compiler_cpu(tree: &[Proc]) -> Vec<(u32, u64)> {
     tree.iter()
         .filter(|p| is_compiler(p.argv.split(' ').next().unwrap_or_default()))
-        .filter_map(|p| {
-            // Fields 14 and 15 of `stat`, utime and stime; the list starts at field 3.
-            let f = compile_clock::process_stat_fields(p.pid)?;
-            let tick = |i: usize| f.get(i)?.parse::<u64>().ok();
-            Some((p.pid, tick(11)? + tick(12)?))
-        })
+        .filter_map(|p| Some((p.pid, spira_config::proc_table::cpu_ticks(p.pid)?)))
         .collect()
 }
 
@@ -286,6 +277,7 @@ pub fn run(silence: Duration, command: &str) -> i32 {
 
 fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
     // SAFETY: prctl with integer arguments.
+    #[cfg(target_os = "linux")]
     if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -295,15 +287,12 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
     cmd.env(compile_clock::DIR_ENV, &marks.dir);
     let start = Instant::now();
     let mut child = cmd.counted().spawn()?;
-    // SAFETY: pidfd_open returns a new descriptor that we own.
-    let pidfd = unsafe {
-        let fd = libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0);
-        if fd < 0 {
-            let e = std::io::Error::last_os_error();
+    let pidfd = match spira_provider_sdk::host::exit_fd(child.id()) {
+        Ok(fd) => fd,
+        Err(e) => {
             end_tree(&children);
             return Err(e);
         }
-        OwnedFd::from_raw_fd(fd as i32)
     };
 
     // Nothing is printed: the client has already taken the output, and says "timed out" itself.

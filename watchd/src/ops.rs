@@ -123,18 +123,11 @@ impl Ops for Real {
         }
         std::path::Path::new(prog).file_name()?.to_str()?;
         for pid in pids_with_arg(
-            std::path::Path::new(system_paths::PROC),
+            &spira_config::proc_table::cmdlines(),
             prog,
-            std::process::id() as i32,
+            std::process::id(),
         ) {
-            let fd_dir = format!("{}/{pid}/fd", system_paths::PROC);
-            let Ok(entries) = std::fs::read_dir(&fd_dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(link) = std::fs::read_link(entry.path()) else {
-                    continue;
-                };
+            for link in spira_config::proc_table::open_files(pid).unwrap_or_default() {
                 if !link.is_absolute() || !link.is_file() {
                     continue;
                 }
@@ -147,30 +140,17 @@ impl Ops for Real {
     }
 }
 
-/// Every pid under `proc_root` (but `except`) whose first three argv elements include `prog`,
-/// ascending — `/proc` read directly, never a `pgrep` child.
-pub fn pids_with_arg(proc_root: &std::path::Path, prog: &str, except: i32) -> Vec<i32> {
-    let Ok(entries) = std::fs::read_dir(proc_root) else {
-        return Vec::new();
-    };
-    let mut pids: Vec<i32> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-        .filter(|&pid| pid != except && cmdline_has_arg(proc_root, pid, prog))
+/// Every pid in `table` (but `except`) whose first three argv elements include `prog`,
+/// ascending — the process table read directly, never a `pgrep` child.
+pub fn pids_with_arg(table: &[(u32, Vec<u8>)], prog: &str, except: u32) -> Vec<u32> {
+    let named = |raw: &[u8]| raw.split(|&b| b == 0).take(3).any(|a| a == prog.as_bytes());
+    let mut pids: Vec<u32> = table
+        .iter()
+        .filter(|(pid, raw)| *pid != except && named(raw))
+        .map(|(pid, _)| *pid)
         .collect();
     pids.sort_unstable();
     pids
-}
-
-fn cmdline_has_arg(proc_root: &std::path::Path, pid: i32, target: &str) -> bool {
-    let Ok(raw) = std::fs::read(proc_root.join(pid.to_string()).join("cmdline")) else {
-        return false;
-    };
-    raw.split(|&b| b == 0).take(3).any(|arg| {
-        std::str::from_utf8(arg)
-            .map(|s| s == target)
-            .unwrap_or(false)
-    })
 }
 
 /// True when opening `path` and attempting a non-blocking exclusive flock FAILS — i.e.
@@ -234,20 +214,15 @@ mod real_tests {
 
     #[test_id(t2xxdls)]
     #[test]
-    fn pids_with_arg_reads_proc_argv_exactly_and_skips_the_excluded_pid() {
-        let tmp = testkit::TempDir::new("watchd-proc");
-        let root = tmp.path().to_path_buf();
-        for (pid, argv) in [
-            ("10", &b"usr/bin/foo\0--x\0"[..]),
-            ("11", b"bash\0usr/bin/foo\0"),
-            ("12", b"usr/bin/foobar\0"),
-            ("13", b"usr/bin/foo\0"),
-            ("self", b"usr/bin/foo\0"),
-        ] {
-            std::fs::create_dir_all(root.join(pid)).unwrap();
-            std::fs::write(root.join(pid).join("cmdline"), argv).unwrap();
-        }
-        assert_eq!(pids_with_arg(&root, "usr/bin/foo", 13), vec![10, 11]);
+    fn pids_with_arg_reads_argv_exactly_and_skips_the_excluded_pid() {
+        let table = [
+            (11, &b"bash\0usr/bin/foo\0"[..]),
+            (10, b"usr/bin/foo\0--x\0"),
+            (12, b"usr/bin/foobar\0"),
+            (13, b"usr/bin/foo\0"),
+        ]
+        .map(|(pid, argv)| (pid, argv.to_vec()));
+        assert_eq!(pids_with_arg(&table, "usr/bin/foo", 13), vec![10, 11]);
     }
 
     fn real_over(u: runtime::units::ScriptedUnits) -> Real {

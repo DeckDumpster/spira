@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::os::unix::io::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,18 +49,7 @@ pub fn install_signal_handlers() {
 fn close_inherited_fds(cmd: &mut Command) {
     unsafe {
         cmd.pre_exec(|| {
-            const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                libc::c_uint::MAX,
-                CLOSE_RANGE_CLOEXEC,
-            );
-            if r != 0 {
-                for fd in 3..4096 {
-                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
-            }
+            spira_provider_sdk::host::cloexec_above_stderr();
             Ok(())
         });
     }
@@ -216,19 +205,18 @@ impl Real {
     ) -> (i32, String) {
         let stall_ms = stall.as_ref().map(|w| w.bound_ms);
         let mut cpu_unreadable = false;
-        let mut fds = [0i32; 2];
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        let Ok((r, wr)) = std::io::pipe() else {
             return (
                 NOVERDICT_RC,
                 "gate: cannot open a pipe for the gate command".into(),
             );
-        }
-        let (r, wr) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+        };
+        let (r, wr) = (File::from(OwnedFd::from(r)), File::from(OwnedFd::from(wr)));
         let Ok(wr2) = wr.try_clone() else {
             return (NOVERDICT_RC, "gate: cannot duplicate the pipe".into());
         };
         let mut stall_note = String::new();
-        let mut c = Command::new("timeout");
+        let mut c = spira_config::bounded::timeout();
         if stall_ms.is_some() || deadline.is_some() {
             c.process_group(0);
         }
@@ -614,12 +602,7 @@ fn trim_nl(s: String) -> String {
 
 /// This box's one-minute load average.
 pub fn load1() -> Option<f64> {
-    std::fs::read_to_string(format!("{}/loadavg", system_paths::PROC))
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+    spira_config::proc_table::load_average()
 }
 
 /// An unreadable key sends nothing, as an empty one does.
@@ -1166,7 +1149,7 @@ impl World for Real {
         spira_otel::ops::emit(&self.otlp_endpoint(), "spira-gate", op);
     }
     fn yield_sh(&self, y: &Path, run: &str, args: &[&str]) -> String {
-        Command::new("timeout")
+        spira_config::bounded::timeout()
             .arg(YIELD_DEADLINE_SECS)
             .arg("bash")
             .arg(y)
@@ -1378,19 +1361,7 @@ impl World for Real {
         }
     }
     fn mem_avail_mib(&self) -> u64 {
-        fs::read_to_string(format!("{}/meminfo", system_paths::PROC))
-            .ok()
-            .and_then(|m| {
-                m.lines()
-                    .find(|l| l.starts_with("MemAvailable"))
-                    .and_then(|l| {
-                        l.split_whitespace()
-                            .nth(1)
-                            .and_then(|k| k.parse::<u64>().ok())
-                    })
-            })
-            .map(|kib| kib / 1024)
-            .unwrap_or(1600)
+        spira_config::proc_table::memory_available_kib().map_or(1600, |kib| kib / 1024)
     }
     fn admission_try(&self, dir: &Path, slot: u64, who: &str) -> bool {
         let Ok(f) = OpenOptions::new()
@@ -2005,6 +1976,14 @@ struct StallWatch<'a> {
     cpu: &'a dyn Fn() -> Option<u64>,
 }
 
+/// A Mac's coalition stands in for the cgroup: both are the unit this process runs in.
+#[cfg(target_os = "macos")]
+fn own_cgroup_cpu_usec() -> Option<u64> {
+    use spira_provider_sdk::process::{coalition, coalition_cpu_usec};
+    coalition_cpu_usec(coalition(std::process::id())?)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn own_cgroup_cpu_usec() -> Option<u64> {
     spira_otel::cgroup::Mark::own().map(|m| m.counters.cpu_usec)
 }

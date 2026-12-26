@@ -222,8 +222,10 @@ impl Kqueue {
         // SAFETY: `raw` is open and owned only here.
         let owned = unsafe { OwnedFd::from_raw_fd(raw) };
         // SAFETY: `owned` owns the kqueue descriptor for the life of the AsyncFd.
-        let fd = unsafe { tokio::io::unix::AsyncFd::register(owned) }
-            .map_err(|e| format!("kqueue: {e}"))?;
+        let fd = unsafe {
+            tokio::io::unix::AsyncFd::register_with_interest(owned, tokio::io::Interest::READABLE)
+        }
+        .map_err(|e| format!("kqueue: {e}"))?;
         Ok(Kqueue {
             fd,
             dirs: BTreeMap::new(),
@@ -308,7 +310,7 @@ impl Notices for Kqueue {
                 }
                 let heard: Vec<(usize, bool)> = events[..n as usize]
                     .iter()
-                    .map(|ev| (ev.ident as usize, ev.flags & (libc::EV_ERROR as _) != 0))
+                    .map(|ev| (ev.ident as usize, ev.flags & libc::EV_ERROR != 0))
                     .collect();
                 let by_ident: BTreeMap<usize, PathBuf> = self
                     .dirs
@@ -408,8 +410,10 @@ impl InotifyWatch {
     pub fn new() -> Result<Self, String> {
         let fd = inotify::Inotify::init().map_err(|e| format!("inotify: {e}"))?;
         // SAFETY: `fd` owns the inotify descriptor for the life of the AsyncFd.
-        let fd = unsafe { tokio::io::unix::AsyncFd::register(fd) }
-            .map_err(|e| format!("inotify: {e}"))?;
+        let fd = unsafe {
+            tokio::io::unix::AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE)
+        }
+        .map_err(|e| format!("inotify: {e}"))?;
         Ok(InotifyWatch {
             fd,
             dirs: BTreeMap::new(),

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// An inherited checkout, which never stands in for the registered one.
-pub const REPO_ENV: &str = "SPIRA_REPO";
+pub use spira_config::REPO_ENV;
 
 const DEFAULT_DESIRED: &str = "desired-state/examples/default.toml";
 

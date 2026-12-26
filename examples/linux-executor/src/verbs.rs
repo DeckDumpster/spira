@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use spira_provider_sdk::bounded::{self, children};
-use spira_provider_sdk::{adapter, compile_clock, paths, tally, toolkit};
+use spira_provider_sdk::{adapter, compile_clock, process, tally, toolkit};
 
 use crate::request::Request;
 use crate::state::{Attempt, Proc, State};
@@ -226,17 +226,6 @@ fn tip(r: &Request, s: &State) -> Result<u8, String> {
     }
 }
 
-fn clock_ticks() -> f64 {
-    // SAFETY: sysconf takes a constant and touches no memory of ours.
-    unsafe { libc::sysconf(libc::_SC_CLK_TCK) as f64 }
-}
-
-fn boot_time() -> Option<f64> {
-    let stat = std::fs::read_to_string(Path::new(paths::PROC).join("stat")).ok()?;
-    stat.lines()
-        .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())
-}
-
 fn procs(r: &Request, s: &State) -> Result<u8, String> {
     let Some(session) = s
         .attempt(&r.attempt_key()?)
@@ -246,40 +235,18 @@ fn procs(r: &Request, s: &State) -> Result<u8, String> {
     else {
         return Ok(0);
     };
-    let (boot, ticks) = (boot_time().ok_or("no boot time")?, clock_ticks());
     let mut out = std::io::stdout().lock();
-    for entry in std::fs::read_dir(paths::PROC)
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
-            continue;
-        };
+    for pid in process::all() {
         // The group's leader is the adapter program; what is under the agent is the rest.
         if pid == session {
             continue;
         }
-        let Some(fields) = compile_clock::process_stat_fields(pid) else {
+        let Some(info) = process::info(pid).filter(|i| i.group == session) else {
             continue;
         };
-        if fields.get(2).and_then(|g| g.parse::<u32>().ok()) != Some(session) {
-            continue;
-        }
-        let start = fields
-            .get(19)
-            .and_then(|t| t.parse::<f64>().ok())
-            .map_or(0, |t| (boot + t / ticks) as u64);
-        let wchar = std::fs::read_to_string(entry.path().join("io"))
-            .ok()
-            .and_then(|io| {
-                io.lines()
-                    .find_map(|l| l.strip_prefix("wchar: ")?.trim().parse::<u64>().ok())
-            });
-        let argv: Vec<String> = std::fs::read(entry.path().join("cmdline"))
+        let start = process::started_epoch(info.start).unwrap_or(0);
+        let wchar = process::written(pid);
+        let argv: Vec<String> = process::cmdline(pid)
             .unwrap_or_default()
             .split(|b| *b == 0)
             .filter(|a| !a.is_empty())

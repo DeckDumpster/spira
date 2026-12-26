@@ -223,32 +223,25 @@ fn cmdline_caller(cmdline: &[u8]) -> Option<String> {
     })
 }
 
-fn parent_pid(pid: i32) -> Option<i32> {
-    let stat = crate::disk::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
+fn parent_pid(pid: u32) -> Option<u32> {
+    spira_config::proc_table::info(pid).map(|i| i.parent)
 }
 
 /// Who a served request is for. The peer is almost always the `spira-lc` client, which names
 /// nobody, so its `SPIRA_CALLER` or else its parent process stands in; any other peer is itself.
 pub fn caller_of_pid(pid: i32) -> String {
-    let comm = crate::disk::read_to_string(format!("{}/{pid}/comm", system_paths::PROC))
-        .map(|c| c.trim().to_string())
-        .unwrap_or_default();
+    let pid = u32::try_from(pid).unwrap_or(0);
+    let comm = spira_config::proc_table::name(pid).unwrap_or_default();
     if comm != CLIENT {
         return clean(&comm);
     }
-    let named = crate::disk::read(format!("{}/{pid}/environ", system_paths::PROC))
+    let named = spira_config::proc_table::environ(pid)
         .ok()
         .and_then(|e| env_caller(&e));
     let parent = || {
         let mut at = parent_pid(pid)?;
         for _ in 0..MAX_ANCESTORS {
-            let cmdline = crate::disk::read(format!("{}/{at}/cmdline", system_paths::PROC)).ok()?;
+            let cmdline = spira_config::proc_table::cmdline(at).ok()?;
             if !is_wrapper(&cmdline) {
                 return cmdline_caller(&cmdline);
             }

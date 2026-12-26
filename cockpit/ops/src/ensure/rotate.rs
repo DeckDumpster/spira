@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use super::conf::SESSION_SCOPE;
 use super::handoff;
-use super::ports::{Cmd, Ctx, Detached};
+use super::ports::{Cmd, ConciergePane, Ctx, Detached};
 use super::provider::Provider;
 use super::record::{self, Event, Outcome, Record};
 use super::transcript;
@@ -115,14 +115,20 @@ fn round_work(x: &Ctx) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn session_pid(x: &Ctx) -> Option<u32> {
-    x.host
+/// The running session's process; an error when there may be one and it cannot be named.
+fn session_pid(x: &Ctx) -> Result<Option<u32>, String> {
+    let held = x
+        .host
         .sysd
         .processes(SESSION_SCOPE)
-        .ok()?
-        .into_iter()
-        .find(|p| p.comm == "claude")
-        .map(|p| p.pid)
+        .map_err(|e| format!("the processes of {SESSION_SCOPE} cannot be read: {e}"))?;
+    match held.into_iter().find(|p| p.comm == "claude") {
+        Some(p) => Ok(Some(p.pid)),
+        None if x.host.panes.concierge()? == ConciergePane::Live => Err(format!(
+            "the Concierge's tmux pane is live, but {SESSION_SCOPE} holds no claude"
+        )),
+        None => Ok(None),
+    }
 }
 
 fn old_model(x: &Ctx, id: &str) -> String {
@@ -393,7 +399,16 @@ fn in_unit(x: &mut Ctx, a: &RotateArgs) -> i32 {
         ),
     );
 
-    if let Some(pid) = session_pid(x) {
+    let running = match session_pid(x) {
+        Ok(pid) => pid,
+        Err(why) => {
+            say(x, &format!("REFUSED: {why}"));
+            finish(x, &id, Outcome::Refused, &why);
+            alert(x, "Concierge rotation REFUSED", &why);
+            return 1;
+        }
+    };
+    if let Some(pid) = running {
         let stop = x.concierge_sh(&["stop"]);
         if !stop.ok() {
             let why = format!("concierge.sh stop failed: {}", stop.text().trim());

@@ -223,9 +223,9 @@ dependencies = [
  "batcher",
  "batcher-pure",
  "cut-limits",
+ "file-watch",
  "forge",
  "gate",
- "inotify",
  "libc",
  "lifecycle",
  "rebase-stale",
@@ -425,6 +425,7 @@ dependencies = [
  "cockpit-collect",
  "crossterm",
  "ctx-meter",
+ "file-watch",
  "hel",
  "jiff 0.2.46",
  "libc",
@@ -441,6 +442,7 @@ dependencies = [
  "spira-claim",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -450,6 +452,20 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+]
+
+[[package]]
+name = "concierge"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-provider-sdk",
+ "spira-test-id",
+ "testkit",
 ]
 
 [[package]]
@@ -737,6 +753,7 @@ dependencies = [
 name = "doctor"
 version = "1.0.0"
 dependencies = [
+ "libc",
  "runtime",
  "spira-config",
  "spira-pub",
@@ -877,6 +894,16 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "file-watch"
+version = "0.1.0"
+dependencies = [
+ "inotify",
+ "libc",
+ "spira-test-id",
+ "testkit",
+]
 
 [[package]]
 name = "filings-collect"
@@ -1032,6 +1059,7 @@ dependencies = [
  "spira-desired-state",
  "spira-lc",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -1183,8 +1211,8 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 name = "heimdall"
 version = "1.0.0"
 dependencies = [
+ "file-watch",
  "hel",
- "inotify",
  "mail",
  "ports",
  "reconciler-engine",
@@ -1480,6 +1508,7 @@ dependencies = [
  "sha2",
  "spira-config",
  "spira-desired-state",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -1736,12 +1765,27 @@ dependencies = [
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
  "system-paths",
  "testkit",
  "tsd",
+]
+
+[[package]]
+name = "launchd-units"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-provider-sdk",
+ "spira-test-id",
+ "testkit",
 ]
 
 [[package]]
@@ -2240,6 +2284,7 @@ name = "queue"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "file-watch",
  "forge",
  "gate",
  "landing-pass",
@@ -2256,6 +2301,7 @@ dependencies = [
  "spira-config",
  "spira-lc",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -2504,6 +2550,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "release"
 version = "0.1.0"
 dependencies = [
+ "file-watch",
  "libc",
  "runtime",
  "rustc-demangle",
@@ -2579,6 +2626,7 @@ dependencies = [
  "spira-config",
  "spira-desired-state",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -2627,6 +2675,7 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "decider",
+ "launchd-units",
  "libc",
  "lifecycle",
  "ports",
@@ -2676,6 +2725,7 @@ dependencies = [
  "sha2",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -3273,6 +3323,7 @@ dependencies = [
  "spira-config",
  "spira-ctrl",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-test-id",
  "system-paths",
  "testkit",
@@ -3330,7 +3381,7 @@ name = "source-submission"
 version = "0.1.0"
 dependencies = [
  "deciders",
- "inotify",
+ "file-watch",
  "libc",
  "mail",
  "release",
@@ -3341,6 +3392,7 @@ dependencies = [
  "sim",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-submission",
  "spira-test-id",
  "task-kernel",
@@ -3483,6 +3535,7 @@ dependencies = [
  "spira-config",
  "spira-desired-state",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -3544,7 +3597,7 @@ name = "spira-pub"
 version = "0.1.0"
 dependencies = [
  "conditions",
- "inotify",
+ "file-watch",
  "libc",
  "ports",
  "round-codes",
@@ -3642,7 +3695,7 @@ dependencies = [
 name = "spira-sub"
 version = "0.1.0"
 dependencies = [
- "inotify",
+ "file-watch",
  "libc",
  "mail",
  "ports",
@@ -3684,7 +3737,9 @@ version = "0.1.1"
 name = "spira-test-support"
 version = "0.1.0"
 dependencies = [
+ "file-watch",
  "libc",
+ "spira-provider-sdk",
 ]
 
 [[package]]
@@ -3792,12 +3847,13 @@ dependencies = [
 name = "store-persist"
 version = "0.1.0"
 dependencies = [
- "inotify",
+ "file-watch",
  "libc",
  "serde_json",
  "serde_yaml",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-test-id",
  "system-paths",
  "testkit",
@@ -3993,6 +4049,7 @@ dependencies = [
  "sha2",
  "spira-config",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -4007,6 +4064,7 @@ dependencies = [
 name = "testkit"
 version = "0.1.0"
 dependencies = [
+ "file-watch",
  "libc",
  "nonwork-pure",
  "rumqttc",
@@ -4991,8 +5049,8 @@ version = "0.1.0"
 dependencies = [
  "ctx-meter",
  "deciders",
+ "file-watch",
  "hel",
- "inotify",
  "install",
  "libc",
  "mail",

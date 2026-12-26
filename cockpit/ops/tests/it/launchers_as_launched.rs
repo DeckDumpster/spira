@@ -76,6 +76,7 @@ impl Rig {
     fn paths(&self) -> Paths {
         resolve(
             &self.release,
+            "",
             &sys_path(),
             &self.toml.display().to_string(),
             self.dir.join("settings.json"),
@@ -335,7 +336,7 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let (mut master, mut slave) = (0, 0);
-    let size = libc::winsize {
+    let mut size = libc::winsize {
         ws_row: 50,
         ws_col: 160,
         ws_xpixel: 0,
@@ -347,8 +348,8 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                &size,
+                std::ptr::null_mut(),
+                &mut size,
             )
         },
         0
@@ -367,7 +368,7 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     unsafe {
         c.pre_exec(|| {
             libc::setsid();
-            libc::ioctl(0, libc::TIOCSCTTY, 0);
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
             Ok(())
         });
     }
@@ -413,6 +414,7 @@ fn the_ops_pane_start_command_resolves_its_config_and_draws_the_lifecycle_view()
         spira_repo: String::new(),
         spira_conf: None,
         runtime_dir: Some(rig.dir.join("xdg").display().to_string()),
+        env_bin: "env/bin".into(),
     };
     let document =
         cockpit_ops::lcview::document_path(&spira_config::cockpit_view_dir(&rig.dir.join("xdg")));
@@ -606,6 +608,8 @@ impl RotateRig {
         std::fs::create_dir_all(&stubs).unwrap();
         testkit::write_exe(stubs.join("tmux"), STUB_TMUX);
         testkit::write_exe(stubs.join("systemctl"), STUB_BUSY_SYSTEMCTL);
+        #[cfg(target_os = "macos")]
+        testkit::write_exe(stubs.join("timeout"), "#!/bin/sh\nshift 2\nexec \"$@\"\n");
         let notes = rig.dir.join("run/concierge-notes");
         std::fs::create_dir_all(notes.join("detached")).unwrap();
         std::fs::write(notes.join("rotations.jsonl"), OLD_ROTATION).unwrap();
@@ -807,7 +811,8 @@ done
 [ -n "$unit" ] || unit="run-u$$"
 mkdir -p "$STUB_UNITS/$unit"
 echo "$remain" > "$STUB_UNITS/$unit/remain"
-STUB_UNIT="$unit" setsid "$@" > /dev/null 2>&1 &
+own=; command -v setsid > /dev/null && own=setsid
+STUB_UNIT="$unit" $own "$@" > /dev/null 2>&1 &
 echo "$!" > "$STUB_UNITS/$unit/pid"
 "#;
 const UNIT_SYSTEMCTL: &str = r#"#!/bin/sh
@@ -816,6 +821,8 @@ case "$1" in
 stop)
     unit="${2%.service}"
     touch "$STUB_UNITS/$unit/stopped"
+    [ -d /proc ] || ps -axEww -o pid=,command= | grep "STUB_UNIT=$unit " |
+        while read -r pid _; do kill "$pid" 2>/dev/null; done
     for env in /proc/[0-9]*/environ; do
         if tr '\0' '\n' < "$env" 2>/dev/null | grep -qx "STUB_UNIT=$unit"; then
             pid="${env#/proc/}"; kill "${pid%/environ}" 2>/dev/null
@@ -883,6 +890,7 @@ impl UnitRig {
         ] {
             testkit::write_exe(bin.join(name), body);
         }
+        link_built(&rig, "concierge");
         std::fs::create_dir_all(rig.dir.join("units")).unwrap();
         std::fs::create_dir_all(rig.dir.join("projects")).unwrap();
         let socket = format!("concierge-{tag}-{}", std::process::id());
@@ -963,7 +971,7 @@ impl UnitRig {
     fn server_unit(&self) -> Option<String> {
         let pid = self.tmux(&["display-message", "-p", "#{pid}"]);
         let pid = String::from_utf8_lossy(&pid.stdout).trim().to_string();
-        let env = std::fs::read(Path::new(system_paths::PROC).join(&pid).join("environ")).ok()?;
+        let env = spira_config::proc_table::environ(pid.parse().ok()?).ok()?;
         env.split(|b| *b == 0)
             .filter_map(|kv| {
                 std::str::from_utf8(kv)

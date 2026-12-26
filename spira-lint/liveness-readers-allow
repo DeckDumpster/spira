@@ -2,4 +2,4 @@
 # spira-lint --only liveness-readers --emit-allow.
 #
 # SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
-17
+15

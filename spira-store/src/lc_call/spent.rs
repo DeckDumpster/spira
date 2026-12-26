@@ -21,10 +21,7 @@ pub fn name_caller_with(name: fn() -> String) {
 
 fn caller() -> String {
     CALLER.get().map_or_else(
-        || {
-            std::fs::read_to_string(format!("{}/self/comm", system_paths::PROC))
-                .map_or_else(|_| "-".to_string(), |c| c.trim().to_string())
-        },
+        || spira_config::proc_table::name(std::process::id()).unwrap_or_else(|| "-".to_string()),
         |name| name(),
     )
 }

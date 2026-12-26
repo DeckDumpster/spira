@@ -14,7 +14,7 @@ path = "src/main.rs"
 test-bins = ["bead", "gate", "incident", "round-vm", "spira-config", "spira-lc", "testenv"]
 
 [features]
-integration = ["batcher/integration", "forge/integration", "gate/integration", "lifecycle/integration", "runtime/integration", "rebase-stale/integration", "sift/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "store-view/integration", "testenv/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-lint/integration", "spira-pub/integration", "batcher-pure/integration", "round-codes/integration", "cut-limits/integration", "source-reads/integration"]
+integration = ["batcher/integration", "forge/integration", "gate/integration", "lifecycle/integration", "runtime/integration", "rebase-stale/integration", "sift/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "store-view/integration", "testenv/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-lint/integration", "spira-pub/integration", "batcher-pure/integration", "round-codes/integration", "cut-limits/integration", "source-reads/integration", "file-watch/integration"]
 [dependencies]
 batcher-pure = { path = "../batcher-pure" }
 round-codes = { path = "../round-codes" }
@@ -40,7 +40,7 @@ forge = { path = "../forge" }
 store-view = { path = "../store-view" }
 runtime = { path = "../runtime" }
 libc = "0.2"
-inotify = { version = "0.11", default-features = false }
+file-watch = { path = "../file-watch" }
 regex = "1"
 sha2 = { version = "0.10", features = ["compress"] }
 toml = "0.8"

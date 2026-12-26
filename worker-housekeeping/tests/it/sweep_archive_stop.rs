@@ -168,6 +168,7 @@ impl Rig {
     fn session_ended(&self, transcript: &Path) {
         let registered = release::session_hook::resolve(
             &self.release,
+            "",
             &sys_path(),
             &self.toml.display().to_string(),
             self.dir.join("settings.json"),

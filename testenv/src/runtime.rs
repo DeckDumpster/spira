@@ -421,6 +421,11 @@ pub(crate) fn tree_remover_through(
         if !run.exists() {
             return true;
         }
+        if cfg!(target_os = "macos") {
+            open_folders(run);
+            let _ = fs::remove_dir_all(run);
+            return !run.exists();
+        }
         // batch-job: removing a multi-gigabyte run directory takes as long as its size
         match podman() {
             Ok(mut c) => {
@@ -430,6 +435,19 @@ pub(crate) fn tree_remover_through(
         }
         !run.exists()
     })
+}
+
+/// Gives the owner every folder under `dir`. A Mac's containers run in a virtual machine, so what
+/// they write there is the caller's own, but overlayfs leaves its work folder closed to everyone.
+fn open_folders(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        // Not followed: a link's target is not this tree's.
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            open_folders(&entry.path());
+        }
+    }
 }
 
 /// The run-directory remover of the backend the config file selects.
@@ -479,6 +497,7 @@ fn live_deadline(
 /// Run `cmd` with stdout+stderr into `out` (created), bounded by `timeout` and `deadline`;
 /// SIGTERM then, 10 s later, SIGKILL on expiry (rc 124), on the deadline (rc
 /// [`RC_DEADLINE`]; the timeout wins a tie) or on cancellation (rc 130).
+/// A program that cannot be started is [`RC_BACKEND`], never a code a test could have given.
 pub fn run_bounded(
     cmd: Command,
     out: &Path,
@@ -499,13 +518,18 @@ fn run_bounded_live(
         Ok(f) => f,
         Err(_) => return 127,
     };
-    let Ok(err) = file.try_clone() else {
+    let (Ok(err), Ok(mut said)) = (file.try_clone(), file.try_clone()) else {
         return 127;
     };
     cmd.stdin(Stdio::null()).stdout(file).stderr(err);
     let mut child = match cmd.counted().spawn() {
         Ok(c) => c,
-        Err(_) => return 127,
+        Err(e) => {
+            let program = cmd.get_program().to_string_lossy();
+            use std::io::Write as _;
+            let _ = writeln!(said, "testenv: cannot start {program}: {e}");
+            return RC_BACKEND;
+        }
     };
     let start = Instant::now();
     let mut killed: Option<(i32, Instant)> = None;
@@ -978,6 +1002,44 @@ mod tests {
             .find(|(k, _)| *k == "TMPDIR")
             .and_then(|(_, v)| v)
             .map(std::path::PathBuf::from)
+    }
+
+    #[test_id(t0rfbce)]
+    #[test]
+    fn a_container_program_that_is_not_there_is_the_backends_fault_and_the_log_names_it() {
+        let root = testkit::TempDir::new("no-client");
+        let out = root.join("log");
+        let absent = std::process::Command::new(root.join("podman"));
+        assert_eq!(
+            super::run_bounded(absent, &out, None, None),
+            super::RC_BACKEND
+        );
+        let log = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            log.contains("cannot start") && log.contains("podman"),
+            "{log}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test_id(tgfhplb)]
+    #[test]
+    fn a_mac_removes_a_closed_overlay_work_folder_without_podman_and_follows_no_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = testkit::TempDir::new("closed-work");
+        let (run, outside) = (root.join("run"), root.join("outside"));
+        let closed = run.join("work/work");
+        std::fs::create_dir_all(closed.join("inner")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::set_permissions(&outside, PermissionsExt::from_mode(0o500)).unwrap();
+        std::os::unix::fs::symlink(&outside, run.join("link")).unwrap();
+        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+        let remove = super::tree_remover_through(|| panic!("a Mac's podman has no unshare"));
+        assert!(remove(&run));
+        assert_eq!(
+            std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+            0o500
+        );
     }
 
     #[test_id(th30drm)]

@@ -432,6 +432,10 @@ fn union_into(
 /// the release deploy lands (sp-gkfg1) the harness checkout's root, which has `bin/` and
 /// `spira/` in the same places.
 pub const RELEASE_ENV: &str = spira_provider_sdk::env_names::RELEASE;
+/// The checkout a program works from: an identity fact of the caller's, never a config key.
+pub const REPO_ENV: &str = "SPIRA_REPO";
+/// `1` in the Concierge's session, and set nowhere else.
+pub const CONCIERGE_ENV: &str = "SPIRA_CONCIERGE";
 
 /// The system directories every launcher's PATH ends with (the release's name-clash rule
 /// checks these, `release::SYSTEM_DIRS`).
@@ -1624,6 +1628,7 @@ fn require_roster_covers_partitions(root: &toml::Value) -> Result<(), String> {
 }
 
 pub use spira_provider_sdk::ids::valid_id_prefix;
+pub use spira_provider_sdk::process as proc_table;
 
 /// THE ID PREFIX FAILS CLOSED (sp-k6m1m). A `[spira]` table that sets anything must name
 /// `id_prefix`, and it must be a usable prefix. It used to be derived in conf.sh from the
@@ -2214,7 +2219,7 @@ pub fn export_sh(doc: &SpiraToml) -> String {
     out
 }
 
-pub(crate) fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

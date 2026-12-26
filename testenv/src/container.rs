@@ -2204,13 +2204,10 @@ impl Host for RealHost {
         std::os::unix::process::parent_id()
     }
     fn pid_live(&self, pid: u32) -> bool {
-        Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+        spira_config::proc_table::exists(pid)
     }
     fn ppid_of(&self, pid: u32) -> Option<u32> {
-        let t = std::fs::read_to_string(format!("{}/{pid}/status", system_paths::PROC)).ok()?;
-        t.lines()
-            .find_map(|l| l.strip_prefix("PPid:"))
-            .and_then(|v| v.trim().parse().ok())
+        spira_config::proc_table::info(pid).map(|i| i.parent)
     }
     fn sysctl(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
@@ -2225,12 +2222,10 @@ impl Host for RealHost {
         if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
             return "?".into();
         }
-        human(st.f_bavail.saturating_mul(st.f_frsize))
+        human(u64::from(st.f_bavail).saturating_mul(st.f_frsize))
     }
     fn free_mem(&self) -> String {
-        std::fs::read_to_string(format!("{}/meminfo", system_paths::PROC))
-            .ok()
-            .and_then(|t| crate::util::meminfo_kb(&t, "MemAvailable"))
+        spira_config::proc_table::memory_available_kib()
             .map(|kb| human(kb * 1024))
             .unwrap_or_else(|| "?".into())
     }

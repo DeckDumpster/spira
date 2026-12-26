@@ -1,6 +1,7 @@
 //! The `Units` port (S6): start, stop, restart and read a unit, and learn when one ends.
 //!
-//! Three backends keep one contract: [`SystemdUnits`] over the user manager's D-Bus (Linux only),
+//! Four backends keep one contract: [`SystemdUnits`] over the user manager's D-Bus (Linux only),
+//! `LaunchdUnits` over launchd (macOS only),
 //! [`ProcessUnits`] over a plain child process (every platform), and [`ScriptedUnits`] on the
 //! virtual clock for the simulator. Nothing here needs systemd to compile or to run.
 //!
@@ -2078,13 +2079,63 @@ impl UnitCompletions for ScriptedUnits {
     }
 }
 
+/// What the manager states of one unit: its invocation id (hex; empty when it has none, `None`
+/// when it says nothing of it) and `ActiveState`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitChange {
+    pub unit: String,
+    pub invocation: Option<String>,
+    pub active: Option<String>,
+}
+
+/// A unit's `ActiveState`, `Result` and `Type` as the manager states them; `result` and
+/// `kind` are empty for a unit type that has no such property.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShownState {
+    pub active: String,
+    pub result: String,
+    pub kind: String,
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::launchd::UnitWatch;
+
+/// Where there is no systemd there is nothing to watch: [`UnitWatch::open`] says so.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub enum UnitWatch {}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl UnitWatch {
+    pub fn open() -> std::result::Result<Self, String> {
+        Err("systemd is Linux only".into())
+    }
+    pub fn read(&mut self, _: &str) -> std::result::Result<UnitChange, String> {
+        match *self {}
+    }
+    pub fn state(&mut self, _: &str) -> std::result::Result<Option<ShownState>, String> {
+        match *self {}
+    }
+    pub fn stop_bound(
+        &mut self,
+        _: &str,
+    ) -> std::result::Result<Option<std::time::Duration>, String> {
+        match *self {}
+    }
+    pub fn next(
+        &mut self,
+        _: std::time::Duration,
+    ) -> std::result::Result<Option<UnitChange>, String> {
+        match *self {}
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // SystemdUnits: the user manager over D-Bus, with unit-run's connection and signal tracker.
 
 #[cfg(target_os = "linux")]
 pub use systemd::{
     encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with,
-    Arg, Bus, ShownState, SystemdUnits, UnitChange, UnitWatch, START_BUS_BUDGET,
+    Arg, Bus, SystemdUnits, UnitWatch, START_BUS_BUDGET,
 };
 
 #[cfg(target_os = "linux")]
@@ -2840,15 +2891,6 @@ mod systemd {
         }
     }
 
-    /// What the manager states of one unit: its invocation id (hex; empty when it has none, `None`
-    /// when it says nothing of it) and `ActiveState`.
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub struct UnitChange {
-        pub unit: String,
-        pub invocation: Option<String>,
-        pub active: Option<String>,
-    }
-
     fn change_of(unit: &str, d: &[(String, Val)]) -> UnitChange {
         UnitChange {
             unit: unit.into(),
@@ -2862,15 +2904,6 @@ mod systemd {
                 .and_then(Val::as_str)
                 .map(String::from),
         }
-    }
-
-    /// A unit's `ActiveState`, `Result` and `Type` as the manager states them; `result` and
-    /// `kind` are empty for a unit type that has no such property.
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub struct ShownState {
-        pub active: String,
-        pub result: String,
-        pub kind: String,
     }
 
     /// The user manager's property changes, for a caller that waits on one unit's invocation:
@@ -3464,23 +3497,32 @@ mod systemd {
 #[cfg(target_os = "linux")]
 pub type SessionUnits = SystemdUnits<unit_run::dbus::Conn>;
 
+/// The user's launchd.
+#[cfg(target_os = "macos")]
+pub type SessionUnits = crate::launchd::LaunchdUnits;
+
 // ---------------------------------------------------------------------------------------------
 // Selection by config: the double other crates' tests run against.
 
 /// The config key that picks the backend, registered in `spira/conf.d/SPIRA_UNITS` as required
 /// (the shipped default is `systemd`). `spira-runtime` reads it through the config door, in its
 /// `Settings`, and hands it to [`from_value`]; [`from_env`] reads the process environment. Values: `scripted`,
-/// `process`, `systemd`; any other is refused. A test that hands [`from_value`] no value gets the
-/// platform's own (systemd on Linux, child processes elsewhere).
+/// `process`, `cli`, and the platform's own manager, [`SESSION`]; any other is refused. A test that
+/// hands [`from_value`] no value gets systemd on Linux and child processes elsewhere.
 pub const UNITS_KEY: &str = "SPIRA_UNITS";
+
+/// The value of [`UNITS_KEY`] that names this platform's own manager.
+#[cfg(target_os = "linux")]
+pub const SESSION: &str = "systemd";
+#[cfg(target_os = "macos")]
+pub const SESSION: &str = "launchd";
 
 /// The backend a process runs against, with both faces of it.
 pub enum Backend {
     Scripted(Arc<ScriptedUnits>),
     Process(Arc<ProcessUnits>),
     Systemctl(Arc<crate::systemctl::SystemctlUnits>),
-    #[cfg(target_os = "linux")]
-    Systemd(Arc<SystemdUnits<unit_run::dbus::Conn>>),
+    Session(Arc<SessionUnits>),
 }
 
 impl Backend {
@@ -3489,8 +3531,7 @@ impl Backend {
             Backend::Scripted(u) => u.clone(),
             Backend::Process(u) => u.clone(),
             Backend::Systemctl(u) => u.clone(),
-            #[cfg(target_os = "linux")]
-            Backend::Systemd(u) => u.clone(),
+            Backend::Session(u) => u.clone(),
         }
     }
 
@@ -3499,8 +3540,7 @@ impl Backend {
             Backend::Scripted(u) => u.clone(),
             Backend::Process(u) => u.clone(),
             Backend::Systemctl(u) => u.clone(),
-            #[cfg(target_os = "linux")]
-            Backend::Systemd(u) => u.clone(),
+            Backend::Session(u) => u.clone(),
         }
     }
 
@@ -3517,8 +3557,7 @@ impl Backend {
             Backend::Scripted(_) => "scripted",
             Backend::Process(_) => "process",
             Backend::Systemctl(_) => "cli",
-            #[cfg(target_os = "linux")]
-            Backend::Systemd(_) => "systemd",
+            Backend::Session(_) => SESSION,
         }
     }
 }
@@ -3538,7 +3577,8 @@ pub fn for_host(
 ) -> Result<Backend> {
     let overridden = systemctl.is_some_and(|p| !p.trim().is_empty());
     let value = match units.map(str::trim).filter(|v| !v.is_empty()) {
-        None | Some("systemd") if overridden => Some("cli"),
+        None | Some(SESSION | "systemd") if overridden => Some("cli"),
+        None => Some(SESSION),
         other => other,
     };
     match (value, systemctl.map(str::trim).filter(|p| !p.is_empty())) {
@@ -3547,6 +3587,42 @@ pub fn for_host(
         ))),
         _ => from_value(clock, value),
     }
+}
+
+/// The manager of the units every one of Spira's programs shares. [`ProcessUnits`] is not one:
+/// each process holds its own, so a program asking it about another's unit would be told that
+/// nothing runs.
+pub fn session(clock: Arc<dyn AlarmClock>) -> Result<Arc<dyn Units>> {
+    Ok(Arc::new(connect(clock)?))
+}
+
+/// [`session`] with every face of it.
+pub fn connect(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    SessionUnits::connect(clock)
+}
+
+#[cfg(target_os = "linux")]
+fn connect_for_start(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    SessionUnits::connect_for_start(clock)
+}
+
+#[cfg(target_os = "macos")]
+fn connect_for_start(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    connect(clock)
+}
+
+/// What names the unit `pid` runs in, for [`dwarf_units_in_cgroup`] or a search for a unit's name:
+/// its cgroup path.
+#[cfg(target_os = "linux")]
+pub fn cgroup_of(pid: u32) -> String {
+    let f = std::path::Path::new(system_paths::PROC).join(format!("{pid}/cgroup"));
+    std::fs::read_to_string(f).unwrap_or_default()
+}
+
+/// What names the unit `pid` runs in, for [`dwarf_units_in_cgroup`] or a search for a unit's name.
+#[cfg(target_os = "macos")]
+pub fn cgroup_of(pid: u32) -> String {
+    crate::launchd::unit_of(pid).unwrap_or_default()
 }
 
 /// A backend that could not be opened: every read says why, so a probe reports "unknown"
@@ -3613,20 +3689,17 @@ fn backend(clock: Arc<dyn AlarmClock>, value: Option<&str>, start: bool) -> Resu
         Some("cli") => Ok(Backend::Systemctl(Arc::new(
             crate::systemctl::SystemctlUnits::system(),
         ))),
-        #[cfg(target_os = "linux")]
-        Some("systemd") | None => Ok(Backend::Systemd(Arc::new(if start {
-            SystemdUnits::connect_for_start(clock)?
+        Some(SESSION) => Ok(Backend::Session(Arc::new(if start {
+            connect_for_start(clock)?
         } else {
-            SystemdUnits::connect(clock)?
+            connect(clock)?
         }))),
-        #[cfg(not(target_os = "linux"))]
-        Some("systemd") => Err(RuntimeError::refused(format!(
-            "{UNITS_KEY}=systemd: systemd is Linux only"
-        ))),
+        #[cfg(target_os = "linux")]
+        None => backend(clock, Some(SESSION), start),
         #[cfg(not(target_os = "linux"))]
         None => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
         Some(other) => Err(RuntimeError::refused(format!(
-            "{UNITS_KEY}={other}: not one of scripted, process, cli, systemd"
+            "{UNITS_KEY}={other}: not one of scripted, process, cli, {SESSION}"
         ))),
     }
 }

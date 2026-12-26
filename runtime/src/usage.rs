@@ -796,10 +796,20 @@ pub fn system_io_accounted(roots: &Roots) -> Option<bool> {
         .cgroup
         .join(SYSTEM_SLICE)
         .join("cgroup.subtree_control");
-    on.is_file().then(|| unit_run::io_controller_available(&on))
+    #[cfg(target_os = "linux")]
+    return on.is_file().then(|| unit_run::io_controller_available(&on));
+    #[cfg(not(target_os = "linux"))]
+    on.is_file().then_some(false)
 }
 
 /// The kernel's id for this boot; empty where it cannot be read.
+#[cfg(target_os = "macos")]
+pub fn boot_id(_: &Roots) -> String {
+    spira_config::proc_table::boot_id().unwrap_or_default()
+}
+
+/// The kernel's id for this boot; empty where it cannot be read.
+#[cfg(not(target_os = "macos"))]
 pub fn boot_id(roots: &Roots) -> String {
     read(&roots.proc_dir.join("sys/kernel/random/boot_id"))
         .trim()

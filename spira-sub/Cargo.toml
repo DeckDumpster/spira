@@ -17,10 +17,10 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["mail/integration", "ports/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-world/integration", "strand/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["mail/integration", "ports/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-world/integration", "strand/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "file-watch/integration"]
 
 [dependencies]
-inotify = { version = "0.11", default-features = false }
+file-watch = { path = "../file-watch" }
 libc = "0.2"
 # TLS off: the broker is a Unix socket.
 rumqttc = { version = "0.25.1", default-features = false }

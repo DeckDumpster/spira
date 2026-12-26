@@ -102,9 +102,6 @@ pub struct IndexTouch {
 /// Moves tracked `file`'s mtime back, so the index's stat data for it is stale, then runs `read`.
 /// The lock is seen through inotify, so one created and removed within `read` still counts.
 pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouch {
-    use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::ffi::OsStrExt;
     let f = std::fs::File::options()
         .write(true)
         .open(repo.join(file))
@@ -120,34 +117,24 @@ pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouc
         )
     };
     let before = state();
-    let dir = std::ffi::CString::new(repo.join(".git").as_os_str().as_bytes()).expect("path");
-    // SAFETY: the fd is checked, then owned by `events`; `dir` is NUL-terminated and outlives the call.
-    let mut events = unsafe {
-        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
-        assert!(
-            fd >= 0,
-            "inotify_init1: {}",
-            std::io::Error::last_os_error()
-        );
-        std::fs::File::from_raw_fd(fd)
-    };
-    let added =
-        unsafe { libc::inotify_add_watch(events.as_raw_fd(), dir.as_ptr(), libc::IN_CREATE) };
-    assert!(
-        added >= 0,
-        "inotify_add_watch: {}",
-        std::io::Error::last_os_error()
-    );
+    let git = repo.join(".git");
+    let mut events = file_watch::Inotify::init().expect("inotify");
+    let mask = file_watch::WatchMask::CREATE | file_watch::WatchMask::DELETE;
+    events.watches().add(&git, mask).expect("watch .git");
     read();
+    // Events come in order, so all of `read`'s are in once this file's is.
+    let last = git.join("testkit-read-done");
+    std::fs::write(&last, "").expect("mark the end of the read");
     let mut took_lock = false;
+    let mut done = false;
     let mut buf = [0u8; 4096];
-    loop {
-        match events.read(&mut buf) {
-            Ok(n) => took_lock |= buf[..n].windows(11).any(|w| w == b"index.lock\0"),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(e) => panic!("inotify read: {e}"),
+    while !done {
+        for ev in events.read_events_blocking(&mut buf).expect("inotify read") {
+            took_lock |= ev.name.is_some_and(|n| n == "index.lock");
+            done |= ev.name == last.file_name();
         }
     }
+    std::fs::remove_file(&last).expect("remove the mark");
     IndexTouch {
         took_lock,
         rewrote_index: state() != before,
@@ -156,6 +143,7 @@ pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouc
 
 /// How often each file or directory at or under `roots` was opened while `read` ran, by this
 /// process or any it started. Counted through inotify, so an open of a missing file is none.
+#[cfg(target_os = "linux")]
 pub fn opens_under(
     roots: &[PathBuf],
     read: impl FnOnce(),

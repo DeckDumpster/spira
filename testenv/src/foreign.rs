@@ -866,9 +866,16 @@ fn move_into(from: &Path, to: &Path) -> Result<(), (PathBuf, std::io::Error)> {
     Ok(())
 }
 
+/// Only Linux's overlay leaves attributes to strip.
+#[cfg(not(target_os = "linux"))]
+fn strip_xattrs(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Removes every extended attribute of `path` itself but the host's `security.*` labels, which
 /// an unprivileged process may not remove: a rootless overlay may leave
 /// `user.overlay.*` on a file it copied up, which must not reach the next run's lower layer.
+#[cfg(target_os = "linux")]
 fn strip_xattrs(path: &Path) -> std::io::Result<()> {
     let c = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: a NUL-terminated path; a zero size only asks for the length.
@@ -1854,7 +1861,19 @@ mod tests {
 
     const PLANTED: &CStr = c"user.t";
 
+    /// `strip_xattrs` has nothing to do on a Mac, so there is nothing to plant.
+    #[cfg(target_os = "macos")]
+    fn set_user_xattr(_: &Path) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn planted_xattr_errno(_: &Path) -> Option<i32> {
+        None
+    }
+
     /// False when the temp filesystem refuses user xattrs.
+    #[cfg(not(target_os = "macos"))]
     fn set_user_xattr(p: &Path) -> bool {
         // SAFETY: NUL-terminated strings and a value of the stated length.
         unsafe {
@@ -1869,6 +1888,7 @@ mod tests {
     }
 
     /// Why reading the planted key failed; `None` when the file still carries it.
+    #[cfg(not(target_os = "macos"))]
     fn planted_xattr_errno(p: &Path) -> Option<i32> {
         let (path, none) = (c_path(p), std::ptr::null_mut());
         // SAFETY: NUL-terminated strings; a size query writes nothing.

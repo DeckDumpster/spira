@@ -2279,20 +2279,16 @@ fn trace_reopen(run_dir: &std::path::Path, id: &str, cause: &str, actor: &str) {
     if run_dir.as_os_str().is_empty() {
         return;
     }
-    let caller = std::fs::read(format!(
-        "{}/{}/cmdline",
-        system_paths::PROC,
-        std::os::unix::process::parent_id()
-    ))
-    .ok()
-    .and_then(|b| {
-        b.split(|&c| c == 0)
-            .next()
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-    })
-    .and_then(|a| a.rsplit('/').next().map(str::to_string))
-    .filter(|a| !a.is_empty())
-    .unwrap_or_else(|| "unknown".into());
+    let caller = spira_config::proc_table::cmdline(std::os::unix::process::parent_id())
+        .ok()
+        .and_then(|b| {
+            b.split(|&c| c == 0)
+                .next()
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+        })
+        .and_then(|a| a.rsplit('/').next().map(str::to_string))
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| "unknown".into());
     let ts = spira_config::bounded::bounded("date")
         .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
         .output()

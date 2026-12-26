@@ -286,10 +286,26 @@ const CARGO_CONFIG_INSIDE: &str = "tools/test-sandbox/cargo-config.toml";
 /// `CARGO_TARGET_DIR`, so one path is what lets branches share compiled dependencies.
 pub const TARGET_MOUNT: &str = system_paths::guest::TMP_SANDBOX_TARGET;
 
-/// The unit script as the sandbox sees it.
-pub fn mounted_script(script: &str) -> PathBuf {
-    Path::new(TREE_MOUNT).join("spira").join(script)
+/// Where a sandbox `program` makes shows `tree`.
+pub fn tree_inside(program: &str, tree: &Path) -> PathBuf {
+    if seatbelt(program) {
+        tree.to_path_buf()
+    } else {
+        TREE_MOUNT.into()
+    }
 }
+
+/// Whether `program` makes the sandbox with Seatbelt, which mounts nothing.
+fn seatbelt(program: &str) -> bool {
+    cfg!(target_os = "macos") && program == system_paths::USR_BIN_SANDBOX_EXEC
+}
+
+/// The program that makes the sandbox here.
+pub const PROGRAM: &str = if cfg!(target_os = "macos") {
+    system_paths::USR_BIN_SANDBOX_EXEC
+} else {
+    "bwrap"
+};
 
 /// The image's system git identity (`git config --system` in spira/testenv/Containerfile).
 pub const GIT_IDENTITY: &str = "[user]\n\tname = spirauser\n\temail = spirauser@localhost\n";
@@ -568,6 +584,9 @@ fn stopped_in(stop_file: &Path) -> Option<Stopped> {
 /// The first argument of the hidden subcommand that runs [`supervise`].
 pub const SUPERVISE_ARG: &str = "sandbox-supervise";
 
+/// Stands where [`supervise`] is handed a scratch directory, for a sandbox that needs none.
+const NO_SCRATCH: &str = "-";
+
 fn proc_path(pid: u32, file: &str) -> PathBuf {
     Path::new(system_paths::PROC)
         .join(pid.to_string())
@@ -615,11 +634,14 @@ fn sender(sig: i32, pid: u32) -> Stopped {
 /// The supervisor: runs `argv` as its child and sits on the host as the head of the run's process
 /// group. A TERM, INT or HUP is read with its sender (`si_pid`, which only a process on the
 /// sender's own side of the sandbox's PID namespace can name), written to stderr as one
-/// [`Stopped`] line (also appended to the record file `argv[0]`), and passed on to the child. Returns the child's exit code, 128+n for a signal.
+/// [`Stopped`] line (also appended to the record file `argv[0]`), and passed on to the child. `argv[1]` is
+/// a Mac run's scratch directory, or [`NO_SCRATCH`]. Returns the child's exit code, 128+n for a signal.
 pub fn supervise(argv: &[String]) -> i32 {
     use std::os::unix::process::ExitStatusExt;
-    let [record, program, args @ ..] = argv else {
-        eprintln!("testenv: {SUPERVISE_ARG} needs a record file and a command");
+    let [record, _scratch, program, args @ ..] = argv else {
+        eprintln!(
+            "testenv: {SUPERVISE_ARG} needs a record file, a scratch directory and a command"
+        );
         return 2;
     };
     let wanted = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGCHLD];
@@ -633,6 +655,18 @@ pub fn supervise(argv: &[String]) -> i32 {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         set
     };
+    // macOS drops even a blocked SIGCHLD that nothing handles, and `sigwait` would sleep on.
+    #[cfg(target_os = "macos")]
+    // SAFETY: a handler that does nothing, for a signal blocked above.
+    unsafe {
+        extern "C" fn noted(_: libc::c_int) {}
+        let noted: extern "C" fn(libc::c_int) = noted;
+        libc::signal(libc::SIGCHLD, noted as libc::sighandler_t);
+    }
+    #[cfg(target_os = "macos")]
+    if _scratch != NO_SCRATCH {
+        crate::seatbelt::end_with_parent(_scratch.into());
+    }
     // batch-job: the sandbox itself, bounded by its caller's deadline, which kills this supervisor
     let mut cmd = Command::new(program);
     cmd.args(args);
@@ -656,7 +690,16 @@ pub fn supervise(argv: &[String]) -> i32 {
             Ok(None) => {}
             Err(_) => return 1,
         }
+        // `sigwait` names no sender.
+        #[cfg(not(target_os = "linux"))]
+        // SAFETY: `got` is written by the call; the set is the one blocked above.
+        let sig = unsafe {
+            let mut got = 0;
+            let rc = libc::sigwait(&set, &mut got);
+            (rc == 0 && got != libc::SIGCHLD).then_some((got, 0))
+        };
         // SAFETY: `info` is written by the kernel; the set is the one blocked above.
+        #[cfg(target_os = "linux")]
         let sig = unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             let got = libc::sigwaitinfo(&set, &mut info);
@@ -690,13 +733,14 @@ const SUPERVISE_AT_LOAD: &str = "";
 /// the process must reach the one thread that blocks it.
 #[cfg(test)]
 #[used]
-#[link_section = ".init_array"]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
 static SUPERVISE_ON_LOAD: extern "C" fn() = {
     extern "C" fn supervise_at_load() {
         if std::env::var_os(SUPERVISE_AT_LOAD).is_none() {
             return;
         }
-        let raw = fs::read(Path::new(system_paths::PROC).join("self/cmdline")).unwrap_or_default();
+        let raw = spira_provider_sdk::process::cmdline(std::process::id()).unwrap_or_default();
         let argv: Vec<String> = raw
             .split(|b| *b == 0)
             .skip_while(|a| *a != b"--")
@@ -755,13 +799,31 @@ pub fn run(
     let record = stop_file(out);
     let _ = fs::remove_file(&record);
     let mut cmd = supervisor_command()?;
-    cmd.arg(&record)
-        .arg(bwrap)
-        .args(profile.bwrap_args())
-        .arg("--")
-        .arg("bash")
-        .arg(script)
-        .stdin(Stdio::null())
+    #[cfg(target_os = "macos")]
+    let scratch = match seatbelt(bwrap) {
+        true => Some(
+            crate::seatbelt::Scratch::new()
+                .map_err(|e| format!("cannot make a scratch directory: {e}"))?,
+        ),
+        false => None,
+    };
+    #[cfg(target_os = "macos")]
+    let boxed = scratch
+        .as_ref()
+        .map(|s| (s.path(), crate::seatbelt::unit_command(profile, s, script)));
+    #[cfg(not(target_os = "macos"))]
+    let boxed: Option<(&Path, Vec<String>)> = None;
+    cmd.arg(&record);
+    match boxed {
+        Some((scratch, command)) => cmd.arg(scratch).args(command),
+        None => cmd
+            .arg(NO_SCRATCH)
+            .arg(bwrap)
+            .args(profile.bwrap_args())
+            .args(["--", "bash"])
+            .arg(script),
+    };
+    cmd.stdin(Stdio::null())
         .stdout(log)
         .stderr(err)
         .process_group(0);
@@ -769,7 +831,7 @@ pub fn run(
     // dies with testenv, and the sandbox with it.
     unsafe {
         cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            spira_provider_sdk::host::die_with_parent();
             Ok(())
         });
     }
@@ -821,8 +883,14 @@ pub fn run(
 /// binary, or user namespaces refused by the kernel or AppArmor).
 pub fn usable(bwrap: &str) -> Result<(), String> {
     // batch-job: a one-shot probe, bounded by bwrap's own exit
-    let mut c = Command::new(bwrap)
-        .args([
+    let probe: &[&str] = if seatbelt(bwrap) {
+        &[
+            "-p",
+            "(version 1)(allow default)",
+            system_paths::USR_BIN_TRUE,
+        ]
+    } else {
+        &[
             "--die-with-parent",
             "--unshare-all",
             "--ro-bind",
@@ -830,7 +898,10 @@ pub fn usable(bwrap: &str) -> Result<(), String> {
             "/",
             "--",
             "true",
-        ])
+        ]
+    };
+    let mut c = Command::new(bwrap)
+        .args(probe)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -1463,7 +1534,7 @@ mod tests {
                     && proc_field(p, "cmdline")
                         .split(' ')
                         .skip(1)
-                        .step_by(2)
+                        .step_by(3)
                         .take(2)
                         .collect::<Vec<_>>()
                         == ["--", "bwrap"]

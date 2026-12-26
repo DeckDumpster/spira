@@ -5,8 +5,6 @@
 //! read from `/proc/<pid>/cmdline`, which is NUL-separated and therefore immune to the
 //! quoting tricks a substring match falls for.
 
-use std::path::Path;
-
 /// `argv_has` — true when one of `wants` is an exact element of `cmdline` (a raw
 /// `/proc/<pid>/cmdline` buffer: NUL-separated, NUL-terminated). Pure and fast: no I/O, so
 /// every caller below can be tested without a real `/proc`.
@@ -17,33 +15,15 @@ pub fn argv_has(cmdline: &[u8], wants: &[&str]) -> bool {
         .any(|tok| wants.iter().any(|w| tok == w.as_bytes()))
 }
 
-fn read_cmdline(pid_dir: &Path) -> Option<Vec<u8>> {
-    std::fs::read(pid_dir.join("cmdline")).ok()
-}
-
-/// Scan `/proc/[0-9]*` for a process whose argv contains one of `worker_paths` (gate.sh /
-/// landing-pass, both homes) — the processes that survive a `spira-landing.service` stop
-/// if it was killed before they finished.
-pub fn live_workers(proc_root: &Path, worker_paths: &[&str]) -> Vec<String> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(proc_root) else {
-        return out;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name();
-        let Some(pid) = name
-            .to_str()
-            .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
-        else {
-            continue;
-        };
-        let Some(cmdline) = read_cmdline(&e.path()) else {
-            continue;
-        };
-        if argv_has(&cmdline, worker_paths) {
-            out.push(pid.to_string());
-        }
-    }
+/// The pids in `table` whose argv contains one of `worker_paths` (gate.sh / landing-pass, both
+/// homes) — the processes that survive a `spira-landing.service` stop if it was killed before
+/// they finished.
+pub fn live_workers(table: &[(u32, Vec<u8>)], worker_paths: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = table
+        .iter()
+        .filter(|(_, cmdline)| argv_has(cmdline, worker_paths))
+        .map(|(pid, _)| pid.to_string())
+        .collect();
     out.sort();
     out
 }
@@ -89,15 +69,14 @@ mod tests {
     #[test_id(tjmtuqp)]
     #[test]
     fn live_workers_finds_gate_and_landing_pass() {
-        let d = testkit::TempDir::new("proc-live-workers");
-        let pid_dir = d.join("55");
-        std::fs::create_dir_all(&pid_dir).unwrap();
-        std::fs::write(
-            pid_dir.join("cmdline"),
-            cmdline(&["opt/x/spira/gate.sh", "concierge/sp-1", "spira"]),
-        )
-        .unwrap();
-        let found = live_workers(&d, &["opt/x/spira/gate.sh"]);
+        let table = [
+            (
+                55,
+                cmdline(&["opt/x/spira/gate.sh", "concierge/sp-1", "spira"]),
+            ),
+            (56, cmdline(&["bash", "-c", "opt/x/bin/landing-pass x"])),
+        ];
+        let found = live_workers(&table, &["opt/x/spira/gate.sh", "opt/x/bin/landing-pass"]);
         assert_eq!(found, vec!["55".to_string()]);
     }
 

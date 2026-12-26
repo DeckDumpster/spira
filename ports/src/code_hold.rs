@@ -213,7 +213,20 @@ pub fn vm_lck() -> Result<u64, String> {
         .ok_or_else(|| "no VmLck in /proc/self/status".to_string())
 }
 
+/// Only Linux holds a process's code, so nothing is locked and nothing is short.
+#[cfg(not(target_os = "linux"))]
+pub fn hold_process() -> Record {
+    Record {
+        bytes: 0,
+        held_bytes: 0,
+        held_through: None,
+        short_by: None,
+        errors: Vec::new(),
+    }
+}
+
 /// Holds this process's own code: see [`hold`].
+#[cfg(target_os = "linux")]
 pub fn hold_process() -> Record {
     let maps = std::fs::read_to_string(format!("{}/maps", system_paths::PROC_SELF));
     let exe = std::fs::read_link(format!("{}/exe", system_paths::PROC_SELF));
@@ -225,6 +238,18 @@ pub fn hold_process() -> Record {
             r
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn lock_when_used(start: usize, len: usize) -> libc::c_long {
+    libc::syscall(libc::SYS_mlock2, start, len, libc::MLOCK_ONFAULT)
+}
+
+/// Only Linux holds a page from its first use on; `mlock` would read every one in.
+#[cfg(not(target_os = "linux"))]
+unsafe fn lock_when_used(_: usize, _: usize) -> libc::c_long {
+    *libc::__error() = libc::ENOTSUP;
+    -1
 }
 
 /// Raises the soft locked-memory limit to the hard one, then holds `regions` in order up to the
@@ -264,14 +289,7 @@ pub fn hold(regions: &[Region]) -> Record {
     let mut held = Vec::new();
     for slice in plan(regions, budget, page) {
         // SAFETY: mlock2 only changes the residency policy of a range of this process's own mappings.
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_mlock2,
-                slice.start,
-                slice.len,
-                libc::MLOCK_ONFAULT,
-            )
-        };
+        let rc = unsafe { lock_when_used(slice.start, slice.len) };
         if rc != 0 {
             errors.push(errno_text(&format!(
                 "mlock2({:#x}, {})",

@@ -1,14 +1,19 @@
 //! Who may read a file: its permission bits and its POSIX access ACL.
 
+#[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString};
 use std::fs::{File, Metadata, Permissions};
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
 const ACL: &CStr = c"system.posix_acl_access";
+#[cfg(target_os = "linux")]
 const XATTR_SIZE_MAX: usize = 65536;
 
 /// Gives `to` the permission bits in `meta` and the access ACL of `from`, which `meta`
@@ -32,6 +37,7 @@ pub(crate) fn copy(from: &Path, meta: &Metadata, to: &File) -> io::Result<()> {
 }
 
 /// `Ok` for the errors that mean there is no ACL: none set, or none on this filesystem.
+#[cfg(target_os = "linux")]
 fn none_there(e: io::Error) -> io::Result<()> {
     match e.raw_os_error() {
         Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(()),
@@ -39,6 +45,21 @@ fn none_there(e: io::Error) -> io::Result<()> {
     }
 }
 
+/// A POSIX ACL is Linux's: elsewhere no file has one.
+#[cfg(not(target_os = "linux"))]
+fn read_acl(_: &Path) -> io::Result<Option<Vec<u8>>> {
+    Ok(None)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_acl(_: &File, acl: Option<&[u8]>) -> io::Result<()> {
+    match acl {
+        Some(_) => Err(io::ErrorKind::Unsupported.into()),
+        None => Ok(()),
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn read_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     let mut value = vec![0u8; XATTR_SIZE_MAX];
@@ -58,6 +79,7 @@ fn read_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(value))
 }
 
+#[cfg(target_os = "linux")]
 fn set_acl(file: &File, acl: Option<&[u8]>) -> io::Result<()> {
     let fd = file.as_raw_fd();
     // SAFETY: an open descriptor, a NUL-terminated name and a value of the stated length.

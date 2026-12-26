@@ -47,7 +47,9 @@ const BLOCK_IO_WCHANS: [&str; 13] = [
 ];
 const BACKTRACE_PROGRAM: &str = "eu-stack";
 // prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY): Yama otherwise refuses eu-stack a non-descendant tracee
+#[cfg(target_os = "linux")]
 const PR_SET_PTRACER: libc::c_int = 0x5961_6d61;
+#[cfg(target_os = "linux")]
 const PR_SET_PTRACER_ANY: libc::c_ulong = -1i64 as libc::c_ulong;
 const SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
@@ -473,13 +475,8 @@ fn main() -> ExitCode {
     unsafe {
         command.pre_exec(move || {
             libc::setpgid(0, 0);
-            libc::prctl(
-                libc::PR_SET_PDEATHSIG,
-                libc::SIGKILL as libc::c_ulong,
-                0,
-                0,
-                0,
-            );
+            spira_provider_sdk::host::die_with_parent();
+            #[cfg(target_os = "linux")]
             libc::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
             libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
             Ok(())

@@ -3,6 +3,10 @@ SPIRA_HOME = { value = "spira", relative = true }
 
 # perf -g follows frame pointers only; every build keeps them so a release profile names its callers.
 [build]
+rustflags = ["-C", "force-frame-pointers=yes"]
+
 # Linked debug sections are zlib-compressed: only a backtrace reads them (std's symbolizer
-# inflates zlib, not zstd).
+# inflates zlib, not zstd). Apple's linker has no such option. A matching target's flags replace
+# [build]'s, so the frame pointers are said again.
+[target.'cfg(target_os = "linux")']
 rustflags = ["-C", "force-frame-pointers=yes", "-C", "link-arg=-Wl,--compress-debug-sections=zlib"]

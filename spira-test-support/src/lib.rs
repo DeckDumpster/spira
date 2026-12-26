@@ -174,6 +174,14 @@ impl Drop for ChildGuard {
     }
 }
 
+/// This thread's `errno`, for a forked child, which may not allocate.
+unsafe fn errno() -> libc::c_int {
+    #[cfg(target_os = "linux")]
+    return *libc::__errno_location();
+    #[cfg(not(target_os = "linux"))]
+    *libc::__error()
+}
+
 /// Write `body` to `path` as an executable (mode 0755) that a test will then exec, without this
 /// process ever holding a write descriptor on it. A forked child opens and writes the file, so no
 /// fork by another test thread can carry a copy of the descriptor into an exec'd child.
@@ -198,7 +206,7 @@ pub fn write_exe(path: impl AsRef<Path>, body: &str) {
             let mut done = 0;
             while fd >= 0 && done < body.len() {
                 let n = libc::write(fd, body[done..].as_ptr().cast(), body.len() - done);
-                if n <= 0 && *libc::__errno_location() != libc::EINTR {
+                if n <= 0 && errno() != libc::EINTR {
                     break;
                 }
                 if n > 0 {

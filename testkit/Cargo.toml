@@ -13,8 +13,9 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["nonwork-pure/integration", "system-paths/integration", "spira-test-id/integration", "spira-test-support/integration", "workspace-members/integration"]
+integration = ["nonwork-pure/integration", "system-paths/integration", "spira-test-id/integration", "spira-test-support/integration", "workspace-members/integration", "file-watch/integration"]
 [dependencies]
+file-watch = { path = "../file-watch" }
 system-paths = { path = "../system-paths" }
 nonwork-pure = { path = "../nonwork-pure" }
 workspace-members = { path = "../workspace-members" }

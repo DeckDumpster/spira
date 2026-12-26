@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,7 +32,9 @@ use crate::model::{BeadRow, LandMode, LcBeadRow, RangeCommit};
 use crate::ports::*;
 use crate::records::Kv;
 use crate::seam::{self, Op};
+use file_watch::{Inotify, WatchMask};
 use spira_config::fact_kind::FactKind;
+use spira_provider_sdk::host::Raised;
 use spira_store::lc_call::LcClient;
 use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
 
@@ -47,18 +49,7 @@ use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
 fn close_inherited_fds(cmd: &mut Command) {
     unsafe {
         cmd.pre_exec(|| {
-            const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                libc::c_uint::MAX,
-                CLOSE_RANGE_CLOEXEC,
-            );
-            if r != 0 {
-                for fd in 3..4096 {
-                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
-            }
+            spira_provider_sdk::host::cloexec_above_stderr();
             Ok(())
         });
     }
@@ -1737,11 +1728,9 @@ impl Scripts for RealScripts {
         log: &Path,
         fault_marker: Option<&Path>,
     ) -> Detached {
-        use runtime::units::{UnitHandle, UnitProps, UnitSpec, Units};
+        use runtime::units::{UnitHandle, UnitProps, UnitSpec};
         let fail = |why: String| Detached::Ended(cannot_run(why));
-        let units = match runtime::units::SystemdUnits::connect(std::sync::Arc::new(
-            runtime::ports::WallClock,
-        )) {
+        let units = match runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock)) {
             Ok(u) => u,
             Err(e) => {
                 return fail(format!(
@@ -1778,7 +1767,7 @@ impl Scripts for RealScripts {
         };
         let started = std::time::Instant::now();
         await_detached(
-            &units,
+            &*units,
             &handle,
             log,
             &|| started.elapsed().as_secs(),
@@ -1786,44 +1775,29 @@ impl Scripts for RealScripts {
         )
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        let units =
-            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
-                .map_err(|e| e.0)?;
-        let cgroup = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF))
-            .unwrap_or_default();
-        runtime::units::stop_round_legs(&units, repo, batch, &|name| cgroup.contains(name))
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
+            .map_err(|e| e.0)?;
+        let cgroup = runtime::units::cgroup_of(std::process::id());
+        runtime::units::stop_round_legs(&*units, repo, batch, &|name| cgroup.contains(name))
     }
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {
-        runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
+        runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
             .map_err(|e| e.0)
-            .and_then(|u| runtime::units::live_round_units(&u, repo, batch, &|_| false))
+            .and_then(|u| runtime::units::live_round_units(&*u, repo, batch, &|_| false))
             .map_or(true, |live| !live.is_empty())
     }
     fn stop_pass_scopes(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        let units =
-            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
-                .map_err(|e| e.0)?;
-        runtime::units::stop_pass_scopes(&units, repo, batch)
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
+            .map_err(|e| e.0)?;
+        runtime::units::stop_pass_scopes(&*units, repo, batch)
     }
     fn unit_active_state(&self, unit: &str) -> String {
-        #[cfg(target_os = "linux")]
-        {
-            let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(
-                runtime::ports::WallClock,
-            ));
-            active_state_of(
-                units
-                    .and_then(|u| {
-                        runtime::units::Units::facts(&u, &runtime::units::UnitHandle::named(unit))
-                    })
-                    .ok(),
-            )
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = unit;
-            active_state_of(None)
-        }
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock));
+        active_state_of(
+            units
+                .and_then(|u| u.facts(&runtime::units::UnitHandle::named(unit)))
+                .ok(),
+        )
     }
     fn round_vm(
         &self,
@@ -2151,11 +2125,9 @@ impl Scripts for RealScripts {
         }
     }
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
-        use runtime::units::Units;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let units =
-            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
-                .map_err(|e| e.0)?;
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
+            .map_err(|e| e.0)?;
         let spec = prebuild_spec(&exe, repo, head, std::env::vars().collect());
         let props = prebuild_props(log)?;
         units.start_with(&spec, &props).map(drop).map_err(|e| e.0)
@@ -2288,7 +2260,7 @@ fn run_round_vm(
         }
     };
     let _ = fs::write(handle, child.id().to_string());
-    let done = match new_done() {
+    let done = match Raised::new() {
         Ok(d) => Arc::new(d),
         Err(e) => {
             return RunOut {
@@ -2313,7 +2285,7 @@ fn run_round_vm(
         })
     };
     let waited = child.wait_with_output();
-    signal_done(&done);
+    done.raise();
     let cut = guard.join().ok().flatten();
     match waited {
         Ok(o) => RunOut {
@@ -2332,18 +2304,18 @@ fn run_round_vm(
 /// Ends the process group `group` once it has run `limit` without waiting for the host round
 /// slot: TERM, then KILL after `kill_after`. Time spent waiting for the slot, which `marker`
 /// shows, is not counted. Answers 124, or 137 when it had to kill, as `timeout -k` does; `None`
-/// when `done` was signalled first. Waits on the events themselves: `done` (an eventfd), the
-/// marker's directory (inotify), and one deadline.
+/// when `done` was signalled first. Waits on the events themselves: `done`, the marker's directory, and
+/// one deadline.
 fn hang_guard(
     group: i32,
     marker: &Path,
     limit: std::time::Duration,
     kill_after: std::time::Duration,
-    done: &OwnedFd,
+    done: &Raised,
 ) -> Option<i32> {
     let dir = marker.parent().unwrap_or(Path::new("."));
     let _ = fs::create_dir_all(dir);
-    let watch = watch_dir(dir);
+    let mut watch = watch_dir(dir);
     if watch.is_none() {
         eprintln!("queue: no inotify for the hang guard; the limit counts from the start");
     }
@@ -2360,7 +2332,7 @@ fn hang_guard(
         if ready[0] {
             return None;
         }
-        if let (true, Some(watch)) = (ready[1], &watch) {
+        if let (true, Some(watch)) = (ready[1], &mut watch) {
             drain(watch);
             let now_held = marker.exists();
             if held && !now_held {
@@ -2378,29 +2350,20 @@ fn hang_guard(
     Some(137)
 }
 
-fn watch_dir(dir: &Path) -> Option<OwnedFd> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    // SAFETY: plain syscalls; the descriptor is owned at once.
-    unsafe {
-        let fd = libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK);
-        if fd < 0 {
-            return None;
-        }
-        let fd = OwnedFd::from_raw_fd(fd);
-        let mask = libc::IN_CREATE
-            | libc::IN_DELETE
-            | libc::IN_MOVED_TO
-            | libc::IN_MOVED_FROM
-            | libc::IN_CLOSE_WRITE;
-        (libc::inotify_add_watch(fd.as_raw_fd(), c.as_ptr(), mask) >= 0).then_some(fd)
-    }
+fn watch_dir(dir: &Path) -> Option<Inotify> {
+    let watch = Inotify::init().ok()?;
+    let mask = WatchMask::CREATE
+        | WatchMask::DELETE
+        | WatchMask::MOVED_TO
+        | WatchMask::MOVED_FROM
+        | WatchMask::CLOSE_WRITE;
+    watch.watches().add(dir, mask).ok()?;
+    Some(watch)
 }
 
-fn drain(fd: &OwnedFd) {
+fn drain(watch: &mut Inotify) {
     let mut buf = [0u8; 4096];
-    // SAFETY: reads into a local buffer from a descriptor this function borrows.
-    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+    while watch.read_events(&mut buf).is_ok() {}
 }
 
 /// Blocks until one of `fds` is readable or `timeout` (forever when `None`) passes.
@@ -2428,21 +2391,6 @@ fn poll_fds(fds: &[i32], timeout: Option<std::time::Duration>) -> [bool; 2] {
         *o = f.revents != 0;
     }
     out
-}
-
-fn new_done() -> std::io::Result<OwnedFd> {
-    // SAFETY: eventfd returns a fresh descriptor or -1.
-    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-fn signal_done(fd: &OwnedFd) {
-    let one = 1u64;
-    // SAFETY: writes eight bytes from a local to an eventfd.
-    unsafe { libc::write(fd.as_raw_fd(), (&one as *const u64).cast(), 8) };
 }
 
 /// `timeout -k`'s exit. GNU's dies by SIGKILL when the kill-after fires; others exit 137.
@@ -3771,15 +3719,15 @@ impl Env for SysEnv {
         let ambient: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         let instance = spira_config::resolve::resolve_instance(&ambient, &home)?;
         let unit = format!("spira-runtime-{instance}.service");
-        let units =
-            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
-                .map_err(|e| format!("cannot reach systemd to read {unit}: {}", e.0))?;
-        let facts = runtime::units::Units::facts(&units, &runtime::units::UnitHandle::named(&unit))
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
+            .map_err(|e| format!("cannot reach systemd to read {unit}: {}", e.0))?;
+        let facts = units
+            .facts(&runtime::units::UnitHandle::named(&unit))
             .map_err(|e| format!("cannot read {unit}: {}", e.0))?;
         let pid = facts
             .main_pid
             .ok_or_else(|| format!("{unit} has no running process"))?;
-        let environ = fs::read(format!("{}/{pid}/environ", system_paths::PROC))
+        let environ = spira_config::proc_table::environ(pid)
             .map_err(|e| format!("cannot read the environment of {unit} (pid {pid}): {e}"))?;
         Ok(unit_environment(&environ))
     }
@@ -5777,7 +5725,7 @@ mod hang_guard_tests {
             .process_group(0)
             .spawn()
             .expect("sleep starts");
-        let done = new_done().unwrap();
+        let done = Raised::new().unwrap();
         let group = child.id() as i32;
         std::thread::scope(|sc| {
             let guard =
@@ -5786,7 +5734,7 @@ mod hang_guard_tests {
             release();
             child.wait().unwrap();
             let lived = released.elapsed();
-            signal_done(&done);
+            done.raise();
             (guard.join().unwrap(), lived)
         })
     }

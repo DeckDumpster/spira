@@ -7,7 +7,7 @@
 //! from (round 198's reaped dwarves) can no longer read as landed.
 
 use spira_config::bounded::Counted as _;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// spira-lc's own exit for "the record holds no row" (callers.rs NO_ROW).
 const NO_ROW: i32 = 1;
@@ -26,7 +26,7 @@ pub fn answer(code: Option<i32>, stdout: &str) -> Option<bool> {
 /// `lc_bin state <id>`, bounded at 5 s (call-deadline), with `env` laid over this process's
 /// own environment (the release's PATH, so the release's own spira-lc answers first).
 pub fn lc_landed(lc_bin: &str, env: &[(String, String)], id: &str) -> Option<bool> {
-    let o = Command::new("timeout")
+    let o = spira_config::bounded::timeout()
         .args(["5", lc_bin, "state", id])
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
@@ -40,7 +40,7 @@ pub fn lc_landed(lc_bin: &str, env: &[(String, String)], id: &str) -> Option<boo
 /// The record's state word for `id` (`WORKING`, `LANDED`, ...), `Some("")` when it holds no
 /// row, `None` when it could not answer.
 pub fn lc_state(lc_bin: &str, env: &[(String, String)], id: &str) -> Option<String> {
-    let o = Command::new("timeout")
+    let o = spira_config::bounded::timeout()
         .args(["5", lc_bin, "state", id])
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())

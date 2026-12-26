@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -479,7 +479,19 @@ pub fn listen_addr(spec: &str) -> Result<String, String> {
     Ok(addr)
 }
 
+/// A socket that reads once for each change of an address or route.
+#[cfg(not(target_os = "linux"))]
+fn address_events() -> std::io::Result<OwnedFd> {
+    let socket = spira_provider_sdk::host::address_changes()?;
+    // SAFETY: clears the flags of a descriptor this frame owns; `next_event` waits in `recv`.
+    match unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, 0) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        _ => Ok(socket),
+    }
+}
+
 /// A netlink socket that reads once for each change of an IPv4 address or route.
+#[cfg(target_os = "linux")]
 fn address_events() -> std::io::Result<OwnedFd> {
     // SAFETY: socket(2) returns a descriptor nothing else owns, or -1.
     let fd = unsafe {
@@ -493,7 +505,7 @@ fn address_events() -> std::io::Result<OwnedFd> {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: fd is the open descriptor just returned.
-    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    let socket: OwnedFd = unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) };
     // SAFETY: sockaddr_nl is plain data, valid zeroed; bind reads exactly its size.
     let bound = unsafe {
         let mut at: libc::sockaddr_nl = std::mem::zeroed();

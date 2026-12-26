@@ -1673,6 +1673,9 @@ pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
 
     match w.which("inotifywait") {
         Some(p) => out.push(ok(format!("inotifywait — {}", p.display()))),
+        None if cfg!(target_os = "macos") => {
+            out.push(ok("mail is heard of through the system's own file events"))
+        }
         None => out.push(make(
             "inotifywait is not on PATH — no mail reaches you until a session starts".into(),
             "Install: apt install inotify-tools".into(),
@@ -1703,7 +1706,7 @@ pub fn check_concierge_singleton(w: &dyn World) -> Vec<Line> {
             .collect::<Vec<_>>()
             .join(", ");
         return vec![warn(
-            format!("no concierge.sh at {tried} — cannot check for a second concierge"),
+            format!("no concierge.sh; tried {tried} — cannot check for a second concierge"),
             "",
         )];
     };

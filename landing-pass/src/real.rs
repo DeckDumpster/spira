@@ -1844,12 +1844,9 @@ fn combined(c: std::process::Command) -> (i32, String) {
 }
 
 fn os_pipe() -> Option<(fs::File, fs::File)> {
-    use std::os::unix::io::FromRawFd;
-    let mut fds = [0i32; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return None;
-    }
-    Some(unsafe { (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1])) })
+    let (r, w) = std::io::pipe().ok()?;
+    let file = |fd: std::os::fd::OwnedFd| fs::File::from(fd);
+    Some((file(r.into()), file(w.into())))
 }
 
 impl RealTools {
@@ -2152,10 +2149,7 @@ pub struct RealProcs {
 }
 
 pub fn pid_alive(pid: &str) -> bool {
-    let pid = pid.trim();
-    !pid.is_empty()
-        && pid.chars().all(|c| c.is_ascii_digit())
-        && Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+    spira_config::proc_table::exists_named(pid.trim())
 }
 
 impl Procs for RealProcs {

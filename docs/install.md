@@ -10,8 +10,9 @@ where the harness keeps its logs, stamps and scratch state.
 
 ## What the machine needs
 
-The harness is a set of user-level systemd units, so the machine needs Linux with a systemd user manager
-for the account that will own the installation. Everything else falls into three groups.
+The harness is a set of user-level service units. On Linux they are systemd's, so the machine needs a systemd
+user manager for the account that will own the installation. An Apple-silicon Mac works too, with the limits
+under [On a Mac](#on-a-mac). Everything else falls into three groups.
 
 **The harness's own programs.** These come with a release: `<release>/bin` holds the compiled programs and
 `<release>/spira` the scripts. Nothing is installed into system directories.
@@ -77,6 +78,22 @@ program is missing.
 start. Besides programs it checks the configuration, the stores, the compilation cache, where heavy-write
 directories sit on disk, the installed units, the cockpit and the git hooks; the full list is in the
 [doctor document](../doctor/README.md). The installer runs it for you as its first phase.
+
+### On a Mac
+
+`unitctl`, released under the names `systemctl`, `systemd-run` and `systemd-notify`, reads the same unit files
+and has launchd run them. Units run while the account is signed in to the desktop. What differs:
+
+- The runtime directory is `~/.local/run`.
+- launchd holds no cgroup, so `CPUQuota`, `MemoryMax` and their like are not enforced. `unitctl` names the ones it
+  does not hold.
+- `spira-env` also supplies `bash` and the GNU tools the scripts are written for, and must come before the
+  system's own on `PATH`.
+- Containers run in Podman's own Linux machine. `podman` and `claude` are often outside a login shell's reach
+  for a unit: `spira.path` names the folders they are in.
+- macOS's own Seatbelt stands in for `bwrap` around tests. It hides the same things but mounts nothing: a test sees
+  its tree where it is, and there is no `/tmp` for it but the one `TMPDIR` names. A boxed session mounts the host's
+  own programs in a Linux container, so it does not run.
 
 ## Where the first programs come from
 

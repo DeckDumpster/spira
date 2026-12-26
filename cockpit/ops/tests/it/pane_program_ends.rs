@@ -76,6 +76,7 @@ impl Cockpit {
                 spira_repo: String::new(),
                 spira_conf: None,
                 runtime_dir: None,
+                env_bin: "env/bin".into(),
             },
             pane_facts: None,
         }

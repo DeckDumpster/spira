@@ -18,7 +18,7 @@
 
   outputs = { self, nixpkgs }:
     let
-      system = "x86_64-linux";
+      packagesFor = system: let
       pkgs = import nixpkgs { inherit system; };
       # readelf alone: the rest of binutils would shadow the host's ld and as on PATH.
       readelf = pkgs.runCommand "readelf" { } ''
@@ -31,14 +31,18 @@
         ln -s ${pkgs.binutils-unwrapped}/bin/strip $out/bin/strip
       '';
       terraformVersion = "1.16.6";
+      terraformRelease = {
+        x86_64-linux = { platform = "linux_amd64"; hash = "sha256-OANLONAwljmaehJkoUVhqAKbK0lv0fFpRSZW5Tlo8bc="; };
+        aarch64-darwin = { platform = "darwin_arm64"; hash = "sha256:85e1bc78ab45bdc5f82a7bac3929e37d072834a584d22583a2498dc67bb624cd"; };
+      }.${system};
       # nixpkgs' terraform is source-built under the BSL; this is HashiCorp's own release zip,
       # pinned by version and checksum (hashes from terraform_<version>_SHA256SUMS).
       terraform = pkgs.stdenv.mkDerivation {
         pname = "terraform";
         version = terraformVersion;
         src = pkgs.fetchurl {
-          url = "https://releases.hashicorp.com/terraform/${terraformVersion}/terraform_${terraformVersion}_linux_amd64.zip";
-          hash = "sha256-OANLONAwljmaehJkoUVhqAKbK0lv0fFpRSZW5Tlo8bc=";
+          url = "https://releases.hashicorp.com/terraform/${terraformVersion}/terraform_${terraformVersion}_${terraformRelease.platform}.zip";
+          hash = terraformRelease.hash;
         };
         nativeBuildInputs = [ pkgs.unzip ];
         sourceRoot = ".";
@@ -47,6 +51,20 @@
         dontFixup = true;
         installPhase = "install -Dm755 terraform $out/bin/terraform";
       };
+      linuxOnly = with pkgs; [
+        hostname-debian   # hostname
+        inotify-tools
+        mold                # the linker for workspace builds (sp-mgmjhy)
+        elfutils            # eu-stack, the userspace backtrace spira-config's stall-capture wrapper takes of a test killed at its slow timeout
+      ];
+      # macOS ships BSD tools and bash 3.2 where the harness's scripts are written for these.
+      macOnly = with pkgs; [
+        bash
+        findutils
+        gawk
+        gnugrep
+        gnused
+      ];
       envPaths = with pkgs; [
             git           # every repository operation
             python3       # the harness's scripts parse JSON with it
@@ -55,7 +73,6 @@
             gnutar        # tar
             gzip          # gunzip
             coreutils     # timeout, nice, stty
-            hostname-debian   # hostname
             dolt          # 2.4.2 — the SQL server under the bead store
             duckdb        # the query layer over run/tsd
             gh
@@ -67,20 +84,17 @@
             sccache
             cargo-nextest     # the gate's unit tier runs one process per test (round-vm/ami-setup.sh pins the round image's)
             awscli2
-            inotify-tools
             nodejs
             openssl
             rust-code-analysis  # 0.0.25 — rust-code-analysis-cli, the habit hooks' per-function complexity
             shellcheck          # the habit hooks' shell lint
             dash                # the strict POSIX sh the tests run the cockpit's laptop half under
             actionlint          # the gate's workflow-syntax fence: GitHub's rules for workflow files (rhysd/actionlint)
-            mold                # the linker for workspace builds (sp-mgmjhy)
             cmake            # aws-lc-sys (rustls's aws-lc-rs provider) builds with it
-            elfutils            # eu-stack, the userspace backtrace spira-config's stall-capture wrapper takes of a test killed at its slow timeout
             llvmPackages.clang-unwrapped  # proc-starts/bpf/regen.sh: `clang -target bpf`; the wrapped clang's hardening flags break that target
-      ] ++ [ terraform readelf ];
-    in {
-      packages.${system} = {
+      ] ++ [ terraform readelf ]
+        ++ (if pkgs.stdenv.hostPlatform.isDarwin then macOnly else linuxOnly);
+      in {
         spira-env = pkgs.buildEnv {
           name = "spira-env";
           paths = envPaths;
@@ -105,5 +119,7 @@
         };
         default = self.packages.${system}.spira-env;
       };
+    in {
+      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] packagesFor;
     };
 }

@@ -440,12 +440,7 @@ pub fn checks_log_line(l: &CheckLine) -> String {
 
 /// The 1-minute load average, as the kernel reports it.
 pub fn load1_now() -> Option<f64> {
-    std::fs::read_to_string(format!("{}/loadavg", system_paths::PROC))
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+    spira_config::proc_table::load_average()
 }
 
 /// What a pass of `work checks` is recorded against: the tip, the base the crates were selected

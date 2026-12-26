@@ -706,49 +706,39 @@ pub enum LockVerdict {
 /// A holder still there after a few looks: a process forked from the one that made the lock
 /// holds its descriptors until it execs, and is not a holder.
 fn holder_confirmed(lock: &Path) -> Option<u32> {
+    let lock = std::fs::canonicalize(lock).unwrap_or_else(|_| lock.to_path_buf());
     let mut holder = None;
     for _ in 0..5 {
-        holder = holder_of(Path::new(system_paths::PROC), lock);
+        holder = holder_of(&spira_config::proc_table::all(), &look, &lock);
         holder?;
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
     holder
 }
 
+/// The files a process holds open, or, where they cannot be read, whether it is a live git.
+type Look = Result<Vec<PathBuf>, bool>;
+
+fn look(pid: u32) -> Look {
+    use spira_config::proc_table;
+    proc_table::open_files(pid).map_err(|_| {
+        proc_table::name(pid).is_some_and(|n| n.starts_with("git"))
+            && proc_table::cmdline(pid).is_ok_and(|c| !c.is_empty())
+    })
+}
+
 /// A pid with `lock` open. A process whose descriptors cannot be read is a holder only if it
 /// is a live git (another uid's `sleep` cannot be holding a git lock; its git could; a zombie
 /// holds nothing).
-fn holder_of(proc_root: &Path, lock: &Path) -> Option<u32> {
+fn holder_of(pids: &[u32], look: &dyn Fn(u32) -> Look, lock: &Path) -> Option<u32> {
     let me = std::process::id();
-    for p in std::fs::read_dir(proc_root).ok()?.flatten() {
-        let Ok(pid) = p.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        if pid == me {
-            continue;
-        }
-        match std::fs::read_dir(p.path().join("fd")) {
-            Ok(fds) => {
-                if fds.flatten().any(|fd| {
-                    std::fs::read_link(fd.path())
-                        .map(|t| t == lock)
-                        .unwrap_or(false)
-                }) {
-                    return Some(pid);
-                }
-            }
-            Err(_) => {
-                let comm = std::fs::read_to_string(p.path().join("comm")).unwrap_or_default();
-                let exited = std::fs::read(p.path().join("cmdline"))
-                    .map(|c| c.is_empty())
-                    .unwrap_or(true);
-                if comm.trim().starts_with("git") && !exited {
-                    return Some(pid);
-                }
-            }
-        }
-    }
-    None
+    pids.iter()
+        .copied()
+        .filter(|p| *p != me)
+        .find(|p| match look(*p) {
+            Ok(open) => open.iter().any(|f| f == lock),
+            Err(live_git) => live_git,
+        })
 }
 
 #[cfg(test)]
@@ -759,33 +749,23 @@ mod tests {
     #[test]
     fn holder_of_names_the_pid_with_the_lock_open_and_judges_unreadable_ones_by_being_a_live_git() {
         let t = testkit::TempDir::new("hel-proc");
-        let proc = t.path().join("proc");
         let lock = t.path().join("packed-refs.lock");
-        let mk = |pid: &str, comm: &str, cmdline: &str, fd_target: Option<&Path>| {
-            let d = proc.join(pid);
-            std::fs::create_dir_all(d.join("fd")).unwrap();
-            std::fs::write(d.join("comm"), comm).unwrap();
-            std::fs::write(d.join("cmdline"), cmdline).unwrap();
-            if let Some(t) = fd_target {
-                std::os::unix::fs::symlink(t, d.join("fd/3")).unwrap();
-            }
+        let of = |seen: &[(u32, Look)]| {
+            let pids: Vec<u32> = seen.iter().map(|(p, _)| *p).collect();
+            let look = |pid| seen.iter().find(|(p, _)| *p == pid).unwrap().1.clone();
+            holder_of(&pids, &look, &lock)
         };
-        mk("10", "sleep\n", "sleep", Some(Path::new("elsewhere")));
-        assert_eq!(holder_of(&proc, &lock), None);
-        mk("11", "sleep\n", "sleep", Some(&lock));
-        assert_eq!(holder_of(&proc, &lock), Some(11));
-        std::fs::remove_dir_all(proc.join("11")).unwrap();
-        // fd dir unreadable: a path that is a file, not a directory
-        let unreadable = |pid: &str, comm: &str, cmdline: &str| {
-            let d = proc.join(pid);
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("comm"), comm).unwrap();
-            std::fs::write(d.join("cmdline"), cmdline).unwrap();
-        };
-        unreadable("12", "sleep\n", "sleep");
-        unreadable("13", "git\n", "");
-        assert_eq!(holder_of(&proc, &lock), None);
-        unreadable("14", "git\n", "git");
-        assert_eq!(holder_of(&proc, &lock), Some(14));
+        let elsewhere = (10, Ok(vec![PathBuf::from("elsewhere")]));
+        assert_eq!(of(&[elsewhere.clone()]), None);
+        assert_eq!(
+            of(&[elsewhere.clone(), (11, Ok(vec![lock.clone()]))]),
+            Some(11)
+        );
+        assert_eq!(of(&[elsewhere.clone(), (12, Err(false))]), None);
+        assert_eq!(of(&[elsewhere, (14, Err(true))]), Some(14));
+        let held = std::fs::File::create(&lock).unwrap();
+        let real = std::fs::canonicalize(&lock).unwrap();
+        assert!(look(std::process::id()).unwrap().contains(&real));
+        drop(held);
     }
 }

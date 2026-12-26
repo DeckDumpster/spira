@@ -8,6 +8,18 @@ use std::path::Path;
 pub use spira_provider_sdk::tally::*;
 
 /// User plus system CPU this thread has spent, in microseconds; `None` where it cannot be read.
+#[cfg(not(target_os = "linux"))]
+pub fn thread_cpu_us() -> Option<u64> {
+    // SAFETY: writes one timespec this frame owns.
+    let mut spent: libc::timespec = unsafe { std::mem::zeroed() };
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut spent) } != 0 {
+        return None;
+    }
+    Some(spent.tv_sec as u64 * 1_000_000 + spent.tv_nsec as u64 / 1000)
+}
+
+/// User plus system CPU this thread has spent, in microseconds; `None` where it cannot be read.
+#[cfg(target_os = "linux")]
 pub fn thread_cpu_us() -> Option<u64> {
     // SAFETY: `rusage` is plain data, valid zeroed, and `getrusage` writes only into it.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
@@ -37,7 +49,7 @@ pub fn read_calls_since(before: u64) -> Option<u64> {
     Some(thread_read_calls()?.saturating_sub(before + 1))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

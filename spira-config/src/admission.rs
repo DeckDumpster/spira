@@ -117,19 +117,8 @@ impl Host {
         let cores = std::thread::available_parallelism()
             .map(|n| n.get() as u64)
             .unwrap_or(4);
-        let mem_avail_mib = fs::read_to_string(format!("{}/meminfo", system_paths::PROC))
-            .ok()
-            .and_then(|m| {
-                m.lines()
-                    .find(|l| l.starts_with("MemAvailable"))
-                    .and_then(|l| {
-                        l.split_whitespace()
-                            .nth(1)
-                            .and_then(|k| k.parse::<u64>().ok())
-                    })
-            })
-            .map(|kib| kib / 1024)
-            .unwrap_or(1600);
+        let mem_avail_mib =
+            crate::proc_table::memory_available_kib().map_or(1600, |kib| kib / 1024);
         Host {
             cores,
             mem_avail_mib,
@@ -304,7 +293,7 @@ impl Lease {
 
 /// The process table, behind a seam so the lease logic is testable without real pids.
 pub trait Procs {
-    /// Field 22 of `/proc/<pid>/stat`; None when the process does not exist.
+    /// [`crate::proc_table::Info::start`]; None when the process does not exist.
     fn start_of(&self, pid: u32) -> Option<u64>;
     fn ppid_of(&self, pid: u32) -> Option<u32>;
 }
@@ -314,21 +303,17 @@ pub struct RealProcs;
 impl RealProcs {
     /// [`Procs::start_of`], with None for a process that has exited and is not yet reaped.
     pub fn running_start_of(&self, pid: u32) -> Option<u64> {
-        let fields = stat_fields(pid)?;
-        (fields.first()? != "Z")
-            .then(|| fields.get(19)?.parse().ok())
-            .flatten()
+        let i = crate::proc_table::info(pid)?;
+        (!i.ended).then_some(i.start)
     }
 }
-
-use spira_provider_sdk::compile_clock::process_stat_fields as stat_fields;
 
 impl Procs for RealProcs {
     fn start_of(&self, pid: u32) -> Option<u64> {
         spira_provider_sdk::compile_clock::process_start(pid)
     }
     fn ppid_of(&self, pid: u32) -> Option<u32> {
-        stat_fields(pid)?.get(1)?.parse().ok()
+        crate::proc_table::info(pid).map(|i| i.parent)
     }
 }
 

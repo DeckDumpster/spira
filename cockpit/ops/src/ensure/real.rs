@@ -2,12 +2,13 @@
 //! kernel's own events (inotify, pidfd) in place of looking again after a pause.
 
 use std::io::Write as _;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use file_watch::{Inotify, WatchMask};
 use runtime::units::{UnitCompletions, UnitHandle, UnitProps, UnitSpec, Units, Wake};
 use spira_config::bounded::bounded_for;
 
@@ -196,8 +197,7 @@ pub struct RealEvents;
 
 /// A pidfd, readable once the process has exited; `None` when there is no such process.
 fn pidfd(pid: u32) -> Option<OwnedFd> {
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0) } as i32;
-    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    spira_provider_sdk::host::exit_fd(pid).ok()
 }
 
 impl Events for RealEvents {
@@ -214,16 +214,13 @@ impl Events for RealEvents {
     ) -> Waited {
         let until = Instant::now() + max;
         let last = |other| if ready() { Waited::Ready } else { other };
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-        if fd < 0 {
+        let Ok(mut watch) = Inotify::init() else {
             return last(Waited::TimedOut);
-        }
-        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        let mask = libc::IN_CREATE | libc::IN_MODIFY | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE;
+        };
+        let mask =
+            WatchMask::CREATE | WatchMask::MODIFY | WatchMask::MOVED_TO | WatchMask::CLOSE_WRITE;
         for d in dirs {
-            if let Ok(c) = std::ffi::CString::new(d.as_os_str().as_encoded_bytes()) {
-                unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) };
-            }
+            let _ = watch.watches().add(d, mask);
         }
         let mut exit: Option<OwnedFd> = None;
         let mut buf = [0u8; 4096];
@@ -247,7 +244,7 @@ impl Events for RealEvents {
             }
             // poll ignores a negative descriptor.
             let mut p = [
-                owned.as_raw_fd(),
+                watch.as_raw_fd(),
                 exit.as_ref().map_or(-1, |f| f.as_raw_fd()),
             ]
             .map(|fd| libc::pollfd {
@@ -262,7 +259,7 @@ impl Events for RealEvents {
             if p[1].revents != 0 {
                 return last(Waited::Exited);
             }
-            while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+            while watch.read_events(&mut buf).is_ok() {}
         }
     }
 
@@ -304,13 +301,7 @@ impl RealPanes {
 }
 
 fn ppid(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
+    spira_config::proc_table::info(pid).map(|i| i.parent)
 }
 
 impl Panes for RealPanes {

@@ -13,7 +13,7 @@
 //!
 //! **THE FIX.** The registered command is always addressed through `current`, never a sha
 //! directory, and it carries its own environment: `env SPIRA_RELEASE=<releases>/current
-//! PATH=<release_path_with_tail> <releases>/current/spira/hooks/session.sh` — self-contained,
+//! PATH=<release_path_with_env_and_tail> <releases>/current/spira/hooks/session.sh` — self-contained,
 //! so it runs correctly under the client's own environment rather than the launcher's. Every
 //! earlier form — a sha-pinned path, the bare "current" path, wrapped or not — is recognised
 //! by the same suffix [`is_ours`] checks status/uninstall/prune use, so `install` converges
@@ -67,7 +67,7 @@ pub struct Paths {
     pub settings: PathBuf,
     /// `<releases>/current`, as the string every rendered command names.
     pub release: String,
-    /// [`spira_config::release_path_with_tail`] of `release`.
+    /// [`spira_config::release_path_with_env_and_tail`] of `release`.
     pub path: String,
     /// The one source of config the commands name (`SPIRA_TOML`): the client's environment
     /// carries none, and every Spira tool refuses without it.
@@ -101,13 +101,20 @@ impl Paths {
 }
 
 /// Resolve [`Paths`] against release root `current` (typically `<releases>/current` — never a
-/// sha directory, requirement 1) and PATH tail `tail`.
-pub fn resolve(current: &Path, tail: &str, toml: &str, settings: PathBuf) -> Result<Paths, String> {
+/// sha directory, requirement 1), the pinned tools' `env_bin` and PATH tail `tail`. A Mac has
+/// no `timeout` but the pinned one.
+pub fn resolve(
+    current: &Path,
+    env_bin: &str,
+    tail: &str,
+    toml: &str,
+    settings: PathBuf,
+) -> Result<Paths, String> {
     if toml.is_empty() {
         return Err("session-hook: SPIRA_TOML is not set — the hook command must name the one source of config".into());
     }
     let release = current.display().to_string();
-    let path = spira_config::release_path_with_tail(&release, tail)?;
+    let path = spira_config::release_path_with_env_and_tail(&release, env_bin, tail)?;
     Ok(Paths {
         settings,
         release,
@@ -743,11 +750,22 @@ mod tests {
         testkit::write_exe(dir.join("current/spira/hooks/session.sh"), "#!/bin/sh\n");
         resolve(
             &dir.join("current"),
+            "env/bin",
             "usr/bin",
             "c/one-source.toml",
             dir.join("settings.json"),
         )
         .unwrap()
+    }
+
+    #[test_id(tiwx8k9)]
+    #[test]
+    fn the_hook_finds_the_pinned_tools_before_the_systems() {
+        let dir = testkit::TempDir::new("session-hook-path");
+        let path = executable_release(&dir).path;
+        let at = |entry: &str| path.split(':').position(|e| e == entry);
+        assert!(at("env/bin").is_some(), "{path}");
+        assert!(at("env/bin") < at(system_paths::USR_BIN), "{path}");
     }
 
     #[test_id(t4mtpre)]

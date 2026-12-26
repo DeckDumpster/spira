@@ -655,18 +655,10 @@ impl World for Real {
         let Ok(want) = std::fs::canonicalize(repo) else {
             return false;
         };
-        let Ok(procs) = std::fs::read_dir(system_paths::PROC) else {
-            return false;
-        };
-        procs.flatten().any(|e| {
-            let p = e.path();
-            let is_git = std::fs::read_to_string(p.join("comm"))
-                .map(|c| c.trim() == "git")
-                .unwrap_or(false);
-            is_git
-                && std::fs::read_link(p.join("cwd"))
-                    .map(|c| c == want)
-                    .unwrap_or(false)
+        use spira_config::proc_table;
+        proc_table::all().into_iter().any(|pid| {
+            proc_table::name(pid).as_deref() == Some("git")
+                && proc_table::cwd(pid).is_some_and(|c| c == want)
         })
     }
 

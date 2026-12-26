@@ -78,7 +78,7 @@ impl Reads for RealReads<'_> {
     fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, ReadError> {
         let bin = rel.join("bin/spira-lc");
         // batch-job: one call through the new release, bounded by timeout(1)
-        let mut cmd = Command::new("timeout");
+        let mut cmd = spira_config::bounded::timeout();
         cmd.arg(bound.as_secs().to_string())
             .arg(&bin)
             .args(args)
@@ -2123,7 +2123,7 @@ fn run_new_release(
 ) -> Result<std::process::ExitStatus, String> {
     let bin = rel.join("bin").join(tool);
     // batch-job: one step of the new release's own, bounded at 120 s by timeout(1)
-    let mut cmd = Command::new("timeout");
+    let mut cmd = spira_config::bounded::timeout();
     cmd.arg("120").arg(&bin).arg(arg);
     in_release(&mut cmd, cfg, rel)?;
     let out = cmd

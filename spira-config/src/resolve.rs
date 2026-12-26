@@ -761,18 +761,19 @@ pub fn lc_system_mode() -> bool {
         .is_file()
 }
 
-pub use spira_provider_sdk::ids::current_uid;
+pub use spira_provider_sdk::{host::runtime_dir, ids::current_uid};
 
 /// `SPIRA_LC_SOCKET`'s default, following the mode: system mode's [`LC_SYSTEM_SOCKET`], else
 /// the same-user serve unit's `%t/spira-lc/sock` — `%t` being the user manager's runtime
-/// directory, which is always `/run/user/<uid>`. Derived from the uid, never from
+/// directory, which is always `/run/user/<uid>` on Linux. Derived from the uid, never from
 /// `XDG_RUNTIME_DIR`: a dwarf's restricted environment (dwarf/src/restrict.rs) does not carry
 /// that variable, and every caller of one operator must land on the one socket.
 pub fn lc_socket_default(system_mode: bool, uid: u32) -> String {
     if system_mode {
         LC_SYSTEM_SOCKET.to_string()
     } else {
-        format!("{}/{uid}/spira-lc/sock", system_paths::RUN_USER)
+        let dir = runtime_dir(uid);
+        dir.join("spira-lc/sock").display().to_string()
     }
 }
 

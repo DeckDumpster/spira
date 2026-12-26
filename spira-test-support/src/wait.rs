@@ -1,10 +1,9 @@
 //! Waits that are an event and a deadline: each blocks on a signal and, at its deadline, says
 //! what never came.
 
-use std::ffi::CString;
-use std::io::{Error, ErrorKind, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
+use file_watch::{Inotify, WatchMask};
+use std::io::{Error, ErrorKind};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -102,15 +101,13 @@ pub fn readable<const N: usize>(fds: [RawFd; N], within: Duration) -> [bool; N] 
 
 /// A descriptor that turns readable when `pid` exits; `None` once it has been reaped.
 pub fn pidfd(pid: u32) -> Option<OwnedFd> {
-    // SAFETY: pidfd_open takes no pointer; the descriptor it returns is owned below.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    if fd < 0 {
-        let e = Error::last_os_error();
-        assert_eq!(e.raw_os_error(), Some(libc::ESRCH), "pidfd_open {pid}: {e}");
-        return None;
+    match spira_provider_sdk::host::exit_fd(pid) {
+        Ok(fd) => Some(fd),
+        Err(e) => {
+            assert_eq!(e.raw_os_error(), Some(libc::ESRCH), "watch {pid}: {e}");
+            None
+        }
     }
-    // SAFETY: a fresh descriptor that nothing else owns.
-    Some(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
 /// Blocks until `probe` of the marker `path` answers, asking when a file is made, written or
@@ -121,22 +118,11 @@ pub fn await_file<T>(
     mut probe: impl FnMut(&Path) -> Option<T>,
 ) -> T {
     let dir = path.parent().expect("a marker inside a directory");
-    let watched = CString::new(dir.as_os_str().as_bytes()).expect("a path without NUL");
-    // SAFETY: the fd is checked, then owned by `events`; `watched` outlives the call.
-    let mut events = unsafe {
-        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
-        assert!(fd >= 0, "inotify_init1: {}", Error::last_os_error());
-        std::fs::File::from_raw_fd(fd)
-    };
-    let mask = libc::IN_CREATE | libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO;
-    // SAFETY: as above.
-    let added = unsafe { libc::inotify_add_watch(events.as_raw_fd(), watched.as_ptr(), mask) };
-    assert!(
-        added >= 0,
-        "watch {}: {}",
-        dir.display(),
-        Error::last_os_error()
-    );
+    let mut events = Inotify::init().unwrap_or_else(|e| panic!("inotify: {e}"));
+    let mask = WatchMask::CREATE | WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO;
+    if let Err(e) = events.watches().add(dir, mask) {
+        panic!("watch {}: {e}", dir.display());
+    }
     let deadline = Deadline::after(within);
     let never = format!("{} never came", path.display());
     let mut buf = [0u8; 4096];
@@ -149,6 +135,6 @@ pub fn await_file<T>(
             readable([events.as_raw_fd()], deadline.left(&never))[0],
             "{never} (waited {within:?})"
         );
-        while events.read(&mut buf).is_ok_and(|n| n > 0) {}
+        while events.read_events(&mut buf).is_ok() {}
     }
 }

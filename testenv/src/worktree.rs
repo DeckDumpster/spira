@@ -351,7 +351,7 @@ pub fn acquire(req: &Request, log: &dyn Fn(&str)) -> Result<Worktree, String> {
     reap_stale_test_scratch(
         &std::env::temp_dir(),
         STALE_SCRATCH_AGE,
-        &|pid| Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(),
+        &|pid| spira_config::proc_table::exists_named(&pid.to_string()),
         log,
     );
     for i in 0..req.slots {

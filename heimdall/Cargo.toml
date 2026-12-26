@@ -19,7 +19,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["hel/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "ports/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["hel/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "ports/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration", "file-watch/integration"]
 
 [dependencies]
 hel = { path = "../hel" }
@@ -28,7 +28,7 @@ runtime = { path = "../runtime" }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 ports = { path = "../ports" }
-inotify = { version = "0.11", default-features = false }
+file-watch = { path = "../file-watch" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-store = { path = "../spira-store" }

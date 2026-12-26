@@ -305,7 +305,7 @@ impl World for Real {
         }
     }
     fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
-        let out = std::process::Command::new("timeout")
+        let out = spira_config::bounded::timeout()
             .arg("5")
             .arg("git")
             .arg("-C")
@@ -355,7 +355,7 @@ impl World for Real {
         std::fs::read_to_string(p).ok()
     }
     fn bd_list(&self, timeout_secs: u64) -> Result<String, String> {
-        let out = Command::new("timeout")
+        let out = spira_config::bounded::timeout()
             .arg(timeout_secs.to_string())
             .arg(&self.lc)
             .args(["content", "list", "--limit", "1", "--json"])
@@ -702,11 +702,17 @@ impl World for Real {
         judge_placement(p, Path::new(system_paths::ROOT), &mounts)
     }
 
+    #[cfg(target_os = "linux")]
     fn mounted_disks(&self) -> Result<Vec<String>, String> {
         runtime::usage::mounted_disks(
             &Path::new(system_paths::PROC_SELF).join("mountinfo"),
             Path::new(system_paths::SYS),
         )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mounted_disks(&self) -> Result<Vec<String>, String> {
+        mounted_disks()
     }
 
     fn root_writers(&self) -> RootScan {
@@ -731,12 +737,9 @@ impl World for Real {
     }
 
     fn git_daemon_base_paths(&self, port: u16) -> Vec<String> {
-        let Ok(rd) = std::fs::read_dir(system_paths::PROC) else {
-            return Vec::new();
-        };
-        rd.flatten()
-            .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
-            .filter_map(|raw| {
+        spira_config::proc_table::cmdlines()
+            .into_iter()
+            .filter_map(|(_, raw)| {
                 daemon_base_path(
                     &String::from_utf8_lossy(&raw)
                         .split('\0')
@@ -749,7 +752,7 @@ impl World for Real {
     }
 
     fn git_hooks_path(&self, repo: &Path) -> Option<String> {
-        let o = std::process::Command::new("timeout")
+        let o = spira_config::bounded::timeout()
             .arg("5")
             .arg("git")
             .arg("-C")
@@ -1400,4 +1403,45 @@ pub(crate) fn dangling_in(
     ];
     spira_config::dangling_links::scan(&bin, &roots)
         .map_err(|e| format!("cannot read {}: {e}", bin.display()))
+}
+
+/// The disks behind `/` and every volume a person could keep data on: not the system's hidden
+/// ones, nor what is mounted read-only.
+#[cfg(target_os = "macos")]
+fn mounted_disks() -> Result<Vec<String>, String> {
+    let text = |s: &[libc::c_char]| {
+        let bytes: Vec<u8> = s
+            .iter()
+            .take_while(|c| **c != 0)
+            .map(|c| *c as u8)
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let mut table: *mut libc::statfs = std::ptr::null_mut();
+    // SAFETY: getmntinfo points `table` at memory of its own, holding as many entries as it says.
+    let mounts = unsafe {
+        let n = libc::getmntinfo(&mut table, libc::MNT_NOWAIT);
+        if n <= 0 || table.is_null() {
+            return Err("cannot read the mount table".into());
+        }
+        std::slice::from_raw_parts(table, n as usize)
+    };
+    let mut out = Vec::new();
+    for m in mounts {
+        let hidden = m.f_flags & (libc::MNT_DONTBROWSE | libc::MNT_RDONLY) as u32 != 0;
+        let from = text(&m.f_mntfromname);
+        let Some(number) = from.strip_prefix(system_paths::DEV_DISK) else {
+            continue;
+        };
+        if hidden && text(&m.f_mntonname) != "/" {
+            continue;
+        }
+        let digits = number
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(number.len());
+        out.push(format!("disk{}", &number[..digits]));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }

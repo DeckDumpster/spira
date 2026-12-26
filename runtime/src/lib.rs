@@ -15,6 +15,8 @@ pub mod facts;
 pub mod firings;
 pub mod host;
 pub mod journal;
+#[cfg(target_os = "macos")]
+pub mod launchd;
 pub mod marker;
 pub mod offload;
 mod owed;

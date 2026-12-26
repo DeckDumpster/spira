@@ -103,13 +103,10 @@ fn tree_of(root: i32) -> Vec<i32> {
 }
 
 fn running(pid: i32) -> bool {
-    std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC))
+    u32::try_from(pid)
         .ok()
-        .and_then(|s| {
-            s.rfind(')')
-                .and_then(|c| s.get(c + 2..c + 3).map(|st| st != "Z"))
-        })
-        .unwrap_or(false)
+        .and_then(spira_config::proc_table::info)
+        .is_some_and(|i| !i.ended)
 }
 
 fn signal_all(pids: &[i32], sig: i32) {

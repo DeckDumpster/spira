@@ -181,23 +181,6 @@ pub fn cmdline_is_server(cmdline: &[u8], config: &Path) -> bool {
     args.iter().any(|a| *a == b"sql-server") && args.contains(&want)
 }
 
-/// `State:` from /proc/<pid>/status text; `Z`/`X` read as dead.
-pub fn status_is_dead(status: &str) -> bool {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("State:"))
-        .map(|s| matches!(s.trim_start().chars().next(), Some('Z') | Some('X')))
-        .unwrap_or(true)
-}
-
-/// utime + stime ticks from /proc/<pid>/stat text (fields 14, 15; comm may hold spaces).
-pub fn stat_cpu_ticks(stat: &str) -> Option<u64> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    // After `)`: state is field 3, so utime (14) is index 11 and stime (15) index 12.
-    Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
-}
-
 pub fn report(pairs: &[(&str, String)]) -> String {
     pairs.iter().fold(String::new(), |mut s, (k, v)| {
         let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{k}={v}\n"));
@@ -251,16 +234,13 @@ fn free_port() -> io::Result<u16> {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    match fs::read_to_string(format!("{}/{pid}/status", system_paths::PROC)) {
-        Ok(s) => !status_is_dead(&s),
-        Err(_) => false,
-    }
+    spira_config::proc_table::info(pid).is_some_and(|i| !i.ended)
 }
 
 /// Ours = alive and still the sql-server for `config` (never signal a recycled pid).
 fn pid_is_our_server(pid: u32, config: &Path) -> bool {
     pid_alive(pid)
-        && fs::read(format!("{}/{pid}/cmdline", system_paths::PROC))
+        && spira_config::proc_table::cmdline(pid)
             .map(|c| cmdline_is_server(&c, config))
             .unwrap_or(false)
 }
@@ -341,6 +321,13 @@ pub fn listening_inodes(table: &str, port: u16) -> Vec<u64> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+fn pid_listens_on(pid: u32, port: u16) -> bool {
+    use spira_config::proc_table::{listening, Listening};
+    listening(pid).contains(&Listening::Tcp(port))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn pid_listens_on(pid: u32, port: u16) -> bool {
     let proc = Path::new(system_paths::PROC).join(pid.to_string());
     let inodes: Vec<u64> = ["tcp", "tcp6"]
@@ -450,19 +437,8 @@ fn stop_server(pid: u32, config: &Path) {
     }
 }
 
-fn clk_tck() -> u64 {
-    // SAFETY: sysconf is always safe to call.
-    let t = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    if t > 0 {
-        t as u64
-    } else {
-        100
-    }
-}
-
 fn server_cpu_ms(pid: u32) -> Option<u64> {
-    let s = fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    Some(stat_cpu_ticks(&s)? * 1000 / clk_tck())
+    Some(spira_config::proc_table::cpu_ticks(pid)? * 10)
 }
 
 // ---- template ------------------------------------------------------------------------

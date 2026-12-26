@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 
-use inotify::{Inotify, WatchDescriptor, WatchMask};
+use file_watch::{Inotify, WatchDescriptor, WatchMask};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 

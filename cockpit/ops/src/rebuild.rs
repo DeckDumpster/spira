@@ -27,7 +27,7 @@
 //! own argv or an unrelated client the way a pattern match can.
 
 use spira_config::bounded::Counted as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
@@ -117,10 +117,10 @@ pub fn probe_report(tmux: &Tmux, sessions: &[String]) -> Vec<String> {
         match procfs::listening_socket_holder(&sock) {
             Some(pid) => {
                 let n = procfs::descendant_count(pid);
-                let comm = std::fs::read_to_string(format!("{}/{pid}/comm", system_paths::PROC))
-                    .unwrap_or_else(|_| "?".to_string())
-                    .trim()
-                    .to_string();
+                let comm = u32::try_from(pid)
+                    .ok()
+                    .and_then(spira_config::proc_table::name)
+                    .unwrap_or_else(|| "?".to_string());
                 out.push(format!(
                     "  holder           pid {pid} ({comm}), {n} live descendant(s)"
                 ));
@@ -200,7 +200,7 @@ pub fn clear_wedged_server(tmux: &Tmux, force: bool, log: &mut dyn FnMut(&str)) 
             }
             unsafe { kill_pid(pid, 15) }; // SIGTERM
             for _ in 0..6 {
-                if !Path::new(&format!("{}/{pid}", system_paths::PROC)).exists() {
+                if !spira_config::proc_table::exists_named(&pid.to_string()) {
                     log("  cleared");
                     return ClearOutcome::Killed { pid };
                 }
@@ -209,7 +209,7 @@ pub fn clear_wedged_server(tmux: &Tmux, force: bool, log: &mut dyn FnMut(&str)) 
             log("  did not exit on TERM — sending KILL");
             unsafe { kill_pid(pid, 9) }; // SIGKILL
             for _ in 0..4 {
-                if !Path::new(&format!("{}/{pid}", system_paths::PROC)).exists() {
+                if !spira_config::proc_table::exists_named(&pid.to_string()) {
                     log("  cleared");
                     return ClearOutcome::Killed { pid };
                 }

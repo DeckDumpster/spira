@@ -10,16 +10,10 @@ use spira_pub::report::Reporter;
 use watchdog::render::{render, Platform, TimerSpec};
 use watchdog::{publisher, watch, Config, Deps, FileMarkerAge, SocketStatus, TopicPager};
 
-#[cfg(target_os = "linux")]
 fn units(clock: Arc<dyn Clock>) -> Result<Box<dyn Units>, String> {
-    runtime::units::SystemdUnits::connect(clock)
+    runtime::units::connect(clock)
         .map(|u| Box::new(u) as Box<dyn Units>)
         .map_err(|e| e.0)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn units(_clock: Arc<dyn Clock>) -> Result<Box<dyn Units>, String> {
-    Err("no Units backend reads an installed service on this platform yet".into())
 }
 
 /// The pass's line and whether the scheduler is down (an open incident).

@@ -2,10 +2,10 @@
 //! TCP port and its engine load, so the socket's creation is the event; it is never probed. A
 //! server that exits first is an event too, so its start fails at once.
 
-use inotify::{EventMask, Inotify, WatchMask};
+use file_watch::{EventMask, Inotify, WatchMask};
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
@@ -24,18 +24,11 @@ pub struct ProcessWatch {
 
 impl ProcessWatch {
     pub fn arm(pid: libc::pid_t) -> Result<ProcessWatch, String> {
-        // SAFETY: pidfd_open takes no pointer; the descriptor it returns is owned below.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        if fd < 0 {
-            let e = std::io::Error::last_os_error();
-            return match e.raw_os_error() {
-                Some(libc::ESRCH) => Ok(ProcessWatch { exit: None }),
-                _ => Err(format!("cannot watch the server's process {pid}: {e}")),
-            };
+        match spira_provider_sdk::host::exit_fd(pid.unsigned_abs()) {
+            Ok(exit) => Ok(ProcessWatch { exit: Some(exit) }),
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(ProcessWatch { exit: None }),
+            Err(e) => Err(format!("cannot watch the server's process {pid}: {e}")),
         }
-        // SAFETY: a fresh descriptor owned by nobody else.
-        let exit = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-        Ok(ProcessWatch { exit: Some(exit) })
     }
 }
 
@@ -160,21 +153,7 @@ pub fn await_ready(
 /// A descriptor that becomes readable when this process is sent SIGTERM, which systemd does to a
 /// start step at the unit's start deadline.
 pub fn on_sigterm() -> Result<OwnedFd, String> {
-    // SAFETY: the sigset is initialised by sigemptyset before use; signalfd returns a fresh fd
-    // that OwnedFd then owns.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        if libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
-            return Err(format!("sigprocmask: {}", std::io::Error::last_os_error()));
-        }
-        let fd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC);
-        if fd < 0 {
-            return Err(format!("signalfd: {}", std::io::Error::last_os_error()));
-        }
-        Ok(OwnedFd::from_raw_fd(fd))
-    }
+    spira_provider_sdk::host::on_signal(libc::SIGTERM).map_err(|e| format!("SIGTERM: {e}"))
 }
 
 /// The listener's unix socket in a Dolt server config: `None` when the file names none, which

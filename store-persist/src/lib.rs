@@ -78,7 +78,6 @@ pub struct Config {
     pub tmp_pressure_pct: u64,
     /// Seconds past which an unheld spill is stale.
     pub tmp_ttl_secs: u64,
-    pub proc_dir: PathBuf,
 }
 
 impl Config {
@@ -111,7 +110,6 @@ impl Config {
             history_keep: num(KEY_HISTORY_KEEP)?,
             tmp_pressure_pct: num(KEY_TMP_PRESSURE_PCT)?,
             tmp_ttl_secs: num(KEY_TMP_TTL)?,
-            proc_dir: PathBuf::from(system_paths::PROC),
         };
         if cfg.history_keep == 1 {
             return Err(format!("{KEY_HISTORY_KEEP} of 1 cannot hold the root and a base; use 0 to keep all or at least 2"));
@@ -766,26 +764,8 @@ pub fn push_oom_stop(metrics: &dyn Metrics, result: &str) {
 }
 
 fn exchange(a: &Path, b: &Path) -> Result<(), String> {
-    let ca = std::ffi::CString::new(a.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    let cb = std::ffi::CString::new(b.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    let rc = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            ca.as_ptr(),
-            libc::AT_FDCWD,
-            cb.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if rc != 0 {
-        return Err(format!(
-            "cannot exchange {} and {}: {}",
-            a.display(),
-            b.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
+    spira_provider_sdk::host::exchange(a, b)
+        .map_err(|e| format!("cannot exchange {} and {}: {e}", a.display(), b.display()))
 }
 
 /// The one collection statement. Dolt's default, archive level 1, needs tens of GB on a store whose
@@ -1213,7 +1193,6 @@ pub fn run(
         if due(upkeep.last_tmp_prune_ms, TMP_PRUNE_EVERY_SECS) {
             prune_tmp(
                 &cfg.data,
-                &cfg.proc_dir,
                 cfg.tmp_pressure_pct,
                 cfg.tmp_ttl_secs,
                 clock.now_ms(),
@@ -1280,23 +1259,17 @@ fn remove_entry(p: &Path) -> bool {
 /// Prunes the server's temp spool, `<data>/.dolt/tmp`, which Dolt leaves behind when it dies.
 /// At or above `pressure_pct` of the filesystem it removes the largest entry first, held open
 /// or not, truncating files so their blocks return at once; then it removes every entry older
-/// than `ttl_secs` that the server named in `<data>/.dolt/sql-server.info` holds no fd on.
-pub fn prune_tmp(
-    data: &Path,
-    proc_dir: &Path,
-    pressure_pct: u64,
-    ttl_secs: u64,
-    now_ms: u64,
-) -> Vec<String> {
+/// than `ttl_secs` that the server named in `<data>/.dolt/sql-server.info` holds no fd on, and none at all
+/// while that server runs and what it holds cannot be read.
+pub fn prune_tmp(data: &Path, pressure_pct: u64, ttl_secs: u64, now_ms: u64) -> Vec<String> {
     let dir = data.join(".dolt/tmp");
-    prune_tmp_using(data, proc_dir, pressure_pct, ttl_secs, now_ms, &mut || {
+    prune_tmp_using(data, pressure_pct, ttl_secs, now_ms, &mut || {
         fs_used_pct(&dir)
     })
 }
 
 pub fn prune_tmp_using(
     data: &Path,
-    proc_dir: &Path,
     pressure_pct: u64,
     ttl_secs: u64,
     now_ms: u64,
@@ -1324,16 +1297,17 @@ pub fn prune_tmp_using(
         }
         out.push(format!("pruned dolt tmp entry {} ({kib}KiB freed, filesystem at {used}% >= threshold {pressure_pct}%)", entry.display()));
     }
-    let held: Vec<PathBuf> = server_info(data)
-        .into_iter()
-        .flat_map(|i| {
-            fs::read_dir(proc_dir.join(i.pid.to_string()).join("fd"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|e| fs::read_link(e.path()).ok())
-        })
-        .collect();
+    use spira_config::proc_table;
+    let held = match server_info(data).map(|i| (i.pid, proc_table::open_files(i.pid))) {
+        Some((_, Ok(open))) => open,
+        Some((pid, Err(e))) if proc_table::info(pid).is_some_and(|i| !i.ended) => {
+            out.push(format!(
+                "kept dolt tmp: what pid {pid} holds open is unreadable: {e}"
+            ));
+            return out;
+        }
+        _ => vec![],
+    };
     for entry in entries() {
         let modified = fs::symlink_metadata(&entry)
             .and_then(|m| m.modified())

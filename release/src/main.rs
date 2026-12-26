@@ -381,7 +381,13 @@ fn session_hook_one(
     }
 
     let (current, tail) = release_root_for_session_hook(&a.flags, env)?;
-    let paths = session_hook::resolve(&current, &tail, toml, settings).map_err(fail_err)?;
+    let home = env
+        .get("HOME")
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| fail_err("HOME is not set".into()))?;
+    let env_bin = spira_config::spira_env_bin(home);
+    let paths =
+        session_hook::resolve(&current, &env_bin, &tail, toml, settings).map_err(fail_err)?;
     match sub {
         "install" => {
             if !srest.is_empty() {
