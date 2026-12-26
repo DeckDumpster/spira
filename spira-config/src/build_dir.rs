@@ -4161,10 +4161,6 @@ mod tests {
     }
 
     #[test_id(tx8m4pa)]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "counts read calls, which only Linux reports for a thread"
-    )]
     #[test]
     fn budget_eviction_reads_only_the_files_it_measures() {
         let d = testkit::TempDir::new("bdir-no-proc");

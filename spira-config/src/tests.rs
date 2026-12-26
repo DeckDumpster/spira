@@ -1141,10 +1141,6 @@ fn edit_behind_the_lock(before: &str, held: &str, edit: fn(&std::path::Path)) ->
 }
 
 #[test_id(t2imup5)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "only Linux lists who waits for a lock"
-)]
 #[test]
 fn a_config_edit_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
     let held = format!("{REPO_R}format = \"held\"\n");
@@ -1162,10 +1158,6 @@ fn a_config_edit_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
 }
 
 #[test_id(tdtebdi)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "only Linux lists who waits for a lock"
-)]
 #[test]
 fn a_table_removal_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
     let before = format!("{REPO_R}[publish.r]\nremote = \"origin\"\n");

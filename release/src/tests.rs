@@ -5061,17 +5061,13 @@ fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words
 // Exception to law-a-unit-test-calls-no-binary: the bound is only real in the command line the
 // runner builds, so the stub it writes reads its parent's.
 #[test_id(ttc1jc2)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "the stub reads its parent's command line from /proc"
-)]
 #[test]
 fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
     let w = World::with_git(FakeGit::default());
     let rel = w.cfg.releases.join(A);
     exe(
         &rel.join("bin/spira-lc"),
-        "#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline\n",
+        "#!/bin/sh\nif [ -d /proc/self ]; then tr '\\0' ' ' < /proc/$PPID/cmdline; else ps -o args= -p $PPID; fi\n",
     );
     let reads = activate::RealReads(&w.cfg);
     let bounded = activate::Reads::lc_within(

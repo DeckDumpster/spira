@@ -41,10 +41,7 @@ fn limit() -> Duration {
 /// every caller already renders as `?`.
 /// SIGKILL to the probe's own process group (it was spawned as the group's leader).
 fn kill_group(leader: u32) {
-    // SAFETY: kill(2) on a negative pid signals that process group; no memory is touched.
-    unsafe {
-        libc::kill(-(leader as i32), libc::SIGKILL);
-    }
+    let _ = spira_config::proc_table::kill_group(leader as i32);
 }
 
 pub fn output(label: &str, cmd: &mut Command) -> io::Result<Output> {

@@ -818,7 +818,7 @@ mod tests {
             testkit::write_exe(home.join("round-work/target/release/testenv"), "#!/bin/bash\necho \"$*\" >> \"$HOME/testenv.calls\"; [ ! -e \"$HOME/listing-fails\" ] || exit 1; for a in \"$@\"; do sed -n \"s/^$a //p\" \"$HOME/test-bins\" 2>/dev/null; done; exit 0\n");
         }
         stub("cargo", &format!("echo \"$*\" >> \"$HOME/cargo.calls\"; case \"$*\" in \"build --profile unittest\"*) env > \"$HOME/build.env\"; [ ! -e \"$HOME/build-fails\" ]; exit $?;; esac; echo \"$*\" > \"$HOME/cargo.args\"; env > \"$HOME/cargo.env\"; {said}exit {cargo_rc}"));
-        let status = std::process::Command::new(system_paths::BIN_BASH)
+        let status = std::process::Command::new("bash")
             .args([
                 "-c",
                 REMOTE_ATTR_SCRIPT,
@@ -832,8 +832,12 @@ mod tests {
                 "",
             ])
             .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), testkit::script_path()),
+            )
             .env("HOME", &home)
+            .env("TMPDIR", d.path())
             .status()
             .unwrap();
         let ran = fs::read_to_string(home.join("cargo.args")).unwrap_or_default();
@@ -900,6 +904,7 @@ mod tests {
                     "#!/bin/bash\n[ \"$3\" = run ] && echo '50000 100000' || echo '{options}'\n"
                 ),
             );
+            testkit::write_exe(d.path().join("bin/busybox"), "#!/bin/bash\n");
             testkit::write_exe(
                 d.path().join("bin/declare-daemon"),
                 &format!("#!/bin/bash\n{declare}\n"),

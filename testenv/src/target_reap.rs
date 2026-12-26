@@ -364,10 +364,6 @@ mod tests {
     }
 
     #[test_id(t96m0tw)]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "counts read calls, which only Linux reports for a thread"
-    )]
     #[test]
     fn a_worktree_with_no_holder_reads_only_the_run_directory() {
         let t = testkit::TempDir::new("holder-busy-reads");

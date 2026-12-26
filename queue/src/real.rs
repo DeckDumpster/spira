@@ -2346,7 +2346,7 @@ fn hang_guard(
     if poll_fds(&[done.as_raw_fd()], Some(kill_after))[0] {
         return Some(124);
     }
-    unsafe { libc::kill(-group, libc::SIGKILL) };
+    let _ = spira_provider_sdk::process::kill_group(group);
     Some(137)
 }
 

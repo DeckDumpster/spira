@@ -725,11 +725,7 @@ pub fn now_epoch() -> u64 {
 }
 
 fn host_name() -> String {
-    fs::read_to_string(format!("{}/kernel/hostname", system_paths::PROC_SYS))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown-host".into())
+    spira_provider_sdk::host::name().unwrap_or_else(|| "unknown-host".into())
 }
 
 /// The telemetry row of an ended lease (no trailing newline).

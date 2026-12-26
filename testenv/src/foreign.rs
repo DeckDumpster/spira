@@ -876,7 +876,7 @@ fn strip_xattrs(_: &Path) -> std::io::Result<()> {
 #[cfg(target_os = "linux")]
 fn strip_xattrs(path: &Path) -> std::io::Result<()> {
     use std::ffi::{CStr, CString};
-    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
     let c = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: a NUL-terminated path; a zero size only asks for the length.
@@ -1397,8 +1397,10 @@ mod tests {
     }
 
     use super::*;
-    use std::ffi::{CStr, CString};
-    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    use std::ffi::CStr;
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(not(target_os = "macos"))]
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
     fn run_dir_in(root: &Path, name: &str) -> PathBuf {
         let d = root.join("repo/runs").join(name);
@@ -1858,6 +1860,7 @@ mod tests {
         assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn c_path(p: &Path) -> CString {
         CString::new(p.as_os_str().as_bytes()).unwrap()
     }
@@ -1909,10 +1912,6 @@ mod tests {
     }
 
     #[test_id(tv42i0u)]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "a whiteout is overlayfs's, and only Linux lets anyone make one"
-    )]
     #[test]
     fn a_publish_moves_the_upper_files_into_the_target() {
         use std::os::unix::fs::MetadataExt;
@@ -1934,7 +1933,9 @@ mod tests {
         std::os::unix::fs::symlink("a.o", upper.join("deps/link")).unwrap();
         std::fs::write(target.join("deps/a.o"), "old").unwrap();
         std::fs::write(target.join("deps/gone.o"), "kept").unwrap();
-        // The kernel lets anyone make the 0:0 device, which is what an overlay whiteout is.
+        // The kernel lets anyone make the 0:0 device, which is what an overlay whiteout is; macOS has
+        // neither.
+        #[cfg(target_os = "linux")]
         // SAFETY: a NUL-terminated path.
         assert_eq!(
             unsafe {

@@ -310,8 +310,7 @@ fn run_build(
             Err(_) => return Err(BuildError::NoCargo),
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // SAFETY: signalling the process group of a child we spawned.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = spira_provider_sdk::process::kill_group(child.id() as i32);
             let _ = child.wait();
             return Err(BuildError::Deadline);
         }

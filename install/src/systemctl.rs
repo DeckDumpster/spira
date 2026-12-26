@@ -556,12 +556,12 @@ mod tests {
         let shown = |ok: bool| {
             running_exe_via("a.service", |args| {
                 assert_eq!(args, ["show", "a.service", "-p", "MainPID", "--value"]);
-                (ok, "42\n".into(), String::new())
+                (ok, format!("{}\n", std::process::id()), String::new())
             })
         };
         assert_eq!(
-            shown(true),
-            Some(std::path::Path::new(system_paths::PROC).join("42/exe"))
+            shown(true).unwrap().canonicalize().unwrap(),
+            std::env::current_exe().unwrap().canonicalize().unwrap()
         );
         assert_eq!(shown(false), None, "a failed show names no process");
     }

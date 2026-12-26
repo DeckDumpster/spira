@@ -1628,7 +1628,7 @@ fn require_roster_covers_partitions(root: &toml::Value) -> Result<(), String> {
 }
 
 pub use spira_provider_sdk::ids::valid_id_prefix;
-pub use spira_provider_sdk::process as proc_table;
+pub use spira_provider_sdk::{host, process as proc_table};
 
 /// THE ID PREFIX FAILS CLOSED (sp-k6m1m). A `[spira]` table that sets anything must name
 /// `id_prefix`, and it must be a usable prefix. It used to be derived in conf.sh from the

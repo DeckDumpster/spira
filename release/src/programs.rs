@@ -221,8 +221,8 @@ impl Started {
 
 impl Drop for Started {
     fn drop(&mut self) {
-        // SAFETY: the program leads its own process group, so this reaches it and what it started.
-        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+        // The program leads its own process group, so this reaches it and what it started.
+        let _ = spira_provider_sdk::process::kill_group(self.0.id() as i32);
         let _ = self.0.wait();
     }
 }

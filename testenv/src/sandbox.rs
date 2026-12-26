@@ -1357,10 +1357,6 @@ mod tests {
     }
 
     #[test_id(t97b1zz)]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "only Linux lists who waits for a lock"
-    )]
     #[test]
     fn a_hold_that_waited_out_a_removal_holds_the_target_it_recreates() {
         let d = testkit::TempDir::new("sandbox-hold-recreate");
@@ -1380,10 +1376,6 @@ mod tests {
     }
 
     #[test_id(tndmjaz)]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "only Linux lists who waits for a lock"
-    )]
     #[test]
     fn a_prune_waits_for_the_one_already_running_under_the_root() {
         let d = testkit::TempDir::new("sandbox-prune-serial");

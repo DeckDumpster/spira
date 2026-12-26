@@ -243,10 +243,6 @@ mod tests {
     }
 
     #[test_id(tquits2)]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "counts read calls, which only Linux reports for a thread"
-    )]
     #[test]
     fn prune_reads_no_more_than_the_fixtures_own_files() {
         let (_t, cfg, _) = fixture("release-prune-reads", 1, 3);

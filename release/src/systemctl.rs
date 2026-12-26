@@ -399,9 +399,13 @@ pub trait Systemctl {
     }
 }
 
-/// `/proc/<pid>/exe` for the answer to `show -p MainPID --value`; `None` for no main process.
+/// The program file that runs as the main process, from the answer to `show -p MainPID --value`;
+/// `None` for no main process. On Linux it is `/proc/<pid>/exe`, which opens a replaced file too.
 pub fn main_pid_exe(shown: &str) -> Option<std::path::PathBuf> {
     let pid: u32 = shown.trim().parse().ok()?;
+    if cfg!(target_os = "macos") {
+        return spira_provider_sdk::process::exe(pid).filter(|_| pid > 0);
+    }
     (pid > 0).then(|| std::path::PathBuf::from(format!("{}/{pid}/exe", system_paths::PROC)))
 }
 
@@ -685,9 +689,10 @@ mod main_pid_tests {
     #[test_id(tlkj48g)]
     #[test]
     fn only_a_unit_with_a_main_process_has_a_running_executable() {
+        let own = main_pid_exe(&format!("{}\n", std::process::id())).expect("this process runs");
         assert_eq!(
-            main_pid_exe("42\n"),
-            Some(std::path::Path::new(system_paths::PROC).join("42/exe"))
+            own.canonicalize().unwrap(),
+            std::env::current_exe().unwrap().canonicalize().unwrap()
         );
         for none in ["0\n", "", "not-a-pid"] {
             assert_eq!(main_pid_exe(none), None, "{none:?}");

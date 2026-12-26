@@ -6835,6 +6835,7 @@ mod tests {
                     d.path().join("docker"),
                     &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\ncase \"$3\" in\nrun) echo '50000 100000' ;;\nps|images|volume) [ -e \"$HOME/unlisted\" ] && rm \"$HOME/unlisted\" && exit 1; cat \"$HOME/$3\" 2>/dev/null; exit 0 ;;\n*) echo '{options}' ;;\nesac\n"),
                 );
+                testkit::write_exe(d.path().join("busybox"), "#!/bin/bash\n");
                 for kind in ["ps", "images", "volume"] {
                     fs::write(d.path().join(kind), format!("others-{kind}\n")).unwrap();
                 }
@@ -6870,8 +6871,12 @@ mod tests {
                             .parent()
                             .unwrap(),
                     )
+                    .env("TMPDIR", d.path())
                     .env("HOME", d.path())
-                    .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+                    .env(
+                        "PATH",
+                        format!("{}:{}", d.path().display(), testkit::script_path()),
+                    )
                     .output()
                     .unwrap();
                 let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -6969,7 +6974,10 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+            .env(
+                "PATH",
+                format!("{}:{}", d.path().display(), testkit::script_path()),
+            )
             .output()
             .unwrap();
         let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -7124,7 +7132,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1));
@@ -7160,7 +7168,7 @@ mod tests {
             bin.join("cargo"),
             "#!/bin/sh\nprintf '%s,%s\\n' \"${RUST_TEST_THREADS:-}\" \"${CARGO_BUILD_JOBS:-}\"\n",
         );
-        let out = std::process::Command::new(system_paths::BIN_BASH)
+        let out = std::process::Command::new("bash")
             .args(["-c", &format!("{UNIT_ENV_FN}\nunit_env test")])
             .env_clear()
             .env("HOME", &home)
@@ -7266,7 +7274,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert!(
@@ -7320,7 +7328,7 @@ mod tests {
             .current_dir(d.path())
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&streamed.stderr);
@@ -7455,7 +7463,7 @@ mod tests {
             .current_dir(d.path())
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -7496,7 +7504,7 @@ mod tests {
             .current_dir(d.path())
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -7544,7 +7552,7 @@ mod tests {
                 .args(["-c", line.trim()])
                 .env_clear()
                 .env("HOME", d.path())
-                .env("PATH", system_paths::SYSTEM_PATH_MIN)
+                .env("PATH", testkit::script_path())
                 .output()
                 .unwrap();
             assert_eq!(
@@ -7568,7 +7576,7 @@ mod tests {
             .current_dir(d.path())
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         (
@@ -7881,7 +7889,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::LOGIN_PATH)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&deps)
@@ -7961,7 +7969,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::LOGIN_PATH)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert!(
@@ -8295,7 +8303,7 @@ mod tests {
             .env("HOME", d.path())
             .env(
                 "PATH",
-                format!("{}:{}", d.path().display(), system_paths::SYSTEM_PATH_MIN),
+                format!("{}:{}", d.path().display(), testkit::script_path()),
             )
             .output()
             .unwrap();
@@ -8392,7 +8400,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         (
@@ -8457,7 +8465,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -9538,7 +9546,7 @@ mod tests {
                 .args(["-c", &script, "bash", &cmd])
                 .env_clear()
                 .env("HOME", home.path())
-                .env("PATH", system_paths::USR_BIN)
+                .env("PATH", testkit::script_path())
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -9632,7 +9640,7 @@ mod tests {
                 .args(["-c", &script, "bash", &cmd])
                 .env_clear()
                 .env("HOME", home.path())
-                .env("PATH", system_paths::USR_BIN)
+                .env("PATH", testkit::script_path())
                 .output()
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stderr);
@@ -9914,7 +9922,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -10128,7 +10136,7 @@ sleep() {{ :; }}
             .args(["-c", &script])
             .env_clear()
             .env("HOME", home.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let calls = fs::read_to_string(home.path().join("calls"))
@@ -10937,7 +10945,7 @@ sleep() {{ :; }}
             ])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert!(
@@ -11428,11 +11436,11 @@ sleep() {{ :; }}
             "set -euo pipefail\n{}\ncd \"$HOME/round-work\"\nstage_bins",
             script_fn("stage_bins")
         );
-        let out = std::process::Command::new(system_paths::BIN_BASH)
+        let out = std::process::Command::new("bash")
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -12642,7 +12650,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let bin = home.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         testkit::write_exe(bin.join("tee"), "#!/bin/sh\necho \"thread 'main' panicked at src/uu/tee/src/tee.rs:188:21:\" >&2\nexit 101\n");
-        format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN)
+        format!("{}:{}", bin.display(), testkit::script_path())
     }
 
     fn bash(home: &TempDir, path: &str, script: &str) -> std::process::Output {
@@ -12692,7 +12700,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                     "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ncase \"$*\" in\n*inspect*) [ -e \"$HOME/removed\" ] || {{ echo id; exit 0; }}; echo 'No such container' >&2; exit 1 ;;\n*' rm '*) if {refuses}; then echo refused >&2; exit 1; fi; : > \"$HOME/removed\" ;;\nesac\n"
                 ),
             );
-            let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+            let path = format!("{}:{}", bin.path().display(), testkit::script_path());
             let fixed = "export PATH=\"";
             let at = from_start.find(fixed).unwrap();
             let end = at + from_start[at..].find('\n').unwrap();
@@ -12754,7 +12762,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             bin.path().join("docker"),
             "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = --cidfile ] && printf cut-id > \"$2\"; shift; done\n",
         );
-        let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+        let path = format!("{}:{}", bin.path().display(), testkit::script_path());
         // The entry's `timeout -k` answers as a cut one does; a cap of 0 has already passed.
         let script = format!(
             "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ if [ \"$1\" = -k ]; then shift 3; \"$@\"; return 124; fi; shift; \"$@\"; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint=unix:///d.sock\nset -- 1 2 3 4 5 6 7 8 0\nimage=img workdir=/work pids_limit=64 on_host=- entry=true cache=() deny=()\nctr_init\n{entry}",
@@ -12802,9 +12810,9 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     fn a_copier_whose_outputs_are_all_dead_reads_to_the_end_and_leaves_the_producers_status_alone()
     {
         let home = TempDir::new();
-        let script = format!("{ROUND_COPY_FN}\nhead -c 1000000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" >/dev/full\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
+        let script = format!("{ROUND_COPY_FN}\nhead -c 1000000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" 1</dev/null\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
-        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        let out = bash(&home, &testkit::script_path(), &script);
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
             "0 0 0 0\n0 0\nalive\n",
@@ -12827,7 +12835,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             fs::write(home.path().join("round-script.log"), "").unwrap();
             let script = format!("set -Eeuo pipefail\ntrue &\nscript_err_copy=$! script_out_copy={out_copy}\nwait\n{head}trap round_exit EXIT\nexit 0\n");
             // law-a-unit-test-calls-no-binary: the script is the unit under test.
-            let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+            let out = bash(&home, &testkit::script_path(), &script);
             assert_eq!(out.status.code(), Some(0));
             let marker = fs::read_to_string(
                 home.path()
@@ -12848,7 +12856,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let home = TempDir::new();
         let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase() {{ :; }}\n{testenv}\ncap=60 suites=s.sh rdir=\"$HOME\"{}\nwait $!\nexit $?\n", &REMOTE_SCRIPT[from..to]);
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
-        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        let out = bash(&home, &testkit::script_path(), &script);
         let (stdout, stderr) = (
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
@@ -12876,7 +12884,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let home = TempDir::new();
         let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase_failed() {{ echo \"FAILED $1 $2\"; }}\n{testenv}\nonly=s.sh\n{}", &REMOTE_SCRIPT[from..to]);
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
-        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        let out = bash(&home, &testkit::script_path(), &script);
         assert_eq!(String::from_utf8_lossy(&out.stdout), "FAILED s.sh 3\n");
         let kept = fs::read_to_string(home.path().join("round-runner.out")).unwrap();
         assert_eq!(kept, "batch: running 1 suite(s)\nto-stderr\n");
@@ -12933,7 +12941,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .args(["-c", &script])
             .env_clear()
             .env("HOME", home.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .status()
             .unwrap();
         assert_eq!(st.code(), Some(1));
@@ -12961,7 +12969,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .args(["-c", &script])
             .env_clear()
             .env("HOME", home.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .status()
             .unwrap();
         assert_eq!(st.code(), Some(2));
@@ -13081,7 +13089,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .args(["-c", &script])
             .env_clear()
             .env("HOME", home.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .stderr(Stdio::null())
             .status()
             .unwrap();
@@ -14737,10 +14745,9 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
 
     fn holds_open(path: &Path) -> bool {
         let want = fs::canonicalize(path).unwrap();
-        fs::read_dir(format!("{}/fd", system_paths::PROC_SELF))
+        spira_config::proc_table::open_files(std::process::id())
             .unwrap()
-            .flatten()
-            .any(|e| fs::read_link(e.path()).is_ok_and(|t| t == want))
+            .contains(&want)
     }
 
     #[test_id(ta844fh)]
