@@ -1,0 +1,24 @@
+# The Linux VM a Mac runs landing rounds in. `round-lima setup` makes it, then runs the round
+# image's own recipe (round-vm/ami-setup.sh) in it. No host directory is mounted: a pass reaches
+# the Mac through the adapter alone.
+minimumLimaVersion: 2.0.0
+vmType: vz
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: aarch64
+cpus: 10
+memory: 16GiB
+disk: 100GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+ssh:
+  loadDotSSHPubKeys: false
+# A test's server inside the VM is nobody's business on the Mac.
+portForwards:
+  - guestPortRange: [1, 65535]
+    guestIP: "0.0.0.0"
+    guestIPMustBeZero: false
+    proto: any
+    ignore: true
