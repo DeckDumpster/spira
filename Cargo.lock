@@ -4068,6 +4068,7 @@ dependencies = [
  "nonwork-pure",
  "rumqttc",
  "serde_json",
+ "spira-provider-sdk",
  "spira-test-id",
  "spira-test-support",
  "system-paths",

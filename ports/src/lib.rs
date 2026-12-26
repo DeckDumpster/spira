@@ -15,9 +15,10 @@ pub mod task_scope;
 
 pub use fs::{Fs, Meta, RealFs, SimFaults, SimFs};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
+pub use spira_provider_sdk::{host, thread};
 pub use tally::{
     count_start, counting, in_tally, read_calls_since, started, take_untallied, thread_cpu_us,
-    thread_read_calls, Counted, Counting, Tally, Untallied,
+    thread_read_calls, Counted, Counting, Tally, Untallied, SAMPLE_READS,
 };
 
 use std::collections::BTreeMap;
@@ -534,8 +535,7 @@ fn exited(child: &Child) -> std::io::Result<bool> {
 
 /// SIGKILLs the child's group and reaps the child; only valid while the child is unreaped.
 fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
-    // SAFETY: no memory is involved.
-    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    let _ = spira_provider_sdk::process::kill_group(child.id() as libc::pid_t);
     child.wait()
 }
 

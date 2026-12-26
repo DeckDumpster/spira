@@ -359,10 +359,6 @@ mod tests {
     }
 
     #[test_id(tcdh0ld)]
-    #[cfg_attr(
-        not(target_os = "linux"),
-        ignore = "the locked size is read from /proc"
-    )]
     #[test]
     fn the_composition_holds_the_code_and_records_what_the_kernel_counts() {
         let settings = Settings::from_lookup(&crate::fixture::lookup()).expect("settings");

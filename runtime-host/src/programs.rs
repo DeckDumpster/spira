@@ -435,7 +435,11 @@ impl Hosted {
                 .from
                 .get_ref()
                 .set_read_timeout(wait.block_for(left))
-                .map_err(|e| Failure::Said(e.to_string()))?;
+                .or_else(|e| match e.raw_os_error() {
+                    // A Mac refuses it once the program has closed its end, and then no read waits.
+                    Some(libc::EINVAL) if cfg!(target_os = "macos") => Ok(()),
+                    _ => Err(Failure::Said(e.to_string())),
+                })?;
             reply.clear();
             match running.from.read_line(&mut reply) {
                 Ok(0) => return Err(ended(running, "exited", EXIT_GRACE)),

@@ -1,5 +1,8 @@
 //! What the turn thread is waiting on, read from the kernel's own per-thread counters, and the
 //! rule that lets the watchdog kick continue while that wait is a page fault on disk.
+//!
+//! macOS says that a thread waits for the disk and not whether a system call or a fault put it
+//! there, so either is taken for the fault: [`judge`] excuses it for one period at most.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -42,6 +45,7 @@ impl Wait {
 pub struct Sample {
     pub thread: u64,
     pub state: char,
+    /// Of the thread; on macOS, which counts them no closer, of the process.
     pub major_faults: u64,
     /// `utime + stime`, in clock ticks.
     pub cpu_ticks: u64,
@@ -187,9 +191,55 @@ pub fn parse_syscall(line: &str) -> Option<Syscall> {
     }
 }
 
-/// The live probe: the turn thread's files under `<proc>/self/task/<tid>/`.
+/// A thread of this process as its counters are read.
+#[cfg(target_os = "linux")]
+type OwnThread = ThreadFiles;
+
+#[cfg(target_os = "linux")]
+fn own_thread(tid: u64) -> Option<OwnThread> {
+    let dir = Path::new(system_paths::PROC)
+        .join("self/task")
+        .join(tid.to_string());
+    ThreadFiles::open(&dir.join("stat"), &dir.join("syscall"), tid).ok()
+}
+
+/// A thread of this process as its counters are read.
+#[cfg(target_os = "macos")]
+struct OwnThread {
+    tid: u64,
+}
+
+#[cfg(target_os = "macos")]
+fn own_thread(tid: u64) -> Option<OwnThread> {
+    Some(OwnThread { tid })
+}
+
+#[cfg(target_os = "macos")]
+impl OwnThread {
+    fn tid(&self) -> u64 {
+        self.tid
+    }
+
+    fn read(&mut self) -> Option<Sample> {
+        let s = crate::ports::thread::status(self.tid)?;
+        let (state, syscall) = match (s.running, s.uninterruptible) {
+            (true, _) => ('R', Syscall::Running),
+            (_, true) => ('D', Syscall::Outside),
+            _ => ('S', Syscall::Outside),
+        };
+        Some(Sample {
+            thread: self.tid,
+            state,
+            major_faults: spira_config::proc_table::page_ins(std::process::id())?,
+            cpu_ticks: s.cpu_ticks,
+            syscall,
+        })
+    }
+}
+
+/// The live probe: the kernel's own counters of the turn thread.
 pub struct ProcProbe {
-    files: Mutex<Option<ThreadFiles>>,
+    files: Mutex<Option<OwnThread>>,
     base: AtomicU64,
     tid: AtomicU64,
 }
@@ -203,7 +253,7 @@ impl ProcProbe {
         }
     }
 
-    fn files(&self) -> std::sync::MutexGuard<'_, Option<ThreadFiles>> {
+    fn files(&self) -> std::sync::MutexGuard<'_, Option<OwnThread>> {
         self.files.lock().unwrap_or_else(|e| e.into_inner()) // loop-safe: held for one procfs read
     }
 }
@@ -216,16 +266,13 @@ impl Default for ProcProbe {
 
 impl TurnProbe for ProcProbe {
     fn turn_started(&self) {
-        let Some(tid) = crate::offload::own_tid().map(u64::from) else {
+        let Some(tid) = crate::ports::thread::own_id() else {
             return;
         };
         self.tid.store(tid, Ordering::Relaxed);
         let mut files = self.files();
         if files.as_ref().is_none_or(|f| f.tid() != tid) {
-            let dir = Path::new(system_paths::PROC)
-                .join("self/task")
-                .join(tid.to_string());
-            *files = ThreadFiles::open(&dir.join("stat"), &dir.join("syscall"), tid).ok();
+            *files = own_thread(tid);
         }
         if let Some(s) = files.as_mut().and_then(|f| f.read()) {
             self.base.store(s.major_faults, Ordering::Relaxed);
@@ -342,7 +389,6 @@ mod tests {
         assert_eq!((s.major_faults, s.cpu_ticks, s.thread), (3, 9, 9));
     }
 
-    #[cfg(target_os = "linux")]
     #[test_id(tt00zng)]
     #[test]
     fn live_threads_read_cpu_while_spinning_and_the_read_syscall_while_blocked_on_a_pipe() {
@@ -350,14 +396,13 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         use std::sync::mpsc;
 
-        let proc = Path::new(system_paths::PROC);
         let stop = Arc::new(AtomicBool::new(false));
         let (tid_tx, tid_rx) = mpsc::channel();
         let spin = {
             let (stop, tid_tx) = (stop.clone(), tid_tx.clone());
             std::thread::spawn(move || {
                 tid_tx
-                    .send((true, u64::from(crate::offload::own_tid().unwrap())))
+                    .send((true, crate::ports::thread::own_id().unwrap()))
                     .unwrap();
                 while !stop.load(Ordering::Relaxed) {
                     std::hint::spin_loop();
@@ -367,7 +412,7 @@ mod tests {
         let (pipe_r, pipe_w) = std::io::pipe().unwrap();
         let block = std::thread::spawn(move || {
             tid_tx
-                .send((false, u64::from(crate::offload::own_tid().unwrap())))
+                .send((false, crate::ports::thread::own_id().unwrap()))
                 .unwrap();
             let mut r = pipe_r;
             let _ = r.read(&mut [0u8; 1]);
@@ -375,15 +420,16 @@ mod tests {
         let mut tids = [tid_rx.recv().unwrap(), tid_rx.recv().unwrap()];
         tids.sort();
         let tids = [tids[1].1, tids[0].1];
-        let read_at = |tid: u64| {
-            let dir = proc.join("self/task").join(tid.to_string());
-            ThreadFiles::open(&dir.join("stat"), &dir.join("syscall"), tid).unwrap()
-        };
-        let (mut a, mut b) = (read_at(tids[0]), read_at(tids[1]));
-        let want_cpu = |f: &mut ThreadFiles| f.read().is_some_and(|s| s.wait() == Wait::Cpu);
-        let want_read = |f: &mut ThreadFiles| {
+        let (mut a, mut b) = (own_thread(tids[0]).unwrap(), own_thread(tids[1]).unwrap());
+        // macOS says that a thread waits, not in which call.
+        #[cfg(target_os = "linux")]
+        let in_read = Wait::Syscall(libc::SYS_read as u64);
+        #[cfg(target_os = "macos")]
+        let in_read = Wait::Unread;
+        let want_cpu = |f: &mut OwnThread| f.read().is_some_and(|s| s.wait() == Wait::Cpu);
+        let want_read = |f: &mut OwnThread| {
             f.read()
-                .is_some_and(|s| s.wait() == Wait::Syscall(libc::SYS_read as u64) && s.state == 'S')
+                .is_some_and(|s| s.wait() == in_read && s.state == 'S')
         };
         // clock-safe: the threads are made runnable or blocked by the kernel; the loop ends on the state itself
         let cpu = (0..20_000).any(|_| want_cpu(&mut a));
@@ -406,17 +452,11 @@ mod tests {
             let probe = ProcProbe::new();
             assert_eq!((probe.thread(), probe.sample()), (None, None));
             probe.turn_started();
-            let tid = u64::from(crate::offload::own_tid().unwrap());
+            let tid = crate::ports::thread::own_id().unwrap();
             assert_eq!(probe.thread(), Some(tid));
             let s = probe.sample().unwrap();
             assert_eq!(s.thread, tid);
-            let dir = Path::new(system_paths::PROC)
-                .join("self/task")
-                .join(tid.to_string());
-            let raw = ThreadFiles::open(&dir.join("stat"), &dir.join("syscall"), tid)
-                .unwrap()
-                .read()
-                .unwrap();
+            let raw = own_thread(tid).unwrap().read().unwrap();
             assert!(s.major_faults <= raw.major_faults);
         })
         .join()

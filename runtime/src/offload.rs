@@ -127,14 +127,7 @@ pub struct ThreadJobs {
     cap: usize,
     /// Each worker's kernel thread id, by worker index.
     #[cfg(test)]
-    tids: Vec<Option<u32>>,
-}
-
-/// The calling thread's kernel id, from the `<pid>/task/<tid>` that `thread-self` links to.
-pub(crate) fn own_tid() -> Option<u32> {
-    let link =
-        std::fs::read_link(std::path::Path::new(system_paths::PROC).join("thread-self")).ok()?;
-    link.file_name()?.to_str()?.parse().ok()
+    tids: Vec<Option<u64>>,
 }
 
 impl ThreadJobs {
@@ -144,7 +137,7 @@ impl ThreadJobs {
         let queued = Arc::new(AtomicUsize::new(0));
         let room = Arc::new(Notify::new());
         // std names a thread from inside it, so a spawned worker is not yet a named one.
-        let (started, running) = channel::<(usize, Option<u32>)>();
+        let (started, running) = channel::<(usize, Option<u64>)>();
         let workers = workers.max(1);
         let alive = Arc::new(AtomicUsize::new(workers));
         for i in 0..workers {
@@ -154,7 +147,7 @@ impl ThreadJobs {
                 .name(format!("offload-{i}"))
                 .spawn(move || {
                     let _alive = Alive(alive, room.clone());
-                    let _ = started.send((i, own_tid()));
+                    let _ = started.send((i, ports::thread::own_id()));
                     // A kept sender would make `new` wait for ever on a sibling that died unsent.
                     drop(started);
                     loop {
@@ -555,19 +548,16 @@ mod tests {
     }
 
     /// The workers not carrying their own name, each read by that worker's thread id: a listing
-    /// of the task directory skips live threads when others exit during it.
+    /// of the threads skips live ones when others exit during it.
     fn misnamed(jobs: &ThreadJobs) -> Vec<String> {
-        let tasks = std::path::Path::new(system_paths::PROC)
-            .join("self")
-            .join("task");
-        let check = |(i, tid): (usize, &Option<u32>)| {
+        let check = |(i, tid): (usize, &Option<u64>)| {
             let want = format!("offload-{i}");
             let Some(tid) = tid else {
                 return Some(format!("{want}: no thread id reported"));
             };
-            match std::fs::read_to_string(tasks.join(tid.to_string()).join("comm")) {
-                Ok(got) if got.trim() == want => None,
-                Ok(got) => Some(format!("{want}: named {:?}", got.trim())),
+            match ports::thread::name(*tid) {
+                Ok(got) if got == want => None,
+                Ok(got) => Some(format!("{want}: named {got:?}")),
                 Err(e) => Some(format!("{want}: {e}")),
             }
         };
@@ -592,7 +582,7 @@ mod tests {
     fn the_name_check_reports_a_wrong_name_an_unreadable_thread_and_a_silent_worker() {
         let mut jobs = ThreadJobs::new(5, 1);
         jobs.tids.swap(0, 1);
-        jobs.tids[2] = Some(u32::MAX);
+        jobs.tids[2] = Some(u64::from(u32::MAX));
         jobs.tids[3] = None;
         let wrong = misnamed(&jobs);
         let want = [

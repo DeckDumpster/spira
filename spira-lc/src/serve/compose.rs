@@ -180,6 +180,7 @@ impl Edges {
             limits,
             deadlines,
             metrics_endpoint,
+            fdstore: record::FdStore::of_service(run_dir.as_deref().ok()),
             run_dir,
             store,
             off_box,
@@ -190,7 +191,6 @@ impl Edges {
             ),
             clock: Arc::new(WallClock),
             pace: Arc::new(Sleeps),
-            fdstore: record::FdStore::from_env(),
         })
     }
 }

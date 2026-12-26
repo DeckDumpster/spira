@@ -963,8 +963,8 @@ mod tests {
     async fn a_backend_whose_wake_cannot_be_had_or_waited_on_refuses_the_source() {
         let failing: fn() -> Result<Option<Wake>> = || Err(RuntimeError::new("no descriptor left"));
         let unregistrable: fn() -> Result<Option<Wake>> = || {
-            // epoll refuses a regular file.
-            let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+            // Neither epoll nor kqueue takes it.
+            let file = std::fs::File::open(system_paths::DEV_NULL).unwrap();
             Ok(Some(Wake::Bus(BusWake {
                 fd: file.into(),
                 pending: Arc::default(),

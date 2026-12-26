@@ -1,7 +1,8 @@
 //! The request record: the answers to writes that carried a request id, and the ids begun and
 //! never answered. A request touches memory only. The memory file is handed to the service
 //! manager's descriptor store, so the next process of the service finds the record there; the
-//! stop writes it once to a file for a restart of the manager, which empties that store.
+//! stop writes it once to a file for a restart of the manager, which empties that store. launchd
+//! has no such store, so on macOS the file has a name in the run directory instead.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -16,6 +17,10 @@ use crate::callers::Answer;
 
 /// What the stop writes into the run directory, and the next start takes back.
 pub(crate) const AT_STOP_FILE: &str = "kept-answers-at-stop";
+
+/// The record's file where no service manager holds it.
+#[cfg(any(target_os = "macos", test))]
+const RECORD_FILE: &str = "kept-answers";
 
 /// The stored descriptor's name; it says nothing of what the record holds.
 pub(crate) const STORE_NAME: &str = "spira-lc-requests";
@@ -375,8 +380,44 @@ pub(crate) struct FdStore {
 }
 
 impl FdStore {
+    /// What this process's service manager, or on macOS the run directory, kept for it.
+    pub(crate) fn of_service(run: Option<&Path>) -> Option<FdStore> {
+        let given = Self::from_env();
+        #[cfg(target_os = "macos")]
+        let given = given.or_else(|| {
+            Self::in_dir(run?)
+                .map_err(|e| eprintln!("spira-lc serve: the record stays in this process: {e}"))
+                .ok()
+        });
+        #[cfg(not(target_os = "macos"))]
+        let _ = run;
+        given
+    }
+
+    /// A store that is a file in `run`, which only its owner can read.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn in_dir(run: &Path) -> Result<FdStore, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = run.join(RECORD_FILE);
+        let file = std::fs::create_dir_all(run)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .mode(0o600)
+                    .open(&path)
+            })
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        Ok(FdStore {
+            stored: Some(file.into()),
+            deposit: Box::new(|_| Ok(())),
+        })
+    }
+
     /// The store this process was started with: none unless `$FDSTORE` is set.
-    pub(crate) fn from_env() -> Option<FdStore> {
+    fn from_env() -> Option<FdStore> {
         std::env::var_os("FDSTORE")?;
         let stored = stored_from_env(
             std::env::var("LISTEN_PID").ok().as_deref(),
@@ -473,7 +514,7 @@ fn sockaddr(s: &str) -> (libc::sockaddr_un, libc::socklen_t) {
     if bytes.first() == Some(&b'@') {
         addr.sun_path[0] = 0;
     }
-    let len = std::mem::size_of::<libc::sa_family_t>() + n;
+    let len = std::mem::offset_of!(libc::sockaddr_un, sun_path) + n;
     (addr, len as libc::socklen_t)
 }
 
