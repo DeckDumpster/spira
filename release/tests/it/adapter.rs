@@ -184,8 +184,10 @@ fn a_probe_that_overruns_is_stopped_with_what_it_started_and_is_not_ready() {
         pidfile.display()
     ));
 
+    // A Mac inspects a new script before it first runs, one at a time for the whole machine.
+    let deadline = if cfg!(target_os = "macos") { 5.0 } else { 0.5 };
     // clock-safe: the deadline is the behaviour under test; the probe never answers.
-    let why = ready(&h, &program, 0.5).unwrap_err();
+    let why = ready(&h, &program, deadline).unwrap_err();
 
     assert!(why.contains("overran its deadline"), "{why}");
     let child: libc::pid_t = std::fs::read_to_string(&pidfile)

@@ -783,25 +783,26 @@ fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
         .join("../spira")
         .canonicalize()
         .unwrap();
-    assert_eq!(
-        u.log("client.log"),
-        [
-            format!("{store} network create --ignore spira-metrics"),
-            format!(
-                "{store} run --rm --replace --network spira-metrics --cgroups=split \
+    let mut want = vec![
+        format!("{store} network create --ignore spira-metrics"),
+        format!(
+            "{store} run --rm --replace --network spira-metrics --cgroups=split \
                  --sdnotify=ignore --security-opt no-new-privileges --name otel-collector \
                  -e GOMAXPROCS=1 -p 127.0.0.1:4318:4318 \
                  -v {}/metrics/collector.yaml:/etc/otelcol/config.yaml:ro \
                  docker.io/otel/opentelemetry-collector-contrib:0.108.0 \
                  --config=/etc/otelcol/config.yaml",
-                spira.display()
-            ),
-            format!("{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"),
-            format!("{store} stop --ignore -t 20 otel-collector"),
-        ],
-        "{}",
-        stderr(&out)
-    );
+            spira.display()
+        ),
+    ];
+    // A Mac's containers run in the podman machine, where their monitor is no process of this host.
+    if cfg!(target_os = "linux") {
+        want.push(format!(
+            "{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"
+        ));
+    }
+    want.push(format!("{store} stop --ignore -t 20 otel-collector"));
+    assert_eq!(u.log("client.log"), want, "{}", stderr(&out));
 }
 
 /// The contact point's target the launcher must never invent.

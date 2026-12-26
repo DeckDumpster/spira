@@ -5744,6 +5744,7 @@ mod tests {
                 exec(&conn, sql, []).unwrap();
             }
             conn.pragma_update(None, "user_version", 4).unwrap();
+            exec(&conn, "BEGIN", []).unwrap();
             for table in ["versions", "latest"] {
                 let sql = format!(
                     "INSERT INTO {table} (key, main, sub, value, create_main, create_sub, version)
@@ -5754,6 +5755,7 @@ mod tests {
                 }
             }
             exec(&conn, "UPDATE meta SET value = 1 WHERE name = 'head'", []).unwrap();
+            exec(&conn, "COMMIT", []).unwrap();
         }
         let b = SqliteBackend::open(
             &path,
@@ -5988,6 +5990,7 @@ mod tests {
                 exec(&conn, sql, []).unwrap();
             }
             conn.pragma_update(None, "user_version", 7).unwrap();
+            exec(&conn, "BEGIN", []).unwrap();
             for table in ["versions", "latest"] {
                 let sql = format!(
                     "INSERT INTO {table} (key, main, sub, value, create_main, create_sub, version)
@@ -5998,6 +6001,7 @@ mod tests {
                 }
             }
             exec(&conn, "UPDATE meta SET value = 1 WHERE name = 'head'", []).unwrap();
+            exec(&conn, "COMMIT", []).unwrap();
         }
         let b = SqliteBackend::open(
             &path,

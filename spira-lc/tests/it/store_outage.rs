@@ -4,7 +4,6 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -23,7 +22,7 @@ enum Cut {
 
 #[derive(Default)]
 struct Up {
-    listener: Option<(Arc<TcpListener>, std::thread::JoinHandle<()>)>,
+    listener: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     streams: Vec<TcpStream>,
     socket: Option<UnixListener>,
 }
@@ -69,16 +68,19 @@ impl Store {
     }
 
     fn listen(&self, listener: TcpListener) {
-        let listener = Arc::new(listener);
-        let (accepting, dolt, state, cuts) = (
-            listener.clone(),
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (stopped, dolt, state, cuts) = (
+            stopping.clone(),
             self.dolt,
             self.state.clone(),
             self.cuts.clone(),
         );
         let handle = std::thread::spawn(move || {
-            for client in accepting.incoming() {
+            for client in listener.incoming() {
                 let Ok(client) = client else { return };
+                if stopped.load(Ordering::SeqCst) {
+                    return;
+                }
                 let mut up = state.lock().unwrap();
                 let at_accept = {
                     let mut cuts = cuts.lock().unwrap();
@@ -118,7 +120,7 @@ impl Store {
             }
         });
         let mut up = self.state.lock().unwrap();
-        up.listener = Some((listener, handle));
+        up.listener = Some((stopping, handle));
         // Bound last, as dolt binds it: its creation says the port is listening.
         up.socket = Some(UnixListener::bind(&self.unit_socket).expect("the unit socket"));
     }
@@ -131,11 +133,11 @@ impl Store {
             std::fs::remove_file(&self.unit_socket).expect("the unit socket");
             (up.listener.take(), std::mem::take(&mut up.streams))
         };
-        let (listener, handle) = listener.expect("the store is up");
-        // SAFETY: shutdown on a descriptor `listener` owns; it ends the blocked accept.
-        unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+        let (stopping, handle) = listener.expect("the store is up");
+        stopping.store(true, Ordering::SeqCst);
+        // A connection wakes the blocked accept, whose thread closes the port as it leaves.
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
         handle.join().expect("the accept thread ends");
-        drop(listener);
         for s in streams {
             let _ = s.shutdown(Shutdown::Both);
         }

@@ -101,7 +101,8 @@ pub struct IndexTouch {
 }
 
 /// Moves tracked `file`'s mtime back, so the index's stat data for it is stale, then runs `read`.
-/// The lock is seen through inotify, so one created and removed within `read` still counts.
+/// The lock is seen through inotify, so one created and removed within `read` still counts. A Mac
+/// tells of no file that has gone again, so there any change to what `.git` holds counts as it.
 pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouch {
     let f = std::fs::File::options()
         .write(true)
@@ -122,11 +123,14 @@ pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouc
     let mut events = file_watch::Inotify::init().expect("inotify");
     let mask = file_watch::WatchMask::CREATE | file_watch::WatchMask::DELETE;
     events.watches().add(&git, mask).expect("watch .git");
+    let entries_changed = || std::fs::metadata(&git).and_then(|m| m.modified());
+    let entries_before = entries_changed().expect("stat .git");
     read();
+    let entries_moved = entries_changed().expect("stat .git") != entries_before;
     // Events come in order, so all of `read`'s are in once this file's is.
     let last = git.join("testkit-read-done");
     std::fs::write(&last, "").expect("mark the end of the read");
-    let mut took_lock = false;
+    let mut took_lock = cfg!(target_os = "macos") && entries_moved;
     let mut done = false;
     let mut buf = [0u8; 4096];
     while !done {
@@ -1546,6 +1550,9 @@ pub fn pinned_tools_in(home: &Path) {
             .next()
             .expect("the pinned folder is first");
         let env = home.join(".local/lib/spira-env");
+        if env.join("bin").exists() {
+            return;
+        }
         std::fs::create_dir_all(&env).unwrap();
         std::os::unix::fs::symlink(bin, env.join("bin")).unwrap();
     }

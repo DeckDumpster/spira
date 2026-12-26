@@ -2,6 +2,7 @@
 //! environment `dwarf_settings` gives the session, then the client's own behaviour at a time
 //! limit (SIGTERM to the whole tree, SIGKILL a moment later).
 
+use spira_config::{compile_clock, proc_table};
 use spira_test_id::test_id;
 use std::io::{Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
@@ -461,6 +462,10 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
         .trim()
         .parse()
         .unwrap();
+    // waits-on: the shell that said its pid to become the sleep; until then a scan finds it silent.
+    while !proc_table::cmdline(sleeping).is_ok_and(|c| c.starts_with(b"sleep\0")) {
+        std::thread::yield_now();
+    }
     for _ in 0..WINDOWS {
         sleeps.scan();
     }
@@ -468,9 +473,13 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
 
     let mut compiles = s.start_driven(
         "compiles",
-        "echo $(awk '{print $22}' /proc/$$/stat) > \"$WORK_COMPILE_MARKS/$$\"; : > marked; read _ <> f; echo done",
+        "echo \"$WORK_COMPILE_MARKS/$$\" > marked; read _ <> f; echo done",
     );
-    std::fs::read(s.dir.join("marked")).unwrap();
+    let mark = std::fs::read_to_string(s.dir.join("marked")).unwrap();
+    let mark = Path::new(mark.trim());
+    let compiler = mark.file_name().unwrap().to_str().unwrap();
+    let start = compile_clock::process_start(compiler.parse().unwrap()).unwrap();
+    std::fs::write(mark, start.to_string()).unwrap();
     for _ in 0..WINDOWS {
         compiles.scan();
     }
