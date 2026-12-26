@@ -53,8 +53,15 @@ impl Store {
         store
     }
 
+    /// A cut at a connect ends the open connections too, so the next statement has to make one.
     fn cut(&self, at: Cut) {
+        let connecting = matches!(at, Cut::Connect);
         self.cuts.lock().unwrap().push_back(at);
+        if connecting {
+            for s in std::mem::take(&mut self.state.lock().unwrap().streams) {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        }
     }
 
     fn cuts_left(&self) -> usize {
@@ -72,6 +79,7 @@ impl Store {
         let handle = std::thread::spawn(move || {
             for client in accepting.incoming() {
                 let Ok(client) = client else { return };
+                let mut up = state.lock().unwrap();
                 let at_accept = {
                     let mut cuts = cuts.lock().unwrap();
                     matches!(cuts.front(), Some(Cut::Connect)) && cuts.pop_front().is_some()
@@ -81,10 +89,10 @@ impl Store {
                     continue;
                 }
                 let server = TcpStream::connect(("127.0.0.1", dolt)).expect("dolt answers");
-                let mut up = state.lock().unwrap();
                 for s in [&client, &server] {
                     up.streams.push(s.try_clone().unwrap());
                 }
+                drop(up);
                 let swallow = Arc::new(AtomicBool::new(false));
                 let (mut from, mut to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
                 let (cuts, held) = (cuts.clone(), swallow.clone());
