@@ -19,6 +19,7 @@ pub const SYSTEM_ALLOW: &[&str] = &[
     "bash",
     "sh",
     "dash",
+    "ssh",
     "env",
     "true",
     "false",

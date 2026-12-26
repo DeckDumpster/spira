@@ -461,6 +461,23 @@ version_min = ""
 version_probe = "readlink -f \"$(command -v loom)\""
 
 [[dep]]
+name = "round-lima"
+tier = "release"
+purpose = "Spira's round-lima binary, from the release's bin/ — a Mac's round executor: the Linux VM its landing rounds run in"
+version_min = ""
+version_probe = "readlink -f \"$(command -v round-lima)\""
+
+[[dep]]
+name = "limactl"
+os = "macos"
+tier = "optional"
+provider = "spira-env"
+purpose = "round-lima keeps the Linux VM a Mac's landing rounds run in with it"
+version_min = "2.0.0"
+version_probe = "limactl --version"
+absent = "no landing round of a queue.local repository can run on this Mac"
+
+[[dep]]
 name = "sccache-dav"
 tier = "release"
 purpose = "Spira's sccache-dav binary (sp-xjnzl), from the release's bin/ — the box's shared WebDAV compilation cache store."

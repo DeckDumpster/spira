@@ -91,6 +91,9 @@ and has launchd run them. Units run while the account is signed in to the deskto
   system's own on `PATH`.
 - Containers run in Podman's own Linux machine. `podman` and `claude` are often outside a login shell's reach
   for a unit: `spira.path` names the folders they are in.
+- A `queue.local` repository's landing rounds run in a Linux virtual machine: `round-lima setup --tree <checkout>`
+  makes it, and `repo.<name>.round_executor` names `<releases>/current/bin/round-lima`. Run `setup` again after each
+  release ([`round-lima`](../round-lima/README.md)).
 - macOS's own Seatbelt stands in for `bwrap` around tests. It hides the same things but mounts nothing: a test sees
   its tree where it is, and there is no `/tmp` for it but the one `TMPDIR` names. A boxed session mounts the host's
   own programs in a Linux container, so it does not run.

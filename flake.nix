@@ -65,6 +65,7 @@
         gawk
         gnugrep
         gnused
+        lima            # the Linux VM landing rounds run in (round-lima)
       ];
       envPaths = with pkgs; [
             git           # every repository operation

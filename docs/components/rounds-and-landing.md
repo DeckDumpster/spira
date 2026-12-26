@@ -63,7 +63,8 @@ the queued modes.
 5. **Certify.** For `queue.local`, `batcher-cut` runs the test corpus on the merged tree through
    [`round-vm`](../../round-vm/README.md), which places the pass on the host or in a virtual machine on the
    local hypervisor. The host runs one pass at a time: a pass placed there waits for the host slot, within
-   the round's wall, and host pressure never moves it to a machine. Its builds share a compiler cache
+   the round's wall, and host pressure never moves it to a machine. A Mac's passes run in a Linux virtual machine on
+   it, through [`round-lima`](../../round-lima/README.md). Its builds share a compiler cache
    served by [`sccache-dav`](../../sccache-dav/README.md). For `queue.forge`, [`queue`](../../queue/README.md) opens a
    batch pull request through [`forge`](../../forge/README.md) and the forge's CI runs the corpus.
 
@@ -146,6 +147,7 @@ Within a pass, each suite or step leaves a result whose first word is passing (`
 | `sift` | the screen applied to certified tips before a round takes them | [README](../../sift/README.md) |
 | `rebase-stale` | rebases an unattended branch, resolving mechanical conflicts, and gates it | [README](../../rebase-stale/README.md) |
 | `round-vm` | runs one pass on the host or in a local hypervisor machine and returns its results | [README](../../round-vm/README.md) |
+| `round-lima` | runs a Mac's passes in a Linux virtual machine on it | [README](../../round-lima/README.md) |
 | `sccache-dav` | the shared compiler cache store | [README](../../sccache-dav/README.md) |
 | `hel` | the chokepoint for destroying worktrees and branches, and the sweep that uses it | [README](../../hel/README.md) |
 | `forge` | the single seam onto the forge | [README](../../forge/README.md) |
