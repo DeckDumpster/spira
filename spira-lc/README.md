@@ -79,7 +79,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Runtime records | `journal turn\|state\|open-effects\|due\|done\|has-done\|poison\|poisoned\|sweep`, `fact add\|list`, `git-fact put\|get`, `unpublished <repo>`, `watch <prefix> --from-rev N [--wait-ms M]`, `event-seq`, `topics` | The scheduler's journal, per-bead facts, cached git answers, and a change feed |
 | Read models | `ops-view <view>`, `ops-refusals`, `ops-transitions`, `ops-bead`, `ops-graph`, `audits`, `dwell`, `stats`, `store-usage`, `ship-status`, `writer-grants`, `plane-bead`, `plane-ejected`, `plane-gate-red`, `planning-watermark`, `skew-check`, `plane-watermarks` | Answers for the cockpit and for watchers |
 | Local checks | `check-config`, `cite-check`, `content-landed <repo> <branch> <base>`, `deadline-check`, `deadline lower`, `events` (one event stream's records from VictoriaLogs; `-h`) | Run in the calling process; no store write |
-| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-history`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put`, `admin-backup-times` | Create, maintain, back up and restore the stores; never forwarded to the service |
+| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-ship-drain`, `admin-store-gc`, `admin-history`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put`, `admin-backup-times` | Create, maintain, back up and restore the stores; never forwarded to the service |
 
 An unknown verb exits 2 and prints the usage line, which lists every verb with its arguments.
 
@@ -364,7 +364,8 @@ newest snapshot and checking it against its sum; `--snapshot F --revlog D` names
 refuses a gap, a damaged run or an existing output. `admin-drill` restores the uploaded copies into a scratch
 directory and compares the result with a fold of the same log. `admin-dolt-ship` and `admin-dolt-assemble` do
 the equivalent for the planning store's backup directory (`admin-dolt-assemble --from D --db NAME` reads a
-downloaded copy; `lc-backup.sh restore` runs it), and `admin-archive-put` uploads one file once.
+downloaded copy; `lc-backup.sh restore` runs it), `admin-archive-put` uploads one file once, and
+`admin-ship-drain` uploads what the shipper has staged, for an installation whose scheduler is halted.
 `admin-backup-times` pushes what `lc-backup.sh`'s stamp files say to the metrics store.
 
 `admin-create-beads --prefix P --host H --port N --database D` creates the planning store on a SQL server from

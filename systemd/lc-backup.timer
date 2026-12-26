@@ -1,13 +1,11 @@
 [Unit]
-Description=Back up the lifecycle stores every twelve hours
+Description=Back up the lifecycle stores every five minutes
 
 [Timer]
-# Twice a day: the off-box recovery point is at most twelve hours old (SPIRA_LC_BACKUP_MAX_AGE is
-# this interval plus two hours of slack).
-OnCalendar=*-*-* 02,14:35:00
+# A run uploads only what changed, so the off-box recovery point can be minutes old.
+OnCalendar=*:0/5
 Persistent=true
-AccuracySec=5min
-RandomizedDelaySec=300
+AccuracySec=30s
 Unit=lc-backup.service
 
 [Install]

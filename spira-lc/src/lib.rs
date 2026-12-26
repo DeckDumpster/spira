@@ -355,6 +355,20 @@ const CLI: &[(&str, Local)] = &[
             },
         ))
     }),
+    ("admin-ship-drain", |_| {
+        Some(said(
+            match (
+                spira_config::process::cfg("SPIRA_LC_BACKUP_URL"),
+                spira_config::process::cfg("SPIRA_RUN"),
+            ) {
+                (Ok(url), Ok(run)) => {
+                    let dir = durability::ship_dir(std::path::Path::new(&run));
+                    durability::admin_ship_drain(&url, &dir)
+                }
+                (Err(e), _) | (_, Err(e)) => (CANNOT_TELL, format!("admin-ship-drain: {e}")),
+            },
+        ))
+    }),
     (events::VERB, |args| Some(events::run(&args[1..]))),
     ("deadline-check", |args| {
         Some(said(run_deadline("deadline-check", &args[1..])))

@@ -18,12 +18,13 @@ const CHURN_ROUNDS: usize = 8;
 /// sets it, as Go's listeners do, can still listen on it.
 fn held_port() -> (std::os::fd::OwnedFd, u16) {
     use std::os::fd::FromRawFd;
-    // SAFETY: plain socket(2)/setsockopt(2)/bind(2)/getsockname(2) calls on a descriptor owned
+    // SAFETY: plain socket(2)/fcntl(2)/setsockopt(2)/bind(2)/getsockname(2) calls on a descriptor owned
     // from here on.
     unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
         assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
         let owned = std::os::fd::OwnedFd::from_raw_fd(fd);
+        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
         let on: libc::c_int = 1;
         let set = libc::setsockopt(
             fd,
@@ -518,9 +519,10 @@ fn a_passing_drills_verdict_names_the_bytes_its_restore_step_read_and_wrote() {
 
 #[test_id(tv2drgu)]
 #[test]
-fn a_restore_names_the_bytes_its_restore_step_read_and_wrote() {
+fn a_restore_by_a_user_dolt_does_not_know_names_the_bytes_its_step_read_and_wrote() {
     let b = Backup::new();
     b.lc_backup(&["run"]);
+    std::fs::remove_file(b.w.dir.join("home/.dolt/config_global.json")).unwrap();
     let path = |p: &str| b.w.dir.join(p).display().to_string();
     let (from, into) = (path("bucket"), path("restored"));
     let said = b.lc_backup(&["restore", "--from", &from, "--db", DB, "--into", &into]);
@@ -659,6 +661,21 @@ fn a_run_tells_each_stores_last_good_backup_and_passed_drill_with_the_bound() {
         told(&said, DRILL_AT),
         by_store(&[(DB, 1700000000.0), ("control", 0.0)])
     );
+}
+
+#[test_id(tgm9d1k)]
+#[test]
+fn a_registry_that_has_not_changed_is_stamped_again_and_uploaded_once() {
+    let b = Backup::new();
+    b.lc_backup(&["run"]);
+    let stamp = || std::fs::read_to_string(b.run_file("lc-backup.test-registry.ok")).unwrap();
+    let key = |s: &str| s.split_whitespace().nth(1).unwrap().to_string();
+    let first = stamp();
+    std::fs::write(b.run_file("lc-backup.test-registry.ok"), "").unwrap();
+    b.lc_backup(&["run"]);
+    assert_eq!(key(&stamp()), key(&first));
+    let up = std::fs::read_dir(b.w.dir.join("bucket/archive")).unwrap();
+    assert_eq!(up.count(), 1);
 }
 
 #[test_id(tkhjzr0)]

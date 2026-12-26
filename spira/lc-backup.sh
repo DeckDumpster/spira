@@ -4,7 +4,7 @@
 #
 #   lc-backup.sh run                 per database: sync the local backup dir, upload its new table files and a new manifest, stamp it
 #   lc-backup.sh age [--now EPOCH]   exit 0 when every database's newest good backup is younger than SPIRA_LC_BACKUP_MAX_AGE
-#   lc-backup.sh drill [--db NAME [--manifest FILE]]   per database: restore the newest uploaded manifest's file set into a scratch dir, as `restore` does from a tree laid out like the bucket; row counts must equal live; exit 1 with a recorded DEFERRED verdict when the store stays busy past the wait cap (once a week, no second slot). With SPIRA_LC_STORE_PATH set, the control store (--db control) first: spira-lc admin-drill
+#   lc-backup.sh drill [--db NAME [--manifest FILE]]   per database: restore the newest uploaded manifest's file set into a scratch dir; row counts must equal live; exit 1 with a recorded DEFERRED verdict when the store stays busy past the wait cap (once a week, no second slot). With SPIRA_LC_STORE_PATH set, the control store (--db control) first: spira-lc admin-drill
 #   lc-backup.sh restore --from DIR --db DB --into DATA_DIR   restore one database from a downloaded copy of the bucket (DIR/DB/{manifests,files}) as DATA_DIR/DB, and require the newest manifest's head in its history
 # `run` and `drill` end by pushing each store's stamp times to SPIRA_METRICS_ENDPOINT.
 #   lc-backup.sh watch [--interval S] [--ticks N]   watchd daemon: mails the crossing into and out of stale
@@ -184,6 +184,15 @@ _lcb_run_registry() {
     file="$dir/$stamp.sqlite"; key="$_LCB_REGISTRY-$stamp.sqlite"
     out="$(test-registry backup --out "$file" 2>&1)" \
         || { echo "lc-backup: $_LCB_REGISTRY: backup step failed: $out" >&2; return 1; }
+    for f in "$dir"/*.sqlite; do
+        [ "$f" != "$file" ] && cmp -s "$f" "$file" || continue
+        key="$_LCB_REGISTRY-$(basename "$f")"; rm -f "$file"
+        printf '%s %s -\n' "$(date +%s)" "$key" > "$(_lcb_stamp "$_LCB_REGISTRY").tmp" \
+            && mv "$(_lcb_stamp "$_LCB_REGISTRY").tmp" "$(_lcb_stamp "$_LCB_REGISTRY")" \
+            || { echo "lc-backup: $_LCB_REGISTRY: stamp step failed: unchanged since $key but the stamp cannot be written" >&2; return 1; }
+        echo "lc-backup: $_LCB_REGISTRY is unchanged since $key"
+        return 0
+    done
     out="$(spira-lc admin-archive-put --file "$file" --key "$key" 2>&1)" \
         || { echo "lc-backup: $_LCB_REGISTRY: upload step failed: $out" >&2; return 1; }
     { printf '%s %s -\n' "$(date +%s)" "$key" > "$(_lcb_stamp "$_LCB_REGISTRY").tmp" \
@@ -378,6 +387,15 @@ _lcb_io_counts() {
     printf 'read %s B, wrote %s B' "$rd" "$wr"
 }
 
+# A dolt home of its own at $1, whose user is the harness's git identity.
+_lcb_dolt_user() {
+    mkdir -p "$1" || return 1
+    local pair
+    for pair in "user.name $SPIRA_GIT_NAME" "user.email $SPIRA_GIT_EMAIL" "metrics.disabled true"; do
+        ( cd "$1" && DOLT_ROOT_PATH="$1" dolt config --global --add "${pair%% *}" "${pair#* }" ) || return 1
+    done
+}
+
 # The restore an operator runs and the drill proves: assemble a fresh source under $work from what
 # the assemble arguments name, restore it as $data/$db, and require the manifest's head in the
 # restored history. $admit (a function) may refuse the assembled set before anything is restored.
@@ -394,7 +412,11 @@ _lcb_restore() {
     _LCB_MANIFEST="$(basename "${_LCB_MANIFEST:-?}")"
     "$admit" "$work" || return 1
     # batch-job: restoring the manifest's file set
-    io="$( { cd "$data" && dolt backup restore "file://$work/snap" "$db"; } >"$work/restore.log" 2>&1; rc=$?; _lcb_io_counts; exit "$rc" )"; rc=$?
+    # dolt commits as it restores, and a machine that never ran it has no user to commit as.
+    _lcb_dolt_user "$work/dolt-user" >"$work/restore.log" 2>&1 \
+        || { _LCB_WHY="$db: dolt cannot be told who restores: $(_lcb_text "$work/restore.log" "(no output)")"; return 1; }
+    io="$( { cd "$data" && DOLT_ROOT_PATH="$work/dolt-user" \
+        dolt backup restore "file://$work/snap" "$db"; } >"$work/restore.log" 2>&1; rc=$?; _lcb_io_counts; exit "$rc" )"; rc=$?
     _lcb_lap restore
     _LCB_PHASES="$_LCB_PHASES (${io:-read ? B, wrote ? B})"
     _LCB_RESTORED=1
@@ -448,8 +470,8 @@ cmd_restore() {
     echo "lc-backup: restore ok — $db restored into $into/$db from $_LCB_MANIFEST at head $_LCB_HEAD (restored head $_LCB_LIVE_HEAD)$(_lcb_phases_note)"
 }
 
-# The newest backup is restored from a scratch tree laid out as the bucket is, so the drill runs
-# what `restore` runs; a named manifest is restored from the local backup dir.
+# The drill restores from the local backup dir: the newest manifest, chosen as `restore` chooses it,
+# or the one named.
 _lcb_drill_db_locked() {
     local db="$1" named="${2:-}" stamp verdict t head stamped scratch rc=0 tables tbl live restored live_head
     stamp="$(_lcb_stamp "$db")"
@@ -471,11 +493,7 @@ _lcb_drill_db_locked() {
     if [ -n "$named" ]; then
         which=(--manifest "$named" --files "$(_lcb_sync_dir "$db")")
     else
-        mkdir -p "$scratch/offbox/$db" \
-            && ln -s "$(_lcb_work "$db")/manifests" "$scratch/offbox/$db/manifests" \
-            && ln -s "$(_lcb_sync_dir "$db")" "$scratch/offbox/$db/files" \
-            || { _lcb_drill_fail "$db" "$db: cannot lay out the backup under $scratch/offbox"; rm -rf "$scratch"; return 1; }
-        which=(--from "$scratch/offbox" --db "$db")
+        which=(--state "$(_lcb_work "$db")" --files "$(_lcb_sync_dir "$db")")
     fi
     local fails=() live_ns=0 restored_ns=0 t1 t2 t3
     _LCB_LAP="$(_lcb_now_ns)"
