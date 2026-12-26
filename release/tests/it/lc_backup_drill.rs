@@ -174,8 +174,10 @@ impl Rig {
     fn stop_drill(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::ExitStatus {
         let mut child = testkit::ChildGuard::spawn(self.command(args).envs(env.iter().copied()));
         let marker = self.dir.join("blocked");
-        // The drill's blocking stub writes the marker.
-        await_file(&marker, std::time::Duration::from_secs(30), |m| {
+        // The drill's blocking stub writes the marker, after a dozen new scripts, each of which a
+        // Mac inspects in turn with every other new one on the machine.
+        let within = if cfg!(target_os = "macos") { 120 } else { 30 };
+        await_file(&marker, std::time::Duration::from_secs(within), |m| {
             m.exists().then_some(())
         });
         assert!(
