@@ -48,6 +48,11 @@ const REWRITE: Duration = Duration::from_secs(30);
 const STORE: &str = "http://127.0.0.1:8428/api/v1/import/prometheus";
 /// `src/stand_in.rs`, statically linked.
 pub const RECEIVER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/stand-in"));
+/// The same program for the machine `gate` runs on, which on a Mac is not the container's.
+#[cfg(target_os = "macos")]
+pub const RECEIVER_HERE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/stand-in-here"));
+#[cfg(not(target_os = "macos"))]
+pub const RECEIVER_HERE: &[u8] = RECEIVER;
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
