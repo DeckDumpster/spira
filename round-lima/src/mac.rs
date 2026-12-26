@@ -262,6 +262,7 @@ fn setup(tree: &Path, rev: &str) -> Result<i32, String> {
     let scratch = round_vm::procs::scratch_dir("round-lima-setup");
     let done = (|| {
         unpack(tree, &commit, &scratch)?;
+        kernel_settings()?;
         recipe(&scratch)?;
         driver(tree, &commit, &scratch)
     })();
@@ -420,7 +421,6 @@ fn driver(tree: &Path, commit: &str, files: &Path) -> Result<(), String> {
             "installing the driver",
         )?;
     }
-    allow_sandboxes()?;
     write(&files.join("spira/testlib/complete.toml"), "complete.toml")?;
     let own = files.join("vm.toml");
     std::fs::write(&own, vm_config()).map_err(|e| format!("{}: {e}", own.display()))?;
@@ -428,15 +428,23 @@ fn driver(tree: &Path, commit: &str, files: &Path) -> Result<(), String> {
 }
 
 /// Ubuntu keeps an unprivileged `bwrap` from mounting, and a pass on an executor, unlike one on a
-/// machine of the pool, never lifts that itself.
-fn allow_sandboxes() -> Result<(), String> {
+/// machine of the pool, never lifts that itself. Docker, which the recipe installs, drops every
+/// other container's forwarded traffic when it is the one that turns forwarding on.
+const KERNEL: [&str; 2] = [
+    "kernel.apparmor_restrict_unprivileged_userns=0",
+    "net.ipv4.ip_forward=1",
+];
+
+fn kernel_settings() -> Result<(), String> {
     let file = Path::new(system_paths::ETC).join("sysctl.d/60-spira-round.conf");
-    let line = "kernel.apparmor_restrict_unprivileged_userns=0";
     let file = file.to_string_lossy();
-    let script = format!("echo {line} > {file} && sysctl -q -p {file}");
+    let script = format!(
+        "printf '%s\\n' {} > {file} && sysctl -q -p {file}",
+        KERNEL.join(" ")
+    );
     succeed(
         root(&["sh", "-c", &script])?.stdin(Stdio::null()),
-        "letting tests be sandboxed",
+        "setting the VM's kernel up",
     )
 }
 
