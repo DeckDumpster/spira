@@ -49,6 +49,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 pub use spira_test_support::git;
+pub use spira_test_support::shared::{pidfd, readable};
 
 /// [`git`] with the committer date, which also dates a reflog entry, at `epoch` seconds.
 pub fn git_at(dir: &Path, epoch: u64, args: &[&str]) -> String {

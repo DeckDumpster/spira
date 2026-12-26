@@ -19,7 +19,7 @@ path = "src/main.rs"
 test-bins = ["bead", "fake-acp", "gate", "repo-contract", "saga-adapter", "spira-config", "spira-lc", "statute-check", "test-registry", "testenv", "work"]
 
 [features]
-integration = ["state-store-sqlite/integration", "ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration", "unit-model/integration", "spira-provider-sdk/integration", "saga/integration", "saga-acp/integration", "saga-claude/integration", "saga-contract/integration", "mail/integration"]
+integration = ["state-store-sqlite/integration", "ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration", "unit-model/integration", "spira-provider-sdk/integration", "saga/integration", "saga-acp/integration", "saga-claude/integration", "saga-contract/integration", "mail/integration", "file-watch/integration"]
 [dependencies]
 gate = { path = "../gate" }
 saga = { path = "../saga" }
@@ -51,6 +51,7 @@ state-store-sqlite = { path = "../state-store-sqlite" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
+file-watch = { path = "../file-watch" }
 testkit = { path = "../testkit" }
 spira-claim = { path = "../spira-claim" }
 saga-contract = { path = "../saga-contract" }

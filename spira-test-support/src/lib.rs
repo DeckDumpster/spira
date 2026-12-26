@@ -1,5 +1,6 @@
 //! Test helpers a provider's tests share with Spira's own. Contract: README.md.
 
+mod events;
 mod wait;
 /// What testkit builds on; not part of the package's interface.
 #[doc(hidden)]

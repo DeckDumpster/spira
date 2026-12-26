@@ -1,7 +1,7 @@
 [package]
 name = "spira-test-support"
 license.workspace = true
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.82"
 autotests = false
@@ -15,9 +15,7 @@ include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
 platform = "linux"
 
 [features]
-integration = ["file-watch/integration", "spira-provider-sdk/integration"]
+integration = []
 
 [dependencies]
-file-watch = { path = "../file-watch" }
-spira-provider-sdk = { path = "../spira-provider-sdk" }
 libc = "0.2"
