@@ -279,7 +279,7 @@ impl Listener {
             }
         };
         let addr = cfg.socket();
-        let freed = self.ports.host.destroyed_sockets();
+        let freed = self.ports.host.destroyed_sockets(addr);
         let added = self.ports.host.added_addresses();
         // After the subscription and before the bind: whatever takes the port later is reported.
         let holders = self.ports.host.holders();

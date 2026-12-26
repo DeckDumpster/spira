@@ -9,7 +9,7 @@ pub(super) const SOCK_DIAG_TCP_DESTROY: [u32; 2] = [1, 3]; // SKNLGRP_INET_TCP_D
 pub(super) const RTNL_IFADDR: [u32; 2] = [libc::RTNLGRP_IPV4_IFADDR, libc::RTNLGRP_IPV6_IFADDR];
 
 impl Host for Kernel {
-    fn destroyed_sockets(&self) -> Result<Box<dyn Reports>, String> {
+    fn destroyed_sockets(&self, _: SocketAddr) -> Result<Box<dyn Reports>, String> {
         Netlink::open(
             libc::NETLINK_SOCK_DIAG,
             &SOCK_DIAG_TCP_DESTROY,

@@ -1,13 +1,13 @@
 //! The kernel's reports where there is no netlink: a routing socket says that an address changed,
-//! and nothing says that a socket closed, so the listener is told to look again on a timer.
+//! and nothing says that a socket closed, so the address is tried on a timer until it is free.
 
 use super::*;
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 impl Host for Kernel {
-    fn destroyed_sockets(&self) -> Result<Box<dyn Reports>, String> {
-        Ok(Box::new(LookAgain))
+    fn destroyed_sockets(&self, addr: SocketAddr) -> Result<Box<dyn Reports>, String> {
+        Ok(Box::new(Tried { addr }))
     }
 
     fn added_addresses(&self) -> Result<Box<dyn Reports>, String> {
@@ -27,13 +27,31 @@ impl Host for Kernel {
     }
 }
 
-struct LookAgain;
+struct Tried {
+    addr: SocketAddr,
+}
 
-impl Reports for LookAgain {
+/// Binds and does not listen, so that nobody reaches a socket that is about to close.
+fn try_address(addr: SocketAddr) -> io::Result<()> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+    }?;
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)
+}
+
+impl Reports for Tried {
     fn next(&mut self) -> Pending<'_, Result<Report, String>> {
         Box::pin(async {
-            tokio::time::sleep(LOOK_AGAIN).await;
-            Ok(Report::Lost)
+            loop {
+                tokio::time::sleep(LOOK_AGAIN).await;
+                match try_address(self.addr) {
+                    Err(e) if e.kind() == io::ErrorKind::AddrInUse => {}
+                    // Any other refusal is the listener's to meet and say.
+                    _ => return Ok(Report::Destroyed(self.addr)),
+                }
+            }
         })
     }
 }
