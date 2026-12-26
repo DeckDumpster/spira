@@ -1490,6 +1490,11 @@ fn disk_placement_fails_a_volume_path_on_root_while_the_graphroot_is_elsewhere()
     );
 }
 
+/// A directory no test's scratch shares a device with.
+fn another_device() -> &'static Path {
+    Path::new(system_paths::DEV)
+}
+
 #[test_id(ts3up4x)]
 #[test]
 fn judge_placement_follows_a_symlink_to_where_it_lands() {
@@ -1513,7 +1518,7 @@ fn judge_placement_follows_a_symlink_to_where_it_lands() {
         other => panic!("same device as the passed root must be on root: {other:?}"),
     }
     assert_eq!(
-        crate::real::judge_placement(&link, Path::new(system_paths::PROC), ""),
+        crate::real::judge_placement(&link, another_device(), ""),
         Elsewhere
     );
     assert!(matches!(
@@ -1719,10 +1724,7 @@ fn same_device_follows_a_symlink_and_reports_unstatable_as_none() {
     std::os::unix::fs::symlink(&file, &link).unwrap();
     assert_eq!(same_device(&file, d.path()), Some(true));
     assert_eq!(same_device(&link, d.path()), Some(true));
-    assert_eq!(
-        same_device(&file, Path::new(system_paths::PROC)),
-        Some(false)
-    );
+    assert_eq!(same_device(&file, another_device()), Some(false));
     assert_eq!(same_device(&d.path().join("missing"), d.path()), None);
 }
 

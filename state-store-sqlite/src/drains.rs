@@ -680,6 +680,7 @@ mod tests {
     }
 
     #[test_id(tc1htj3)]
+    #[cfg_attr(not(target_os = "linux"), ignore = "thread names are read from /proc")]
     #[test]
     fn a_store_opened_to_drain_on_its_own_thread_lists_that_thread_when_open_returns() {
         let dir = testkit::TempDir::new("sqlite-drain-named");

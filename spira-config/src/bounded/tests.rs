@@ -25,6 +25,10 @@ fn the_git_remotes_fallback_is_counted_in_the_callers_tally() {
 }
 
 #[test_id(tlz82we)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "counts read calls, which only Linux reports for a thread"
+)]
 #[test]
 fn children_reads_only_its_own_task_files_not_the_process_table() {
     let tasks = std::fs::read_dir(format!("{}/self/task", system_paths::PROC))

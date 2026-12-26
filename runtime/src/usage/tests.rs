@@ -581,6 +581,10 @@ fn no_dwarf_and_no_hand_build_is_no_sample() {
 }
 
 #[test_id(tzuvl30)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "counts read calls, which only Linux reports for a thread"
+)]
 #[test]
 fn an_idle_sample_makes_no_read_call() {
     let mut f = fixture();

@@ -83,6 +83,7 @@ fn kill_a_build(kill: Kill) {
     let _env = testkit::env(&[]);
     // Every process the build leaves reparents here, so "all of them have exited" is a wait.
     // SAFETY: prctl with integer arguments.
+    #[cfg(target_os = "linux")]
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let dir = testkit::TempDir::new("image-build-kill");
     let (bin, fix, scratch) = (dir.mkdir("bin"), dir.mkdir("fix"), dir.mkdir("scratch"));
@@ -222,12 +223,20 @@ esac
 }
 
 #[test_id(t6895b7)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only Linux hands a process the orphans of its children"
+)]
 #[test]
 fn a_killed_builds_stage_and_container_go_once_its_last_process_exits() {
     kill_a_build(Kill::Testenv);
 }
 
 #[test_id(t27i1hq)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only Linux hands a process the orphans of its children"
+)]
 #[test]
 fn a_reaper_outlives_the_kill_of_its_builds_whole_process_group() {
     kill_a_build(Kill::Group);

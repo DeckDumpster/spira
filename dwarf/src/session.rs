@@ -1684,15 +1684,9 @@ mod tests {
     #[test]
     fn the_proc_reader_sees_this_process_write_and_keeps_its_start() {
         let pid = std::process::id();
+        let dir = testkit::TempDir::new("proc-write");
         let before = read_proc(pid).unwrap();
-        std::io::Write::write_all(
-            &mut std::fs::OpenOptions::new()
-                .write(true)
-                .open(system_paths::DEV_NULL)
-                .unwrap(),
-            &[0u8; 4096],
-        )
-        .unwrap();
+        std::fs::write(dir.join("written"), [0u8; 4096]).unwrap();
         let after = read_proc(pid).unwrap();
         assert!(
             after.wchar.unwrap() >= before.wchar.unwrap() + 4096,

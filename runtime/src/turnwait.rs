@@ -342,6 +342,7 @@ mod tests {
         assert_eq!((s.major_faults, s.cpu_ticks, s.thread), (3, 9, 9));
     }
 
+    #[cfg(target_os = "linux")]
     #[test_id(tt00zng)]
     #[test]
     fn live_threads_read_cpu_while_spinning_and_the_read_syscall_while_blocked_on_a_pipe() {
@@ -382,7 +383,7 @@ mod tests {
         let want_cpu = |f: &mut ThreadFiles| f.read().is_some_and(|s| s.wait() == Wait::Cpu);
         let want_read = |f: &mut ThreadFiles| {
             f.read()
-                .is_some_and(|s| s.wait() == Wait::Syscall(0) && s.state == 'S')
+                .is_some_and(|s| s.wait() == Wait::Syscall(libc::SYS_read as u64) && s.state == 'S')
         };
         // clock-safe: the threads are made runnable or blocked by the kernel; the loop ends on the state itself
         let cpu = (0..20_000).any(|_| want_cpu(&mut a));
@@ -394,7 +395,7 @@ mod tests {
         block.join().unwrap();
         assert!(
             ok,
-            "the spinning thread reads cpu and the pipe reader reads syscall 0"
+            "the spinning thread reads cpu and the pipe reader reads the read syscall"
         );
     }
 

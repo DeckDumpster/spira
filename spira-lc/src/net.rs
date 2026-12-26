@@ -44,12 +44,11 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o660);
         let _client = UnixStream::connect(&path).unwrap();
         let (server, _) = listener.accept().unwrap();
-        let me = std::fs::metadata(system_paths::PROC_SELF).unwrap();
         assert_eq!(
             peer_of(&server),
             Peer {
                 pid: Some(std::process::id() as i32),
-                uid: Some(me.uid())
+                uid: Some(spira_config::resolve::current_uid())
             }
         );
     }

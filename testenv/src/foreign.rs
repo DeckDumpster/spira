@@ -5,9 +5,7 @@
 //! code it tests.
 
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -877,6 +875,9 @@ fn strip_xattrs(_: &Path) -> std::io::Result<()> {
 /// `user.overlay.*` on a file it copied up, which must not reach the next run's lower layer.
 #[cfg(target_os = "linux")]
 fn strip_xattrs(path: &Path) -> std::io::Result<()> {
+    use std::ffi::{CStr, CString};
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+
     let c = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: a NUL-terminated path; a zero size only asks for the length.
     let size = unsafe { libc::llistxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
@@ -1396,6 +1397,8 @@ mod tests {
     }
 
     use super::*;
+    use std::ffi::{CStr, CString};
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 
     fn run_dir_in(root: &Path, name: &str) -> PathBuf {
         let d = root.join("repo/runs").join(name);
@@ -1906,6 +1909,10 @@ mod tests {
     }
 
     #[test_id(tv42i0u)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "a whiteout is overlayfs's, and only Linux lets anyone make one"
+    )]
     #[test]
     fn a_publish_moves_the_upper_files_into_the_target() {
         use std::os::unix::fs::MetadataExt;

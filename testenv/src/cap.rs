@@ -1144,6 +1144,10 @@ mod tests {
     }
 
     #[test_id(tk4ouyu)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts read calls, which only Linux reports for a thread"
+    )]
     #[test]
     fn a_run_cut_off_at_its_cap_sets_one_second_more_and_reads_no_proc_before_it_exits() {
         let (seen, set) = recorded();

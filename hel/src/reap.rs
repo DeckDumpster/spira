@@ -1776,8 +1776,10 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
+        // A script that runs the tests is named ahead of them.
+        let by = spira_caller().unwrap_or(exe);
         assert!(
-            content.trim_end().ends_with(&format!("[by {exe}]")),
+            content.trim_end().ends_with(&format!("[by {by}]")),
             "{content}"
         );
     }
@@ -2684,6 +2686,10 @@ mod tests {
     }
 
     #[test_id(tqk3d8m)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts read calls, which only Linux reports for a thread"
+    )]
     #[test]
     fn stop_occupants_with_no_holder_pidfile_stops_nothing_and_reads_no_process_directory() {
         let t = tempdir();

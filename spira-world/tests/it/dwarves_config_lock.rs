@@ -43,6 +43,10 @@ fn verb_behind_the_lock(before: &str, args: &[&str]) -> String {
 }
 
 #[test_id(tnbxk1e)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only Linux lists who waits for a lock"
+)]
 #[test]
 fn pool_waits_for_the_lock_and_keeps_the_holders_write_and_the_comments() {
     let after = verb_behind_the_lock(TARGET, &["pool", "3"]);
@@ -54,6 +58,10 @@ fn pool_waits_for_the_lock_and_keeps_the_holders_write_and_the_comments() {
 }
 
 #[test_id(tixnvyh)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only Linux lists who waits for a lock"
+)]
 #[test]
 fn set_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
     let after = verb_behind_the_lock(TARGET, &["set", "2"]);
@@ -91,6 +99,10 @@ fn set_records_the_fleet_ceiling_as_the_operators_write() {
 }
 
 #[test_id(t2hg03c)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only Linux lists who waits for a lock"
+)]
 #[test]
 fn unset_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
     let after = verb_behind_the_lock(&format!("{TARGET}max_live_dwarves = 5\n"), &["unset"]);

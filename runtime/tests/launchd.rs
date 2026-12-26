@@ -73,7 +73,9 @@ async fn next_ends(u: &LaunchdUnits) -> Vec<(UnitRan, RanOutput)> {
         panic!("no descriptor to wait on");
     };
     let interest = tokio::io::Interest::READABLE;
-    let fd = tokio::io::unix::AsyncFd::try_with_interest(wake.fd, interest).unwrap();
+    // SAFETY: `wake` owns its descriptor for the life of the AsyncFd.
+    let fd = unsafe { tokio::io::unix::AsyncFd::register_with_interest(wake.fd, interest) };
+    let fd = fd.unwrap();
     let wait = async {
         loop {
             let ends = u.ended().unwrap();
@@ -152,7 +154,7 @@ async fn a_unit_is_listed_read_restarted_and_stopped_by_name() {
     assert!(pids.contains(&d.main_pid.unwrap()));
     assert_eq!(
         other.list(&format!("spira-run-{}-*", f.tag)).unwrap(),
-        [d.clone()]
+        std::slice::from_ref(&d)
     );
     assert!(other.list("nothing-*").unwrap().is_empty());
     assert!(starter.start(&spec).unwrap_err().is_refused());

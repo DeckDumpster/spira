@@ -2,6 +2,7 @@ use super::super::record::{deposit, memory_file, stored_from_env, STORE_NAME};
 use std::os::fd::AsRawFd;
 
 #[test_id(tsqyirn)]
+#[cfg_attr(not(target_os = "linux"), ignore = "the descriptor store is systemd's")]
 #[test]
 fn the_record_is_handed_to_the_notify_socket_as_an_fdstore_message_carrying_the_descriptor() {
     let dir = testkit::TempDir::new("lc-fdstore");

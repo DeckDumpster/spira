@@ -2946,6 +2946,10 @@ mod tests {
     }
 
     #[test_id(t68qx1w)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts read calls, which only Linux reports for a thread"
+    )]
     #[test]
     fn a_watch_sample_reads_the_own_cgroup_files_and_no_process_table() {
         let samples = std::cell::Cell::new(0u64);

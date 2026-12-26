@@ -1307,6 +1307,10 @@ mod tests {
     }
 
     #[test_id(tm2u53p)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts read calls, which only Linux reports for a thread"
+    )]
     #[test]
     fn finding_a_childless_leaders_groups_reads_no_proc_table() {
         let mut leader = std::process::Command::new("sleep")
@@ -1350,11 +1354,8 @@ mod tests {
     }
 
     fn wait_until_exited(pid: i32) {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        // SAFETY: pidfd_open on a child of this test; the descriptor is owned by the OwnedFd.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
-        let pidfd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+        use std::os::fd::AsRawFd;
+        let pidfd = testkit::pidfd(pid as u32).expect("a child not yet reaped");
         let mut p = libc::pollfd {
             fd: pidfd.as_raw_fd(),
             events: libc::POLLIN,

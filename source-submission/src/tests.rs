@@ -400,18 +400,30 @@ async fn a_bind_that_fails_is_answered_with_its_error_and_tried_again_until_the_
 }
 
 #[test_id(to3l8dn)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "without netlink no closed socket is reported and the listener looks again on a timer"
+)]
 #[tokio::test]
 async fn a_held_port_is_bound_again_when_its_holder_is_destroyed_and_not_before() {
     takes_the_port_once_freed(std::net::TcpListener::bind("127.0.0.1:0").unwrap()).await;
 }
 
 #[test_id(totf1kn)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "without netlink no closed socket is reported and the listener looks again on a timer"
+)]
 #[tokio::test]
 async fn an_ipv4_port_held_by_a_dual_stack_listener_is_bound_again_when_that_is_destroyed() {
     takes_the_port_once_freed(std::net::TcpListener::bind("[::]:0").unwrap()).await;
 }
 
 #[test_id(tzf2pdu)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "without netlink no closed socket is reported and the listener looks again on a timer"
+)]
 #[tokio::test]
 async fn a_socket_destroyed_on_another_port_leaves_the_program_waiting() {
     let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -482,6 +494,10 @@ async fn deaf_to_a_port_listed_as(
 }
 
 #[test_id(t1tm4cl)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "without netlink no closed socket is reported and the listener looks again on a timer"
+)]
 #[tokio::test]
 async fn a_port_held_only_by_expiring_sockets_is_bound_when_they_expire_and_not_before() {
     let left = Duration::from_secs(30);
@@ -498,6 +514,10 @@ async fn a_port_held_only_by_expiring_sockets_is_bound_when_they_expire_and_not_
 }
 
 #[test_id(t21g9fz)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "without netlink no closed socket is reported and the listener looks again on a timer"
+)]
 #[tokio::test]
 async fn expiring_sockets_beside_a_live_listener_leave_the_program_waiting_for_its_destruction() {
     let (_scheduler, _program, binds, _, _) = deaf_to_a_port_listed_as(&[
@@ -511,6 +531,10 @@ async fn expiring_sockets_beside_a_live_listener_leave_the_program_waiting_for_i
 
 /// The listing against the kernel's own bytes: a port whose holder closed first and is gone.
 #[test_id(t7w8pan)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "without netlink no closed socket is reported and the listener looks again on a timer"
+)]
 #[tokio::test]
 async fn the_kernel_lists_the_expiring_socket_that_still_holds_a_port() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -560,6 +584,10 @@ async fn the_kernel_lists_the_expiring_socket_that_still_holds_a_port() {
 }
 
 #[test_id(tvy9sly)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "without netlink no closed socket is reported and the listener looks again on a timer"
+)]
 #[tokio::test]
 async fn the_kernel_says_which_listeners_leave_ipv4_alone() {
     let on: libc::c_int = 1;

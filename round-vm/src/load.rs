@@ -408,6 +408,10 @@ mod tests {
     }
 
     #[test_id(tr6w1ph)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts read calls, which only Linux reports for a thread"
+    )]
     #[test]
     fn a_sample_reads_only_the_fixtures_files() {
         let d = TempDir::new("load-reads");

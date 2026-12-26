@@ -618,6 +618,10 @@ mod tests {
     }
 
     #[test_id(t5nx9sp)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts read calls, which only Linux reports for a thread"
+    )]
     #[test]
     fn a_probes_read_calls_on_its_own_thread_are_in_the_charge_the_observe_hands_back() {
         fn reads(_: &str) -> Option<Kv> {
@@ -641,6 +645,10 @@ mod tests {
     }
 
     #[test_id(trmzch4)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts read calls, which only Linux reports for a thread"
+    )]
     #[test]
     fn a_late_probes_read_calls_are_charged_to_the_next_observe_of_its_task() {
         static HELD: (Mutex<bool>, std::sync::Condvar) =

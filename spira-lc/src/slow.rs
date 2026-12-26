@@ -2422,11 +2422,15 @@ mod tests {
             Some(2048 * 1024)
         );
         assert_eq!(rss_bytes_of("Name:\tx\n"), None);
-        let own = std::fs::read_to_string(format!("{}/status", system_paths::PROC_SELF)).unwrap();
-        assert!(
-            rss_bytes_of(&own).is_some_and(|b| b > 0),
-            "this process's own status names its resident size"
-        );
+        #[cfg(target_os = "linux")]
+        {
+            let status = format!("{}/status", system_paths::PROC_SELF);
+            let own = std::fs::read_to_string(status).unwrap();
+            assert!(
+                rss_bytes_of(&own).is_some_and(|b| b > 0),
+                "this process's own status names its resident size"
+            );
+        }
     }
 
     #[test_id(t4lq1md)]
@@ -2458,8 +2462,11 @@ mod tests {
     #[test_id(t5s0h5b)]
     #[test]
     fn a_caller_name_is_the_comm_of_the_pid_and_unknown_pids_are_dashes() {
-        let comm = std::fs::read_to_string(format!("{}/comm", system_paths::PROC_SELF)).unwrap();
-        assert_eq!(caller_of_pid(std::process::id() as i32), clean(comm.trim()));
+        let exe = std::env::current_exe().unwrap();
+        let exe = clean(&exe.file_name().unwrap().to_string_lossy());
+        let named = caller_of_pid(std::process::id() as i32);
+        // The kernel keeps only so much of a long name.
+        assert!(named.len() >= 15 && exe.starts_with(&named), "{named}");
         assert_eq!(caller_of_pid(-1), "-");
     }
 
