@@ -2,6 +2,7 @@
 //! environment `dwarf_settings` gives the session, then the client's own behaviour at a time
 //! limit (SIGTERM to the whole tree, SIGKILL a moment later).
 
+use spira_config::{compile_clock, proc_table};
 use spira_test_id::test_id;
 use std::io::{Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
+use testkit::ClearedEnv as _;
 use testkit::TempDir;
 
 /// The client's time limit for a command that is expected to end well inside it.
@@ -182,7 +184,7 @@ impl Session {
         let child = Command::new("bash")
             .args(["-c", &line])
             .current_dir(&*self.dir)
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap())))
             .envs(driven.iter().map(|(d, _)| (dwarf::bound::TICKS_ENV, d)))
@@ -223,9 +225,7 @@ impl Running {
     /// last output as movement, so how many it takes is not fixed.
     fn scan_until_ended(mut self) -> Back {
         let pid = self.child.id();
-        // SAFETY: pidfd_open returns a new descriptor, closed below.
-        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as i32;
-        assert!(pidfd >= 0, "{}", std::io::Error::last_os_error());
+        let pidfd = testkit::pidfd(pid).expect("a child not yet reaped");
         loop {
             let t = self.ticks.as_mut().unwrap();
             t.tick.write_all(b"x").unwrap();
@@ -236,7 +236,7 @@ impl Running {
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: pidfd,
+                    fd: pidfd.as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 },
@@ -249,8 +249,6 @@ impl Running {
                 break;
             }
         }
-        // SAFETY: the descriptor opened above.
-        unsafe { libc::close(pidfd) };
         self.finish()
     }
 
@@ -323,43 +321,36 @@ fn detached_pid(dir: &Path) -> u32 {
 }
 
 /// Wakes at each write to a file.
-struct Writes(std::fs::File);
+struct Writes(std::cell::RefCell<file_watch::Inotify>);
 
 impl Writes {
     fn to(path: &Path) -> Writes {
-        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: inotify_init1 takes flags; the descriptor is checked, then owned by the File.
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
-        // SAFETY: `fd` is a fresh descriptor nothing else owns.
-        let watch = Writes(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) });
-        // SAFETY: the descriptor is an inotify instance and `c` a NUL-terminated path.
-        let added = unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_MODIFY) };
-        assert!(added >= 0, "{}", std::io::Error::last_os_error());
-        watch
+        let events = file_watch::Inotify::init().unwrap();
+        let written = file_watch::WatchMask::MODIFY;
+        events.watches().add(path, written).unwrap();
+        Writes(std::cell::RefCell::new(events))
     }
 
     /// Blocks until the file is written to.
     fn next(&self) {
-        let mut buf = [0u8; 4096];
-        assert!((&self.0).read(&mut buf).unwrap() > 0);
+        let mut events = self.0.borrow_mut();
+        let fd = [events.as_raw_fd()];
+        while !testkit::readable(fd, std::time::Duration::from_secs(60))[0] {}
+        let _ = events.read_events(&mut [0u8; 4096]).map(|e| e.count());
     }
 }
 
 /// A process's exit, as an event: the descriptor turns readable when it has ended.
-struct Pidfd(i32);
+struct Pidfd(std::os::fd::OwnedFd);
 
 impl Pidfd {
     fn open(pid: u32) -> Pidfd {
-        // SAFETY: pidfd_open returns a new descriptor, closed on drop.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as i32;
-        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
-        Pidfd(fd)
+        Pidfd(testkit::pidfd(pid).expect("a process not yet reaped"))
     }
 
     fn ended(&self, wait: i32) -> bool {
         let mut fds = [libc::pollfd {
-            fd: self.0,
+            fd: self.0.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         }];
@@ -375,12 +366,6 @@ impl Pidfd {
     /// Blocks until the process has ended.
     fn exited(&self) {
         assert!(self.ended(-1));
-    }
-}
-
-impl Drop for Pidfd {
-    fn drop(&mut self) {
-        unsafe { libc::close(self.0) };
     }
 }
 
@@ -477,6 +462,10 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
         .trim()
         .parse()
         .unwrap();
+    // waits-on: the shell that said its pid to become the sleep; until then a scan finds it silent.
+    while !proc_table::cmdline(sleeping).is_ok_and(|c| c.starts_with(b"sleep\0")) {
+        std::thread::yield_now();
+    }
     for _ in 0..WINDOWS {
         sleeps.scan();
     }
@@ -484,9 +473,13 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
 
     let mut compiles = s.start_driven(
         "compiles",
-        "echo $(awk '{print $22}' /proc/$$/stat) > \"$WORK_COMPILE_MARKS/$$\"; : > marked; read _ <> f; echo done",
+        "echo \"$WORK_COMPILE_MARKS/$$\" > marked; read _ <> f; echo done",
     );
-    std::fs::read(s.dir.join("marked")).unwrap();
+    let mark = std::fs::read_to_string(s.dir.join("marked")).unwrap();
+    let mark = Path::new(mark.trim());
+    let compiler = mark.file_name().unwrap().to_str().unwrap();
+    let start = compile_clock::process_start(compiler.parse().unwrap()).unwrap();
+    std::fs::write(mark, start.to_string()).unwrap();
     for _ in 0..WINDOWS {
         compiles.scan();
     }

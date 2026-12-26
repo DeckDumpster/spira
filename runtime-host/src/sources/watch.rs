@@ -310,7 +310,7 @@ impl Notices for Kqueue {
                 }
                 let heard: Vec<(usize, bool)> = events[..n as usize]
                     .iter()
-                    .map(|ev| (ev.ident as usize, ev.flags & libc::EV_ERROR != 0))
+                    .map(|ev| (ev.ident, ev.flags & libc::EV_ERROR != 0))
                     .collect();
                 let by_ident: BTreeMap<usize, PathBuf> = self
                     .dirs

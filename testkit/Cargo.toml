@@ -13,7 +13,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["nonwork-pure/integration", "system-paths/integration", "spira-test-id/integration", "spira-test-support/integration", "workspace-members/integration", "file-watch/integration"]
+integration = ["spira-provider-sdk/integration", "nonwork-pure/integration", "system-paths/integration", "spira-test-id/integration", "spira-test-support/integration", "workspace-members/integration", "file-watch/integration"]
 [dependencies]
 file-watch = { path = "../file-watch" }
 system-paths = { path = "../system-paths" }
@@ -25,6 +25,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # TLS off: the broker is a Unix socket.
 rumqttc = { version = "0.25.1", default-features = false }
 toml = "0.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+spira-provider-sdk = { path = "../spira-provider-sdk" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

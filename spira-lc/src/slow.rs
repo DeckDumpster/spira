@@ -230,7 +230,10 @@ fn parent_pid(pid: u32) -> Option<u32> {
 /// Who a served request is for. The peer is almost always the `spira-lc` client, which names
 /// nobody, so its `SPIRA_CALLER` or else its parent process stands in; any other peer is itself.
 pub fn caller_of_pid(pid: i32) -> String {
-    let pid = u32::try_from(pid).unwrap_or(0);
+    // 0 is what the kernel gives for a peer it cannot name, and on a Mac a process of its own.
+    let Some(pid) = u32::try_from(pid).ok().filter(|p| *p > 0) else {
+        return clean("");
+    };
     let comm = spira_config::proc_table::name(pid).unwrap_or_default();
     if comm != CLIENT {
         return clean(&comm);
@@ -940,20 +943,6 @@ pub fn push_held(sink: &spira_otel::metrics::MetricsSink) {
     }
 }
 
-/// Resident bytes from a `/proc/<pid>/status` text: its `VmRSS` line, which the kernel reports
-/// in kB, so no page size is assumed.
-fn rss_bytes_of(status: &str) -> Option<u64> {
-    let kb = status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))?
-        .trim()
-        .strip_suffix("kB")?
-        .trim()
-        .parse::<u64>()
-        .ok()?;
-    Some(kb * 1024)
-}
-
 /// Anonymous resident bytes from a `/proc/<pid>/status` text: its `RssAnon` line (kB).
 fn rss_anon_bytes_of(status: &str) -> Option<u64> {
     let kb = status
@@ -992,17 +981,13 @@ pub fn first_of_verb(verb: &str) -> bool {
 
 /// Pushes this process's resident memory as the gauge `spira_lc_rss_bytes`.
 pub fn push_rss(sink: &spira_otel::metrics::MetricsSink) {
-    let Some(bytes) = crate::disk::read_to_string(format!("{}/status", system_paths::PROC_SELF))
-        .ok()
-        .as_deref()
-        .and_then(rss_bytes_of)
-    else {
+    let Some(kib) = spira_config::proc_table::resident_kib() else {
         return;
     };
     sink.push(
         &[spira_otel::metrics::Point::Gauge {
             name: "spira_lc_rss_bytes",
-            value: bytes as f64,
+            value: (kib * 1024) as f64,
         }],
         &[],
     );
@@ -2414,21 +2399,6 @@ mod tests {
         assert_eq!(COUNTERS.lock().unwrap().reads["reads-probe"], (3, 5, 0));
     }
 
-    #[test_id(towqmdb)]
-    #[test]
-    fn resident_memory_is_read_from_the_vmrss_line_in_kb() {
-        assert_eq!(
-            rss_bytes_of("Name:\tspira-lc\nVmRSS:\t  2048 kB\nThreads:\t4\n"),
-            Some(2048 * 1024)
-        );
-        assert_eq!(rss_bytes_of("Name:\tx\n"), None);
-        let own = std::fs::read_to_string(format!("{}/status", system_paths::PROC_SELF)).unwrap();
-        assert!(
-            rss_bytes_of(&own).is_some_and(|b| b > 0),
-            "this process's own status names its resident size"
-        );
-    }
-
     #[test_id(t4lq1md)]
     #[test]
     fn a_failed_push_keeps_the_delta_for_the_next_period() {
@@ -2458,8 +2428,11 @@ mod tests {
     #[test_id(t5s0h5b)]
     #[test]
     fn a_caller_name_is_the_comm_of_the_pid_and_unknown_pids_are_dashes() {
-        let comm = std::fs::read_to_string(format!("{}/comm", system_paths::PROC_SELF)).unwrap();
-        assert_eq!(caller_of_pid(std::process::id() as i32), clean(comm.trim()));
+        let exe = std::env::current_exe().unwrap();
+        let exe = clean(&exe.file_name().unwrap().to_string_lossy());
+        let named = caller_of_pid(std::process::id() as i32);
+        // The kernel keeps only so much of a long name.
+        assert!(named.len() >= 15 && exe.starts_with(&named), "{named}");
         assert_eq!(caller_of_pid(-1), "-");
     }
 

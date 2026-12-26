@@ -317,7 +317,7 @@ fn expire(pid: libc::pid_t, tree: bool) {
     if tree {
         kill_descendants(pid as u32);
     }
-    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    let _ = crate::process::kill_group(pid);
 }
 
 #[cfg(target_os = "linux")]
@@ -331,6 +331,7 @@ pub fn children(pid: u32) -> Vec<u32> {
     const WIDTH: usize = std::mem::size_of::<libc::pid_t>();
     let mut pids: Vec<libc::pid_t> = vec![0; 256];
     loop {
+        crate::process::asking();
         // SAFETY: the pointer and byte length are those of `pids`.
         let bytes = unsafe {
             libc::proc_listpids(
@@ -397,11 +398,7 @@ impl BoundedChild {
     }
 
     pub fn kill(&mut self) -> io::Result<()> {
-        if unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        crate::process::kill_group(self.child.id() as libc::pid_t)
     }
 
     /// SIGKILL every descendant, then the process group: what [`Bounded::kill_tree`] does at a

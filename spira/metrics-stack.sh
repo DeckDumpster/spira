@@ -180,7 +180,8 @@ start_container() {
         case "$line" in "metrics-stack: $CTR_BACKEND run exited "*) client_rc="${line##* }" ;; esac
         [ "$notified" = 0 ] || continue
         case "$line" in *"$ready"*) ;; *) continue ;; esac
-        if [ "$CTR_BACKEND" = podman ]; then
+        # A Mac's containers run in a machine of their own, so there the client stands for either.
+        if [ "$CTR_BACKEND" = podman ] && [ -d /proc/self ]; then
             while :; do
                 conmon="$(timeout 5 "${CTR[@]}" inspect --format '{{.State.ConmonPid}}' "$name")" && break
                 [ "$?" = 124 ] || break
@@ -189,7 +190,7 @@ start_container() {
             case "$conmon" in ''|*[!0-9]*) printf 'metrics-stack: no conmon pid for %s\n' "$name" >&2; exit 1 ;; esac
             systemd-notify --ready "MAINPID=$conmon" || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
         else
-            printf spira-dockerrun > "/proc/$$/comm" || exit 1
+            [ ! -d /proc/self ] || printf spira-dockerrun > "/proc/$$/comm" || exit 1
             systemd-notify --ready || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
         fi
         notified=1

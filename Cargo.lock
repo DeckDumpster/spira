@@ -799,6 +799,7 @@ name = "dwarf"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "file-watch",
  "gate",
  "libc",
  "lifecycle",
@@ -3584,7 +3585,7 @@ dependencies = [
 
 [[package]]
 name = "spira-provider-sdk"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "serde_json",
@@ -3735,11 +3736,9 @@ version = "0.1.1"
 
 [[package]]
 name = "spira-test-support"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
- "file-watch",
  "libc",
- "spira-provider-sdk",
 ]
 
 [[package]]
@@ -4069,6 +4068,7 @@ dependencies = [
  "nonwork-pure",
  "rumqttc",
  "serde_json",
+ "spira-provider-sdk",
  "spira-test-id",
  "spira-test-support",
  "system-paths",

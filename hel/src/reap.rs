@@ -1776,8 +1776,10 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
+        // A script that runs the tests is named ahead of them.
+        let by = spira_caller().unwrap_or(exe);
         assert!(
-            content.trim_end().ends_with(&format!("[by {exe}]")),
+            content.trim_end().ends_with(&format!("[by {by}]")),
             "{content}"
         );
     }

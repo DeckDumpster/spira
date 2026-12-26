@@ -77,12 +77,31 @@ enum Kill {
     Group,
 }
 
+/// macOS hands an orphan to no one of ours, but everything the build leaves names its directory
+/// or, for the reaper, its stage.
+#[cfg(target_os = "macos")]
+fn wait_for_all_naming(dir: &Path, stage: &str) {
+    use spira_config::proc_table;
+    let names = [dir.to_str().unwrap().as_bytes(), stage.as_bytes()];
+    let left = || {
+        let me = std::process::id();
+        proc_table::all().into_iter().filter(|p| *p != me).any(|p| {
+            proc_table::cmdline(p)
+                .is_ok_and(|c| names.iter().any(|n| c.windows(n.len()).any(|w| w == *n)))
+        })
+    };
+    while left() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Kills a `testenv image` that has staged and made a working container, waits for every
 /// process it left to exit, and asserts what was reclaimed with no second build run.
 fn kill_a_build(kill: Kill) {
     let _env = testkit::env(&[]);
     // Every process the build leaves reparents here, so "all of them have exited" is a wait.
     // SAFETY: prctl with integer arguments.
+    #[cfg(target_os = "linux")]
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let dir = testkit::TempDir::new("image-build-kill");
     let (bin, fix, scratch) = (dir.mkdir("bin"), dir.mkdir("fix"), dir.mkdir("scratch"));
@@ -204,7 +223,10 @@ esac
     }
 
     // SAFETY: waitpid with no status pointer; -1 with ECHILD once nothing is left.
+    #[cfg(target_os = "linux")]
     while unsafe { libc::waitpid(-1, std::ptr::null_mut(), 0) } > 0 {}
+    #[cfg(target_os = "macos")]
+    wait_for_all_naming(dir.path(), stage.file_name().unwrap().to_str().unwrap());
 
     assert!(!stage.exists(), "the stage stayed");
     assert_eq!(

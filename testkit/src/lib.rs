@@ -49,6 +49,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 pub use spira_test_support::git;
+pub use spira_test_support::shared::{pidfd, readable};
 
 /// [`git`] with the committer date, which also dates a reflog entry, at `epoch` seconds.
 pub fn git_at(dir: &Path, epoch: u64, args: &[&str]) -> String {
@@ -100,7 +101,8 @@ pub struct IndexTouch {
 }
 
 /// Moves tracked `file`'s mtime back, so the index's stat data for it is stale, then runs `read`.
-/// The lock is seen through inotify, so one created and removed within `read` still counts.
+/// The lock is seen through inotify, so one created and removed within `read` still counts. A Mac
+/// tells of no file that has gone again, so there any change to what `.git` holds counts as it.
 pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouch {
     let f = std::fs::File::options()
         .write(true)
@@ -121,11 +123,14 @@ pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouc
     let mut events = file_watch::Inotify::init().expect("inotify");
     let mask = file_watch::WatchMask::CREATE | file_watch::WatchMask::DELETE;
     events.watches().add(&git, mask).expect("watch .git");
+    let entries_changed = || std::fs::metadata(&git).and_then(|m| m.modified());
+    let entries_before = entries_changed().expect("stat .git");
     read();
+    let entries_moved = entries_changed().expect("stat .git") != entries_before;
     // Events come in order, so all of `read`'s are in once this file's is.
     let last = git.join("testkit-read-done");
     std::fs::write(&last, "").expect("mark the end of the read");
-    let mut took_lock = false;
+    let mut took_lock = cfg!(target_os = "macos") && entries_moved;
     let mut done = false;
     let mut buf = [0u8; 4096];
     while !done {
@@ -1509,13 +1514,90 @@ mod tests {
     }
 }
 
+/// A child's cleared environment.
+pub trait ClearedEnv {
+    /// `env_clear`, but for the temp folder of a Mac's test: the sandbox there has no `/tmp` of
+    /// its own to give, so a child that is not told of the folder has none.
+    fn env_cleared(&mut self) -> &mut Self;
+}
+
+impl ClearedEnv for std::process::Command {
+    fn env_cleared(&mut self) -> &mut Self {
+        self.env_clear();
+        if cfg!(target_os = "macos") {
+            self.env("TMPDIR", std::env::temp_dir());
+        }
+        self
+    }
+}
+
+/// This process's PATH after a folder of `dir` holding a `busybox`, which a probe of a container
+/// daemon copies into its image; no Mac has one.
+pub fn with_busybox(dir: &Path) -> String {
+    let tools = dir.join("busybox-only");
+    std::fs::create_dir_all(&tools).unwrap();
+    write_exe(tools.join("busybox"), "#!/bin/sh\n");
+    format!("{}:{}", tools.display(), std::env::var("PATH").unwrap())
+}
+
+/// Gives `home` the pinned tools an installation puts there, which a program of the release looks
+/// for ahead of the system's: a Mac's own are too old, or absent.
+pub fn pinned_tools_in(home: &Path) {
+    if cfg!(target_os = "macos") {
+        let pinned = script_path();
+        let bin = pinned
+            .split(':')
+            .next()
+            .expect("the pinned folder is first");
+        let env = home.join(".local/lib/spira-env");
+        if env.join("bin").exists() {
+            return;
+        }
+        std::fs::create_dir_all(&env).unwrap();
+        std::os::unix::fs::symlink(bin, env.join("bin")).unwrap();
+    }
+}
+
+/// The PATH of a script run as a round would run it: the system's folders. A Mac's own shell and
+/// tools are not the ones the scripts are written for, so there the folder of the pinned ones,
+/// which this process's PATH holds, comes first.
+pub fn script_path() -> String {
+    let system = system_paths::SYSTEM_PATH_MIN;
+    if cfg!(target_os = "linux") {
+        return system.to_string();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let pinned = std::env::split_paths(&path)
+        .find(|d| d.join("bash").is_file() && d != Path::new(system_paths::BIN))
+        .expect("a bash of the pinned toolchain on PATH");
+    format!("{}:{system}", pinned.display())
+}
+
 /// Whether the kernel lists a flock request queued behind the one held on the file at `lock`.
+#[cfg(target_os = "linux")]
 pub fn flock_has_waiter(lock: &Path) -> bool {
     let inode = format!(":{}", std::fs::metadata(lock).unwrap().ino());
     let locks = std::fs::read_to_string(Path::new(system_paths::PROC).join("locks")).unwrap();
     locks
         .lines()
         .any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
+}
+
+/// Whether anyone but the holder has the file at `lock` open, which is the last thing a waiter
+/// does before it asks: macOS lists no queued request.
+#[cfg(target_os = "macos")]
+pub fn flock_has_waiter(lock: &Path) -> bool {
+    use spira_provider_sdk::process;
+    let lock = std::fs::canonicalize(lock).unwrap();
+    let me = std::process::id();
+    let mine = process::all()
+        .into_iter()
+        .filter(|p| *p == me || process::info(*p).is_some_and(|i| i.parent == me));
+    mine.filter_map(|p| process::open_files(p).ok())
+        .flatten()
+        .filter(|f| *f == lock)
+        .count()
+        > 1
 }
 
 /// A fixture OTLP/HTTP metrics endpoint: accepts every push, answers 204 and keeps the bodies.

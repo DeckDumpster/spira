@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use spira_provider_sdk::bounded::{self, children};
-use spira_provider_sdk::{adapter, compile_clock, process, tally, toolkit};
+use spira_provider_sdk::{adapter, compile_clock, paths, process, tally, toolkit};
 
 use crate::request::Request;
 use crate::state::{Attempt, Proc, State};

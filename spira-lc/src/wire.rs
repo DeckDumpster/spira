@@ -160,9 +160,7 @@ impl Wire {
         let mut payload = Vec::with_capacity(script.len() + 1);
         payload.push(0x03);
         payload.extend_from_slice(script.as_bytes());
-        if let Some(request) = state_store::phases::current() {
-            request.note_content_sent();
-        }
+        note_sent(script);
         self.write_packet(0, &payload)?;
         let mut sets = Vec::new();
         loop {
@@ -350,6 +348,17 @@ impl Wire {
                 return Ok((head[3], out));
             }
         }
+    }
+}
+
+/// A request that has sent only reads has changed nothing, so it may be sent again whole.
+fn note_sent(script: &str) {
+    let first = script.trim_start().get(..7).unwrap_or_default();
+    if first.eq_ignore_ascii_case("SELECT ") && !script.contains(';') {
+        return;
+    }
+    if let Some(request) = state_store::phases::current() {
+        request.note_content_sent();
     }
 }
 
@@ -615,5 +624,30 @@ mod tests {
             "the trickle held the session past the limit"
         ); // clock-safe: a cap on the wait for the exec to end
         trickle.join().unwrap();
+    }
+
+    #[test_id(t9j2lg9)]
+    #[test]
+    fn a_request_refused_after_only_reads_may_be_sent_again_and_one_that_sent_a_change_may_not() {
+        let refused_after = |scripts: &[&str]| {
+            let request = std::sync::Arc::new(state_store::phases::Recorder::default());
+            let _tracking = state_store::phases::track_scoped(request.clone());
+            for script in scripts {
+                note_sent(script);
+            }
+            request.note_content_refused();
+            request.refused_unsent()
+        };
+        assert!(refused_after(&["SELECT id FROM issues", "\n  select 1"]));
+        for change in [
+            "BEGIN",
+            "CALL DOLT_COMMIT('-Am', 'x')",
+            "SELECT 1; DELETE FROM issues",
+        ] {
+            assert!(
+                !refused_after(&["SELECT 1", change, "SELECT 1"]),
+                "{change}"
+            );
+        }
     }
 }

@@ -1,8 +1,9 @@
 //! `spira/gate-sweep.sh`'s batch-home sweep takes the running containers from the selected
 //! backend (`testenv container running`) and removes no home when that listing fails.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use testkit::ClearedEnv as _;
 
 const OLD_HOME: &str = "spira-batch-stale";
 const THREE_DAYS: u64 = 3 * 24 * 3600;
@@ -39,16 +40,15 @@ impl Rig {
             .unwrap();
         let spira_config = testkit::bin_exe("spira-config");
         let path = [
-            self.dir.path().join("bin").as_path(),
-            spira_config.parent().unwrap(),
-            Path::new(system_paths::BIN),
+            self.dir.path().join("bin").display().to_string(),
+            spira_config.parent().unwrap().display().to_string(),
+            testkit::script_path(),
         ]
-        .map(|p| p.display().to_string())
         .join(":");
         let o = Command::new("bash")
             .arg(root.join("gate-sweep.sh"))
             .arg(self.dir.path().join("repo"))
-            .env_clear()
+            .env_cleared()
             .env("PATH", path)
             .env("HOME", self.dir.path())
             .env("SPIRA_RUN", self.dir.path().join("run"))

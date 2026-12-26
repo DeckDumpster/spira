@@ -965,8 +965,7 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
     {
         Ok(r) => r,
         Err(e) => {
-            // SAFETY: signalling the process group of a child we spawned.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = spira_provider_sdk::process::kill_group(child.id() as i32);
             let _ = child.wait();
             return ExecOutcome {
                 rc: 127,
@@ -981,8 +980,7 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
             Err(_) => break 127,
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // SAFETY: signalling the process group of a child we spawned.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = spira_provider_sdk::process::kill_group(child.id() as i32);
             let _ = child.wait();
             break RC_DEADLINE;
         }

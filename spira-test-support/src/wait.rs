@@ -1,9 +1,9 @@
 //! Waits that are an event and a deadline: each blocks on a signal and, at its deadline, says
 //! what never came.
 
-use file_watch::{Inotify, WatchMask};
+use crate::events::{exit_fd, MarkerWatch};
 use std::io::{Error, ErrorKind};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -101,7 +101,7 @@ pub fn readable<const N: usize>(fds: [RawFd; N], within: Duration) -> [bool; N] 
 
 /// A descriptor that turns readable when `pid` exits; `None` once it has been reaped.
 pub fn pidfd(pid: u32) -> Option<OwnedFd> {
-    match spira_provider_sdk::host::exit_fd(pid) {
+    match exit_fd(pid) {
         Ok(fd) => Some(fd),
         Err(e) => {
             assert_eq!(e.raw_os_error(), Some(libc::ESRCH), "watch {pid}: {e}");
@@ -118,23 +118,19 @@ pub fn await_file<T>(
     mut probe: impl FnMut(&Path) -> Option<T>,
 ) -> T {
     let dir = path.parent().expect("a marker inside a directory");
-    let mut events = Inotify::init().unwrap_or_else(|e| panic!("inotify: {e}"));
-    let mask = WatchMask::CREATE | WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO;
-    if let Err(e) = events.watches().add(dir, mask) {
-        panic!("watch {}: {e}", dir.display());
-    }
+    let mut events =
+        MarkerWatch::new(dir, path).unwrap_or_else(|e| panic!("watch {}: {e}", dir.display()));
     let deadline = Deadline::after(within);
     let never = format!("{} never came", path.display());
-    let mut buf = [0u8; 4096];
     // The watch is placed before the first look, so nothing written in between is missed.
     loop {
         if let Some(found) = probe(path) {
             return found;
         }
         assert!(
-            readable([events.as_raw_fd()], deadline.left(&never))[0],
+            readable([events.fd()], deadline.left(&never))[0],
             "{never} (waited {within:?})"
         );
-        while events.read_events(&mut buf).is_ok() {}
+        events.drain();
     }
 }

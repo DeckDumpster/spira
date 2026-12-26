@@ -1154,7 +1154,8 @@ fn request_env(timeout: Option<u64>) -> serde_json::Value {
         rig.launcher(Where::Registered, &door)
             .on(&spec, &Stop::default(), &WallClock::default());
     drop(door);
-    assert_eq!(rc, 7);
+    let log = std::fs::read_to_string(&spec.log).unwrap_or_default();
+    assert_eq!(rc, 7, "{log}");
     let request: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(request_path(&rig.run, ITEM)).unwrap())
             .unwrap();

@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use testkit::ClearedEnv as _;
 
 use testkit::TempDir;
 
@@ -67,7 +68,7 @@ cp "{d}/served.json" "$out"; printf 200
             .arg(repo_root().join("spira/release-fixture.sh"))
             .arg(p.join("bin/testenv"))
             .current_dir(p)
-            .env_clear()
+            .env_cleared()
             .env("PATH", path)
             .env("GITHUB_REPOSITORY_OWNER", "Owner")
             .env("RUNNER_TEMP", p)
@@ -274,7 +275,7 @@ esac
         Command::new("bash")
             .arg(repo_root().join("spira/release-retract.sh"))
             .args([tag, "--repo", "o/r"])
-            .env_clear()
+            .env_cleared()
             .env("PATH", self.path())
             .output()
             .unwrap()
@@ -296,7 +297,7 @@ fn cut(forge: &Forge, repo: &Path, extra: &[&str]) -> Output {
         .arg(repo)
         .args(["--at", "HEAD"])
         .args(extra)
-        .env_clear()
+        .env_cleared()
         .env("PATH", format!("{}:{}", config_dir.display(), forge.path()))
         .env("HOME", forge.dir.path())
         .env("SPIRA_TOML", root.join("spira/testlib/complete.toml"))

@@ -125,16 +125,19 @@ impl Git {
         ])
     }
 
-    /// The paths under `dir` at `rev` matching `pattern` (an extended regular expression).
+    /// The paths under `dir` at `rev` matching `pattern` (an extended regular expression) from the
+    /// start of a word to the end of one; `\b` in a pattern is not known to every host's git.
     pub fn grep_files(&self, rev: &str, pattern: &str, dir: &str) -> Vec<String> {
         let spec = if dir.is_empty() { "." } else { dir };
-        self.run(&["grep", "-l", "-I", "-E", "-e", pattern, rev, "--", spec])
-            .map(|s| {
-                s.lines()
-                    .filter_map(|l| l.split_once(':').map(|(_, p)| p.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.run(&[
+            "grep", "-l", "-I", "-w", "-E", "-e", pattern, rev, "--", spec,
+        ])
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| l.split_once(':').map(|(_, p)| p.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     /// `path:line:text` for each line at `rev` holding the fixed string `needle`.

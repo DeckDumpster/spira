@@ -332,3 +332,19 @@ fn the_start_record_says_fdstore_with_a_stored_record_and_process_without_a_stor
         "spira-lc serve: ledger.kept=fdstore ledger.at_stop=0"
     );
 }
+
+#[test_id(t3jckf5)]
+#[test]
+fn a_record_in_the_run_directory_outlives_a_process_that_never_stopped() {
+    use super::super::record::{open, FdStore, Kept, Record};
+    let dir = testkit::TempDir::new("lc-restart-file");
+    let started = || -> Record {
+        let store = FdStore::in_dir(dir.path()).unwrap();
+        open(Duration::from_secs(60), dir.path(), Some(store))
+            .unwrap()
+            .0
+    };
+    started().begin("r-1");
+    assert_eq!(started().lookup("r-1"), Some(Kept::Begun));
+    assert_eq!(started().lookup("r-2"), None);
+}

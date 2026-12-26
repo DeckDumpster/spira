@@ -1,4 +1,4 @@
-//! The still-builder watch reads its process tree from the real `/proc`.
+//! The still-builder watch reads its process tree from the real process table.
 
 use spira_test_id::test_id;
 use std::io::BufRead;
@@ -10,11 +10,13 @@ use dwarf::session::descendants;
 #[test]
 fn the_walk_reaches_a_grandchild_with_its_command_line_and_leaves_out_the_agent() {
     // The pipe wakes this reader before the writer's own write is counted in its wchar, so the
-    // inner shell writes to /dev/null first: that write is counted before it announces itself.
+    // inner shell writes to a file first: that write is counted before it announces itself.
+    let dir = testkit::TempDir::new("session-descendants");
     let mut agent = Command::new("sh")
+        .current_dir(dir.path())
         .args([
             "-c",
-            "exec 3<&0; sh -c 'echo x >/dev/null; echo up; read x' <&3 & wait",
+            "exec 3<&0; sh -c 'echo x >written; echo up; read x' <&3 & wait",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -29,7 +31,7 @@ fn the_walk_reaches_a_grandchild_with_its_command_line_and_leaves_out_the_agent(
     assert!(seen.iter().all(|p| p.pid != agent.id()), "{seen:?}");
     assert!(
         seen.iter()
-            .any(|p| p.argv == "sh -c echo x >/dev/null; echo up; read x"
+            .any(|p| p.argv == "sh -c echo x >written; echo up; read x"
                 && p.start > 0
                 && p.wchar.is_some_and(|w| w > 0)),
         "{seen:?}"

@@ -6,6 +6,8 @@
 extern crate spira_test_id;
 
 pub mod adapter;
+#[cfg(target_os = "macos")]
+pub mod answerable;
 pub mod bounded;
 pub mod compile_clock;
 pub mod env_names;
@@ -16,4 +18,5 @@ pub mod paths;
 pub mod process;
 pub mod tally;
 pub mod test_id;
+pub mod thread;
 pub mod toolkit;

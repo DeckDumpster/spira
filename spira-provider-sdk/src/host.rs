@@ -24,14 +24,79 @@ pub fn cloexec_above_stderr() {
     }
 }
 
-/// Has the kernel kill this process when its parent ends. Only Linux can: elsewhere a child
-/// outlives a killed parent, and the caller's own bound is what ends it. Async-signal-safe.
+/// Has this process killed when its parent ends: by the kernel on Linux, and elsewhere by a small
+/// process of its own that waits for either to end. Async-signal-safe: for a `pre_exec` hook.
 pub fn die_with_parent() {
     #[cfg(target_os = "linux")]
     // SAFETY: prctl with integer arguments.
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL)
     };
+    #[cfg(target_os = "macos")]
+    // SAFETY: only system calls, on this process and on ones forked here.
+    unsafe {
+        let (parent, own) = (libc::getppid(), libc::getpid());
+        let between = libc::fork();
+        if between == 0 {
+            // The one between ends at once, so the program run here never has a child it did not
+            // start.
+            if libc::fork() == 0 {
+                kill_when_ended(parent, own);
+            }
+            libc::_exit(0);
+        }
+        while between > 0
+            && libc::waitpid(between, std::ptr::null_mut(), 0) < 0
+            && *libc::__error() == libc::EINTR
+        {}
+    }
+}
+
+/// Kills `own` once `parent` has ended, or leaves once `own` has.
+#[cfg(target_os = "macos")]
+unsafe fn kill_when_ended(parent: libc::pid_t, own: libc::pid_t) -> ! {
+    // Of its own group, so a signal to the program's does not end the watch, and holding nothing
+    // open that a reader waits to see closed.
+    libc::setpgid(0, 0);
+    for fd in 0..libc::getdtablesize().min(65_536) {
+        libc::close(fd);
+    }
+    let queue = libc::kqueue();
+    for pid in [own, parent] {
+        let mut change: libc::kevent = std::mem::zeroed();
+        change.ident = pid as libc::uintptr_t;
+        change.filter = libc::EVFILT_PROC;
+        change.flags = libc::EV_ADD;
+        change.fflags = libc::NOTE_EXIT;
+        let none = std::ptr::null_mut();
+        if libc::kevent(queue, &change, 1, none, 0, std::ptr::null()) < 0 {
+            // It has ended already.
+            if pid == parent {
+                libc::kill(own, libc::SIGKILL);
+            }
+            libc::_exit(0);
+        }
+    }
+    let mut ended: libc::kevent = std::mem::zeroed();
+    while libc::kevent(queue, std::ptr::null(), 0, &mut ended, 1, std::ptr::null()) < 0
+        && *libc::__error() == libc::EINTR
+    {}
+    if ended.ident == parent as libc::uintptr_t {
+        libc::kill(own, libc::SIGKILL);
+    }
+    libc::_exit(0)
+}
+
+/// The kernel's name for this machine; `None` when it has none.
+pub fn name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the pointer and length are those of `buf`.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    (!name.is_empty()).then_some(name)
 }
 
 /// Swaps two paths in one step.

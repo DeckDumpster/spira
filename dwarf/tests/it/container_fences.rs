@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use testkit::ClearedEnv as _;
 use testkit::{git, TempDir};
 
 fn sys_path() -> String {
-    format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
+    testkit::script_path()
 }
 
 pub(crate) fn spira() -> PathBuf {
@@ -539,7 +540,7 @@ impl Rig {
         let mut c = Command::new("bash");
         c.arg(spira().join(script))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env(
                 "PATH",
                 format!(
@@ -1457,7 +1458,7 @@ fn decoy_log(rig: &Rig) -> String {
 fn assert_decoy_is_resolved_by_the_unfiltered_path(rig: &Rig, client: &str) {
     let o = Command::new("bash")
         .args(["-c", &format!("{client} info")])
-        .env_clear()
+        .env_cleared()
         .env(
             "PATH",
             format!("{}:{}", rig.dir.join("bin").display(), rig.system_path),
@@ -2690,11 +2691,7 @@ fn readable(fd: std::os::fd::RawFd) -> bool {
 
 /// The child's exit, or a failure once it has had 30 s.
 fn exited(child: &mut std::process::Child) -> std::process::ExitStatus {
-    // SAFETY: pidfd_open takes no pointer; the descriptor is owned here.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) };
-    assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
-    // SAFETY: a new descriptor nothing else owns.
-    let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) };
+    let fd = testkit::pidfd(child.id()).expect("a child not yet reaped");
     assert!(
         readable(std::os::fd::AsRawFd::as_raw_fd(&fd)),
         "still running after 30s"
@@ -2705,13 +2702,9 @@ fn exited(child: &mut std::process::Child) -> std::process::ExitStatus {
 /// Runs `command` so that the end of every process it leaves, its guard among them, is an event:
 /// each inherits the write end of one pipe.
 fn holding_a_pipe(command: &mut Command) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
-    let mut fds = [0i32; 2];
-    // SAFETY: pipe2 fills the two descriptors this frame then owns.
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-    // SAFETY: both are new descriptors nothing else owns.
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let (read, write) = std::io::pipe().unwrap();
     let raw = write.as_raw_fd();
     // SAFETY: dup2 is async-signal-safe.
     unsafe {
@@ -2724,7 +2717,10 @@ fn holding_a_pipe(command: &mut Command) -> (std::process::Child, std::sync::mps
     drop(write);
     let (tx, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut Vec::new());
+        let _ = std::io::Read::read_to_end(
+            &mut std::fs::File::from(OwnedFd::from(read)),
+            &mut Vec::new(),
+        );
         let _ = tx.send(());
     });
     (child, ended)

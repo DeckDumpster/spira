@@ -9,12 +9,13 @@ use release::session_hook::{resolve, Paths};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use testkit::ClearedEnv as _;
 use testkit::TempDir;
 
 const SPIRA_CONFIG: &str = "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap) ;; *) exit 1 ;; esac\n";
 const WATCHD: &str = "#!/bin/sh\n[ -n \"$SPIRA_TOML\" ] || { echo 'watchd: manifest unreadable: SPIRA_TOML is not set' >&2; exit 2; }\nprintf 'NAME UNIT HEALTH UNREAD\\nprobe daemon ok 0\\n'\n";
 fn sys_path() -> String {
-    format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
+    testkit::script_path()
 }
 
 fn repo() -> PathBuf {
@@ -88,7 +89,7 @@ impl Rig {
     /// and nothing of Spira's.
     fn as_client(&self, command: &str, stdin: &str) -> Output {
         let mut c = Command::new("bash");
-        c.env_clear()
+        c.env_cleared()
             .env("HOME", &*self.dir)
             .env("PATH", sys_path())
             .env("STUB_RESOLVED", self.dir.join("resolved.sh"))
@@ -111,7 +112,7 @@ impl Rig {
     /// and `SPIRA_RELEASE` when `profile`, nothing when not.
     fn launcher(&self, script: &str, profile: Profile) -> Output {
         let mut c = Command::new(repo().join(script));
-        c.env_clear()
+        c.env_cleared()
             .env("HOME", &*self.dir)
             .env(
                 "PATH",
@@ -136,7 +137,7 @@ impl Rig {
     /// login environment `profile` gives.
     fn on_path(&self, program: &str, args: &str, profile: Profile) -> Output {
         let mut c = Command::new("bash");
-        c.env_clear()
+        c.env_cleared()
             .env("HOME", &*self.dir)
             .env(
                 "PATH",
@@ -303,7 +304,7 @@ fn the_ops_pane_renders_once_from_a_login_environment_and_names_the_missing_runt
     .unwrap();
     let health = |runtime: Option<&Path>| {
         let mut c = Command::new(rig.release.join("bin/health"));
-        c.env_clear()
+        c.env_cleared()
             .env("HOME", &*rig.dir)
             .env("PATH", sys_path())
             .arg("once")
@@ -356,7 +357,7 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     );
     let dup = |fd| Stdio::from(unsafe { OwnedFd::from_raw_fd(libc::dup(fd)) });
     let mut c = Command::new("sh");
-    c.env_clear()
+    c.env_cleared()
         .env("TERM", "xterm")
         .args(["-c", command])
         .stdin(dup(slave))
@@ -459,7 +460,7 @@ fn the_ops_pane_prints_the_document_once_and_names_what_is_missing() {
     let xdg = rig.dir.join("xdg");
     let once = |runtime: Option<&Path>| {
         let mut c = Command::new(rig.release.join("bin/lc-view"));
-        c.env_clear()
+        c.env_cleared()
             .env("HOME", &*rig.dir)
             .env("PATH", sys_path())
             .arg("once")
@@ -511,7 +512,7 @@ fn cockpit_remote_status_runs_from_a_bare_ssh_environment_in_the_release_it_sits
     std::fs::copy(&rig.toml, &config).unwrap();
     let ssh = |args: &[&str]| {
         Command::new(&installed)
-            .env_clear()
+            .env_cleared()
             .env("HOME", &*rig.dir)
             .env("PATH", sys_path())
             .env("TMUX_TMPDIR", &*rig.dir)
@@ -640,7 +641,7 @@ echo 'rotate: old session has exited'
 
     fn rotate(&self, units: &str, args: &[&str]) -> Output {
         Command::new(self.rig.release.join("bin/cockpit-remote"))
-            .env_clear()
+            .env_cleared()
             .env("HOME", &*self.rig.dir)
             .env("PATH", format!("{}:{}", self.stubs.display(), sys_path()))
             .env("TMUX_TMPDIR", &*self.rig.dir)
@@ -725,7 +726,9 @@ fn cockpit_remote_rotate_is_refused_while_one_is_in_flight_and_does_not_attach()
 #[test_id(tewo1yb)]
 #[test]
 fn cockpit_remote_rotate_past_its_deadline_exits_nonzero_naming_what_it_waited_for() {
-    let r = RotateRig::new("1");
+    // Long enough for the unit to start, which a Mac's look at each new script delays.
+    let secs = if cfg!(target_os = "macos") { "8" } else { "1" };
+    let r = RotateRig::new(secs);
     r.unit_that("exec sleep 600");
     let run = r.rotate("process", &[]);
     let pid = std::fs::read_to_string(r.rig.dir.join("unit.pid")).unwrap();
@@ -733,7 +736,8 @@ fn cockpit_remote_rotate_past_its_deadline_exits_nonzero_naming_what_it_waited_f
     let out = text(&run);
     assert_eq!(run.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("waited 1 s for the rotation in ") && out.contains("rotations.jsonl"),
+        out.contains(&format!("waited {secs} s for the rotation in "))
+            && out.contains("rotations.jsonl"),
         "{out}"
     );
     assert!(out.contains("rotate: starting") && !r.attached(), "{out}");
@@ -911,7 +915,7 @@ impl UnitRig {
 
     fn concierge(&self, verb: &[&str]) -> Output {
         Command::new(repo().join("concierge.sh"))
-            .env_clear()
+            .env_cleared()
             .env("HOME", &*self.rig.dir)
             .env("PATH", self.path())
             .env("TMUX_TMPDIR", &*self.rig.dir)
@@ -1128,7 +1132,7 @@ impl LaptopRig {
     fn cockpit_spira(&self, host: Option<&str>, args: &[&str]) -> Output {
         let _ = std::fs::remove_file(self.dir.join("stubs/ssh.calls"));
         let mut c = Command::new(on_test_path("dash"));
-        c.env_clear()
+        c.env_cleared()
             .env("HOME", self.home())
             .env("PATH", self.dir.join("stubs"))
             .arg(self.release.join(LAPTOP_HALF))
@@ -1274,7 +1278,7 @@ fn the_documented_install_step_installs_the_workers_laptop_half_and_records_the_
     let path = format!("{}:{}", rig.dir.join("stubs").display(), sys_path());
     let install = |worker: &str| {
         Command::new(on_test_path("dash"))
-            .env_clear()
+            .env_cleared()
             .env("HOME", rig.home())
             .env("PATH", &path)
             .args(["-c", &documented_install(worker)])
@@ -1299,7 +1303,7 @@ fn the_documented_install_step_installs_the_workers_laptop_half_and_records_the_
             std::fs::read(repo().join(LAPTOP_HALF)).unwrap()
         );
         let run = Command::new(&installed)
-            .env_clear()
+            .env_cleared()
             .env("HOME", rig.home())
             .env("PATH", &path)
             .arg("status")
@@ -1314,7 +1318,7 @@ fn the_documented_install_step_installs_the_workers_laptop_half_and_records_the_
     }
 
     let overridden = Command::new(on_test_path("dash"))
-        .env_clear()
+        .env_cleared()
         .env("HOME", rig.home())
         .env("PATH", &path)
         .env("COCKPIT_HOST", "env-worker")

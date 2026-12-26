@@ -463,7 +463,9 @@ if [ -z "$manifest" ] || [ ! -f "$BUILT" ]; then
     clean_all missing-record "${gone:-never-recorded}"
   fi
 else
-  changed="$(diff <(cat "$BUILT") <(printf '%s\n' "$manifest") | sed -n 's/^[<>] [0-9a-f]\{64\}  //p' | LC_ALL=C sort -u)"
+  # A line only one of the two holds. A comparison that failed must not read as no change.
+  changed="$(set -o pipefail; printf '%s\n' "$manifest" | cat -- "$BUILT" - | LC_ALL=C sort | uniq -u |
+    sed 's/^[0-9a-f]\{64\}  //' | LC_ALL=C sort -u)" || fail record-compare "cannot compare the tree with $BUILT"
   if [ -n "$release" ]; then
     drop_other_checkouts_units
     # A listing that fails names Cargo.toml: the whole workspace is cleaned.

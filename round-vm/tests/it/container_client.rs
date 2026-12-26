@@ -5,6 +5,7 @@ use round_vm::run::{shell_quote, FOREIGN_SCRIPT};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use testkit::ClearedEnv as _;
 
 const ENDPOINT: &str = "unix:///run/fake/docker.sock";
 
@@ -58,12 +59,12 @@ fn client_shell(dir: &Path, home: &Path, script: &str) -> (i32, String) {
     );
     let o = Command::new("bash")
         .args(["-c", &format!("{prelude}{script}")])
-        .env_clear()
+        .env_cleared()
         .env("HOME", home)
         .env("FAKE_DOCKER_STATE", dir)
         .env(
             "PATH",
-            format!("{}:{}", dir.display(), system_paths::SYSTEM_PATH_MIN),
+            format!("{}:{}", dir.display(), testkit::script_path()),
         )
         .stdin(Stdio::null())
         .output()
@@ -256,11 +257,11 @@ fn preflight_under(
     ];
     let mut c = Command::new("bash")
         .args(&args)
-        .env_clear()
+        .env_cleared()
         .env("HOME", home)
         .env(
             "PATH",
-            format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN),
+            format!("{}:{}", bin.display(), testkit::script_path()),
         )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -374,11 +375,11 @@ fn podman_shell(dir: &Path, home: &Path, deadline_secs: u64, script: &str) -> (i
     );
     let o = Command::new("bash")
         .args(["-c", &format!("{prelude}{script}")])
-        .env_clear()
+        .env_cleared()
         .env("HOME", home)
         .env(
             "PATH",
-            format!("{}:{}", dir.display(), system_paths::SYSTEM_PATH_MIN),
+            format!("{}:{}", dir.display(), testkit::script_path()),
         )
         .stdin(Stdio::null())
         .output()

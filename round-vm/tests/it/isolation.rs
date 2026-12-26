@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::Instant;
+use testkit::ClearedEnv as _;
 
 use round_vm::host::{LocalRemote, SignalBounds};
 use round_vm::policy_run::{entry, executor_entry};
@@ -128,11 +129,11 @@ impl Pass {
         Command::new("bash")
             .args(["-c", entry])
             .current_dir(self.tree())
-            .env_clear()
+            .env_cleared()
             .env("HOME", self.home.path())
             .env(
                 "PATH",
-                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+                format!("{}:{}", self.path("bin").display(), testkit::script_path()),
             )
             .env("SPIRA_CONTAINER_BACKEND", backend)
             .env("SPIRA_DOCKER_HOST", "unix:///synthetic")
@@ -478,8 +479,9 @@ fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_
     std::fs::write(
         records.join("slow.abc123"),
         format!(
-            "export SPIRA_CONTAINER_BACKEND=podman PATH={}:/usr/bin:/bin\n",
-            p.path("hung").display()
+            "export SPIRA_CONTAINER_BACKEND=podman PATH={}:{}\n",
+            p.path("hung").display(),
+            testkit::script_path()
         ),
     )
     .unwrap();

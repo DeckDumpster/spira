@@ -343,7 +343,7 @@ mod tests {
         );
         assert_eq!(
             runtime_unit_dir(1000),
-            PathBuf::from(format!("{}/1000/systemd/user", system_paths::RUN_USER))
+            spira_config::resolve::runtime_dir(1000).join("systemd/user")
         );
     }
 

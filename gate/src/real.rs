@@ -1999,9 +1999,7 @@ fn end_group(pgid: i32) {
         // waits-on: the process group's exit; cap 2s
         std::thread::sleep(Duration::from_millis(100));
     }
-    unsafe {
-        libc::kill(-pgid, libc::SIGKILL);
-    }
+    let _ = spira_provider_sdk::process::kill_group(pgid);
 }
 
 #[cfg(test)]
@@ -2894,6 +2892,13 @@ mod tests {
 
     /// One read of each sampler input. Listed here rather than taken from the sampler, so that a
     /// sampler reading more than this is over the bound.
+    #[cfg(target_os = "macos")]
+    fn read_sampler_inputs_once() {
+        use spira_provider_sdk::process::{coalition, coalition_cpu_usec};
+        let _ = coalition(std::process::id()).and_then(coalition_cpu_usec);
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn read_sampler_inputs_once() {
         let own = std::path::Path::new(system_paths::PROC_SELF).join("cgroup");
         let text = std::fs::read_to_string(own).unwrap_or_default();

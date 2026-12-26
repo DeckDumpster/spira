@@ -113,7 +113,8 @@ pub trait Reports: Send {
 
 /// The host's network, as far as the listener meets it.
 pub trait Host: Send + Sync {
-    fn destroyed_sockets(&self) -> Result<Box<dyn Reports>, String>;
+    /// Says at least when a socket that keeps `addr` from being bound is gone.
+    fn destroyed_sockets(&self, addr: SocketAddr) -> Result<Box<dyn Reports>, String>;
     fn added_addresses(&self) -> Result<Box<dyn Reports>, String>;
     /// The listening and expiring TCP sockets. Does not block.
     fn holders(&self) -> Result<Vec<Holder>, String>;

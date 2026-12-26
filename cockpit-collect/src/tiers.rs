@@ -622,7 +622,7 @@ mod tests {
     fn a_probes_read_calls_on_its_own_thread_are_in_the_charge_the_observe_hands_back() {
         fn reads(_: &str) -> Option<Kv> {
             for _ in 0..50 {
-                std::fs::read(std::path::Path::new(system_paths::PROC).join("version")).ok()?;
+                std::fs::read(system_paths::DEV_NULL).ok()?;
             }
             Some(Kv::new())
         }
@@ -651,7 +651,7 @@ mod tests {
                 .wait_while(HELD.0.lock().unwrap(), |open| !*open)
                 .unwrap();
             for _ in 0..50 {
-                std::fs::read(std::path::Path::new(system_paths::PROC).join("version")).ok()?;
+                std::fs::read(system_paths::DEV_NULL).ok()?;
             }
             Some(Kv::new())
         }

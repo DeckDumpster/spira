@@ -76,10 +76,13 @@ impl Fixture {
     fn lc(&self, args: &[&str], stdin: Option<&str>) -> (i32, Value) {
         let mut cmd = self.w.command(args);
         let bin = self.w.dir.join("release/bin");
-        cmd.env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.env(
+            "PATH",
+            format!("{}:{}", bin.display(), testkit::script_path()),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         let mut child = cmd.spawn().expect("spira-lc runs");
         let mut input = child.stdin.take().unwrap();
         input.write_all(stdin.unwrap_or("").as_bytes()).unwrap();

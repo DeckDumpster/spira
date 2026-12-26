@@ -83,16 +83,15 @@ impl HookFences {
                     std::thread::sleep(Duration::from_millis(10))
                 }
                 _ => {
-                    // SAFETY: the child is unreaped, so its group is still its own.
-                    unsafe { libc::kill(-group, libc::SIGKILL) };
+                    // The child is unreaped, so its group is still its own.
+                    let _ = spira_config::proc_table::kill_group(group);
                     let _ = child.wait();
                     return refuse("did not answer in time".into());
                 }
             }
         };
         // What a dead fence left running must not hold its pipes open.
-        // SAFETY: a negative pid names only the group this fence led.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
+        let _ = spira_config::proc_table::kill_group(group);
         let (out, err) = (
             out.join().unwrap_or_default(),
             err.join().unwrap_or_default(),

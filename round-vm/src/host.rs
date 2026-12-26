@@ -427,14 +427,26 @@ pub fn operator_dirs(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str,
 /// The script sets its own `PATH` in its preflight; nothing of the caller's is on it.
 pub const LOGIN_PATH: &str = system_paths::LOGIN_PATH;
 
+/// [`LOGIN_PATH`], with the folder of the pinned tools before it where the system has none of its
+/// own: the scripts detach with `setsid`, which this process's `path` finds and a Mac lacks.
+fn login_path(path: Option<&str>) -> String {
+    let pinned = path
+        .filter(|_| cfg!(target_os = "macos"))
+        .and_then(|p| std::env::split_paths(p).find(|d| d.join("setsid").is_file()));
+    match pinned {
+        Some(d) => format!("{}:{LOGIN_PATH}", d.display()),
+        None => LOGIN_PATH.to_string(),
+    }
+}
+
 /// The caller's variables a host round is started with, besides its own `HOME`. A round VM's
 /// script starts in a fresh login, so this one starts with a cleared environment and these alone:
 /// who the user is, the user's session bus and runtime directory (rootless podman and
 /// `systemctl --user` need both), the operator's container store ([`operator_dirs`]) and
-/// [`LOGIN_PATH`]. Nothing the scheduler exports for itself reaches the round: an inherited
+/// [`login_path`]. Nothing the scheduler exports for itself reaches the round: an inherited
 /// `SPIRA_HOME` once made a round read its tree's config against the active release's registry.
 pub fn round_env(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
-    let mut env: Vec<(&'static str, String)> = vec![("PATH", LOGIN_PATH.to_string())];
+    let mut env: Vec<(&'static str, String)> = vec![("PATH", login_path(get("PATH").as_deref()))];
     for key in [
         "USER",
         "LOGNAME",
@@ -774,8 +786,8 @@ impl LocalRemote {
         // the launcher still lives to be the parent.
         let groups = groups_under(pgid);
         for g in &groups {
-            // SAFETY: SIGKILL to a process group this home's pass script leads or started.
-            unsafe { libc::kill(-g, libc::SIGKILL) };
+            // A process group this home's pass script leads or started.
+            let _ = spira_provider_sdk::process::kill_group(*g);
         }
         // clock-safe: a cap on the wait for the killed groups to be reaped
         for _ in 0..500 {
@@ -1158,23 +1170,12 @@ fn entry_client() -> impl Fn(&Backend) -> Client + Send + 'static {
     }
 }
 
-/// `(parent, process group)` of a live process.
-fn parent_and_group(stat: &str) -> Option<(i32, i32)> {
-    let mut f = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
-    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
-}
-
 /// `pgid` and the group of every descendant of the process leading it.
 fn groups_under(pgid: i32) -> std::collections::BTreeSet<i32> {
     // SAFETY: getpgrp has no preconditions.
     let own = unsafe { libc::getpgrp() };
     groups_by_descent(pgid, own, spira_config::bounded::children, |pid| {
-        fs::read_to_string(
-            Path::new(system_paths::PROC)
-                .join(pid.to_string())
-                .join("stat"),
-        )
-        .ok()
+        i32::try_from(spira_config::proc_table::info(pid)?.group).ok()
     })
 }
 
@@ -1182,17 +1183,13 @@ fn groups_by_descent(
     pgid: i32,
     own: i32,
     children: impl Fn(u32) -> Vec<u32>,
-    stat: impl Fn(u32) -> Option<String>,
+    group: impl Fn(u32) -> Option<i32>,
 ) -> std::collections::BTreeSet<i32> {
     let mut groups = std::collections::BTreeSet::from([pgid]);
     let mut tree = vec![pgid as u32];
     while let Some(at) = tree.pop() {
         for pid in children(at) {
-            if let Some((_, group)) = stat(pid).as_deref().and_then(parent_and_group) {
-                if group > 1 {
-                    groups.insert(group);
-                }
-            }
+            groups.extend(group(pid).filter(|g| *g > 1));
             tree.push(pid);
         }
     }
@@ -1274,16 +1271,18 @@ mod tests {
             11 => vec![12, 13],
             _ => vec![],
         };
-        let stat = |p: u32| {
-            let g = match p {
+        let group = |p: u32| {
+            Some(match p {
                 11 => 10,
                 12 => 12,
                 _ => 99,
-            };
-            Some(format!("{p} (x y) S 1 {g} {g} 0"))
+            })
         };
-        assert_eq!(groups_by_descent(10, 1234, kids, stat), [10, 12, 99].into());
-        assert_eq!(groups_by_descent(10, 99, kids, stat), [10, 12].into());
+        assert_eq!(
+            groups_by_descent(10, 1234, kids, group),
+            [10, 12, 99].into()
+        );
+        assert_eq!(groups_by_descent(10, 99, kids, group), [10, 12].into());
     }
 
     #[test_id(tga6f59)]
@@ -1350,11 +1349,8 @@ mod tests {
     }
 
     fn wait_until_exited(pid: i32) {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        // SAFETY: pidfd_open on a child of this test; the descriptor is owned by the OwnedFd.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
-        let pidfd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+        use std::os::fd::AsRawFd;
+        let pidfd = testkit::pidfd(pid as u32).expect("a child not yet reaped");
         let mut p = libc::pollfd {
             fd: pidfd.as_raw_fd(),
             events: libc::POLLIN,
@@ -1775,7 +1771,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
-            format!("unset|{LOGIN_PATH}|{}", home.path().display())
+            format!(
+                "unset|{}|{}",
+                login_path(std::env::var("PATH").ok().as_deref()),
+                home.path().display()
+            )
         );
     }
 

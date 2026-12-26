@@ -27,11 +27,8 @@ fn peer_pid_reads_the_connecting_process() {
 #[test]
 fn peer_uid_reads_the_connecting_process() {
     let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
-    let me = std::fs::metadata(system_paths::PROC_SELF).unwrap();
-    assert_eq!(
-        super::peer_uid(&a),
-        Some(std::os::unix::fs::MetadataExt::uid(&me))
-    );
+    let me = spira_config::resolve::current_uid();
+    assert_eq!(super::peer_uid(&a), Some(me));
 }
 
 /// sp-6n7nuv: a verb the socket does not serve is refused by the server itself — the

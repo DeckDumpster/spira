@@ -9,6 +9,7 @@ use std::io::BufRead;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use testkit::ChildGuard;
+use testkit::ClearedEnv as _;
 
 const DB: &str = "hist";
 const CHURN_ROUNDS: usize = 8;
@@ -16,6 +17,7 @@ const CHURN_ROUNDS: usize = 8;
 /// A port held for the life of the returned socket, which is bound and never listened on: it
 /// refuses connections, nothing else can bind the port without SO_REUSEADDR, and a server that
 /// sets it, as Go's listeners do, can still listen on it.
+#[cfg(target_os = "linux")]
 fn held_port() -> (std::os::fd::OwnedFd, u16) {
     use std::os::fd::FromRawFd;
     // SAFETY: plain socket(2)/fcntl(2)/setsockopt(2)/bind(2)/getsockname(2) calls on a descriptor owned
@@ -47,10 +49,22 @@ fn held_port() -> (std::os::fd::OwnedFd, u16) {
     }
 }
 
+/// A Mac lets no second socket bind a held port, whatever either sets. The port is one no program
+/// is given by asking for any: below that range, and of this process's own number.
+#[cfg(target_os = "macos")]
+fn held_port() -> ((), u16) {
+    let first = 20_000 + (std::process::id() % 20_000) as u16;
+    let free = |p: &u16| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok();
+    ((), (first..).find(free).expect("a free port"))
+}
+
 struct Backup {
     w: World,
     port: u16,
+    #[cfg(target_os = "linux")]
     _held: std::os::fd::OwnedFd,
+    #[cfg(target_os = "macos")]
+    _held: (),
     server: Option<ChildGuard>,
     run: std::path::PathBuf,
 }
@@ -195,7 +209,7 @@ impl Backup {
         ])
         .arg(self.port.to_string())
         .current_dir(self.w.dir.join("data"))
-        .env_clear()
+        .env_cleared()
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("HOME", self.w.dir.join("home"))
         .stdin(Stdio::null())
@@ -251,8 +265,10 @@ impl Backup {
     /// absolute path passes the kernel's limit. `hold_an_unreadable_entry` makes one.
     fn runs_in_a_deep_directory(&mut self) {
         let mut deep = self.w.dir.join("deep-run");
-        while deep.as_os_str().len() < 3850 {
-            deep.push("d".repeat((3899 - deep.as_os_str().len()).min(200)));
+        while deep.as_os_str().len() < libc::PATH_MAX as usize - 246 {
+            deep.push(
+                "d".repeat((libc::PATH_MAX as usize - 197 - deep.as_os_str().len()).min(200)),
+            );
         }
         std::fs::create_dir_all(&deep).unwrap();
         self.declare("run", deep.to_str().unwrap());
@@ -275,7 +291,7 @@ impl Backup {
                 "-u", "root", "-p", "", "--use-db", DB, "sql", "-q", "SELECT 1",
             ])
             .current_dir(&self.run)
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.w.dir.join("home"))
             .output()
@@ -300,7 +316,7 @@ impl Backup {
         let out = Command::new("dolt")
             .args(args)
             .current_dir(dir)
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.w.dir.join("home"))
             .output()
@@ -343,7 +359,7 @@ impl Backup {
         let out = Command::new("bash")
             .arg(home().join("lc-backup.sh"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env(
                 "PATH",
                 format!(
@@ -481,6 +497,11 @@ fn restore_step_io(line: &str) -> (u64, u64) {
     let (read, wrote) = io
         .split_once(" B, wrote ")
         .unwrap_or_else(|| panic!("{line}"));
+    if cfg!(target_os = "macos") {
+        // Its kernel keeps no count of the characters an ended child read and wrote.
+        assert_eq!((read, wrote), ("?", "?"), "{line}");
+        return (0, 0);
+    }
     let figure = |n: &str| n.parse::<u64>().unwrap_or_else(|_| panic!("{line}"));
     let (read, wrote) = (figure(read), figure(wrote));
     assert!(read > 0 && wrote > 0, "{line}");
@@ -514,7 +535,9 @@ fn a_passing_drills_verdict_names_the_bytes_its_restore_step_read_and_wrote() {
     );
     let said = b.lc_backup(&["drill", "--db", DB]);
     let (read, wrote) = restore_step_io(line_with(&said, "drill ok"));
-    assert!(read >= MOVED && wrote >= MOVED, "a child's bytes: {said}");
+    if cfg!(target_os = "linux") {
+        assert!(read >= MOVED && wrote >= MOVED, "a child's bytes: {said}");
+    }
 }
 
 #[test_id(tv2drgu)]

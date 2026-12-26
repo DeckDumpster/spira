@@ -70,6 +70,23 @@ fn say_file(out: &mut impl Write, path: &str, label: &str) {
     }
 }
 
+/// What each thread is doing: a Mac names no wait channel.
+#[cfg(target_os = "macos")]
+fn say_threads(out: &mut impl Write, pid: u32) {
+    let threads = match spira_provider_sdk::thread::of(pid) {
+        Ok(t) => t,
+        Err(e) => return say(out, &format!("threads: unreadable: {}", why(&e))),
+    };
+    for (id, name, doing) in threads.iter().take(MAX_THREADS) {
+        let name = if name.is_empty() { "?" } else { name };
+        say(out, &format!("threads: thread {id} {name}: {doing}"));
+    }
+    if let Some(more @ 1..) = threads.len().checked_sub(MAX_THREADS) {
+        say(out, &format!("threads: {more} more not listed"));
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn say_threads(out: &mut impl Write, pid: u32) {
     let tids = match std::fs::read_dir(format!("{}/{pid}/task", system_paths::PROC)) {
         Ok(d) => {
@@ -194,7 +211,8 @@ fn say_backtrace(out: &mut impl Write, pid: u32, path: Option<std::ffi::OsString
 }
 
 /// The time the threads of a process tree spent ready to run, waiting for a CPU, from each
-/// thread's `schedstat`. A thread that has exited keeps the last value read of it.
+/// thread's `schedstat`. A thread that has exited keeps the last value read of it. macOS counts it
+/// for a whole process, so there a process does.
 #[derive(Default)]
 struct CpuWait {
     last_ns: HashMap<u32, u64>,
@@ -202,6 +220,28 @@ struct CpuWait {
 }
 
 impl CpuWait {
+    #[cfg(target_os = "macos")]
+    fn poll(&mut self, proc: &str, root: u32) -> Duration {
+        use spira_provider_sdk::process::cpu_wait;
+        if proc != system_paths::PROC {
+            return self.poll_in(proc, root);
+        }
+        let mut pids = vec![root];
+        while let Some(pid) = pids.pop() {
+            if let Some(waited) = cpu_wait(pid) {
+                let seen = self.last_ns.entry(pid).or_default();
+                *seen = (*seen).max(waited.as_nanos() as u64);
+            }
+            pids.extend(spira_config::bounded::children(pid));
+        }
+        Duration::from_nanos(self.last_ns.values().sum())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn poll(&mut self, proc: &str, root: u32) -> Duration {
+        self.poll_in(proc, root)
+    }
+
     fn poll_in(&mut self, proc: &str, root: u32) -> Duration {
         each_thread(proc, root, |thread| {
             let Ok((tid, dir)) = thread else { return };
@@ -343,7 +383,7 @@ struct Waits {
 impl Waits {
     /// Polls the tree and says whether the test is past `deadline` on its own time at `wall`.
     fn past_deadline(&mut self, proc: &str, root: u32, wall: Duration, deadline: Duration) -> bool {
-        let cpu = self.cpu.poll_in(proc, root);
+        let cpu = self.cpu.poll(proc, root);
         let io = self.io.poll_in(proc, root, wall);
         past_own_deadline(wall, cpu + io, deadline)
     }
@@ -385,7 +425,7 @@ fn say_wait(
 }
 
 fn say_waits(out: &mut impl Write, proc: &str, pid: u32, wall: Duration, waits: &mut Waits) {
-    let cpu = waits.cpu.poll_in(proc, pid);
+    let cpu = waits.cpu.poll(proc, pid);
     let io = waits.io.poll_in(proc, pid, wall);
     let cpu = match &waits.cpu.unreadable {
         Some(e) if waits.cpu.last_ns.is_empty() => Err(e.as_str()),
@@ -501,8 +541,7 @@ fn main() -> ExitCode {
         capturing: Mutex::default(),
     });
     let kill_group = move || {
-        // SAFETY: a negative pid names the child's own process group.
-        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        let _ = spira_provider_sdk::process::kill_group(pid as libc::pid_t);
     };
     let signalled = Arc::clone(&watch);
     std::thread::spawn(move || {

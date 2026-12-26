@@ -691,11 +691,7 @@ mod tests {
             },
         )
         .unwrap();
-        let names: Vec<String> = std::fs::read_dir(format!("{}/task", system_paths::PROC_SELF))
-            .unwrap()
-            .filter_map(|e| std::fs::read_to_string(e.unwrap().path().join("comm")).ok())
-            .map(|n| n.trim().to_string())
-            .collect();
+        let names = runtime::ports::thread::names().unwrap();
         assert!(
             names.iter().any(|n| n == "sqlite-drain"),
             "threads: {names:?}"

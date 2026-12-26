@@ -5067,7 +5067,7 @@ fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
     let rel = w.cfg.releases.join(A);
     exe(
         &rel.join("bin/spira-lc"),
-        "#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline\n",
+        "#!/bin/sh\nif [ -d /proc/self ]; then tr '\\0' ' ' < /proc/$PPID/cmdline; else ps -o args= -p $PPID; fi\n",
     );
     let reads = activate::RealReads(&w.cfg);
     let bounded = activate::Reads::lc_within(
@@ -6282,6 +6282,10 @@ fn run_pre_activate(
     stub(&rel.join("spira/self-test.sh"), "#!/bin/sh\nexit 0\n");
     file(&rel.join("systemd/spira-runtime.service"), "[Service]\n");
     stub(&root.join("path/spira-lc"), "#!/bin/sh\nexit 0\n");
+    stub(
+        &root.join("path/timeout"),
+        "#!/bin/sh\nshift\nexec \"$@\"\n",
+    );
     for (name, body) in layers {
         file(&root.join(name), body);
     }

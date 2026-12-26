@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use testkit::broker::Broker;
 use testkit::held_lane::HeldLane;
+use testkit::ClearedEnv as _;
 
 const REFERENCE: &str = "incident:dropped/client";
 const TOPIC: &str = "alarm/incident:dropped-client";
@@ -164,10 +165,11 @@ fn the_command_line_clears_the_alarm_a_detector_names() {
         ],
     );
     std::fs::create_dir_all(d.join("release/bin")).unwrap();
+    testkit::pinned_tools_in(d.path());
     let run = |args: &[&str]| {
         std::process::Command::new(testkit::bin_exe("incident"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .envs(env.clone())
             .env("SPIRA_RELEASE", d.join("release"))
             .env("HOME", d.path())
@@ -364,11 +366,12 @@ fn the_command_line_says_noted_then_deduped_and_fails_when_the_broker_takes_noth
         ],
     );
     std::fs::create_dir_all(d.join("release/bin")).unwrap();
+    testkit::pinned_tools_in(d.path());
     let run = |title: &str| {
         let out = std::process::Command::new(testkit::bin_exe("incident"))
             .args(["alarm", title, "-"])
             .stdin(std::process::Stdio::null())
-            .env_clear()
+            .env_cleared()
             .envs(env.clone())
             .env("SPIRA_RELEASE", d.join("release"))
             .env("HOME", d.path())
@@ -561,10 +564,11 @@ impl GrafanaReceiver {
                 ("SPIRA_PUB_CONNECT_DEADLINE_MS", "60000"),
             ],
         );
+        testkit::pinned_tools_in(dir.path());
         let mut command = std::process::Command::new(testkit::bin_exe("incident"));
         command
             .arg("grafana-alarms")
-            .env_clear()
+            .env_cleared()
             .envs(env)
             .env("SPIRA_RELEASE", dir.join("release"))
             .env("HOME", dir.path())
@@ -930,6 +934,7 @@ impl<'a> Activated<'a> {
             ],
         );
         std::fs::create_dir_all(d.join("release/bin")).unwrap();
+        testkit::pinned_tools_in(d.path());
         // The release's own harness home, as activation runs it, shipping `list`.
         let home = d.join("release/spira");
         std::fs::create_dir_all(&home).unwrap();
@@ -943,13 +948,14 @@ impl<'a> Activated<'a> {
             *v = home.display().to_string();
         }
         std::fs::write(home.join(incident::alarm::RETIRED_FILE), list).unwrap();
+        testkit::pinned_tools_in(d.path());
         Activated { d, env }
     }
 
     fn run(&self, args: &[&str], reference: &str) -> Output {
         std::process::Command::new(testkit::bin_exe("incident"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .envs(self.env.clone())
             .env("SPIRA_RELEASE", self.d.join("release"))
             .env("HOME", self.d.path())

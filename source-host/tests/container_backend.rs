@@ -672,22 +672,20 @@ fn until(mut done: impl FnMut() -> bool) {
 }
 
 fn threads_and_pipes() -> (usize, usize) {
-    let threads = fs::read_dir(Path::new(system_paths::PROC_SELF).join("task"))
-        .unwrap()
-        .count();
-    let pipes = fs::read_dir(Path::new(system_paths::PROC_SELF).join("fd"))
+    use std::os::unix::fs::FileTypeExt;
+    let threads = spira_provider_sdk::thread::ids().unwrap().len();
+    let pipes = fs::read_dir(Path::new(system_paths::DEV).join("fd"))
         .unwrap()
         .flatten()
-        .filter_map(|f| fs::read_link(f.path()).ok())
-        .filter(|to| to.to_string_lossy().starts_with("pipe:"))
+        .filter_map(|f| fs::metadata(f.path()).ok())
+        .filter(|m| m.file_type().is_fifo())
         .count();
     (threads, pipes)
 }
 
 fn gone(pid_file: &Path) -> bool {
     let pid = fs::read_to_string(pid_file).unwrap();
-    let stat = Path::new(system_paths::PROC).join(pid.trim()).join("stat");
-    fs::read_to_string(stat).map_or(true, |stat| stat.contains(") Z "))
+    !spira_provider_sdk::process::exists_named(pid.trim())
 }
 
 /// The first three counts are, in turn: one that exits leaving a detached process on its output,

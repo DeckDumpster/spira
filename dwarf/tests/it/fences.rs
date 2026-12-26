@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use testkit::ClearedEnv as _;
 use testkit::{git, TempDir};
 
 fn sys_path() -> String {
-    format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
+    testkit::script_path()
 }
 
 fn rustup_home() -> PathBuf {
@@ -103,7 +104,7 @@ impl Rig {
 
     fn cmd(&self, prog: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut c = Command::new(prog);
-        c.env_clear()
+        c.env_cleared()
             .env(
                 "PATH",
                 format!(
@@ -220,7 +221,7 @@ impl Fence {
         use std::io::Write;
         let mut c = Command::new("bash");
         c.arg(spira().join("hooks/dwarf-fence.sh"))
-            .env_clear()
+            .env_cleared()
             .env(
                 "PATH",
                 format!("{}:{}", self.dir.join("bin").display(), sys_path()),
@@ -1845,7 +1846,7 @@ fn the_bash_stdin_hook_reads_stdin_prints_the_rewrite_and_always_exits_zero() {
     let run = |payload: &str| -> (Option<i32>, String) {
         let mut child = Command::new(testkit::bin_exe("dwarf"))
             .arg("bash-stdin")
-            .env_clear()
+            .env_cleared()
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
@@ -1871,7 +1872,7 @@ fn a_rewritten_heredoc_call_runs_with_stdin_at_end_of_file_and_otherwise_as_writ
         let payload = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}});
         let mut child = Command::new(testkit::bin_exe("dwarf"))
             .arg("bash-stdin")
-            .env_clear()
+            .env_cleared()
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
@@ -1894,7 +1895,7 @@ fn a_rewritten_heredoc_call_runs_with_stdin_at_end_of_file_and_otherwise_as_writ
             .arg("-c")
             .arg(format!("{command}\n{tail}"))
             .current_dir(dir)
-            .env_clear()
+            .env_cleared()
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()

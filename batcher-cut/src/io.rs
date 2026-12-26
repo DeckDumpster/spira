@@ -6964,7 +6964,7 @@ mod red_record_reads {
         git(&path, &["init", "-q", "-b", "main"]);
         let commit = |s: &str| git(&path, &["commit", "-q", "--allow-empty", "-m", s]);
         commit("base");
-        git(&path, &["checkout", "-qb", "head"]);
+        git(&path, &["checkout", "-qb", "stacked"]);
         commit("sp-aaaaaa: the decks work, copied here by a rebase");
         commit("sp-bbbbbb: the page stacked on it");
         git(&path, &["checkout", "-q", "main"]);
@@ -6975,7 +6975,7 @@ mod red_record_reads {
             forge: PathBuf::from("forge"),
             land: Land::Local,
         };
-        let foreign = || foreign_beads(&repo, "main", "head", &["sp-bbbbbb".into()]).unwrap();
+        let foreign = || foreign_beads(&repo, "main", "stacked", &["sp-bbbbbb".into()]).unwrap();
         assert_eq!(foreign(), ["sp-aaaaaa"]);
         commit("sp-cccccc: follows sp-aaaaaa, which is not landed by being named");
         assert_eq!(foreign(), ["sp-aaaaaa"]);

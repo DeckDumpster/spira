@@ -375,10 +375,7 @@ impl BuildDir {
 
 /// This machine's id for the envelope (law-producers-stamp-their-own-clock).
 pub fn host() -> String {
-    std::fs::read_to_string(format!("{}/kernel/hostname", system_paths::PROC_SYS))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    spira_provider_sdk::host::name()
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "unknown-host".into())
 }

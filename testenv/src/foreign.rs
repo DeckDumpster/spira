@@ -5,9 +5,7 @@
 //! code it tests.
 
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -877,6 +875,9 @@ fn strip_xattrs(_: &Path) -> std::io::Result<()> {
 /// `user.overlay.*` on a file it copied up, which must not reach the next run's lower layer.
 #[cfg(target_os = "linux")]
 fn strip_xattrs(path: &Path) -> std::io::Result<()> {
+    use std::ffi::{CStr, CString};
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+
     let c = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: a NUL-terminated path; a zero size only asks for the length.
     let size = unsafe { libc::llistxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
@@ -1396,6 +1397,10 @@ mod tests {
     }
 
     use super::*;
+    use std::ffi::CStr;
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(not(target_os = "macos"))]
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
     fn run_dir_in(root: &Path, name: &str) -> PathBuf {
         let d = root.join("repo/runs").join(name);
@@ -1855,6 +1860,7 @@ mod tests {
         assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn c_path(p: &Path) -> CString {
         CString::new(p.as_os_str().as_bytes()).unwrap()
     }
@@ -1927,7 +1933,9 @@ mod tests {
         std::os::unix::fs::symlink("a.o", upper.join("deps/link")).unwrap();
         std::fs::write(target.join("deps/a.o"), "old").unwrap();
         std::fs::write(target.join("deps/gone.o"), "kept").unwrap();
-        // The kernel lets anyone make the 0:0 device, which is what an overlay whiteout is.
+        // The kernel lets anyone make the 0:0 device, which is what an overlay whiteout is; macOS has
+        // neither.
+        #[cfg(target_os = "linux")]
         // SAFETY: a NUL-terminated path.
         assert_eq!(
             unsafe {

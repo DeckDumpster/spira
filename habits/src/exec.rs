@@ -50,7 +50,7 @@ pub fn run(argv: &[String], cwd: &Path, budget: Duration) -> Ran {
         match child.try_wait() {
             Ok(Some(_)) => break false,
             Ok(None) if Instant::now() >= deadline => {
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = spira_config::proc_table::kill_group(child.id() as i32);
                 let _ = child.wait();
                 break true;
             }

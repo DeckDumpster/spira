@@ -106,6 +106,11 @@ impl Grant {
         // Every compiler and linker call goes through xcrun, which keeps its cache here whatever
         // TMPDIR says.
         rules.push("(allow file-read* file-write* (regex #\"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db\"))".into());
+        // A round's cache server keeps its socket and its port claims under these fixed names, which
+        // a Mac cannot give a run a /tmp of its own for.
+        rules.push(
+            "(allow file-read* file-write* (regex #\"^/private/tmp/spira-sccache[-.]\"))".into(),
+        );
         rules.join("\n")
     }
 
@@ -464,7 +469,14 @@ fn box_of(args: &[String]) -> Result<i32, String> {
                 system_paths::USR_LOCAL_BIN.into(),
                 system_paths::USR_BIN.into(),
                 system_paths::BIN.into(),
-            ]),
+            ])
+            // Inside a sandbox already, the caller's PATH holds nothing the outer one did not give.
+            .chain(
+                var("PATH")
+                    .filter(|_| held())
+                    .iter()
+                    .flat_map(std::env::split_paths),
+            ),
     )
     .map_err(|e| e.to_string())?;
     let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| kept(k)).collect();

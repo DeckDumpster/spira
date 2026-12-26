@@ -1,6 +1,7 @@
 // `spira/metrics-stack.sh` against a scripted container client on PATH.
 
 use std::io::{BufRead, BufReader};
+use testkit::ClearedEnv as _;
 
 use crate::alert_drill::declared;
 use std::process::{Command, Output, Stdio};
@@ -38,7 +39,7 @@ impl Host {
         Command::new("bash")
             .arg(spira.join("metrics-stack.sh"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env("HOME", self.dir.path())
             .env(
                 "PATH",
@@ -202,7 +203,7 @@ impl Unit {
         for d in ["bin", "sys", "xdg", "prod"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
-        for d in [system_paths::USR_BIN, system_paths::BIN] {
+        for d in testkit::script_path().split(':') {
             for e in std::fs::read_dir(d).unwrap().flatten() {
                 let name = e.file_name();
                 if name != "docker" && name != "podman" {
@@ -262,7 +263,7 @@ exit 0
         let mut c = Command::new("bash");
         c.arg(spira.join("metrics-stack.sh"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env("HOME", self.dir.path())
             .env(
                 "PATH",
@@ -350,6 +351,10 @@ fn on_docker_each_part_runs_attached_reads_ready_and_is_stopped_by_its_unit() {
 
 #[test_id(t1478ge)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "podman's conmon runs in the podman machine there, not on the host"
+)]
 fn on_podman_the_unit_hands_over_to_conmon_and_the_launcher_is_not_mistaken_for_it() {
     let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
 
@@ -367,6 +372,10 @@ fn on_podman_the_unit_hands_over_to_conmon_and_the_launcher_is_not_mistaken_for_
 
 #[test_id(txtgw2u)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "podman's conmon runs in the podman machine there, not on the host"
+)]
 fn a_podman_inspect_that_gets_no_answer_is_asked_again_and_the_unit_hands_over_to_conmon() {
     let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
     let out_dir = u.dir.display().to_string();
@@ -540,9 +549,17 @@ fn a_docker_container_of_the_same_name_that_is_not_this_installs_is_never_touche
 
 /// A process named `comm`, holding a child that stands for the container and runs `on_term` when
 /// signalled. Both end when the returned process's stdin closes.
+/// Each backend with the name its unit's main process has. Podman's runs in a machine of its own on
+/// a Mac, whose units have only the attached client.
+const MAIN_PROCESSES: &[(&str, &str)] = &[
+    #[cfg(target_os = "linux")]
+    ("podman", "conmon"),
+    ("docker", "spira-dockerrun"),
+];
+
 fn main_process(comm: &str, on_term: &str) -> std::process::Child {
     let script = format!(
-        r#"printf {comm} > /proc/$$/comm
+        r#"[ ! -d /proc/self ] || printf {comm} > /proc/$$/comm
 exec 3<&0
 bash -c 'trap "{on_term}" TERM; echo up; read -r _ <&3' &
 wait
@@ -586,7 +603,7 @@ fn run_step(u: &Unit, mut main: std::process::Child, shell: &str) -> Output {
     let base = u.command(&["stop", "grafana", "20"]);
     let out = Command::new("timeout")
         .args(["15", "sh", "-c", shell])
-        .env_clear()
+        .env_cleared()
         .envs(base.get_envs().filter_map(|(k, v)| Some((k, v?))))
         .env("MAINPID", main.id().to_string())
         .stdin(Stdio::null())
@@ -600,7 +617,7 @@ fn run_step(u: &Unit, mut main: std::process::Child, shell: &str) -> Output {
 #[test_id(tshlj00)]
 #[test]
 fn a_stop_client_that_stalls_before_it_signals_does_not_keep_the_container_waiting() {
-    for (backend, comm) in [("podman", "conmon"), ("docker", "spira-dockerrun")] {
+    for &(backend, comm) in MAIN_PROCESSES {
         let u = Unit::new(backend, "exit 0");
         let log = u.dir.join("client.log").display().to_string();
         // `stop` never reaches the container; docker's `kill` does, on the daemon's side.
@@ -639,7 +656,7 @@ fn a_stop_client_that_stalls_before_it_signals_does_not_keep_the_container_waiti
 #[test_id(ts5k9nm)]
 #[test]
 fn a_container_that_outlives_its_grace_is_killed_by_the_stop_client() {
-    for (backend, comm) in [("podman", "conmon"), ("docker", "spira-dockerrun")] {
+    for &(backend, comm) in MAIN_PROCESSES {
         let u = Unit::new(backend, "exit 0");
         stalling_client(&u, "*' wait '*) exec sleep 1000 ;;");
         let main = main_process(comm, "");
@@ -711,6 +728,10 @@ fn a_docker_container_that_is_not_this_installs_is_never_signalled() {
 
 #[test_id(t7czu1e)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "podman's conmon runs in the podman machine there, not on the host"
+)]
 fn each_units_exec_stop_stops_its_part_when_the_main_process_is_conmon() {
     for (part, _, _) in PARTS {
         let u = Unit::new("podman", "exit 0");
@@ -762,25 +783,26 @@ fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
         .join("../spira")
         .canonicalize()
         .unwrap();
-    assert_eq!(
-        u.log("client.log"),
-        [
-            format!("{store} network create --ignore spira-metrics"),
-            format!(
-                "{store} run --rm --replace --network spira-metrics --cgroups=split \
+    let mut want = vec![
+        format!("{store} network create --ignore spira-metrics"),
+        format!(
+            "{store} run --rm --replace --network spira-metrics --cgroups=split \
                  --sdnotify=ignore --security-opt no-new-privileges --name otel-collector \
                  -e GOMAXPROCS=1 -p 127.0.0.1:4318:4318 \
                  -v {}/metrics/collector.yaml:/etc/otelcol/config.yaml:ro \
                  docker.io/otel/opentelemetry-collector-contrib:0.108.0 \
                  --config=/etc/otelcol/config.yaml",
-                spira.display()
-            ),
-            format!("{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"),
-            format!("{store} stop --ignore -t 20 otel-collector"),
-        ],
-        "{}",
-        stderr(&out)
-    );
+            spira.display()
+        ),
+    ];
+    // A Mac's containers run in the podman machine, where their monitor is no process of this host.
+    if cfg!(target_os = "linux") {
+        want.push(format!(
+            "{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"
+        ));
+    }
+    want.push(format!("{store} stop --ignore -t 20 otel-collector"));
+    assert_eq!(u.log("client.log"), want, "{}", stderr(&out));
 }
 
 /// The contact point's target the launcher must never invent.

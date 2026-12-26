@@ -523,6 +523,7 @@ fn direct_work(host: Host) -> Work {
 
 /// Arenas glibc may give the connection threads between them: a thread per connection otherwise
 /// grows an arena of its own, and what it frees stays there.
+#[cfg(target_os = "linux")]
 const MALLOC_ARENAS: libc::c_int = 2;
 
 const TRIM_EVERY_MS: u64 = 1_000;

@@ -756,7 +756,7 @@ mod tests {
             holder_of(&pids, &look, &lock)
         };
         let elsewhere = (10, Ok(vec![PathBuf::from("elsewhere")]));
-        assert_eq!(of(&[elsewhere.clone()]), None);
+        assert_eq!(of(std::slice::from_ref(&elsewhere)), None);
         assert_eq!(
             of(&[elsewhere.clone(), (11, Ok(vec![lock.clone()]))]),
             Some(11)

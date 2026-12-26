@@ -8,7 +8,7 @@
 //! watch, and changes to one entry close together come as one event, read here by whether the
 //! entry exists now.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_char, c_void, CStr, OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -76,7 +76,8 @@ enum Kind {
     Dir {
         _stream: Stream,
         held: std::fs::File,
-        sockets: BTreeSet<OsString>,
+        /// By name, the inode: a socket made anew under a name the last one left is another.
+        sockets: BTreeMap<OsString, u64>,
     },
     File {
         file: std::fs::File,
@@ -259,9 +260,14 @@ impl Inotify {
             }
             let now = sockets_in(&w.path);
             let mask = w.mask.load(Ordering::SeqCst);
-            let made = now.difference(sockets).map(|n| (EventMask::CREATE, n));
-            let gone = sockets.difference(&now).map(|n| (EventMask::DELETE, n));
-            for (ev, name) in made.chain(gone) {
+            let lacks = |other: &BTreeMap<OsString, u64>, (n, i): (&OsString, &u64)| {
+                other.get(n) != Some(i)
+            };
+            let gone = sockets.iter().filter(|e| lacks(&now, *e));
+            let made = now.iter().filter(|e| lacks(sockets, *e));
+            let gone = gone.map(|(n, _)| (EventMask::DELETE, n));
+            let made = made.map(|(n, _)| (EventMask::CREATE, n));
+            for (ev, name) in gone.chain(made) {
                 if ev.bits() & mask != 0 {
                     self.shared.push(*id, ev, Some(name));
                 }
@@ -383,12 +389,12 @@ impl Watches {
     }
 }
 
-fn sockets_in(dir: &Path) -> BTreeSet<OsString> {
-    use std::os::unix::fs::FileTypeExt;
+fn sockets_in(dir: &Path) -> BTreeMap<OsString, u64> {
+    use std::os::unix::fs::{DirEntryExt, FileTypeExt};
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     entries
         .filter(|e| e.file_type().is_ok_and(|t| t.is_socket()))
-        .map(|e| e.file_name())
+        .map(|e| (e.file_name(), e.ino()))
         .collect()
 }
 
