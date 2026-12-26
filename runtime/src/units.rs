@@ -4732,7 +4732,7 @@ mod tests {
         }
     }
 
-    /// A child that exits 3 once the fifo it reads has been opened and closed.
+    /// A child that exits 3 once it has read a line from the fifo.
     #[cfg(unix)]
     fn held_child(dir: &testkit::TempDir) -> (PathBuf, UnitSpec) {
         let fifo = dir.path().join("go");
@@ -4748,6 +4748,15 @@ mod tests {
         (fifo, held)
     }
 
+    /// Lets a held child go. The writer is to be kept until the child has ended: a reader on a Mac
+    /// that is still opening the fifo waits on for good when the writer has already gone.
+    #[cfg(unix)]
+    fn let_go(fifo: &std::path::Path) -> std::fs::File {
+        let mut go = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+        std::io::Write::write_all(&mut go, b"\n").unwrap();
+        go
+    }
+
     /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: the wake is the
     /// operating system's report of its exit.
     #[cfg(unix)]
@@ -4761,7 +4770,7 @@ mod tests {
         let mut wake = Waiting::on(&u);
         assert!(!wake.ready(), "the child still runs");
         // Opens once the child is reading; closing it ends the read.
-        drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+        let _go = let_go(&fifo);
         wake.reached.await;
         let ran = u.ran().unwrap();
         assert_eq!(ran.len(), 1);
@@ -4889,7 +4898,7 @@ mod tests {
         assert_eq!(u.ran().unwrap().len(), 1, "the first child's end");
         let mut wake = Waiting::on(&u);
         assert!(!wake.ready(), "the second child still runs");
-        drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+        let _go = let_go(&fifo);
         wake.reached.await;
         assert_eq!(u.ran().unwrap()[0].exit, Exit::Code(3));
     }
