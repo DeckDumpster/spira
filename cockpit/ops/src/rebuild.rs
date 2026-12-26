@@ -543,24 +543,22 @@ pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
     // (spira/conf.d), so the resolved value carries that fallback — no second one here.
     let cwd = spira_config::process::cfg("COCKPIT_CWD").unwrap_or_default();
     // Declared config, the one source: a key that does not resolve refuses, never an empty list.
-    let need = |key: &str| {
-        spira_config::process::cfg(key).unwrap_or_else(|e| {
-            eprintln!("rebuild: {e}");
-            std::process::exit(2)
-        })
+    let refuse = |e: String| -> ! {
+        eprintln!("rebuild: {e}");
+        std::process::exit(2)
     };
+    let need =
+        |key: &str| spira_config::process::cfg(key).unwrap_or_else(|e| refuse(e.to_string()));
     let sessions: Vec<String> = need("COCKPIT_SESSIONS")
         .split_whitespace()
         .map(|s| s.to_string())
         .collect();
-    let concierge = std::env::var("COCKPIT_CONCIERGE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let spira_home = std::env::var("SPIRA_HOME").unwrap_or_default();
-            PathBuf::from(spira_home).join("concierge.sh")
-        });
+    let env = |key: &str| std::env::var(key).ok();
+    let concierge = concierge_script(
+        env("COCKPIT_CONCIERGE").as_deref(),
+        env("SPIRA_RELEASE").as_deref(),
+    )
+    .unwrap_or_else(|e| refuse(e));
     Rebuild {
         tmux,
         layout_bin: std::env::var("LAYOUT_BIN").unwrap_or_else(|_| "layout".to_string()),
@@ -569,6 +567,14 @@ pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
         concierge,
         force,
         watchd_bin: std::env::var("WATCHD_BIN").unwrap_or_else(|_| "watchd".to_string()),
+    }
+}
+
+/// `concierge.sh`: the one named, or the release's, which ships it at its root.
+fn concierge_script(named: Option<&str>, release: Option<&str>) -> Result<PathBuf, String> {
+    match named.filter(|s| !s.is_empty()) {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => Ok(spira_config::release_env::release_root(release)?.join("concierge.sh")),
     }
 }
 
@@ -670,6 +676,22 @@ mod tests {
             rebuild,
             _session: session,
         }
+    }
+
+    #[test_id(tbsk03c)]
+    #[test]
+    fn the_session_pane_is_given_the_script_the_release_ships() {
+        let dir = testkit::TempDir::new("rebuild-concierge");
+        let release = dir.join("release");
+        std::fs::create_dir_all(release.join("spira")).unwrap();
+        std::fs::write(release.join("concierge.sh"), "").unwrap();
+        let release = release.to_str().unwrap();
+        let found = concierge_script(None, Some(release)).unwrap();
+        assert!(found.is_file(), "{}", found.display());
+        assert_eq!(concierge_script(Some(""), Some(release)).unwrap(), found);
+        let named = concierge_script(Some("elsewhere"), None).unwrap();
+        assert_eq!(named, PathBuf::from("elsewhere"));
+        assert!(concierge_script(None, None).is_err());
     }
 
     fn verified(w: &World) -> (u32, String) {
