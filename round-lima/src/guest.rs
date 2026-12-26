@@ -43,6 +43,8 @@ pub fn verb(words: &[String]) -> Result<i32, String> {
         root: Path::new(system_paths::ROOT_HOME).join(DIR),
         active: unit_active,
     };
+    // Every program started from here reads this VM's settings; nothing else runs yet.
+    std::env::set_var(TOML_ENV, config_layers(&site.root));
     let args = Args::parse(rest)?;
     let round = args.name("round")?;
     match verb.as_str() {
@@ -349,7 +351,6 @@ impl Site {
             .arg(self.tree(round, name))
             .arg("--home")
             .arg(home)
-            .env(TOML_ENV, config_layers(&self.root))
             .exec();
         Err(format!("round-vm: {err}"))
     }
@@ -393,8 +394,7 @@ impl Site {
             None => Ok(0),
             Some(home) => run(Command::new(installed("round-vm"))
                 .arg("reap-checks")
-                .env("HOME", home)
-                .env(TOML_ENV, config_layers(&self.root))),
+                .env("HOME", home)),
         }
     }
 
