@@ -442,7 +442,7 @@ pub struct Proc {
 const ARGV_MAX: usize = 200;
 
 /// `None` when the process is gone.
-fn read_proc(pid: u32) -> Option<Proc> {
+pub(crate) fn read_proc(pid: u32) -> Option<Proc> {
     let start = RealProcs.start_of(pid)?;
     let wchar = spira_config::proc_table::written(pid);
     let cmdline = spira_config::proc_table::cmdline(pid).unwrap_or_default();

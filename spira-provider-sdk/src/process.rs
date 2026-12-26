@@ -149,8 +149,9 @@ pub fn cpu_wait(pid: u32) -> Option<std::time::Duration> {
 }
 
 /// A count that rises as `pid` writes. On Linux, every byte to files, pipes and sockets. macOS
-/// counts only bytes to files, so the CPU it spends is added: there a busy process that writes
-/// nothing reads as writing, which spares it, and never the reverse.
+/// counts only bytes to files, so the CPU it spends is added, in microseconds, which even one line
+/// to a pipe takes: there a busy process that writes nothing reads as writing, which spares it, and
+/// never the reverse.
 pub fn written(pid: u32) -> Option<u64> {
     sys::written(pid)
 }
@@ -551,7 +552,9 @@ mod sys {
     }
 
     pub fn written(pid: u32) -> Option<u64> {
-        Some(usage(pid)?.ri_logical_writes + cpu_ticks(pid)?)
+        let u = usage(pid)?;
+        let spent = nanos(u128::from(u.ri_user_time) + u128::from(u.ri_system_time))?;
+        Some(u.ri_logical_writes + (spent / 1000) as u64)
     }
 
     #[repr(C)]
@@ -1007,5 +1010,39 @@ mod tests {
             "{spent}"
         );
         assert_eq!(coalition_cpu_usec(u64::MAX), None);
+    }
+
+    #[test_id(t9zmw3z)]
+    #[test]
+    fn one_line_to_a_pipe_counts_as_written_and_waiting_does_not() {
+        use std::io::{BufRead, Write};
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "while read _; do echo said; done"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ask = child.stdin.take().unwrap();
+        let mut said = std::io::BufReader::new(child.stdout.take().unwrap());
+        // Its count once it waits for the next line: two equal looks in a row.
+        let mut settled = |line: &mut String| {
+            ask.write_all(b"\n").unwrap();
+            said.read_line(line).unwrap();
+            let mut last = written(child.id()).unwrap();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(20)); // clock-safe: a waiting process stays as it is however long this takes
+                match written(child.id()).unwrap() {
+                    now if now == last => return now,
+                    now => last = now,
+                }
+            }
+        };
+        let mut line = String::new();
+        let first = settled(&mut line);
+        let second = settled(&mut line);
+        assert_eq!(line, "said\nsaid\n");
+        assert!(second > first, "{first} then {second}");
+        drop(ask);
+        child.wait().unwrap();
     }
 }
