@@ -1345,7 +1345,8 @@ fi
 unit_stream() {
     local hz; hz="$(getconf CLK_TCK 2>/dev/null)" || hz=100
     awk -v total="$1" -v prog="$2" -v name="${3:-unit}" -v tick_lines="${4:-0}" -v hz="$hz" '
-        function clock() { if (tick_lines > 0) return int((NR - 1) / tick_lines); srand(); return srand() }
+        # Some awks seed srand() by the nanosecond, not the second.
+        function clock(   t) { if (tick_lines > 0) return int((NR - 1) / tick_lines); srand(); t = srand(); while (t >= 1e11) t /= 1000; return int(t) }
         function publish(force,   t) {
             if (!dirty) return
             t = clock()
@@ -11676,26 +11677,10 @@ sleep() {{ :; }}
 
     /// Blocks until every `names` file is in `dir`, woken by the directory's own change events.
     fn wait_for_files(dir: &Path, names: &[&str]) {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         fs::create_dir_all(dir).unwrap();
-        // SAFETY: a fresh inotify descriptor owned by the OwnedFd; the path is NUL-terminated and owned by this frame.
-        let fd = unsafe { OwnedFd::from_raw_fd(libc::inotify_init1(libc::IN_CLOEXEC)) };
-        let path = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
-        assert!(
-            unsafe {
-                libc::inotify_add_watch(
-                    fd.as_raw_fd(),
-                    path.as_ptr(),
-                    libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE,
-                )
-            } >= 0
-        );
-        let mut events = [0u8; 4096];
-        while !names.iter().all(|f| dir.join(f).is_file()) {
-            // SAFETY: reads into a buffer this frame owns.
-            assert!(
-                unsafe { libc::read(fd.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) } > 0
-            );
+        for name in names {
+            let made = |p: &Path| p.is_file().then_some(());
+            testkit::await_file(&dir.join(name), std::time::Duration::from_secs(60), made);
         }
     }
 
