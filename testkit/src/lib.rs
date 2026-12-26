@@ -1510,13 +1510,46 @@ mod tests {
     }
 }
 
+/// The PATH of a script run as a round would run it: the system's folders. A Mac's own shell and
+/// tools are not the ones the scripts are written for, so there the folder of the pinned ones,
+/// which this process's PATH holds, comes first.
+pub fn script_path() -> String {
+    let system = system_paths::SYSTEM_PATH_MIN;
+    if cfg!(target_os = "linux") {
+        return system.to_string();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let pinned = std::env::split_paths(&path)
+        .find(|d| d.join("bash").is_file() && d != Path::new(system_paths::BIN))
+        .expect("a bash of the pinned toolchain on PATH");
+    format!("{}:{system}", pinned.display())
+}
+
 /// Whether the kernel lists a flock request queued behind the one held on the file at `lock`.
+#[cfg(target_os = "linux")]
 pub fn flock_has_waiter(lock: &Path) -> bool {
     let inode = format!(":{}", std::fs::metadata(lock).unwrap().ino());
     let locks = std::fs::read_to_string(Path::new(system_paths::PROC).join("locks")).unwrap();
     locks
         .lines()
         .any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
+}
+
+/// Whether anyone but the holder has the file at `lock` open, which is the last thing a waiter
+/// does before it asks: macOS lists no queued request.
+#[cfg(target_os = "macos")]
+pub fn flock_has_waiter(lock: &Path) -> bool {
+    use spira_provider_sdk::process;
+    let lock = std::fs::canonicalize(lock).unwrap();
+    let me = std::process::id();
+    let mine = process::all()
+        .into_iter()
+        .filter(|p| *p == me || process::info(*p).is_some_and(|i| i.parent == me));
+    mine.filter_map(|p| process::open_files(p).ok())
+        .flatten()
+        .filter(|f| *f == lock)
+        .count()
+        > 1
 }
 
 /// A fixture OTLP/HTTP metrics endpoint: accepts every push, answers 204 and keeps the bodies.

@@ -680,7 +680,6 @@ mod tests {
     }
 
     #[test_id(tc1htj3)]
-    #[cfg_attr(not(target_os = "linux"), ignore = "thread names are read from /proc")]
     #[test]
     fn a_store_opened_to_drain_on_its_own_thread_lists_that_thread_when_open_returns() {
         let dir = testkit::TempDir::new("sqlite-drain-named");
@@ -692,11 +691,7 @@ mod tests {
             },
         )
         .unwrap();
-        let names: Vec<String> = std::fs::read_dir(format!("{}/task", system_paths::PROC_SELF))
-            .unwrap()
-            .filter_map(|e| std::fs::read_to_string(e.unwrap().path().join("comm")).ok())
-            .map(|n| n.trim().to_string())
-            .collect();
+        let names = runtime::ports::thread::names().unwrap();
         assert!(
             names.iter().any(|n| n == "sqlite-drain"),
             "threads: {names:?}"
