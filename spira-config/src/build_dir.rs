@@ -1613,14 +1613,17 @@ fn move_flat(bases: &[PathBuf], base: &Path, from: &Path, repo: &str) -> std::io
     Ok(to)
 }
 
-/// Empty `dir` in place: everything under it goes, the directory stays. Only for a directory
-/// the caller holds the lease on.
+/// Empty `dir` in place: everything under it goes, the directory stays. What cannot be removed
+/// keeps only itself and the directories above it. Only for a directory the caller holds the lease on.
 pub fn empty(dir: &Path) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
             let _ = if e.file_type().is_ok_and(|t| t.is_dir()) {
-                std::fs::remove_dir_all(&p)
+                std::fs::remove_dir_all(&p).or_else(|_| {
+                    empty(&p);
+                    std::fs::remove_dir(&p)
+                })
             } else {
                 std::fs::remove_file(&p)
             };
@@ -3775,7 +3778,21 @@ mod tests {
         l.note_tree_path(&root);
         let fingerprints = l.dir().join("debug/.fingerprint");
         fill(&fingerprints.join("crate-a-0123456789abcdef/x"), 1);
-        fill(&l.dir().join("debug/deps/libdep.rlib"), 1);
+        // Several, as a directory is listed in no fixed order: some come after the one that stays.
+        let others = [
+            "deps",
+            "build",
+            "examples",
+            "incremental",
+            "a",
+            "z",
+            "0",
+            "~",
+        ]
+        .map(|name| l.dir().join("debug").join(name).join("libdep.rlib"));
+        for other in &others {
+            fill(other, 1);
+        }
         let set_readonly = |readonly: bool| {
             let mut perms = std::fs::metadata(&fingerprints).unwrap().permissions();
             perms.set_readonly(readonly);
@@ -3791,7 +3808,8 @@ mod tests {
                 inputs: Vec::new()
             }
         );
-        assert!(!l.dir().join("debug/deps/libdep.rlib").exists());
+        let left: Vec<_> = others.iter().filter(|p| p.exists()).collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test_id(tv6wi0x)]
@@ -4143,6 +4161,10 @@ mod tests {
     }
 
     #[test_id(tx8m4pa)]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts read calls, which only Linux reports for a thread"
+    )]
     #[test]
     fn budget_eviction_reads_only_the_files_it_measures() {
         let d = testkit::TempDir::new("bdir-no-proc");
