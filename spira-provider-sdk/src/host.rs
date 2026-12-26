@@ -34,6 +34,18 @@ pub fn die_with_parent() {
     };
 }
 
+/// The kernel's name for this machine; `None` when it has none.
+pub fn name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the pointer and length are those of `buf`.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Swaps two paths in one step.
 pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes());

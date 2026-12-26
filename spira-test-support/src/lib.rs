@@ -164,7 +164,13 @@ impl ChildGuard {
         }
         // SAFETY: a plain signal(2) by pid. The negative pid form targets every process in
         // the group this child leads (it was spawned with process_group(0)), not just it.
-        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+        let kill = || unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) } == 0;
+        // A Mac signals the members one after another and misses one being forked meanwhile.
+        let mut again = if cfg!(target_os = "macos") { 200 } else { 0 };
+        while kill() && again > 0 {
+            again -= 1;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let _ = self.0.wait();
     }
 }

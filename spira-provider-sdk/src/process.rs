@@ -22,6 +22,29 @@ pub fn info(pid: u32) -> Option<Info> {
     sys::info(pid)
 }
 
+/// SIGKILL to every process of `group`; an error when it has none. A Mac signals the
+/// members one after another, so one being forked meanwhile is missed: there it is sent again
+/// until no live member is left.
+pub fn kill_group(group: libc::pid_t) -> std::io::Result<()> {
+    if group <= 1 {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: a negative pid names that process group; no memory is touched.
+    let kill = || unsafe { libc::kill(-group, libc::SIGKILL) } == 0;
+    if !kill() {
+        return Err(std::io::Error::last_os_error());
+    }
+    #[cfg(target_os = "macos")]
+    for _ in 0..200 {
+        // waits-on: the killed members' exit; cap 200ms
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        if !kill() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Whether `pid` names a process, ended ones that are not reaped included.
 pub fn exists(pid: u32) -> bool {
     info(pid).is_some()
@@ -90,6 +113,24 @@ pub fn coalition_cpu_usec(coalition: u64) -> Option<u64> {
     sys::coalition_cpu_usec(coalition)
 }
 
+/// Pages `pid` has waited for the disk to read in.
+#[cfg(target_os = "macos")]
+pub fn page_ins(pid: u32) -> Option<u64> {
+    sys::page_ins(pid)
+}
+
+/// Times this thread has asked the kernel about a process, which on Linux is a read of `/proc`.
+#[cfg(target_os = "macos")]
+pub fn asked() -> u64 {
+    sys::asked()
+}
+
+/// Counts one more question in [`asked`].
+#[cfg(target_os = "macos")]
+pub(crate) fn asking() {
+    sys::asking();
+}
+
 /// The kernel's short name for the program `pid` runs, cut to its fixed length.
 pub fn name(pid: u32) -> Option<String> {
     sys::name(pid)
@@ -98,6 +139,13 @@ pub fn name(pid: u32) -> Option<String> {
 /// CPU `pid` has spent, in hundredths of a second.
 pub fn cpu_ticks(pid: u32) -> Option<u64> {
     sys::cpu_ticks(pid)
+}
+
+/// How long the threads of `pid` have stood ready to run, waiting for a CPU. Linux says it of each
+/// thread, in `/proc`.
+#[cfg(target_os = "macos")]
+pub fn cpu_wait(pid: u32) -> Option<std::time::Duration> {
+    sys::cpu_wait(pid)
 }
 
 /// A count that rises as `pid` writes. On Linux, every byte to files, pipes and sockets. macOS
@@ -306,7 +354,20 @@ mod sys {
         pub const ZOMBIE: u8 = 5;
     }
 
+    thread_local! {
+        static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    pub fn asked() -> u64 {
+        ASKED.with(std::cell::Cell::get)
+    }
+
+    pub(super) fn asking() {
+        ASKED.with(|n| n.set(n.get() + 1));
+    }
+
     fn sysctl(mib: &mut [libc::c_int], out: &mut [u8]) -> io::Result<usize> {
+        asking();
         let mut len = out.len();
         // SAFETY: both pointers and lengths are those of slices this call borrows.
         let rc = unsafe {
@@ -376,6 +437,7 @@ mod sys {
     }
 
     pub fn all() -> Vec<u32> {
+        asking();
         // SAFETY: a null buffer only asks how many there are.
         let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         let mut pids = vec![0 as libc::pid_t; usize::try_from(n).unwrap_or(0) + 256];
@@ -435,7 +497,12 @@ mod sys {
         Some(String::from_utf8_lossy(name).into_owned())
     }
 
+    pub fn page_ins(pid: u32) -> Option<u64> {
+        usage(pid).map(|u| u.ri_pageins)
+    }
+
     fn usage(pid: u32) -> Option<libc::rusage_info_v4> {
+        asking();
         // SAFETY: plain data, valid zeroed.
         let mut u: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
         // SAFETY: the flavor names the struct the pointer is to.
@@ -471,6 +538,16 @@ mod sys {
         let u = usage(pid)?;
         let nanos = nanos(u128::from(u.ri_user_time) + u128::from(u.ri_system_time))?;
         u64::try_from(nanos / 10_000_000).ok()
+    }
+
+    /// The kernel's runnable time takes in the time spent running.
+    pub fn cpu_wait(pid: u32) -> Option<std::time::Duration> {
+        let u = usage(pid)?;
+        let waited = u
+            .ri_runnable_time
+            .saturating_sub(u.ri_user_time + u.ri_system_time);
+        let waited = u64::try_from(nanos(u128::from(waited))?).ok()?;
+        Some(std::time::Duration::from_nanos(waited))
     }
 
     pub fn written(pid: u32) -> Option<u64> {
@@ -520,6 +597,7 @@ mod sys {
     }
 
     fn fds(pid: libc::c_int) -> io::Result<Vec<Fd>> {
+        asking();
         const WIDTH: usize = std::mem::size_of::<Fd>();
         let mut fds = vec![Fd::default(); 256];
         loop {
@@ -540,6 +618,7 @@ mod sys {
     }
 
     fn ask<const N: usize>(pid: libc::c_int, fd: i32, flavor: libc::c_int) -> Option<[u8; N]> {
+        asking();
         let mut out = [0u8; N];
         // SAFETY: the pointer and length are those of `out`.
         let got =
@@ -587,6 +666,7 @@ mod sys {
     }
 
     pub fn exe(pid: u32) -> Option<std::path::PathBuf> {
+        asking();
         let mut out = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: the pointer and length are those of `out`.
         let got = unsafe {
@@ -600,6 +680,7 @@ mod sys {
     }
 
     pub fn cwd(pid: u32) -> Option<std::path::PathBuf> {
+        asking();
         let mut out = [0u8; fdinfo::DIRS_SIZE];
         let size = fdinfo::DIRS_SIZE as libc::c_int;
         let pid = libc::c_int::try_from(pid).ok()?;
@@ -610,6 +691,7 @@ mod sys {
     }
 
     pub fn coalition(pid: u32) -> Option<u64> {
+        asking();
         const FLAVOR: libc::c_int = 20;
         let mut out = [0u64; 5];
         let size = std::mem::size_of_val(&out) as libc::c_int;
@@ -777,6 +859,57 @@ mod tests {
         assert!(resident_kib().unwrap() > 256);
         assert!(load_average().unwrap() >= 0.0);
         assert_eq!(boot_id().unwrap().len(), 36);
+    }
+
+    #[test_id(tz5admp)]
+    #[test]
+    fn a_killed_group_keeps_no_member_that_was_being_forked_meanwhile() {
+        use std::os::unix::process::CommandExt;
+        for _ in 0..20 {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", "for i in 1 2 3 4 5 6 7 8 9; do for j in 1 2 3 4 5 6 7 8 9; do sleep 5 & done; done; wait"])
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let group = child.id() as libc::pid_t;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            kill_group(group).unwrap();
+            child.wait().unwrap();
+            let left = || {
+                all()
+                    .into_iter()
+                    .filter_map(info)
+                    .any(|i| i.group == group as u32 && !i.ended && !i.exiting)
+            };
+            assert!(!left(), "a member of the killed group {group} runs on");
+        }
+        assert!(kill_group(1).is_err() && kill_group(0).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test_id(tdtrv9q)]
+    #[test]
+    fn threads_that_share_too_few_cpus_have_waited_and_a_sleeping_process_has_not() {
+        let cpus = std::thread::available_parallelism().unwrap().get();
+        let own = std::process::id();
+        let before = cpu_wait(own).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        std::thread::scope(|s| {
+            for _ in 0..cpus * 3 {
+                s.spawn(|| while std::time::Instant::now() < end {});
+            }
+        });
+        let waited = cpu_wait(own).unwrap() - before;
+        assert!(waited > std::time::Duration::from_millis(200), "{waited:?}");
+        let mut idle = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let waited = cpu_wait(idle.id()).unwrap();
+        idle.kill().unwrap();
+        idle.wait().unwrap();
+        assert!(waited < std::time::Duration::from_millis(100), "{waited:?}");
     }
 
     #[cfg(target_os = "macos")]
