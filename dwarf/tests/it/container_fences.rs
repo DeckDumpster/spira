@@ -716,6 +716,9 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
             .iter()
             .map(|a| {
                 let a = a.replace(&tree, "TREE").replace(&data, "LIVE");
+                if a.starts_with("spira.metrics_data=") && a.ends_with("/data") {
+                    return "OWNER".to_string();
+                }
                 match a.strip_prefix(&scratch).and_then(|r| r.split_once('/')) {
                     Some((_, rest)) => format!("WORK/{rest}"),
                     None if a.ends_with(&format!("-{unit}")) => "NAME".to_string(),
@@ -726,7 +729,12 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
         args.join(" ")
     };
     let head = "--name NAME --network none --pull never";
-    let common = "--rm --security-opt no-new-privileges -e GOMAXPROCS=1";
+    // A Mac's containers share the podman machine, so the launcher labels them as its own.
+    let label = match cfg!(target_os = "macos") {
+        true => "--label OWNER ",
+        false => "",
+    };
+    let common = format!("--rm {label}--security-opt no-new-privileges -e GOMAXPROCS=1");
     assert_eq!(
         recorded("victoria-metrics"),
         format!("{head} {common} -v WORK/data/vm:/storage docker.io/victoriametrics/victoria-metrics:v1.102.1 -storageDataPath=/storage -retentionPeriod=30d -httpListenAddr=:8428 -inmemoryDataFlushInterval=1m")
