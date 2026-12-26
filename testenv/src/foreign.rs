@@ -876,7 +876,7 @@ fn strip_xattrs(_: &Path) -> std::io::Result<()> {
 #[cfg(target_os = "linux")]
 fn strip_xattrs(path: &Path) -> std::io::Result<()> {
     use std::ffi::{CStr, CString};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 
     let c = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: a NUL-terminated path; a zero size only asks for the length.
