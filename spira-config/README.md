@@ -181,6 +181,7 @@ after one key (`SPIRA_RUN`, `COCKPIT_...`; upper case, digits and `_`) and holds
 | `SCHEMA=` | A value starting `REQUIRED:` marks the key required. |
 | `MAX=` | A hard ceiling for numeric keys. |
 | `DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'` ... | A block holding at most one `: "${KEY:=EXPR}"` statement, the default expression. |
+| `DEFAULT_MACOS<<'SPIRA_CONF_DEFAULT_EOF'` ... | The same, taken on a Mac in place of `DEFAULT`; only for a default that names something a Mac lacks. |
 
 The field name in `[spira]` is the key name without `SPIRA_`, lower-cased (`SPIRA_RUN` is `spira.run`;
 `COCKPIT_FOO` is `spira.cockpit_foo`). A key in both directories, or two files giving the same field, is

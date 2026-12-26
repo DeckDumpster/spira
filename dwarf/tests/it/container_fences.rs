@@ -83,7 +83,7 @@ esac
 /// metric `-` is a rule that always fires. A store that cannot be read is heard only from the rules
 /// whose provisioned `execErrState` is not `OK`. As the real one does, it takes each address from its
 /// environment, and evaluates often enough to fire only with the lowered interval in both its
-/// environment and the provisioning it has mounted, and no hold still counted in minutes.
+/// configuration and the provisioning it has mounted, and no hold still counted in minutes.
 const DRILL_GRAFANA: &str = r#"#!/bin/bash
 store="$1"
 mkdir -p "$STUB_DRILL"
@@ -91,10 +91,14 @@ touch "$STUB_DRILL/$store.samples"
 unreachable=""
 ! tr '\0' '\n' < "$STUB_RUNS/$store.args" | grep -qx -- -httpListenAddr=:8429 || unreachable=1
 args="$(tr '\0' '\n' < "$STUB_RUNS/${store%-v*}-g${store##*-v}.args")"
-grep -qx 'GF_UNIFIED_ALERTING_MIN_INTERVAL=10s' <<<"$args" || exit 0
+ini="$(grep -m1 ':/etc/grafana/grafana.ini:ro$' <<<"$args")"
+for clock in scheduler_tick_interval min_interval admin_config_poll_interval alertmanager_config_poll_interval; do
+    grep -qx "$clock = 1s" "${ini%%:*}" || exit 0
+done
+grep -qx 'enable = configurableSchedulerTick' "${ini%%:*}" || exit 0
 mounted="$(grep -m1 ':/etc/grafana/provisioning:ro$' <<<"$args")"
 intervals="$(grep -rhE '^[ -]*interval:' "${mounted%%:*}/alerting")"
-[ -n "$intervals" ] && ! grep -qv ': 10s$' <<<"$intervals" || exit 0
+[ -n "$intervals" ] && ! grep -qv ': 1s$' <<<"$intervals" || exit 0
 ! grep -rqE '^ *for: .*[mh]' "${mounted%%:*}/alerting" || exit 0
 errs="$(awk '/uid:/ {u=$NF} /execErrState:/ && $NF != "OK" {print u}' "${mounted%%:*}"/alerting/*.yaml)"
 while read -r uid address metric threshold; do
@@ -2296,6 +2300,29 @@ fn a_drill_whose_grafana_stopped_could_not_run_and_is_not_red_against_the_rule()
     assert!(
         out.contains(&format!(
             "could not run: {HELD_RULE}: could not ask whether Grafana was running after 3s: exit status: 1"
+        )) && !out.contains("red:"),
+        "{out}"
+    );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(toq0gmo)]
+#[test]
+fn a_drill_whose_grafana_ends_stops_waiting_long_before_its_cutoff() {
+    let mut rig = drill_rig(Backend::Podman);
+    rig.set("STUB_GRAFANA_EXITS", "1");
+    amend(
+        &rig,
+        &format!("spira/metrics/alert-drills/{HELD_RULE}.toml"),
+        "value = 3,",
+        "value = 0,",
+    );
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "120"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains(&format!(
+            "could not run: {HELD_RULE}: Grafana ended by itself within "
         )) && !out.contains("red:"),
         "{out}"
     );

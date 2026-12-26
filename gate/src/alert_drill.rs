@@ -27,7 +27,9 @@ const EVERY_RULE: [&str; 5] = [
     "gate/build.rs",
     "gate/src/run_guard.rs",
 ];
-const EVALUATION_SECS: u64 = 10;
+const EVALUATION_SECS: u64 = 1;
+/// How often a drill asks whether its Grafana is still there.
+const ALIVE: Duration = Duration::from_secs(5);
 const RECEIVER_PORT: u16 = 9999;
 const AT_ONCE: usize = 6;
 /// What the stand-in writes, ahead of anything else, when it could not take a post whole.
@@ -426,10 +428,34 @@ pub fn read_drill(content: &str) -> Result<Drill, String> {
     }
 }
 
-/// The staged copy evaluates every group each `EVALUATION_SECS`, and holds each rule for as many
-/// of those evaluations as its `for` spans of the tree's.
+/// Shortens each `group_wait` under a minute, which only batches a notification with its neighbours.
+/// A longer one is the route's point: an escalation must not post while the drill listens.
+fn hasten_waits(v: &mut Value) {
+    match v {
+        Value::Mapping(m) => {
+            for (key, value) in m.iter_mut() {
+                let batching = key.as_str() == Some("group_wait")
+                    && value
+                        .as_str()
+                        .and_then(duration)
+                        .is_some_and(|d| d < Duration::from_secs(60));
+                if batching {
+                    *value = format!("{EVALUATION_SECS}s").into();
+                } else {
+                    hasten_waits(value);
+                }
+            }
+        }
+        Value::Sequence(items) => items.iter_mut().for_each(hasten_waits),
+        _ => {}
+    }
+}
+
+/// The staged copy evaluates every group each `EVALUATION_SECS`, holds each rule for as many
+/// of those evaluations as its `for` spans of the tree's, and batches no notification longer.
 pub fn hasten(content: &str) -> Result<String, String> {
     let mut doc: Value = serde_yaml::from_str(content).map_err(|e| e.to_string())?;
+    hasten_waits(&mut doc);
     if let Some(groups) = doc.get_mut("groups").and_then(Value::as_sequence_mut) {
         for g in groups.iter_mut().filter_map(Value::as_mapping_mut) {
             let every = g
@@ -842,8 +868,20 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Grafana's own clocks: how often it evaluates, and how often it takes up provisioned routes, which
+/// is a minute unless told. In a file, as Grafana ignores the tick's environment variable.
+fn grafana_ini() -> String {
+    let every = format!("{EVALUATION_SECS}s");
+    format!(
+        "[feature_toggles]\nenable = configurableSchedulerTick\n[unified_alerting]\n\
+         scheduler_tick_interval = {every}\nmin_interval = {every}\ndisable_jitter = true\n\
+         admin_config_poll_interval = {every}\nalertmanager_config_poll_interval = {every}\n"
+    )
+}
+
 struct Stage {
     receiver: PathBuf,
+    ini: PathBuf,
     provisioning: PathBuf,
     hosts: PathBuf,
     addresses: BTreeSet<String>,
@@ -975,7 +1013,6 @@ fn drill_stack(
     .map(str::to_string)
     .to_vec();
     let mut env = vec![
-        format!("GF_UNIFIED_ALERTING_MIN_INTERVAL={EVALUATION_SECS}s"),
         "GF_ANALYTICS_REPORTING_ENABLED=false".into(),
         "GF_ANALYTICS_CHECK_FOR_UPDATES=false".into(),
         "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false".into(),
@@ -999,6 +1036,7 @@ fn drill_stack(
             format!("{}/alarm-token", system_paths::RUN),
         ),
         (stage.hosts.as_path(), format!("{etc}/hosts")),
+        (stage.ini.as_path(), format!("{etc}/grafana/grafana.ini")),
         (
             stage.provisioning.as_path(),
             format!("{etc}/grafana/provisioning"),
@@ -1023,7 +1061,7 @@ fn drill_stack(
         .map_err(|e| format!("could not start {}: {e}", args.grafana_image))?;
 
     let started = Instant::now();
-    let mut written = started;
+    let (mut written, mut seen) = (started, started);
     let mut waiting = stack.rules.clone();
     let mut heard = BTreeMap::new();
     let mut receiver_errors: Vec<String> = Vec::new();
@@ -1078,6 +1116,13 @@ fn drill_stack(
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err("the stand-in receiver ended".into()),
+        }
+        if seen.elapsed() >= ALIVE {
+            if client.is_gone(&grafana) {
+                let after = started.elapsed().as_secs();
+                return Err(format!("Grafana ended by itself within {after}s"));
+            }
+            seen = Instant::now();
         }
         if written.elapsed() >= REWRITE {
             write_samples(&client, &store, &samples)?;
@@ -1265,8 +1310,11 @@ fn stage(args: &Args, bounds: Bounds) -> Result<Staged, String> {
     std::fs::write(&receiver, RECEIVER)
         .and_then(|()| std::fs::set_permissions(&receiver, Permissions::from_mode(0o755)))
         .map_err(|e| format!("{}: {e}", receiver.display()))?;
+    let ini = args.work.join("grafana.ini");
+    std::fs::write(&ini, grafana_ini()).map_err(|e| format!("{}: {e}", ini.display()))?;
     let stage = Stage {
         receiver,
+        ini,
         provisioning: staged,
         hosts,
         addresses: read.addresses.clone(),
@@ -1733,7 +1781,7 @@ policies:
         }
         let staged: Value = serde_yaml::from_str(&hasten(rules).unwrap()).unwrap();
         assert_eq!(staged["groups"][0]["rules"][0]["for"], "0s");
-        assert_eq!(staged["groups"][0]["rules"][1]["for"], "30s");
+        assert_eq!(staged["groups"][0]["rules"][1]["for"], "3s");
     }
 
     #[test_id(ttvw25l)]
@@ -1807,11 +1855,15 @@ contactPoints:
       - uid: a
         for: 7m
         data: [{ model: { expr: 'up > 0' } }]
-        notification_settings: { group_interval: 5m }
+        notification_settings: { group_wait: 30s, group_interval: 5m }
+policies:
+  - routes: [{ group_wait: 10s, routes: [{ group_wait: 1h }] }]
 ";
         let mut want: Value = serde_yaml::from_str(before).unwrap();
-        want["groups"][0]["interval"] = "10s".into();
-        want["groups"][0]["rules"][0]["for"] = "20s".into();
+        want["groups"][0]["interval"] = "1s".into();
+        want["groups"][0]["rules"][0]["for"] = "2s".into();
+        want["groups"][0]["rules"][0]["notification_settings"]["group_wait"] = "1s".into();
+        want["policies"][0]["routes"][0]["group_wait"] = "1s".into();
         let after: Value = serde_yaml::from_str(&hasten(before).unwrap()).unwrap();
         assert_eq!(after, want);
     }
