@@ -242,6 +242,30 @@ pub fn write_exe(path: impl AsRef<Path>, body: &str) {
         .unwrap_or_else(|e| panic!("chmod 755 {}: {e}", path.display()));
 }
 
+/// [`write_exe`] for a script the code under test gives a few seconds to answer. A Mac inspects a
+/// new program before it first runs, one at a time for the whole machine, so among other tests' new
+/// programs a first run can start after the limit has passed. There the script is run once here,
+/// where it does nothing but leave.
+pub fn write_exe_answering(path: impl AsRef<Path>, body: &str) {
+    let path = path.as_ref();
+    let (interpreter, rest) = body.split_once('\n').expect("a script of several lines");
+    assert!(
+        interpreter.starts_with("#!") && interpreter.ends_with("sh"),
+        "a shell script: {interpreter}"
+    );
+    write_exe(
+        path,
+        &format!("{interpreter}\n[ -z \"${{INSPECTED_ONLY:-}}\" ] || exit 0\n{rest}"),
+    );
+    if cfg!(target_os = "macos") {
+        let ran = std::process::Command::new(path)
+            .env("INSPECTED_ONLY", "1")
+            .status()
+            .unwrap_or_else(|e| panic!("run {}: {e}", path.display()));
+        assert!(ran.success(), "{}: {ran}", path.display());
+    }
+}
+
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 thread_local! {

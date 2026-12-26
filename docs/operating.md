@@ -594,6 +594,8 @@ It refuses a file the manifest names and the download lacks, naming it, and a `<
 3. Put it in place with the database server stopped. `dolt-beads.service` refuses a manual stop; the
 comment in the unit says how to allow one. Move the old `<db>` out of the data directory
 (`spira.dolt_data`), move `<dir>/<db>` into it, restore that refusal and start the server. With
+the server up again, move `<run>/statutes` and `<run>/memories-cache.json` aside: they are copies of the old
+store that readers ask first, and each is made again from the new one. With
 `spira.dolt_durable` set, the start keeps a database already in the data directory, and `store-persist`
 copies it to the durable directory on a later pass.
 

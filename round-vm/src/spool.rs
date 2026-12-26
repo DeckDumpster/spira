@@ -898,7 +898,7 @@ mod tests {
         let run = |suites: &str, options: &str| {
             let d = TempDir::new();
             fs::create_dir_all(d.path().join("bin")).unwrap();
-            testkit::write_exe(
+            testkit::write_exe_answering(
                 d.path().join("bin/docker"),
                 &format!(
                     "#!/bin/bash\n[ \"$3\" = run ] && echo '50000 100000' || echo '{options}'\n"

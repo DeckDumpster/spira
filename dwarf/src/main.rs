@@ -44,6 +44,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("bash-stdin", |_| run_bash_stdin()),
     ("stop", run_stop),
     ("capacity", run_capacity),
+    (dwarf::script_holders::VERB, dwarf::script_holders::main),
     (dwarf::usage_reader::VERB, dwarf::usage_reader::main),
     ("transcript", run_transcript),
     ("convert-logs", run_convert_logs),

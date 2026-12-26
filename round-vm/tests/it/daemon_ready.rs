@@ -74,7 +74,7 @@ fn pass_probing(path: Path, info: &str, import: &str, run: &str, held_at: Option
     d.mkdir("sock");
     d.mkdir("round-vm");
     fs::write(d.join("round-vm/Cargo.toml"), "docker-rootless = []\n").unwrap();
-    testkit::write_exe(
+    testkit::write_exe_answering(
         d.path().join("docker"),
         &format!("#!/bin/bash\ncase \"$3\" in\ninfo) {info} ;;\nimport) {import} ;;\nrun) {run} ;;\nrm|rmi) echo \"$*\" >> \"$HOME/cleaned\" ;;\nesac\nexit 0\n"),
     );

@@ -119,6 +119,17 @@ pub fn page_ins(pid: u32) -> Option<u64> {
     sys::page_ins(pid)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn stat_fields(pid: u32) -> Option<Vec<String>> {
+    let stat = sys::text(&format!("{pid}/stat"))?;
+    Some(
+        sys::fields(&stat)?
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// Times this thread has asked the kernel about a process, which on Linux is a read of `/proc`.
 #[cfg(target_os = "macos")]
 pub fn asked() -> u64 {
@@ -200,13 +211,13 @@ mod sys {
     use std::io;
     use std::path::Path;
 
-    fn text(rest: &str) -> Option<String> {
+    pub(super) fn text(rest: &str) -> Option<String> {
         std::fs::read_to_string(Path::new(PROC).join(rest)).ok()
     }
 
     /// The fields of `stat` after the command name, which may hold spaces and parens: from field
     /// 3, the state.
-    fn fields(stat: &str) -> Option<Vec<&str>> {
+    pub(super) fn fields(stat: &str) -> Option<Vec<&str>> {
         Some(stat[stat.rfind(')')? + 1..].split_whitespace().collect())
     }
 

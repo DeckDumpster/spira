@@ -114,7 +114,11 @@ ctr_select grafana-load "$scratch" || exit 75
 images=("$GRAFANA_IMAGE")
 [ "$drill" = 0 ] || images+=("${VM_IMAGE:?grafana-load: stack.env gives no VM_IMAGE}")
 for image in "${images[@]}"; do
-    ctr_image_present "$image" || { echo "grafana-load: could not run: $CTR_BACKEND has no $image and the fence pulls nothing" >&2; exit 75; }
+    ctr_image_present grafana-load "$image"; case $? in
+        0) ;;
+        1) echo "grafana-load: could not run: $CTR_BACKEND has no $image and the fence pulls nothing" >&2; exit 75 ;;
+        *) exit 75 ;;
+    esac
 done
 plugins="$(ctr_grafana_plugin_dir grafana-load "$VL_PLUGIN")" || exit 75
 

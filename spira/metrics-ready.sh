@@ -137,11 +137,13 @@ for part in "${PARTS[@]}"; do
     fi
     name="$run_id-$unit" log="$work/$unit.log"
     : > "$log"
-    if ! ctr_image_present "$image"; then
-        unrunnable=$((unrunnable + 1))
-        echo "metrics-ready: could not run: $CTR_BACKEND has no $image for $unit and the fence pulls nothing" >&2
-        continue
-    fi
+    ctr_image_present metrics-ready "$image"; case $? in
+        0) ;;
+        1) unrunnable=$((unrunnable + 1))
+           echo "metrics-ready: could not run: $CTR_BACKEND has no $image for $unit and the fence pulls nothing" >&2
+           continue ;;
+        *) unrunnable=$((unrunnable + 1)); continue ;;
+    esac
     if [ "$part" = grafana ]; then
         plugins="$(. "$TREE/spira/metrics/stack.env" && ctr_grafana_plugin_dir metrics-ready "$VL_PLUGIN")" || { unrunnable=$((unrunnable + 1)); continue; }
         [ -z "$plugins" ] || args=(-v "$plugins:/var/lib/grafana/plugins:ro" "${args[@]}")

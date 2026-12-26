@@ -3950,6 +3950,7 @@ impl<'a> Run<'a> {
                     &self.s.bead,
                 ))
             }),
+            last_write: std::sync::Mutex::new(trace::LastWrite::default()),
         };
         let stop = Arc::clone(&self.stop);
         let shutdown = Arc::clone(&self.hb_shutdown);
@@ -3995,6 +3996,7 @@ pub struct RealBeat<'a> {
     pub executor: Option<crate::executor::Registered>,
     /// Present for a persona that builds, which is the one that writes branch code.
     pub overlap: Option<std::sync::Mutex<crate::overlap::Notifier>>,
+    pub last_write: std::sync::Mutex<trace::LastWrite>,
 }
 
 /// The reader of a session's trace for its account's usage; `None` on the default sign-in.
@@ -4056,7 +4058,33 @@ impl Beat for RealBeat<'_> {
                 .filter(|t| !t.is_empty())
                 .and_then(|t| t.parse::<i64>().ok())
         });
-        trace::dwarf_fuse_minutes(&self.work, commit_ahead_ts, (self.clock)())
+        let last_write = self
+            .last_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .newest(
+                &self.work,
+                || {
+                    let o = self
+                        .git
+                        .git(&self.work, &["rev-parse", "--git-path", "index"]);
+                    let at = o.text();
+                    (o.success() && !at.is_empty()).then(|| self.work.join(at))
+                },
+                || {
+                    let o = self.git.git(&self.work, &["ls-files", "-z"]);
+                    if !o.success() {
+                        return Vec::new();
+                    }
+                    o.text()
+                        .split('\0')
+                        .filter(|p| !p.is_empty())
+                        .map(PathBuf::from)
+                        .collect()
+                },
+                trace::lstat_mtime,
+            );
+        trace::dwarf_fuse_minutes(&self.work, commit_ahead_ts, last_write, (self.clock)())
     }
     fn trace_last(&self, n: usize) -> String {
         let t = trace::trace_last(&saga::saga_path(&self.logf), &self.mark);

@@ -39,6 +39,14 @@ pub fn process_start(pid: u32) -> Option<u64> {
     crate::process::info(pid).map(|i| i.start)
 }
 
+/// The fields of `/proc/<pid>/stat` after the command name, from field 3 (the state); `None`
+/// when the process does not exist. Executors built on 0.1 call it; [`crate::process`] answers on
+/// every system.
+#[cfg(target_os = "linux")]
+pub fn process_stat_fields(pid: u32) -> Option<Vec<String>> {
+    crate::process::stat_fields(pid)
+}
+
 /// Whether a marked compile in `dir` still runs: any marker whose process is running now.
 pub fn compiling(dir: &Path) -> bool {
     any_running(dir, &process_start)
