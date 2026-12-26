@@ -44,7 +44,9 @@ pub fn verb(words: &[String]) -> Result<i32, String> {
         active: unit_active,
     };
     // Every program started from here reads this VM's settings; nothing else runs yet.
-    std::env::set_var(TOML_ENV, config_layers(&site.root));
+    for (key, value) in settings(&site.root) {
+        std::env::set_var(key, value);
+    }
     let args = Args::parse(rest)?;
     let round = args.name("round")?;
     match verb.as_str() {
@@ -270,8 +272,10 @@ impl Site {
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path={}", runtime.join("bus").display()),
             ),
-            (TOML_ENV, config_layers(&self.root)),
-        ] {
+        ]
+        .into_iter()
+        .chain(settings(&self.root))
+        {
             c.arg(format!("--setenv={k}={v}"));
         }
         c
@@ -412,10 +416,15 @@ impl Site {
     }
 }
 
-/// The complete fixture document of the tree the driver was built from, under this VM's own values.
-pub fn config_layers(root: &Path) -> String {
-    let at = |name: &str| root.join(name).display().to_string();
-    format!("{}:{}", at("complete.toml"), at("vm.toml"))
+/// Where a program finds its settings: the registry and the complete fixture document of the tree
+/// the driver was built from, and this VM's own values over them.
+fn settings(root: &Path) -> [(&'static str, String); 2] {
+    let home = root.join("src/spira");
+    let layers = [home.join("testlib/complete.toml"), root.join("vm.toml")];
+    [
+        ("SPIRA_HOME", home.display().to_string()),
+        (TOML_ENV, layers.map(|l| l.display().to_string()).join(":")),
+    ]
 }
 
 #[cfg(test)]

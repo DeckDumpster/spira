@@ -33,8 +33,8 @@ In the VM, under `/root/spira-rounds`:
 | `store.git` | the commits sent for passes, under `refs/passes/<pass>/`, and the driver's source |
 | `passes/<pass>/` | a pass's checkouts, its job, and its exit code once it has ended |
 | `homes/<n>/`, `homes/<n>.pass` | the home a pass runs in, and the pass that holds it |
-| `src/` | the checkout the driver is built from, with its build |
-| `complete.toml`, `vm.toml` | the worker's configuration: the tree's complete fixture document, and this VM's own values over it |
+| `src/` | the checkout the driver is built from, with its build; the worker reads its settings registry and complete fixture document there |
+| `vm.toml` | this VM's own settings, over that document |
 
 ## How it works
 

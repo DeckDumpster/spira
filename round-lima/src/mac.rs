@@ -421,7 +421,6 @@ fn driver(tree: &Path, commit: &str, files: &Path) -> Result<(), String> {
             "installing the driver",
         )?;
     }
-    write(&files.join("spira/testlib/complete.toml"), "complete.toml")?;
     let own = files.join("vm.toml");
     std::fs::write(&own, vm_config()).map_err(|e| format!("{}: {e}", own.display()))?;
     write(&own, "vm.toml")?;
