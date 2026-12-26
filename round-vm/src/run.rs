@@ -522,6 +522,16 @@ sccache_end() {
 /// What the round runs to start and stop its cache server.
 pub const SCCACHE_SERVER_FNS: &str = sccache_server_fn!();
 
+/// The system's folders on a round's `PATH`. A Mac's own lack `timeout`, `flock` and `setsid`, so
+/// there the pinned folder the script was started with, the one holding `setsid`, comes first.
+macro_rules! system_path {
+    () => {
+        r#"system_path="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+if [ "$(uname)" = Darwin ] && setsid_at="$(command -v setsid)"; then system_path="${setsid_at%/*}:$system_path"; fi
+"#
+    };
+}
+
 /// The container client a pass starts its containers with, on the backend the host sent (`$27`, `$28`):
 /// a round VM's is always Podman. An unusable backend is a fault with no verdict, never an absent image.
 macro_rules! container_client_fn {
@@ -595,7 +605,9 @@ pub const FOREIGN_SCRIPT: &str = concat!(
 host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-" ctr_backend="${27}" ctr_endpoint="${28:-}" ctr_fit_secs="${30}"
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export pids_limit
-export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+"#,
+    system_path!(),
+    r#"export PATH="$system_path"
 rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list
 "#,
     round_copy_fn!(),
@@ -910,6 +922,7 @@ macro_rules! round_script {
     r#"set -Eeuo pipefail
 unset SPIRA_HOME
 "#,
+    system_path!(),
     pass_home_export!(),
     r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
@@ -965,7 +978,7 @@ drop_probe_fixture() {
 setup_unbuilt() {
     printf 'phase=%s\n' "$1" > ~/round-unbuilt || return 1
     printf '%s' "$deny_list" > ~/round-deny-list || return 1
-    printf 'export PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\nexport SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$HOME/spira-env/bin:${CARGO_HOME:-}/bin:$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" "$HOME/round-deny-list" "$members" > "$HOME/round-launcher.env"
+    printf 'export PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\nexport SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$HOME/spira-env/bin:${CARGO_HOME:-}/bin:$HOME/.cargo/bin:$system_path" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" "$HOME/round-deny-list" "$members" > "$HOME/round-launcher.env"
 }
 round_exit() {
     local rc=$? dir="$HOME/round-work/.runtime/spira/batch-results" i
@@ -997,7 +1010,7 @@ case "$testenv_network" in default|offline) ;; *) echo "round-vm: the host sent 
 case "$testenv_fixture_security" in '["'*'"]') ;; *) echo "round-vm: the host sent no testenv fixture security profile ('$testenv_fixture_security'); a round never takes it from the tree" >&2; exit 2 ;; esac
 case "$tailscale" in true|false) ;; *) echo "round-vm: the host sent no tailscale setting ('$tailscale'); a round never takes it from the tree" >&2; exit 2 ;; esac
 t_start=$(date +%s)
-export PATH="${cache_home:-$HOME/.cargo}/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="${cache_home:-$HOME/.cargo}/bin:$system_path"
 if ! command -v cargo >/dev/null 2>&1; then
     echo "round-vm: cargo not found on PATH ($PATH) — the template is missing a Rust toolchain" >&2
     exit 127
@@ -1109,7 +1122,7 @@ if ! build_env; then
     fi
 fi
 env_path="$(readlink -f "$HOME/spira-env")"
-export PATH="$HOME/spira-env/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="$HOME/spira-env/bin:$HOME/.cargo/bin:$system_path"
 echo "round-vm: spira-env $env_path ($(dolt version | head -n1))" >&2
 # sp-xjnzl-2: warm conf.sh's own generated fragment (conf.d.keys.generated.sh —
 # gitignored, never present after a fresh clone) ONCE,
@@ -1180,7 +1193,7 @@ fi
 command -v bwrap >/dev/null || { echo "round-vm: installing bubblewrap (the image has none)" >&2; DEBIAN_FRONTEND=noninteractive apt-get update -qq >&2 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >&2; }
 "#,
     $vm_only,
-    r#"export PATH="$CARGO_HOME/bin:$HOME/spira-env/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+    r#"export PATH="$CARGO_HOME/bin:$HOME/spira-env/bin:$HOME/.cargo/bin:$system_path"
 rustc_id="$(rustc -vV | sed -n 's/^\(release\|commit-hash\): //p' | tr '\n' ' ')"
 echo "round-vm: round rustc $rustc_id" >&2
 if [ -d ~/round-work/target ] && [ "$(cat ~/round-work/target/.rustc-id 2>/dev/null)" != "$rustc_id" ]; then
@@ -1581,7 +1594,7 @@ prune_other_releases "$rel_sha"
 export SPIRA_RELEASE="$HOME/round-releases/$rel_sha"
 export SPIRA_HOME="$SPIRA_RELEASE/spira"
 export SPIRA_REPO="$HOME/round-work"
-export PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:$system_path"
 got="$(command -v spira-config || true)"
 if [ "$got" != "$SPIRA_RELEASE/bin/spira-config" ]; then
     echo "round-vm: spira-config resolves to ${got:-nothing}, not the staged release $SPIRA_RELEASE" >&2
@@ -11224,7 +11237,9 @@ sleep() {{ :; }}
             check < clone,
             "cargo must be checked before the clone, not after it fails"
         );
-        let path_export = REMOTE_SCRIPT.find(r#"export PATH="${cache_home:-$HOME/.cargo}/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin""#).expect("puts cargo's install dirs on PATH");
+        let path_export = REMOTE_SCRIPT
+            .find(r#"export PATH="${cache_home:-$HOME/.cargo}/bin:$system_path""#)
+            .expect("puts cargo's install dirs on PATH");
         assert!(
             path_export < check,
             "PATH must be widened before the check that reads it"

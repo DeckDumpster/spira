@@ -881,7 +881,15 @@ mod tests {
                     .filter_map(info)
                     .any(|i| i.group == group as u32 && !i.ended && !i.exiting)
             };
-            assert!(!left(), "a member of the killed group {group} runs on");
+            // A member takes a moment to act on its signal; one that missed it sleeps for 5 s.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(2); // clock-safe: a survivor outlasts it
+            while left() {
+                assert!(
+                    std::time::Instant::now() < end, // clock-safe: the same cap
+                    "a member of the killed group {group} runs on"
+                );
+                std::thread::yield_now();
+            }
         }
         assert!(kill_group(1).is_err() && kill_group(0).is_err());
     }

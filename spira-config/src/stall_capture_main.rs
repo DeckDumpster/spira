@@ -70,6 +70,23 @@ fn say_file(out: &mut impl Write, path: &str, label: &str) {
     }
 }
 
+/// What each thread is doing: a Mac names no wait channel.
+#[cfg(target_os = "macos")]
+fn say_threads(out: &mut impl Write, pid: u32) {
+    let threads = match spira_provider_sdk::thread::of(pid) {
+        Ok(t) => t,
+        Err(e) => return say(out, &format!("threads: unreadable: {}", why(&e))),
+    };
+    for (id, name, doing) in threads.iter().take(MAX_THREADS) {
+        let name = if name.is_empty() { "?" } else { name };
+        say(out, &format!("threads: thread {id} {name}: {doing}"));
+    }
+    if let Some(more @ 1..) = threads.len().checked_sub(MAX_THREADS) {
+        say(out, &format!("threads: {more} more not listed"));
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn say_threads(out: &mut impl Write, pid: u32) {
     let tids = match std::fs::read_dir(format!("{}/{pid}/task", system_paths::PROC)) {
         Ok(d) => {
