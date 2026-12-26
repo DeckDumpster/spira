@@ -20,7 +20,7 @@ fn client_functions() -> &'static str {
 /// container, `calls` the arguments of every call, `down` makes every call fail.
 fn fake_docker(dir: &Path) {
     fs::create_dir_all(dir.join("containers")).unwrap();
-    testkit::write_exe(
+    testkit::write_exe_answering(
         dir.join("docker"),
         r#"#!/bin/sh
 st="${FAKE_DOCKER_STATE:?}"
@@ -46,7 +46,7 @@ run) shift
 esac
 "#,
     );
-    testkit::write_exe(
+    testkit::write_exe_answering(
         dir.join("podman"),
         "#!/bin/sh\necho \"$*\" >> \"${FAKE_DOCKER_STATE:?}/podman-calls\"\nexit 1\n",
     );
@@ -291,7 +291,7 @@ fn cargo_dir(tag: &str) -> testkit::TempDir {
 fn host_preflight_finds_cargo_under_the_configured_cache_home_not_home() {
     let home = testkit::TempDir::new("ci-pf-home");
     let cache = cargo_dir("ci-pf-cache");
-    testkit::write_exe(
+    testkit::write_exe_answering(
         cache.path().join("bin/podman"),
         "#!/bin/sh\ncase \"$1\" in info) echo host;; esac\nexit 0\n",
     );
@@ -311,7 +311,7 @@ fn host_preflight_finds_cargo_under_the_configured_cache_home_not_home() {
 fn preflight_refuses_an_absent_image_before_any_checkout_or_build() {
     let home = testkit::TempDir::new("ci-pf-home-img");
     let cache = cargo_dir("ci-pf-cache-img");
-    testkit::write_exe(
+    testkit::write_exe_answering(
         cache.path().join("bin/podman"),
         "#!/bin/sh\ncase \"$1\" in info) echo host; exit 0;; esac\necho 'Error: image not known' >&2\nexit 125\n",
     );
@@ -335,7 +335,7 @@ fn preflight_refuses_an_absent_image_before_any_checkout_or_build() {
 fn preflight_passes_a_present_image_on_to_the_checkout() {
     let home = testkit::TempDir::new("ci-pf-home-img-ok");
     let cache = cargo_dir("ci-pf-cache-img-ok");
-    testkit::write_exe(
+    testkit::write_exe_answering(
         cache.path().join("bin/podman"),
         "#!/bin/sh\ncase \"$1\" in info) echo host;; image) echo sha256:abc;; esac\nexit 0\n",
     );
@@ -398,7 +398,7 @@ fn podman_shell(dir: &Path, home: &Path, deadline_secs: u64, script: &str) -> (i
 #[test]
 fn a_podman_that_never_answers_is_cut_at_the_configured_deadline_and_the_line_says_so() {
     let dir = testkit::TempDir::new("ctr-fit-hang");
-    testkit::write_exe(dir.path().join("podman"), "#!/bin/sh\nexec sleep 30\n");
+    testkit::write_exe_answering(dir.path().join("podman"), "#!/bin/sh\nexec sleep 30\n");
     let home = testkit::TempDir::new("ctr-fit-hang-home");
     let (code, out) = podman_shell(dir.path(), home.path(), 1, "ctr_fit || exit 2\n");
     assert_eq!(code, 2, "{out}");
@@ -412,7 +412,7 @@ fn a_podman_that_never_answers_is_cut_at_the_configured_deadline_and_the_line_sa
 #[test]
 fn a_podman_that_refuses_is_quoted_in_its_own_words_and_not_called_cut() {
     let dir = testkit::TempDir::new("ctr-fit-refuse");
-    testkit::write_exe(
+    testkit::write_exe_answering(
         dir.path().join("podman"),
         "#!/bin/sh\necho 'cannot connect to the socket' >&2\nexit 125\n",
     );
@@ -431,7 +431,7 @@ fn a_podman_that_refuses_is_quoted_in_its_own_words_and_not_called_cut() {
 fn preflight_refuses_a_missing_or_unknown_network_profile_before_any_checkout() {
     let home = testkit::TempDir::new("ci-pf-home-net");
     let cache = cargo_dir("ci-pf-cache-net");
-    testkit::write_exe(
+    testkit::write_exe_answering(
         cache.path().join("bin/podman"),
         "#!/bin/sh\ncase \"$1\" in info) echo host;; esac\nexit 0\n",
     );
@@ -462,7 +462,7 @@ fn preflight_refuses_a_missing_or_unknown_network_profile_before_any_checkout() 
 fn preflight_refuses_a_missing_fixture_security_value_before_any_checkout() {
     let home = testkit::TempDir::new("ci-pf-home-sec");
     let cache = cargo_dir("ci-pf-cache-sec");
-    testkit::write_exe(
+    testkit::write_exe_answering(
         cache.path().join("bin/podman"),
         "#!/bin/sh\ncase \"$1\" in info) echo host;; esac\nexit 0\n",
     );

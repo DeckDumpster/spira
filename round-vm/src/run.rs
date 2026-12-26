@@ -6844,7 +6844,7 @@ mod tests {
                     "docker-rootless = []\n",
                 )
                 .unwrap();
-                testkit::write_exe(
+                testkit::write_exe_answering(
                     d.path().join("docker"),
                     &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\ncase \"$3\" in\nrun) echo '50000 100000' ;;\nps|images|volume) [ -e \"$HOME/unlisted\" ] && rm \"$HOME/unlisted\" && exit 1; cat \"$HOME/$3\" 2>/dev/null; exit 0 ;;\n*) echo '{options}' ;;\nesac\n"),
                 );

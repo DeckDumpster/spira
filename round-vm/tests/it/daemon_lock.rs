@@ -198,7 +198,7 @@ fn a_rounds_daemon_probe_waits_for_the_holder_before_it_calls_the_daemon() {
         "docker-rootless = []\n",
     )
     .unwrap();
-    testkit::write_exe(
+    testkit::write_exe_answering(
         daemon.dir.path().join("docker"),
         "#!/bin/bash\necho called >> \"$HOME/calls\"\n[ \"$3\" = run ] && echo '50000 100000' || echo '[name=rootless]'\n",
     );
