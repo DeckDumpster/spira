@@ -424,7 +424,8 @@ fn driver(tree: &Path, commit: &str, files: &Path) -> Result<(), String> {
     write(&files.join("spira/testlib/complete.toml"), "complete.toml")?;
     let own = files.join("vm.toml");
     std::fs::write(&own, vm_config()).map_err(|e| format!("{}: {e}", own.display()))?;
-    write(&own, "vm.toml")
+    write(&own, "vm.toml")?;
+    answers()
 }
 
 /// Ubuntu keeps an unprivileged `bwrap` from mounting, and a pass on an executor, unlike one on a
@@ -451,10 +452,25 @@ fn kernel_settings() -> Result<(), String> {
 fn write(from: &Path, name: &str) -> Result<(), String> {
     let file = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
     let to = in_vm(name);
+    let script = format!("cat > {to}.part && mv {to}.part {to}");
     succeed(
-        root(&["install", "-m", "644", system_paths::DEV_STDIN, &to])?.stdin(file),
+        root(&["sh", "-c", &script])?.stdin(file),
         &format!("writing {to}"),
     )
+}
+
+/// The worker answers for an image only once its configuration and its container store both do.
+fn answers() -> Result<(), String> {
+    let asked = output(
+        guest_command(&["image", "--round", "setup", "--tag", "none"])?.stdin(Stdio::null()),
+    )?;
+    if asked.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "the VM's worker does not answer: {}",
+        String::from_utf8_lossy(&asked.stderr).trim()
+    ))
 }
 
 /// The keys the worker reads that must name this VM, over the tree's complete fixture document.
