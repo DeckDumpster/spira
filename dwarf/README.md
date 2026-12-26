@@ -28,6 +28,7 @@ directory; without it the directory is `SPIRA_HOME`, else `<release>/spira`.
 | `dwarf fast-tier <repo> <work> <branch> <base>` | Run the pre-handoff checks on a checkout; a `spira/<id>` branch names the item. Exit 0 green, 1 red, 2 usage, 3 a tool failure that judges nothing. |
 | `dwarf search-fence [--run <dir> --worktree <dir>] [--call]` | A fence (below): recursive searches of the run directory, and the store binaries. |
 | `dwarf tools-fence --allow <rules> --deny <rules> [--worktree <dir>] [--call]` | A fence (below): an enforced rune's `RUNE_TOOLS` and `RUNE_DENIED_TOOLS`. A command runs when every part of it is allowed, or writes nothing, and none is denied; a change to a file needs an `Edit(..)` rule. |
+| `dwarf script-holders` | Reads scripts on stdin, one a line, and prints `<pids><TAB><script>` for each that a live process is executing. `script-running-guard.sh` asks it. |
 | `dwarf bash-stdin` | PreToolUse hook for shell calls: prints the command of a heredoc-bearing call wrapped in `{ …; } </dev/null` (inherited stdin at end of file, no `exec`), or nothing; nothing in a `dontAsk` session, whose allow list would refuse the wrapped command. Always exits 0. |
 | `dwarf box-drill [--repo <name>] [--sign-in <tool>:<dir> \| --stand-in] [--test "<args>"]` | Run every `work` command a builder needs in the box (below, "The box drill"). Exit 0 all ran and nothing left, 1 otherwise, 2 it could not be set up. |
 | `dwarf dwarf-named <pidfile>` | Print the name of the dwarf that owns an identity file, or `?`. |

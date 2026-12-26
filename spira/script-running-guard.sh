@@ -17,13 +17,10 @@ fi
 shift
 fence_read script-running-guard "$here/../bin" "${1:-}"
 
-printf '%s' "$CALL_COMMAND" |
-    GUARD_KIND="$CALL_KIND" GUARD_NAME="$CALL_NAME" GUARD_PATHS="$CALL_PATHS" GUARD_CWD="$CALL_CWD" \
-    PROC_ROOT="${SPIRA_PROC_ROOT:-/proc}" python3 -c '
+scripts="$(printf '%s' "$CALL_COMMAND" |
+    GUARD_KIND="$CALL_KIND" GUARD_PATHS="$CALL_PATHS" GUARD_CWD="$CALL_CWD" python3 -c '
 import os, re, shlex, sys
 
-proc = os.environ["PROC_ROOT"]
-tool = os.environ["GUARD_NAME"]
 kind = os.environ["GUARD_KIND"]
 cmd = sys.stdin.read()
 cwd = os.environ["GUARD_CWD"] or os.getcwd()
@@ -79,54 +76,14 @@ cands = [c for c in dict.fromkeys(cands) if os.path.isfile(c)]
 if not cands:
     sys.exit(0)
 
-SHELLS = {"bash", "sh", "dash", "zsh", "ksh", "ash"}
-me = str(os.getpid())
-hits = {c: [] for c in cands}
-for pid in os.listdir(proc):
-    if not pid.isdigit() or pid == me:
-        continue
-    pd = os.path.join(proc, pid)
-    try:
-        argv = open(os.path.join(pd, "cmdline"), "rb").read().split(b"\0")
-        argv = [a.decode("utf-8", "replace") for a in argv if a]
-    except OSError:
-        continue
-    try:
-        pcwd = os.readlink(os.path.join(pd, "cwd"))
-    except OSError:
-        pcwd = "/"
-    found = set()
-    if argv and os.path.basename(argv[0]).lstrip("-") in SHELLS:
-        for a in argv[1:]:
-            if a.startswith("-") or not a:
-                continue
-            r = resolve(a, pcwd)
-            if r in hits:
-                found.add(r)
-    try:
-        for fd in os.listdir(os.path.join(pd, "fd")):
-            try:
-                r = os.path.realpath(os.readlink(os.path.join(pd, "fd", fd)))
-            except OSError:
-                continue
-            if r in hits:
-                found.add(r)
-    except OSError:
-        pass
-    for r in found:
-        hits[r].append(pid)
-
-bad = {c: p for c, p in hits.items() if p}
-if not bad:
-    sys.exit(0)
-for c, p in bad.items():
-    sys.stderr.write(
-        "script-running-guard: BLOCKED %s: %s is being executed by live process(es) %s. "
-        "A shell reads its script as it runs, so an in-place write shifts the text under it. "
-        "Write a sibling temp file and mv it over the path (atomic replace; the running shell "
-        "keeps the old inode), or set SCRIPT_RUNNING_EDIT_CONSIDERED=1.\n" % (tool, c, ",".join(p)))
-sys.exit(2)
-'
-rc=$?
-[ "$rc" != 0 ] || fence_allow
-exit "$rc"
+print("\n".join(cands))
+')" || fence_refuse "the scripts it writes cannot be read"
+[ -n "$scripts" ] || fence_allow
+held="$("$here/../bin/dwarf" script-holders <<<"$scripts")" ||
+    fence_refuse "which scripts are running cannot be read"
+[ -n "$held" ] || fence_allow
+while IFS=$'\t' read -r pids script; do
+    printf 'script-running-guard: BLOCKED %s: %s is being executed by live process(es) %s. A shell reads its script as it runs, so an in-place write shifts the text under it. Write a sibling temp file and mv it over the path (atomic replace; the running shell keeps the old inode), or set SCRIPT_RUNNING_EDIT_CONSIDERED=1.\n' \
+        "$CALL_NAME" "$script" "$pids" >&2
+done <<<"$held"
+exit 2

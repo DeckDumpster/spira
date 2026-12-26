@@ -40,6 +40,7 @@ pub mod ports;
 pub mod restrict;
 pub mod run;
 pub mod rune_keys;
+pub mod script_holders;
 pub mod seam;
 pub mod search_fence;
 pub mod session;
