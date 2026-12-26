@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -54,12 +54,21 @@ impl Process {
             socket: listening,
         };
         let exit = pidfd(process.child.id()).expect("mosquitto is not reaped yet");
-        let [said, exited] = readable([notify.as_raw_fd(), exit.as_raw_fd()], FAILSAFE);
-        if !said && exited {
+        if !process.reported_ready(&notify, &exit) {
             panic!(
                 "mosquitto exited before it reported ready: {}",
                 process.child.wait()
             );
+        }
+        process
+    }
+
+    /// Whether it became ready; false once it has exited instead.
+    #[cfg(target_os = "linux")]
+    fn reported_ready(&self, notify: &UnixDatagram, exit: &OwnedFd) -> bool {
+        let [said, exited] = readable([notify.as_raw_fd(), exit.as_raw_fd()], FAILSAFE);
+        if !said && exited {
+            return false;
         }
         assert!(said, "mosquitto never reported ready in {FAILSAFE:?}");
         let mut buf = [0u8; 64];
@@ -67,7 +76,21 @@ impl Process {
             .recv(&mut buf)
             .expect("read the readiness notification");
         assert_eq!(&buf[..n], b"READY=1", "mosquitto's first notification");
-        process
+        true
+    }
+
+    /// Whether it became ready; false once it has exited instead. Built without systemd it
+    /// notifies nobody, so its listener is asked.
+    #[cfg(not(target_os = "linux"))]
+    fn reported_ready(&self, _notify: &UnixDatagram, exit: &OwnedFd) -> bool {
+        let deadline = crate::Deadline::after(FAILSAFE);
+        while std::os::unix::net::UnixStream::connect(self.listening()).is_err() {
+            deadline.left("mosquitto never listened");
+            if readable([exit.as_raw_fd()], POLL)[0] {
+                return false;
+            }
+        }
+        true
     }
 
     fn listening(&self) -> &Path {
