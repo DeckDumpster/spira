@@ -167,7 +167,7 @@ fn in_vm(rel: &str) -> String {
     dir.join(rel).display().to_string()
 }
 
-fn push(tree: &Path, commit: &str, to: &str) -> Result<Output, String> {
+fn push(tree: &Path, refs: &[String]) -> Result<Output, String> {
     let ssh = format!("ssh -F {}", shell_quote(&ssh_config()?.to_string_lossy()));
     output(
         Command::new("git")
@@ -177,12 +177,16 @@ fn push(tree: &Path, commit: &str, to: &str) -> Result<Output, String> {
             .args(["push", "-q", "--force", "--no-verify"])
             .arg("--receive-pack=sudo -H git-receive-pack")
             .arg(format!("{}:{}", address(), in_vm("store.git")))
-            .arg(format!("{commit}:{to}")),
+            .args(refs),
     )
 }
 
 fn prepare(round: &str, name: &str, tree: &Path, commit: &str) -> Result<i32, String> {
-    let pushed = push(tree, commit, &format!("refs/passes/{round}/{name}"))?;
+    let refs = [
+        format!("{commit}:{}", guest::pushed(round, name)),
+        format!("refs/tags/*:{}/*", guest::pushed_tags(round, name)),
+    ];
+    let pushed = push(tree, &refs)?;
     if !pushed.status.success() {
         eprint!("{}", String::from_utf8_lossy(&pushed.stderr));
         // git reports a lost connection and a bad commit alike, so the VM itself is asked.
@@ -367,7 +371,7 @@ fn driver(tree: &Path, commit: &str, files: &Path) -> Result<(), String> {
         &["git", "init", "-q", "--bare", &store],
         "making the VM's store",
     )?;
-    let pushed = push(tree, commit, "refs/driver/src")?;
+    let pushed = push(tree, &[format!("{commit}:refs/driver/src")])?;
     if !pushed.status.success() {
         return Err(format!(
             "sending {commit}: {}",

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use round_vm::executor::{NOTHING_THERE, PASS_LOG};
 use round_vm::procs::FileLock;
-use spira_config::process::TOML_ENV;
+use spira_config::process::{HOME_ENV, TOML_ENV};
 
 use crate::args::Args;
 
@@ -220,11 +220,14 @@ impl Site {
             .args(["clone", "-q", "--shared", "--no-checkout"])
             .arg(self.store())
             .arg(&tree))?;
-        let pushed = format!("refs/passes/{round}/{name}");
-        ok(Command::new("git")
-            .arg("-C")
-            .arg(&tree)
-            .args(["fetch", "-q", "origin", &pushed]))?;
+        let tags = format!("{}/*:refs/tags/*", pushed_tags(round, name));
+        ok(Command::new("git").arg("-C").arg(&tree).args([
+            "fetch",
+            "-q",
+            "origin",
+            &pushed(round, name),
+            &tags,
+        ]))?;
         ok(Command::new("git").arg("-C").arg(&tree).args([
             "checkout",
             "-q",
@@ -416,8 +419,25 @@ impl Site {
             Some((n, _)) => self.give_up(n, round)?,
             None => remove(&self.pass_dir(round))?,
         }
-        remove(&self.store().join("refs/passes").join(round))
+        for refs in [PASSES, PASS_TAGS] {
+            remove(&self.store().join(refs).join(round))?;
+        }
+        Ok(())
     }
+}
+
+const PASSES: &str = "refs/passes";
+const PASS_TAGS: &str = "refs/pass-tags";
+
+/// Where the store keeps the commit sent for one checkout of a pass.
+pub fn pushed(round: &str, name: &str) -> String {
+    format!("{PASSES}/{round}/{name}")
+}
+
+/// Where it keeps that repository's tags: the store serves more than one repository, and a check of
+/// a release compares with the tags of its own.
+pub fn pushed_tags(round: &str, name: &str) -> String {
+    format!("{PASS_TAGS}/{round}/{name}")
 }
 
 /// Where a program finds its settings: the registry and the complete fixture document of the tree
@@ -426,7 +446,7 @@ fn settings(root: &Path) -> [(&'static str, String); 2] {
     let home = root.join("src/spira");
     let layers = [home.join("testlib/complete.toml"), root.join("vm.toml")];
     [
-        ("SPIRA_HOME", home.display().to_string()),
+        (HOME_ENV, home.display().to_string()),
         (TOML_ENV, layers.map(|l| l.display().to_string()).join(":")),
     ]
 }
@@ -454,6 +474,43 @@ mod tests {
         s.release("a").unwrap();
         assert_eq!(s.home("c").unwrap(), a, "the freed home is taken again");
         assert_eq!(s.home("b").unwrap(), b);
+    }
+
+    #[test_id(t8cg8r1)]
+    #[test]
+    fn a_checkout_has_its_own_repositorys_tags_and_no_others() {
+        let dir = testkit::TempDir::new("round-lima-tags");
+        let s = site(&dir, |_| false);
+        let git = |at: &Path, words: &[&str]| {
+            let mut c = Command::new("git");
+            c.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            ok(c.arg("-C").arg(at).args(words)).unwrap();
+        };
+        let work = dir.path().join("work");
+        ok(Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(s.store()))
+        .unwrap();
+        ok(Command::new("git").args(["init", "-q"]).arg(&work)).unwrap();
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&work, &["tag", "v1"]);
+        let store = s.store().display().to_string();
+        for (round, tag) in [("mine", "v1"), ("other", "w1")] {
+            let commit = format!("HEAD:{}", pushed(round, "round"));
+            let tags = format!("refs/tags/v1:{}/{tag}", pushed_tags(round, "round"));
+            git(&work, &["push", "-q", &store, &commit, &tags]);
+        }
+        s.checkout("mine", "round").unwrap();
+        let tags = Command::new("git")
+            .arg("-C")
+            .arg(s.tree("mine", "round"))
+            .args(["tag", "--list"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&tags.stdout), "v1\n");
+        s.release("mine").unwrap();
+        assert!(!s.store().join(PASS_TAGS).join("mine").exists());
+        assert!(s.store().join(PASS_TAGS).join("other").exists());
     }
 
     #[test_id(thkura3)]

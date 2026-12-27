@@ -161,8 +161,7 @@ fn newest_build_dir(json: &str) -> Option<(String, PathBuf)> {
     (!tip.is_empty() && !dir.is_empty()).then(|| (tip.to_string(), PathBuf::from(dir)))
 }
 
-/// The variable naming the harness install a child tool reads.
-pub const HOME_ENV: &str = "SPIRA_HOME";
+pub use spira_config::process::HOME_ENV;
 
 pub struct Real {
     pub home: PathBuf,

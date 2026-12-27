@@ -30,7 +30,7 @@ In the VM, under `/root/spira-rounds`:
 
 | Path | What it is |
 |---|---|
-| `store.git` | the commits sent for passes, under `refs/passes/<pass>/`, and the driver's source |
+| `store.git` | the commits sent for passes, under `refs/passes/<pass>/`, their repository's tags, under `refs/pass-tags/<pass>/`, and the driver's source |
 | `passes/<pass>/` | a pass's checkouts, its job, and its exit code once it has ended |
 | `homes/<n>/`, `homes/<n>.pass` | the home a pass runs in, and the pass that holds it |
 | `src/` | the checkout the driver is built from, with its build; the worker reads its settings registry and complete fixture document there |
