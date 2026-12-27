@@ -33,6 +33,7 @@
       terraformVersion = "1.16.6";
       terraformRelease = {
         x86_64-linux = { platform = "linux_amd64"; hash = "sha256-OANLONAwljmaehJkoUVhqAKbK0lv0fFpRSZW5Tlo8bc="; };
+        aarch64-linux = { platform = "linux_arm64"; hash = "sha256-p1C1oRA48WWEayZYxAyIzXBwqmemG6tDGhS6J5KOqeo="; };
         aarch64-darwin = { platform = "darwin_arm64"; hash = "sha256:85e1bc78ab45bdc5f82a7bac3929e37d072834a584d22583a2498dc67bb624cd"; };
       }.${system};
       # nixpkgs' terraform is source-built under the BSL; this is HashiCorp's own release zip,
@@ -64,6 +65,7 @@
         gawk
         gnugrep
         gnused
+        lima            # the Linux VM landing rounds run in (round-lima)
       ];
       envPaths = with pkgs; [
             git           # every repository operation
@@ -120,6 +122,6 @@
         default = self.packages.${system}.spira-env;
       };
     in {
-      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] packagesFor;
+      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] packagesFor;
     };
 }

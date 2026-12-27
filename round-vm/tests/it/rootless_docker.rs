@@ -936,7 +936,8 @@ mod check_containers {
             path.push(":");
             path.push(std::env::var_os("PATH").unwrap());
             let mut c = self.command("bash".as_ref());
-            c.args(["-c", &format!("umask 022\n{}", executor_entry(run))])
+            // A daemon of another user's sees the pass's files as nobody's, and the check runs as their owner.
+            c.args(["-c", &format!("umask 000\n{}", executor_entry(run))])
                 .env("PATH", path)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
@@ -1024,13 +1025,14 @@ mod check_containers {
     }
 
     /// The foreign script's own entry phase, run in `home` against `endpoint`. Its `timeout`
-    /// is replaced so the client stays in the group the test kills.
+    /// is replaced so the client stays in the group the test kills. The entry writes what it makes
+    /// here as the daemon's user, who may be another.
     fn foreign_entry(home: &Path, endpoint: &str, image: &str) -> testkit::ChildGuard {
         let from = FOREIGN_SCRIPT.find("round_copy() (").unwrap();
         let to = FOREIGN_SCRIPT.find("exec 2> >(round_copy").unwrap();
         let entry = FOREIGN_SCRIPT.find("\nphase entry\n").unwrap();
         let script = format!(
-            "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ shift 3; \"$@\"; }}\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint={}\nset -- 1 2 3 4 5 6 7 8 600\nimage={} workdir=/work pids_limit=64 on_host=- entry='echo up; sleep 600' cache=() deny=()\nctr_init\n{}",
+            "set -euo pipefail\numask 000\n{}phase() {{ :; }}\ntimeout() {{ shift 3; \"$@\"; }}\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint={}\nset -- 1 2 3 4 5 6 7 8 600\nimage={} workdir=/work pids_limit=64 on_host=- entry='echo up; sleep 600' cache=() deny=()\nctr_init\n{}",
             &FOREIGN_SCRIPT[from..to],
             shell_quote(endpoint),
             shell_quote(image),

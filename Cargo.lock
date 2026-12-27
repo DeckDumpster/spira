@@ -2609,6 +2609,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "round-lima"
+version = "0.1.0"
+dependencies = [
+ "round-vm",
+ "spira-config",
+ "spira-otel",
+ "spira-test-id",
+ "system-paths",
+ "testkit",
+]
+
+[[package]]
 name = "round-vm"
 version = "0.1.0"
 dependencies = [
