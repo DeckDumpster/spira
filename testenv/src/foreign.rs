@@ -427,9 +427,9 @@ const PUBLISH_ATTEMPTS: u32 = 20;
 pub const DEFAULT_CAP: u64 = 900;
 
 /// A repository's warm build state on the host, kept between runs: cargo's target dir and
-/// registry. A testenv run never builds in the warm target and never copies it: the target is
-/// mounted as an overlay lower layer and the run writes to its own upper layer, whose files the
-/// merge moves into the warm target only when the run passes. The lock is shared for the life of a run and
+/// registry. A testenv run never builds in the warm target and never copies its data: the target is
+/// mounted as an overlay lower layer ([`Overlay`] says what a Mac does instead) and the run writes
+/// to its own upper layer, whose files the merge moves into the warm target only when the run passes. The lock is shared for the life of a run and
 /// exclusive to write the target, so runs overlap and only a writer waits for them to finish.
 /// The other writer is a round-vm host round, which builds in the target directly under the
 /// exclusive lock, so the target also holds what a red or stopped round compiled.
@@ -759,18 +759,20 @@ impl Cache {
                 self.remove(&run);
             }
         }
-        if std::fs::create_dir_all(&upper).is_err() || std::fs::create_dir_all(&work).is_err() {
+        let overlay = Overlay {
+            lower: self.dir.join("target"),
+            upper,
+            work,
+            ctr: CACHE_TARGET.into(),
+        };
+        if let Err(e) = overlay.lay() {
+            log(&format!("{cname}: cannot make its layer: {e}"));
             self.remove(&run);
             return Err("cache-dir");
         }
         Ok(Attached {
             _shared: shared,
-            overlay: Overlay {
-                lower: self.dir.join("target"),
-                upper,
-                work,
-                ctr: CACHE_TARGET.into(),
-            },
+            overlay,
             waited,
         })
     }
