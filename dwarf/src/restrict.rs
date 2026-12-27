@@ -132,6 +132,10 @@ const CONDITIONAL: &[&str] = &[
     env_names::RUNE,
     "TERM",
     "LANG",
+    // Claude Code keeps its sign-in in the login keychain on a Mac, filed under this name:
+    // without it a session is signed out. Elsewhere the sign-in is a file under `HOME`.
+    #[cfg(target_os = "macos")]
+    "USER",
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
     "GIT_COMMITTER_NAME",
@@ -1044,6 +1048,15 @@ mod tests {
         for k in ["SPIRA_PROD", "SPIRA_DB", "GH_TOKEN"] {
             assert!(declared_env("ops", &[k.to_string()], &b).is_err(), "{k}");
         }
+    }
+
+    #[test_id(tncl40m)]
+    #[test]
+    fn a_session_is_told_the_user_name_only_where_its_sign_in_is_filed_under_it() {
+        let b = base(&[("HOME", "h"), ("USER", "someone")]);
+        let e = restricted_env("sp-x", &b, "rel/bin");
+        let told = cfg!(target_os = "macos").then_some("someone");
+        assert_eq!(e.get("USER").map(String::as_str), told);
     }
 
     #[test_id(to0x9s0)]
