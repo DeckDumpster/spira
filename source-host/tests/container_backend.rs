@@ -83,6 +83,20 @@ fn ask(host: &Real, fact: &str, input: &str) -> Response {
     serde_json::from_slice(&out).unwrap()
 }
 
+/// Asks until `whole` holds of the reply: a client slower than the host's own wait leaves a reading
+/// without its answer, and a later one takes it. The last reply is the caller's to judge.
+fn ask_until(host: &Real, fact: &str, input: &str, whole: impl Fn(&Response) -> bool) -> Response {
+    let cap = Instant::now() + Duration::from_secs(30); // clock-safe: caps the wait for the client's answer
+    loop {
+        let r = ask(host, fact, input);
+        // clock-safe: the same cap
+        if whole(&r) || Instant::now() >= cap {
+            return r;
+        }
+        std::thread::yield_now();
+    }
+}
+
 fn answered<T: serde::de::DeserializeOwned>(r: &Response) -> T {
     serde_json::from_str(r.ok.as_deref().unwrap_or_else(|| panic!("{:?}", r.err))).unwrap()
 }
@@ -149,10 +163,11 @@ fn drive(backend: &str) {
     let host = Real::default();
 
     let configured = at("configured").to_string_lossy().into_owned();
-    let disk: DiskSeen = answered(&ask(
+    let disk: DiskSeen = answered(&ask_until(
         &host,
         "disk.read",
         &serde_json::json!({ "paths": [configured] }).to_string(),
+        |r| answered::<DiskSeen>(r).paths.len() == 3,
     ));
     let read: Vec<_> = disk.paths.iter().map(|p| p.path.clone()).collect();
     assert_eq!(
@@ -165,7 +180,7 @@ fn drive(backend: &str) {
     );
     assert_eq!(disk.backend_refused, None);
 
-    let images: ImagesSeen = answered(&ask(&host, "images.read", ""));
+    let images: ImagesSeen = answered(&ask_until(&host, "images.read", "", |r| r.err.is_none()));
     assert_eq!(images.root, Some(root.to_string_lossy().into_owned()));
     assert_eq!(images.dangling, Some(u64::from(count)));
     assert_eq!(images.backend.as_deref(), Some(declared));
@@ -259,13 +274,7 @@ fn an_info_still_running_is_answered_as_unanswered_and_taken_once_it_ends() {
     assert!(why.contains("has not answered yet"), "{why}");
 
     fs::write(&gate, "go\n").unwrap();
-    let cap = Instant::now() + Duration::from_secs(30); // clock-safe: caps the wait for the info's answer
-    let mut r = ask(&host, "images.read", "");
-    while r.err.is_some() && Instant::now() < cap {
-        // clock-safe: the same cap
-        std::thread::yield_now();
-        r = ask(&host, "images.read", "");
-    }
+    let r = ask_until(&host, "images.read", "", |r| r.err.is_none());
     let seen: ImagesSeen = answered(&r);
     assert_eq!(
         seen.root,
