@@ -178,6 +178,55 @@ pub struct Overlay {
     pub ctr: String,
 }
 
+/// A run's writable layer over `lower`. A Mac shares its folders with the containers' Linux VM
+/// over a filesystem that cannot hold an overlay's upper layer: the kernel mounts such an overlay
+/// read-only. There the layer is a copy-on-write clone of `lower`, mounted as it is.
+impl Overlay {
+    /// Makes the layers a run writes to; an upper layer already there is kept as it stands.
+    pub fn lay(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if !self.upper.exists() {
+            if let Some(dir) = self.upper.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            clone_tree(&self.lower, &self.upper)?;
+        }
+        std::fs::create_dir_all(&self.upper)?;
+        std::fs::create_dir_all(&self.work)
+    }
+
+    /// What podman's `-v` is given.
+    #[cfg(not(target_os = "macos"))]
+    fn volume(&self) -> String {
+        format!(
+            "{}:{}:O,upperdir={},workdir={}",
+            self.lower.display(),
+            self.ctr,
+            self.upper.display(),
+            self.work.display()
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn volume(&self) -> String {
+        format!("{}:{}:z", self.upper.display(), self.ctr)
+    }
+}
+
+/// Clones the tree `from` to `to`, which must not exist: the files share their blocks until one
+/// side is written, and keep the modification times cargo judges freshness by.
+#[cfg(target_os = "macos")]
+fn clone_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: both strings are NUL-terminated.
+    match unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
 pub use spira_config::check_policy::OFFLINE_FLAGS;
 use spira_config::check_policy::{NEVER_PULL, PODMAN_NO_PROXY};
 pub const PIDS_LIMIT_FLAG: &str = "--pids-limit";
@@ -236,13 +285,7 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     }
     for o in req.overlay_mounts() {
         a.push("-v".into());
-        a.push(format!(
-            "{}:{}:O,upperdir={},workdir={}",
-            o.lower.display(),
-            o.ctr,
-            o.upper.display(),
-            o.work.display()
-        ));
+        a.push(o.volume());
     }
     if let Some(c) = &req.cpus {
         a.push("--cpus".into());
@@ -1135,6 +1178,43 @@ mod tests {
         .contains(&"--rootfs".into()));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test_id(tavw6rb)]
+    #[test]
+    fn a_mac_run_writes_to_its_own_clone_of_the_lower_layer_and_a_second_call_keeps_it() {
+        let dir = testkit::TempDir::new("overlay-clone");
+        let o = Overlay {
+            lower: dir.join("target"),
+            upper: dir.join("runs/c/upper"),
+            work: dir.join("runs/c/work"),
+            ctr: "c".into(),
+        };
+        std::fs::create_dir_all(o.lower.join("deps")).unwrap();
+        let built = o.lower.join("deps/a.o");
+        std::fs::write(&built, "warm").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&built)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        o.lay().unwrap();
+        let cloned = o.upper.join("deps/a.o");
+        assert_eq!(std::fs::read_to_string(&cloned).unwrap(), "warm");
+        assert_eq!(
+            cloned.metadata().unwrap().modified().unwrap(),
+            old,
+            "cargo judges freshness by it"
+        );
+        std::fs::write(&cloned, "the run's").unwrap();
+        assert_eq!(std::fs::read_to_string(&built).unwrap(), "warm");
+
+        o.lay().unwrap();
+        assert_eq!(std::fs::read_to_string(&cloned).unwrap(), "the run's");
+    }
+
     #[test_id(tlxs0hc)]
     #[test]
     fn an_overlay_volume_names_its_own_layers() {
@@ -1163,7 +1243,11 @@ mod tests {
             rootfs: false,
             tmpfs: Vec::new(),
         };
-        assert!(podman_run_args(&req).contains(&"l:c:O,upperdir=u,workdir=k".to_string()));
+        #[cfg(not(target_os = "macos"))]
+        let volume = "l:c:O,upperdir=u,workdir=k";
+        #[cfg(target_os = "macos")]
+        let volume = "u:c:z";
+        assert!(podman_run_args(&req).contains(&volume.to_string()));
         let a = podman_run_args(&req);
         let i = a.iter().position(|x| x == "--cpus").expect("--cpus passed");
         assert_eq!(a[i + 1], "1.5");

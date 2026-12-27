@@ -777,13 +777,17 @@ fn armed_worktree(rig: &Rig, repo: &Path, bead: &str) -> PathBuf {
             &wt.display().to_string(),
         ],
     );
+    arm_hooks(rig, &wt);
+    wt
+}
+
+fn arm_hooks(rig: &Rig, wt: &Path) {
     let mut c = rig.cmd("bash");
     c.arg(spira().join("worktree-hooks.sh"))
         .arg("install")
-        .arg(&wt)
+        .arg(wt)
         .env("SPIRA_HOME", spira());
     must(c);
-    wt
 }
 
 fn gitdir_of(dir: &Path) -> PathBuf {
@@ -791,6 +795,28 @@ fn gitdir_of(dir: &Path) -> PathBuf {
         dir,
         &["rev-parse", "--path-format=absolute", "--git-dir"],
     ))
+}
+
+/// A release's hooks are read-only, and so are the copies a resumed worktree already holds.
+#[test_id(tsds6j7)]
+#[test]
+fn a_worktree_armed_from_a_read_only_release_is_armed_again_when_resumed() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new(&[]);
+    let wt = armed_worktree(&rig, &repo(&rig, "r"), "sp-test");
+    let hook = gitdir_of(&wt).join("hooks/commit-msg");
+    std::fs::write(&hook, "an earlier release's\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o555)).unwrap();
+    arm_hooks(&rig, &wt);
+    assert_eq!(
+        std::fs::read(&hook).unwrap(),
+        std::fs::read(spira().join("hooks/commit-msg")).unwrap()
+    );
+    assert_ne!(
+        hook.metadata().unwrap().permissions().mode() & 0o111,
+        0,
+        "git skips a hook that is not executable"
+    );
 }
 
 #[test_id(tsi0006)]
