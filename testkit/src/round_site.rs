@@ -143,6 +143,8 @@ EX=@EX@
 while [ $# -gt 0 ]; do case $1 in -o) link=$2; shift 2 ;; *) shift ;; esac; done
 mkdir -p "$link-store/bin" && ln -sfn "$link-store" "$link"
 printf '#!/bin/sh\necho dolt version stand-in\n' > "$link-store/bin/dolt" && chmod +x "$link-store/bin/dolt"
+# Before the machine's own rustup, which some have and which would ask the network for a toolchain.
+printf '#!/bin/sh\nprintf "%%s\\n" clippy rustfmt\n' > "$link-store/bin/rustup" && chmod +x "$link-store/bin/rustup"
 exit 0
 "#;
 
