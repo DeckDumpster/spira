@@ -258,6 +258,8 @@ pub fn write_exe_answering(path: impl AsRef<Path>, body: &str) {
         &format!("{interpreter}\n[ -z \"${{INSPECTED_ONLY:-}}\" ] || exit 0\n{rest}"),
     );
     if cfg!(target_os = "macos") {
+        // This crate names no workspace crate, so it cannot count the start.
+        #[allow(clippy::disallowed_methods)]
         let ran = std::process::Command::new(path)
             .env("INSPECTED_ONLY", "1")
             .status()

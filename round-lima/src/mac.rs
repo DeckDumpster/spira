@@ -425,7 +425,20 @@ fn driver(tree: &Path, commit: &str, files: &Path) -> Result<(), String> {
     let own = files.join("vm.toml");
     std::fs::write(&own, vm_config()).map_err(|e| format!("{}: {e}", own.display()))?;
     write(&own, "vm.toml")?;
+    images(&src)?;
     answers()
+}
+
+/// A round's checks start the metrics programs from the images their tree names, and pull nothing.
+fn images(src: &str) -> Result<(), String> {
+    let script = format!(
+        "for i in $(sed -n 's/^[A-Z]*_IMAGE=//p' {src}/spira/metrics/stack.env); do \
+         podman image exists $i || podman pull -q $i || exit; done"
+    );
+    succeed(
+        root(&["sh", "-c", &script])?.stdin(Stdio::null()),
+        "fetching the metrics images",
+    )
 }
 
 /// Ubuntu keeps an unprivileged `bwrap` from mounting, and a pass on an executor, unlike one on a
@@ -436,11 +449,17 @@ const KERNEL: [&str; 2] = [
     "net.ipv4.ip_forward=1",
 ];
 
+/// The VM calls its disk a spinning one, whatever the Mac's is, and a check builds on none.
+const DISK: &str = r#"KERNEL=="vd*", SUBSYSTEM=="block", ATTR{queue/rotational}="0""#;
+
 fn kernel_settings() -> Result<(), String> {
-    let file = Path::new(system_paths::ETC).join("sysctl.d/60-spira-round.conf");
-    let file = file.to_string_lossy();
+    let etc = Path::new(system_paths::ETC);
+    let file = etc.join("sysctl.d/60-spira-round.conf");
+    let rule = etc.join("udev/rules.d/60-spira-round.rules");
+    let (file, rule) = (file.display(), rule.display());
     let script = format!(
-        "printf '%s\\n' {} > {file} && sysctl -q -p {file}",
+        "printf '%s\\n' {} > {file} && sysctl -q -p {file} && printf '%s\\n' '{DISK}' > {rule} && \
+         udevadm control --reload && udevadm trigger --settle --subsystem-match=block",
         KERNEL.join(" ")
     );
     succeed(
