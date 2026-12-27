@@ -190,6 +190,13 @@ impl Site {
         let n = (WARM..).find(|n| !taken.contains(n)).unwrap_or(WARM);
         let home = homes.join(n.to_string());
         io(&home, fs::create_dir_all(&home))?;
+        // rustup looks under the home it is run with, and the recipe filled only the VM's own.
+        let rustup = home.join(RUSTUP);
+        remove(&rustup)?;
+        io(
+            &rustup,
+            std::os::unix::fs::symlink(Path::new(system_paths::ROOT_HOME).join(RUSTUP), &rustup),
+        )?;
         let claim = self.claim_file(n);
         io(&claim, fs::write(&claim, round))?;
         Ok(home)
@@ -426,6 +433,7 @@ impl Site {
     }
 }
 
+const RUSTUP: &str = ".rustup";
 const PASSES: &str = "refs/passes";
 const PASS_TAGS: &str = "refs/pass-tags";
 
@@ -469,6 +477,10 @@ mod tests {
         let s = site(&dir, |_| false);
         let a = s.home("a").unwrap();
         assert_eq!(s.home("a").unwrap(), a);
+        assert_eq!(
+            fs::read_link(a.join(RUSTUP)).unwrap(),
+            Path::new(system_paths::ROOT_HOME).join(RUSTUP)
+        );
         let b = s.home("b").unwrap();
         assert_ne!(a, b);
         s.release("a").unwrap();
