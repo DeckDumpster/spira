@@ -482,7 +482,14 @@ pub fn parse_key_text(name: &str, text: &str) -> Result<RegistryKey, String> {
     parse_one(name, text)
 }
 
+/// The header of the default a Mac takes in place of the key's `DEFAULT`.
+const MACOS_DEFAULT: &str = "DEFAULT_MACOS<<'SPIRA_CONF_DEFAULT_EOF'";
+
 fn parse_one(name: &str, text: &str) -> Result<RegistryKey, String> {
+    parse_for(name, text, cfg!(target_os = "macos"))
+}
+
+fn parse_for(name: &str, text: &str, macos: bool) -> Result<RegistryKey, String> {
     let mut ty = String::new();
     let mut group = String::new();
     let mut doc = String::new();
@@ -490,7 +497,9 @@ fn parse_one(name: &str, text: &str) -> Result<RegistryKey, String> {
     let mut max = None;
     let mut schema_doc = None;
     let mut body = String::new();
+    let mut mac_body = None;
     let mut in_default = false;
+    let mut in_mac = false;
     let mut closed = true;
     for line in text.lines() {
         if in_default {
@@ -499,8 +508,12 @@ fn parse_one(name: &str, text: &str) -> Result<RegistryKey, String> {
                 closed = true;
                 continue;
             }
-            body.push_str(line);
-            body.push('\n');
+            let into = match in_mac {
+                true => mac_body.get_or_insert_with(String::new),
+                false => &mut body,
+            };
+            into.push_str(line);
+            into.push('\n');
             continue;
         }
         if let Some(v) = line.strip_prefix("TYPE=") {
@@ -518,7 +531,8 @@ fn parse_one(name: &str, text: &str) -> Result<RegistryKey, String> {
                     .parse::<f64>()
                     .map_err(|e| format!("{name}: MAX={v:?}: {e}"))?,
             );
-        } else if line == "DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'" {
+        } else if line == "DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'" || line == MACOS_DEFAULT {
+            in_mac = line == MACOS_DEFAULT;
             in_default = true;
             closed = false;
         }
@@ -541,7 +555,7 @@ fn parse_one(name: &str, text: &str) -> Result<RegistryKey, String> {
         group,
         doc,
         required,
-        default_body: body,
+        default_body: mac_body.filter(|_| macos).unwrap_or(body),
         field: field_of(name),
         toml_only: false,
         max,

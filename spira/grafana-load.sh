@@ -34,7 +34,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 GATE=() LIMIT=300 DRILL_LIMIT=240 DRILL_QUIET=45
+TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 GATE=() LIMIT=300 DRILL_LIMIT=120 DRILL_QUIET=20
 while [ $# -gt 0 ]; do
     case "$1" in
         --tree) TREE="$2"; shift 2 ;;

@@ -84,7 +84,7 @@ spira-lc admin-provision-reader
 spira-lc admin-provision-writer
 systemctl --user start lc-serve.service
 spira-lc skew-check
-rule.sh list | wc -l
+rule list | wc -l
 lc-backup.sh run && spira-lc admin-ship-drain
 ```
 

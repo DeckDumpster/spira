@@ -502,8 +502,9 @@ Rules share a VictoriaMetrics and a Grafana only when no drill's series names a 
 rule's query reads, so one drill's readings cannot fire another's rule; an unreachable-store drill
 is always alone. Six such stacks run at a time. The two containers share a network namespace with no
 network and publish nothing. Every contact point points at a stand-in receiver inside it. The tree's
-provisioning is unchanged but for the group evaluation interval, 10 s, and each rule's `for`, held
-for as many of those evaluations as it spans of the tree's. Each container also ends and removes
+provisioning is unchanged but for the group evaluation interval, 1 s, each rule's `for`, held for as
+many of those evaluations as it spans of the tree's, and a `group_wait` under a minute, 1 s. Grafana's
+own clocks are set to match: it evaluates and takes up provisioned routes every second. Each container also ends and removes
 itself some minutes past the drill's cutoff.
 
 A run of `grafana-load.sh` killed without a chance to clean up leaves no container either: `gate
@@ -515,12 +516,11 @@ and refuses once the run is over. What it cannot remove it names in `$SPIRA_RUN/
 
 A rule passes when its firing notification reaches its ping contact point, or the root policy's for
 a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. That
-drill keeps listening for `--drill-quiet` (45 s) after its rule fires, and any other notification,
+drill keeps listening for `--drill-quiet` (20 s) after its rule fires, and any other notification,
 on any route, is a red: a store outage is one alarm. Silence
-at `--drill-timeout` (240 s), or no drill, is a red naming the rule. A rule that sent its alerts and whose post was lost is drilled again on a fresh stack; lost there
+at `--drill-timeout` (120 s), or no drill, is a red naming the rule. A rule that sent its alerts and whose post was lost is drilled again on a fresh stack; lost there
 too, it passes, printed as `fired, its post was lost` with the stand-in's and Grafana's errors. A receiver that does not answer
-a probe, or a container that does not start, is exit 75. A drill takes a little over a minute:
-Grafana applies provisioned routes a minute after it starts.
+a probe, or a container that does not start or ends by itself, is exit 75.
 
 ## How it fails
 

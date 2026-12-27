@@ -13,7 +13,8 @@ struct Host {
 }
 
 impl Host {
-    /// A podman whose `network exists` fails and whose `network create` is `create_body`.
+    /// A podman that knows no network until it makes one, whose `network create` is `create_body`,
+    /// and whose every container is this install's. Each call is logged after a space.
     fn new(create_body: &str) -> Host {
         let dir = testkit::TempDir::new("metrics-stack");
         std::fs::create_dir_all(dir.join("bin")).unwrap();
@@ -22,12 +23,14 @@ impl Host {
         testkit::write_exe(
             dir.join("bin/podman"),
             &format!(
-                "#!/bin/sh\necho \"$*\" >> {log}\n\
+                "#!/bin/sh\necho \" $*\" >> {log}\n\
                  case \" $* \" in\n\
-                 *' network exists '*) exit 1 ;;\n\
+                 *' network exists '*|*' network inspect '*) exit 1 ;;\n\
+                 *' container inspect '*) echo {data} ;;\n\
                  *' network create '*) {create_body} ;;\n\
                  esac\nexit 0\n",
-                log = log.display()
+                log = log.display(),
+                data = dir.join("data").display(),
             ),
         );
         testkit::write_exe(dir.join("bin/systemd-notify"), "#!/bin/sh\nexit 0\n");
@@ -74,6 +77,10 @@ fn stderr(out: &Output) -> String {
 
 #[test_id(tk81eng)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the stack has a store of its own on Linux only; a Mac's is the podman machine's"
+)]
 fn start_reaches_run_when_the_network_exists_but_podman_cannot_say_so() {
     let h = Host::new(&format!(
         "case \" $* \" in *' --ignore '*) exit 0 ;; esac; echo '{ALREADY}' >&2; exit 125"
@@ -83,7 +90,7 @@ fn start_reaches_run_when_the_network_exists_but_podman_cannot_say_so() {
 
     let calls = h.podman_calls();
     assert!(
-        calls.lines().any(|l| l.contains(" run ")),
+        calls.lines().any(|l| l.contains("run --rm ")),
         "no run step; exit {:?}\n{calls}{}",
         out.status.code(),
         stderr(&out)
@@ -104,11 +111,15 @@ fn start_exits_2_with_podmans_error_when_the_network_cannot_be_created() {
         "{}",
         stderr(&out)
     );
-    assert!(!h.podman_calls().lines().any(|l| l.contains(" run ")));
+    assert!(!h.podman_calls().lines().any(|l| l.contains("run --rm ")));
 }
 
 #[test_id(t56k0l8)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the stack has a store of its own on Linux only; a Mac's is the podman machine's"
+)]
 fn stop_still_stops_the_container_with_ignore_and_the_grace() {
     let h = Host::new("exit 0");
 
@@ -131,7 +142,11 @@ fn the_collector_mounts_only_its_config_and_leaves_no_state_directory() {
     let mounts = |part: &str| -> Vec<String> {
         h.run(&[part]);
         let calls = h.podman_calls();
-        let run = calls.lines().rev().find(|l| l.contains(" run ")).unwrap();
+        let run = calls
+            .lines()
+            .rev()
+            .find(|l| l.contains("run --rm "))
+            .unwrap();
         run.split_whitespace()
             .skip_while(|w| *w != "-v")
             .filter(|w| w.starts_with('/'))
@@ -769,6 +784,10 @@ fn each_units_exec_stop_stops_its_part_when_the_main_process_is_conmon() {
 
 #[test_id(tpomrlj)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the stack has a store of its own on Linux only; a Mac's is the podman machine's"
+)]
 fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
     let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
     let out = u.run(&["collector"]);
@@ -795,14 +814,39 @@ fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
             spira.display()
         ),
     ];
-    // A Mac's containers run in the podman machine, where their monitor is no process of this host.
-    if cfg!(target_os = "linux") {
-        want.push(format!(
-            "{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"
-        ));
-    }
+    want.push(format!(
+        "{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"
+    ));
     want.push(format!("{store} stop --ignore -t 20 otel-collector"));
     assert_eq!(u.log("client.log"), want, "{}", stderr(&out));
+}
+
+#[cfg(target_os = "macos")]
+#[test_id(tl0vxpp)]
+#[test]
+fn on_a_macs_podman_the_launcher_names_no_store_and_stops_its_own_container() {
+    let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
+    let out = u.run(&["collector"]);
+    let started = u.log("client.log");
+    let run = started.iter().find(|c| c.starts_with("run ")).unwrap();
+    let labelled = format!(
+        "run --rm --network spira-metrics --label spira.metrics_data={} --security-opt",
+        u.dir.join("data").display()
+    );
+    assert!(run.starts_with(&labelled), "{run}");
+    assert_eq!(u.log("notify.log"), ["--ready"], "{}", stderr(&out));
+
+    let stopped = u.run(&["stop", "collector", "20"]);
+    assert!(stopped.status.success(), "{}", stderr(&stopped));
+    let calls = u.log("client.log");
+    assert!(
+        calls[started.len()..]
+            .iter()
+            .any(|c| c.starts_with("stop -t ") && c.ends_with(" otel-collector")),
+        "{calls:?}"
+    );
+    // The client there drives the podman machine, and refuses a storage flag.
+    assert!(!calls.iter().any(|c| c.contains("--root")), "{calls:?}");
 }
 
 /// The contact point's target the launcher must never invent.
@@ -834,7 +878,7 @@ fn grafana_is_not_started_without_a_target_its_alerts_can_reach() {
             stderr(&out)
         );
         assert!(
-            !u.log("client.log").iter().any(|c| c.contains(" run ")),
+            !u.log("client.log").iter().any(|c| c.contains("run --rm ")),
             "{target:?}: {:?}",
             u.log("client.log")
         );
@@ -861,7 +905,7 @@ fn grafana_is_not_started_without_the_operators_escalation_address() {
             stderr(&out)
         );
         assert!(
-            !u.log("client.log").iter().any(|c| c.contains(" run ")),
+            !u.log("client.log").iter().any(|c| c.contains("run --rm ")),
             "{value:?}: {:?}",
             u.log("client.log")
         );
@@ -894,7 +938,7 @@ fn grafana_is_not_started_without_both_outside_monitor_addresses() {
                 stderr(&out)
             );
             assert!(
-                !u.log("client.log").iter().any(|c| c.contains(" run ")),
+                !u.log("client.log").iter().any(|c| c.contains("run --rm ")),
                 "{key}={value:?}: {:?}",
                 u.log("client.log")
             );
@@ -912,7 +956,7 @@ fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
     let calls = u.log("client.log");
     let run = calls
         .iter()
-        .find(|c| c.contains(" run "))
+        .find(|c| c.contains("run --rm "))
         .unwrap_or_else(|| panic!("no run: {calls:?} {}", stderr(&out)));
     assert!(
         run.contains("-e SPIRA_ALARM_URL=http://192.0.2.7:9433/grafana "),
@@ -949,7 +993,7 @@ fn grafana_mounts_the_notification_policies_assembled_from_the_routes_beside_the
         )]
     );
     let calls = u.log("client.log");
-    let run = calls.iter().find(|c| c.contains(" run ")).unwrap();
+    let run = calls.iter().find(|c| c.contains("run --rm ")).unwrap();
     assert!(
         run.contains(&format!(
             "-v {}:/etc/grafana/provisioning:ro ",
@@ -987,7 +1031,7 @@ fn grafanas_outside_monitor_contact_points_post_to_exactly_the_configured_addres
     let calls = u.log("client.log");
     let run = calls
         .iter()
-        .find(|c| c.contains(" run "))
+        .find(|c| c.contains("run --rm "))
         .unwrap_or_else(|| panic!("no run: {calls:?} {}", stderr(&out)));
     let contacts = contact_points();
     let posted: Vec<String> = [ALERT_PATH_CONTACT, CONCIERGE_CONTACT]

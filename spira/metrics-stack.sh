@@ -12,15 +12,20 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 metrics_select_backend() {
     case "${XDG_RUNTIME_DIR:-}" in /*) ;; *) printf 'metrics-stack: XDG_RUNTIME_DIR=%q must be an absolute path\n' "${XDG_RUNTIME_DIR:-}" >&2; exit 2 ;; esac
     ctr_select metrics-stack "$XDG_RUNTIME_DIR/spira-metrics-client" || exit 2
-    [ "$CTR_BACKEND" != podman ] || CTR+=(--root "$SPIRA_METRICS_DATA/podman" --runroot "$XDG_RUNTIME_DIR/spira-metrics-podman")
+    # Podman on Linux runs the container under this unit, in a store of the stack's own. A Mac's runs in
+    # a machine it shares with everything else, as docker's does under the daemon: DAEMON says which.
+    DAEMON=1
+    if [ "$CTR_BACKEND" = podman ] && [ -d /proc/self ]; then
+        DAEMON="" CTR+=(--root "$SPIRA_METRICS_DATA/podman" --runroot "$XDG_RUNTIME_DIR/spira-metrics-podman")
+    fi
 }
 OWNER_LABEL=spira.metrics_data
 # The daemon is shared and these names are common: only a container labelled with this install's data
 # directory is ours to stop or remove. A container already gone is a success.
-docker_stop() {
+daemon_stop() {
     local out
     if ! out="$(timeout 5 "${CTR[@]}" container inspect --format "{{index .Config.Labels \"$OWNER_LABEL\"}}" "$1" 2>&1)"; then
-        case "$out" in *"No such container"*|*"No such object"*) return 0 ;; esac
+        case "$out" in *"o such container"*|*"o such object"*) return 0 ;; esac
         printf '%s\n' "$out" >&2
         return 2
     fi
@@ -39,7 +44,7 @@ docker_stop() {
     out="$(timeout -k 1 "$((wait_for > 1 ? wait_for : 1))" "${CTR[@]}" stop -t "$grace" "$1" 2>&1)"; rc=$?  # batch-job: stop waits out the grace
     [ "$rc" != 0 ] || return 0
     [ "$rc" != 124 ] || [ -z "$signalled" ] || [ "$grace" = 0 ] || return 0
-    case "$out" in *"No such container"*) return 0 ;; esac
+    case "$out" in *"o such container"*) return 0 ;; esac
     printf '%s\n' "$out" >&2
     return 2
 }
@@ -114,7 +119,7 @@ fi
 if [ "$verb" = stop ]; then
     [ -n "${SPIRA_METRICS_DATA:-}" ] || { printf 'metrics-stack: no metrics store is configured — nothing to stop\n' >&2; exit 0; }
     metrics_select_backend
-    [ "$CTR_BACKEND" = podman ] || { docker_stop "$name" "$grace"; exit; }
+    [ -z "$DAEMON" ] || { daemon_stop "$name" "$grace"; exit; }
     # A signalled container needs the client only for bookkeeping; cut, systemd ends what is left.
     bound=$((grace + 5))
     [ -z "$signalled" ] || bound=5
@@ -153,7 +158,7 @@ case "$part" in vm|logs)
 esac
 
 mkdir -p "$data/vm" "$data/logs" "$data/grafana" || exit 2
-if [ "$CTR_BACKEND" = podman ]; then
+if [ -z "$DAEMON" ]; then
     # The first call on a new store sets it up, which can take far longer than a later one.
     timeout 60 "${CTR[@]}" network create --ignore "$NETWORK" >/dev/null || exit 2
 else
@@ -168,11 +173,11 @@ fi
 start_container() {
     local name="$1" ready="$2" line notified=0 conmon client_rc=1
     shift 2
-    if [ "$CTR_BACKEND" = docker ]; then
+    if [ -n "$DAEMON" ]; then
         # The container runs under the daemon, outside the unit's cgroup: only this stops it.
-        trap 'docker_stop "$name" "$own_grace"; exit 0' TERM
+        trap 'daemon_stop "$name" "$own_grace"; exit 0' TERM
         # docker run has no --replace.
-        docker_stop "$name" "$own_grace" || exit 2
+        daemon_stop "$name" "$own_grace" || exit 2
         timeout 5 "${CTR[@]}" rm -f "$name" >/dev/null 2>&1
     fi
     while IFS= read -r line; do
@@ -180,8 +185,7 @@ start_container() {
         case "$line" in "metrics-stack: $CTR_BACKEND run exited "*) client_rc="${line##* }" ;; esac
         [ "$notified" = 0 ] || continue
         case "$line" in *"$ready"*) ;; *) continue ;; esac
-        # A Mac's containers run in a machine of their own, so there the client stands for either.
-        if [ "$CTR_BACKEND" = podman ] && [ -d /proc/self ]; then
+        if [ -z "$DAEMON" ]; then
             while :; do
                 conmon="$(timeout 5 "${CTR[@]}" inspect --format '{{.State.ConmonPid}}' "$name")" && break
                 [ "$?" = 124 ] || break
@@ -196,13 +200,13 @@ start_container() {
         notified=1
     done < <("${CTR[@]}" "$@" 2>&1; echo "metrics-stack: $CTR_BACKEND run exited $?")  # batch-job: attached for the container's life
     printf 'metrics-stack: %s output ended\n' "$name" >&2
-    [ "$CTR_BACKEND" = docker ] || exit 1
+    [ -n "$DAEMON" ] || exit 1
     # A client can die and leave its container running. Its status is the unit's, so a clean stop is not a failure.
-    docker_stop "$name" "$own_grace"
+    daemon_stop "$name" "$own_grace"
     exit "$client_rc"
 }
 
-if [ "$CTR_BACKEND" = podman ]; then
+if [ -z "$DAEMON" ]; then
     common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=ignore --security-opt no-new-privileges)
 else
     common=(run --rm --network "$NETWORK" --label "$OWNER_LABEL=$SPIRA_METRICS_DATA" --security-opt no-new-privileges)
