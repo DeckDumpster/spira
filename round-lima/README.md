@@ -34,6 +34,7 @@ In the VM, under `/root/spira-rounds`:
 | `passes/<pass>/` | a pass's checkouts, its job, and its exit code once it has ended |
 | `homes/<n>/`, `homes/<n>.pass` | the home a pass runs in, and the pass that holds it |
 | `src/` | the checkout the driver is built from, with its build; the worker reads its settings registry and complete fixture document there |
+| `bin/` | the driver's programs, on no `PATH`: a release is refused on a machine whose `PATH` already holds a program it ships |
 | `vm.toml` | this VM's own settings, over that document |
 
 ## How it works

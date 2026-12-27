@@ -415,9 +415,10 @@ fn driver(tree: &Path, commit: &str, files: &Path) -> Result<(), String> {
     quiet(&words, "building the driver")?;
     for program in ["round-vm", "round-lima", "spira-config"] {
         let built = format!("{src}/target/release/{program}");
+        let to = guest::installed(program).to_string_lossy().into_owned();
         // `install` replaces the file, so a pass that is running keeps the program it started with.
         quiet(
-            &["install", "-m", "755", &built, system_paths::USR_LOCAL_BIN],
+            &["install", "-D", "-m", "755", &built, &to],
             "installing the driver",
         )?;
     }

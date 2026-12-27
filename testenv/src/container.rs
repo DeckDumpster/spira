@@ -731,9 +731,8 @@ impl Driver<'_> {
         let tmp = stage.join("tmp");
         let start = self.host.now();
         let mut args = vec![s("build")];
-        if !self.docker() && cfg!(target_os = "linux") {
-            // Recorded on every working container, and in no layer's cache key. A Mac's client hands the
-            // build to the podman machine and has no such flag.
+        if !self.docker() {
+            // Recorded on every working container, and in no layer's cache key.
             let mark = stage.join(STAGE_MARK);
             self.host.write(&mark, "");
             args.extend([s("--default-mounts-file"), mark.display().to_string()]);

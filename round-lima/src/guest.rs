@@ -86,9 +86,13 @@ fn unit_active(unit: &str) -> bool {
         .is_ok_and(|st| st.success())
 }
 
-/// A program `setup` put in this VM, by its own path: a pass runs what was installed for it.
+/// A program `setup` put in this VM, by its own path. On no `PATH`: a release is refused on a
+/// machine whose `PATH` already holds a program it ships.
 pub fn installed(program: &str) -> PathBuf {
-    Path::new(system_paths::USR_LOCAL_BIN).join(program)
+    Path::new(system_paths::ROOT_HOME)
+        .join(DIR)
+        .join("bin")
+        .join(program)
 }
 
 fn run(cmd: &mut Command) -> Result<i32, String> {
