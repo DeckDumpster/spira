@@ -266,7 +266,7 @@ fn setup(tree: &Path, rev: &str) -> Result<i32, String> {
     let scratch = round_vm::procs::scratch_dir("round-lima-setup");
     let done = (|| {
         unpack(tree, &commit, &scratch)?;
-        kernel_settings()?;
+        machine_settings()?;
         recipe(&scratch)?;
         driver(tree, &commit, &scratch)
     })();
@@ -456,19 +456,21 @@ const KERNEL: [&str; 2] = [
 /// The VM calls its disk a spinning one, whatever the Mac's is, and a check builds on none.
 const DISK: &str = r#"KERNEL=="vd*", SUBSYSTEM=="block", ATTR{queue/rotational}="0""#;
 
-fn kernel_settings() -> Result<(), String> {
+fn machine_settings() -> Result<(), String> {
     let etc = Path::new(system_paths::ETC);
     let file = etc.join("sysctl.d/60-spira-round.conf");
     let rule = etc.join("udev/rules.d/60-spira-round.rules");
     let (file, rule) = (file.display(), rule.display());
+    let home = system_paths::ROOT_HOME;
+    // The tests' Docker runs as a user of its own and mounts folders of the pass, which are under it.
     let script = format!(
-        "printf '%s\\n' {} > {file} && sysctl -q -p {file} && printf '%s\\n' '{DISK}' > {rule} && \
+        "chmod 0711 {home} && printf '%s\\n' {} > {file} && sysctl -q -p {file} && printf '%s\\n' '{DISK}' > {rule} && \
          udevadm control --reload && udevadm trigger --settle --subsystem-match=block",
         KERNEL.join(" ")
     );
     succeed(
         root(&["sh", "-c", &script])?.stdin(Stdio::null()),
-        "setting the VM's kernel up",
+        "setting the VM up",
     )
 }
 
