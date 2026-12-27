@@ -190,10 +190,21 @@ fn cargo_bin(base: &BTreeMap<String, String>) -> Option<String> {
         .map(|h| format!("{h}/.cargo/bin"))
 }
 
+/// The directory podman's own program sits in, found from the dwarf's own PATH. On a Mac podman is
+/// no system program, and the link it is reached by may sit beside bd, so the link is followed and
+/// a directory that holds bd is never given.
+#[cfg(target_os = "macos")]
+fn podman_bin(base: &BTreeMap<String, String>) -> Option<String> {
+    let linked = spira_config::deps::which(base.get("PATH")?, "podman")?;
+    let dir = linked.canonicalize().ok()?.parent()?.display().to_string();
+    let holds = |name| spira_config::deps::which(&dir, name).is_some();
+    (holds("podman") && !holds("bd")).then_some(dir)
+}
+
 /// The child environment the model runs under, given the bead it is bound to, the
 /// dwarf's own (unrestricted) child environment, and the model's release PATH entry
 /// ([`model_bin_dir`] — never the release `bin/`). Its PATH is `$HOME`'s spira-env, the
-/// system directories, that entry, and the cargo toolchain.
+/// system directories, that entry, the cargo toolchain and, on a Mac, podman's own directory.
 pub fn restricted_env(
     bead_id: &str,
     base: &BTreeMap<String, String>,
@@ -629,12 +640,17 @@ pub fn unbound_env(base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<
         env.insert(k.to_string(), base.get(*k).cloned().unwrap_or_default());
     }
     // spira-env leads so host programs resolve to the pinned ones; it carries no bd. The cargo
-    // toolchain is the only other addition: without it the model cannot build or verify.
+    // toolchain, and podman where no system directory holds it, are the only other additions:
+    // without them the model cannot build or verify.
     // ~/.local/bin stays out: it holds bd.
     let env_bin = spira_config::spira_env_bin(base.get("HOME").map_or("", String::as_str));
     let mut path = format!("{env_bin}:{}:{work_dir}", system_paths::SYSTEM_PATH_MIN);
     if let Some(c) = cargo_bin(base) {
         path = format!("{path}:{c}");
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(p) = podman_bin(base) {
+        path = format!("{path}:{p}");
     }
     env.insert("PATH".to_string(), path);
     for k in CONDITIONAL {
@@ -823,6 +839,32 @@ mod tests {
             !e.get("PATH").unwrap().contains(".local/bin"),
             "bd lives in ~/.local/bin; it must stay out"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test_id(txy8atk)]
+    #[test]
+    fn a_mac_session_finds_podman_and_never_the_directory_that_holds_bd() {
+        let dir = testkit::TempDir::new("restrict-podman");
+        let [package, links] = ["package", "links"].map(|d| dir.join(d));
+        for d in [&package, &links] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        testkit::write_exe(&package.join("podman"), "#!/bin/sh\n");
+        testkit::write_exe(&links.join("bd"), "#!/bin/sh\n");
+        std::os::unix::fs::symlink(package.join("podman"), links.join("podman")).unwrap();
+        let session = || {
+            let b = base(&[("HOME", "h"), ("PATH", &links.display().to_string())]);
+            restricted_env("sp-x", &b, "rel/bin")["PATH"].clone()
+        };
+        let own = package.canonicalize().unwrap();
+        assert_eq!(
+            session(),
+            path_for("h", &format!("rel/bin:h/.cargo/bin:{}", own.display()))
+        );
+
+        testkit::write_exe(&package.join("bd"), "#!/bin/sh\n");
+        assert_eq!(session(), path_for("h", "rel/bin:h/.cargo/bin"));
     }
 
     #[test_id(t0z5yr3)]
