@@ -1148,7 +1148,7 @@ impl<B: Backend> Store<B> {
         let judged = judged_read.map(|r| r.value);
         if let Some(j) = judged
             .as_ref()
-            .filter(|j| j.judged_for_claim && !j.claimable)
+            .filter(|j| j.refuses_claim(&cur.value.row, at))
         {
             let (blocked_by, verdict) = (j.blocked_by.clone(), j.verdict.clone());
             return Ok((

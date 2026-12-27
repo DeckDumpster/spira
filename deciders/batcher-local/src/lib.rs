@@ -45,6 +45,8 @@ pub const LEG_ONLY_REFUSALS: [&str; 4] = ["held", "state", "no-row", "in-force-u
 pub const EJECT: &str = "batcher.local.eject";
 pub const EJECT_GATE_RED: &str = "batcher.local.eject_red";
 pub const WITHDRAW: &str = "batcher.local.withdraw";
+/// Ends or sends back a member whose tip the base already holds.
+pub const SETTLE_UNCHANGED: &str = "batcher.local.settle_unchanged";
 /// Consecutive cuts in which a member conflicts with the round before it is withdrawn.
 pub const CONFLICT_EJECT_ROUNDS: u32 = 2;
 
@@ -99,6 +101,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (EJECT, 30_000),
     (EJECT_GATE_RED, 30_000),
     (WITHDRAW, 30_000),
+    (SETTLE_UNCHANGED, 30_000),
     (REBASE_STALE, UNIT_START_DEADLINE_MS),
     (CERTIFY, UNIT_START_DEADLINE_MS),
     (unit_model::UNIT_STOP, UNIT_START_DEADLINE_MS),
@@ -136,6 +139,7 @@ pub const EFFECTS: &[&str] = &[
     EJECT,
     EJECT_GATE_RED,
     WITHDRAW,
+    SETTLE_UNCHANGED,
     REBASE_STALE,
     CERTIFY,
     LC_CERTIFY,
@@ -1480,6 +1484,19 @@ pub struct Assembled {
     /// What the assemble cleared from the round tree's path before building there.
     #[serde(default)]
     pub cleared: Option<String>,
+    /// Members whose tip the base already holds, so no round can carry them.
+    #[serde(default)]
+    pub unchanged: Vec<Unchanged>,
+}
+
+/// A member with nothing to merge: `landed` is the commit on the base that names it, empty when
+/// none does. A branch nobody committed to is on the base too, so only `landed` says it was done.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unchanged {
+    pub id: String,
+    pub tip: String,
+    #[serde(default)]
+    pub landed: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4834,6 +4851,21 @@ impl Machine<'_> {
                 .act(REBASE_STALE),
             );
         }
+        for u in &a.unchanged {
+            let version = leg.versions.get(&u.id).copied().unwrap_or_default();
+            self.acts.push(
+                Leg {
+                    bead: u.id.clone(),
+                    head: u.tip.clone(),
+                    base: a.base.clone(),
+                    key: format!("{}:{version}:unchanged", u.id),
+                    round_key: leg.round_key.clone(),
+                    why: u.landed.clone(),
+                    ..Leg::on(self.repo)
+                }
+                .act(SETTLE_UNCHANGED),
+            );
+        }
         let key = core::round_key(&a.merged);
         if a.merged.is_empty() || self.rc.held_keys.contains(&key) {
             hold_key(&mut self.rc, &leg.round_key);
@@ -5090,6 +5122,19 @@ pub fn on_outcome(
                 forget_notes(&mut rc.conflict_noted, &leg.why);
             } else {
                 rc.left_noted.clear();
+            }
+        }
+        return (next, vec![]);
+    }
+    if effect == SETTLE_UNCHANGED {
+        // The member is still in the pool and its cut is held: cut again, so it is asked again.
+        if !ok {
+            eprintln!("{NAME} {}: {} not settled, tried again: {body}", leg.repo, leg.bead);
+            if let Some(rc) = next.repos.get_mut(&leg.repo) {
+                rc.held_keys.retain(|k| *k != leg.round_key);
+                if *rc == RepoCarry::default() {
+                    next.repos.remove(&leg.repo);
+                }
             }
         }
         return (next, vec![]);

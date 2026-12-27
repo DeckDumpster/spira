@@ -86,6 +86,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (bl::WITHDRAW, |env, input| {
         local::withdraw(&env.batcher(), input)
     }),
+    (bl::SETTLE_UNCHANGED, |env, input| {
+        local::settle_unchanged(&env.batcher(), input)
+    }),
     (bl::REBASE_STALE, |env, input| {
         local::rebase_stale(&env.batcher(), input)
     }),

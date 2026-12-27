@@ -92,6 +92,7 @@ In the tables below, "install" means `SPIRA_DOCTOR_INSTALLING` is set and "fixtu
 | dwarf build directories | The configured build bases. | `FAIL SPIRA_DWARF_BUILD_BASE is not set`; `warn` for a base on a memory filesystem. |
 | disk placement | For each heavy-write directory: the filesystem its canonical path (symlinks followed) lands on, and the mounted disks. | `FAIL` when it lands on the root filesystem and the machine mounts more than one disk, or the disks cannot be counted. `ok` when the machine has one disk. `warn` when the path is unknown or unresolvable. |
 | root-disk writers | Open files of live processes on the root filesystem, grouped by unit, command and directory; cargo target directories on it. | `FAIL` when the writer is a build or test; `warn` for other writers and for a target directory no live process holds; `warn` when the process table cannot be read. |
+| identity pages | With two repositories registered: `SPIRA_IDENTITY_PROJECTS` under `SPIRA_WIKI`. | `FAIL` when either is not set or the directory is missing: the pre-landing screen holds every item. |
 | round-vm mirror | The base path of any git daemon on `SPIRA_ROUND_VM_MIRROR_PORT` (default 9430), against `SPIRA_ROUND_VM_STATE_DIR` (default `<run>/round-vm`). | `warn` when a daemon serves a different directory: stop it. |
 
 ### Units, cockpit and the operator

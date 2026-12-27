@@ -2510,6 +2510,81 @@ pub fn lc_land_on_base(env: &Env, repo: &Repo, id: &str, tip: &str, base_sha: &s
     }
 }
 
+/// The newest commit on `base` whose subject names `id` as a whole word; empty when none does, or
+/// when that commit reverts it.
+pub fn commit_naming(repo: &Repo, base: &str, id: &str) -> Result<String, String> {
+    let log = run(
+        Command::new("git").arg("-C").arg(&repo.path).args([
+            "log",
+            "--fixed-strings",
+            &format!("--grep={id}"),
+            "--format=%H%x09%s",
+            base,
+            "--",
+        ]),
+        "git log",
+    )?;
+    let names = |subject: &str| {
+        subject.match_indices(id).any(|(i, _)| {
+            !subject[i + id.len()..]
+                .starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')
+        })
+    };
+    Ok(log
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(_, subject)| names(subject))
+        .filter(|(_, subject)| !subject.starts_with("Revert "))
+        .map(|(sha, _)| sha.to_string())
+        .unwrap_or_default())
+}
+
+/// Records a member with nothing to merge as LANDED, on the word of `landed`, the commit on the
+/// base that names it. A row at another tip, or no longer waiting for a round, is left alone.
+pub fn lc_land_unchanged(env: &Env, id: &str, tip: &str, landed: &str) -> Result<(), String> {
+    let row: serde_json::Value = serde_json::from_str(&lcq(env, &["show", id])?)
+        .map_err(|e| format!("show: unparsed reply: {e}"))?;
+    let bead = row.get("bead").cloned().unwrap_or_default();
+    let state = bead.get("state").and_then(|s| s.as_str()).unwrap_or("");
+    if !matches!(state, "SUBMITTED" | "CERTIFIED")
+        || bead.get("tip").and_then(|t| t.as_str()) != Some(tip)
+    {
+        return Ok(());
+    }
+    let version = bead
+        .get("version")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .ok_or("show: no version")?
+        .to_string();
+    let kind =
+        serde_json::json!({"ContentOnBase": {"proof": format!("ancestry:{landed}")}}).to_string();
+    lcq(
+        env,
+        &[
+            "event",
+            "bead",
+            id,
+            "--expect",
+            state,
+            "--version",
+            &version,
+            "--actor",
+            "batcher",
+            "--kind",
+            &kind,
+        ],
+    )
+    .map(|_| ())
+}
+
+/// What a member with nothing to merge is told as it goes back to its builder.
+pub fn unchanged_text(base: &str, id: &str, tip: &str) -> String {
+    format!("{id} was submitted with no change: its tip {tip} is already on {base}, and no commit there names {id}, so there is nothing to land and nothing to show it was done. If the work is still to do, commit it and submit again. If another item's commit already did it, run `work superseded-by <that item>`. If neither is so, ask with `work blocked`.")
+}
+
 /// Takes a member the batcher withdraws out of the pool on the lifecycle machine (sp-mve9i).
 /// The pool is the machine's CERTIFIED rows alone — bd's reopen no longer keeps a withdrawn
 /// member out of the next round — so the withdrawal is the machine's too, by queue eject's
@@ -7358,6 +7433,54 @@ mod batch_red_pool_tests {
         );
         assert_eq!(kept, ["sp-on"]);
         assert_eq!(left, named(&[]));
+    }
+}
+
+#[cfg(test)]
+mod unchanged_tests {
+    use super::*;
+    use crate::gitport::Fake;
+    use spira_test_id::test_id;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// What the store is told when the row of `sp-a` stands at `state` and `tip`.
+    fn told(state: &str, tip: &str) -> Vec<String> {
+        let row = serde_json::json!({"bead": {"state": state, "tip": tip, "version": "3"}});
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _fake = Fake::install(move |c| {
+            if c.args[0] == "event" {
+                seen.borrow_mut().push(c.args.join(" "));
+            }
+            Some(Ok(row.to_string()))
+        });
+        let dir = testkit::TempDir::new("land-unchanged");
+        let mut env = lifecycle_tests_env(dir.path());
+        env.lc_bin = Some(dir.path().join("spira-lc"));
+        lc_land_unchanged(&env, "sp-a", "t1", "sha0").unwrap();
+        let said = events.borrow().clone();
+        said
+    }
+
+    #[test_id(tjy12o6)]
+    #[test]
+    fn a_member_waiting_for_a_round_is_landed_on_the_commit_that_names_it() {
+        for state in ["SUBMITTED", "CERTIFIED"] {
+            assert_eq!(
+                told(state, "t1"),
+                [format!(
+                    r#"event bead sp-a --expect {state} --version 3 --actor batcher --kind {{"ContentOnBase":{{"proof":"ancestry:sha0"}}}}"#
+                )]
+            );
+        }
+    }
+
+    #[test_id(trl2jv6)]
+    #[test]
+    fn a_member_that_moved_since_is_left_alone() {
+        assert!(told("SUBMITTED", "t2").is_empty());
+        assert!(told("REWORK", "t1").is_empty());
     }
 }
 

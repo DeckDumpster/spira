@@ -118,7 +118,7 @@ blamed. It is never read as an absent image and a round never falls to the other
 
 ## State it owns
 
-Under the state directory (`SPIRA_ROUND_VM_STATE_DIR`):
+Under the state directory (`SPIRA_ROUND_VM_STATE_DIR`; when it is empty, `round-vm` under `SPIRA_RUN`):
 
 | Path | What it is |
 |---|---|

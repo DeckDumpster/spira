@@ -162,6 +162,10 @@ pub fn run(w: &dyn World) -> i32 {
             lines: check_root_writers(w),
         },
         Section {
+            title: "identity pages",
+            lines: check_identity_pages(w),
+        },
+        Section {
             title: "round-vm mirror",
             lines: check_round_vm_mirror(w),
         },
@@ -1173,6 +1177,32 @@ pub fn check_root_writers(w: &dyn World) -> Vec<Line> {
         lines.push(ok("no process writes to the root filesystem"));
     }
     lines
+}
+
+// ============================================================================ identity pages
+
+/// With two repositories registered, the pre-landing screen reads each one's identity terms and
+/// holds every item out of every cut while it cannot.
+pub fn check_identity_pages(w: &dyn World) -> Vec<Line> {
+    if w.repo_names().len() < 2 {
+        return vec![ok("one repository or none — no identity terms are read")];
+    }
+    let set = |key: &str| w.env(key).unwrap_or_default();
+    let (wiki, rel) = (set("SPIRA_WIKI"), set("SPIRA_IDENTITY_PROJECTS"));
+    let advice = "set wiki to the brain and identity_projects to the directory in it that holds <repo>/identity.md; until then nothing can land.";
+    for (key, said) in [("SPIRA_WIKI", &wiki), ("SPIRA_IDENTITY_PROJECTS", &rel)] {
+        if said.is_empty() {
+            return vec![fail(format!("{key} is not set"), advice)];
+        }
+    }
+    let dir = Path::new(&wiki).join(&rel);
+    if !w.dir_exists(&dir) {
+        return vec![fail(
+            format!("{} is not a directory", dir.display()),
+            advice,
+        )];
+    }
+    vec![ok(format!("identity pages under {}", dir.display()))]
 }
 
 // ============================================================================ round-vm mirror
