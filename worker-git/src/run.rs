@@ -1053,7 +1053,7 @@ pub(crate) mod tests {
             .iter()
             .filter(|e| e.starts_with("batcher."))
             .collect();
-        assert_eq!(batchers.len(), 41);
+        assert_eq!(batchers.len(), 42);
         for e in batchers {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }
