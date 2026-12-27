@@ -407,6 +407,26 @@ fn tag_with_containerfile(text: &str) -> Option<String> {
     tag_of(&f, &conf("h"))
 }
 
+#[test_id(teual34)]
+#[test]
+fn a_row_for_a_mac_never_names_the_linux_image_and_one_for_linux_does_on_every_host() {
+    let with = |os: &str| {
+        let f = Fake::new();
+        harness(&f, "h");
+        f.file(
+            "h/spira/deps.toml",
+            &format!("[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n[[dep]]\nname = \"own\"\ntier = \"runtime\"\n{os}"),
+        );
+        tag_of(&f, &conf("h")).unwrap()
+    };
+    let f = Fake::new();
+    harness(&f, "h");
+    let base = tag_of(&f, &conf("h")).unwrap();
+    assert_eq!(with("os = \"macos\"\n"), base);
+    assert_eq!(with("os = \"linux\"\n"), with(""));
+    assert_ne!(with(""), base);
+}
+
 #[test_id(tq74yo7)]
 #[test]
 fn a_comment_only_containerfile_edit_keeps_the_tag() {

@@ -323,7 +323,8 @@ const DOCTOR_CHECK_FIXTURE: &str = "spira/testlib/complete.toml";
 /// refuses rather than naming an image from an unreadable one.
 fn deps_closure(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let manifest = spira_config::deps::parse(text).ok()?;
+    // The image is Linux wherever its name is computed.
+    let manifest = spira_config::deps::parse_for(text, "linux").ok()?;
     let mut rows: Vec<(String, String)> = manifest
         .deps
         .into_iter()
