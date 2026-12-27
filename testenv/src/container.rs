@@ -1489,7 +1489,11 @@ impl Driver<'_> {
             self.pq(&["rm", &name]);
             return 1;
         }
-        self.pq(&["exec", &name, "loginctl", "enable-linger", SPIRA_USER]);
+        let unit = format!("user@{SPIRA_UID}.service");
+        // systemd 259's logind refuses a caller that rootless Docker started (EUNATCH); the unit starts all the same.
+        if !self.pq(&["exec", &name, "loginctl", "enable-linger", SPIRA_USER]) {
+            self.pq(&["exec", &name, "systemctl", "start", &unit]);
+        }
         self.pq(&[
             "exec",
             &name,
@@ -1512,7 +1516,6 @@ impl Driver<'_> {
             CONTAINER_CARGO,
             &uid,
         ]);
-        let unit = format!("user@{SPIRA_UID}.service");
         if self.wait_for(20, &["exec", &name, "systemctl", "is-active", &unit]) {
             self.err(&format!(
                 "testenv: user@{SPIRA_UID}.service active; systemctl --user ready"

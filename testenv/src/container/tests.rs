@@ -2843,6 +2843,19 @@ fn up_under_a_site_value_passes_its_words_as_written_in_place_of_the_builtin_opt
     }
 }
 
+#[test_id(t78yobe)]
+#[test]
+fn up_starts_the_users_session_itself_only_where_logind_refuses_to_keep_it() {
+    let start = ["exec", "n1", "systemctl", "start", "user@1001.service"];
+    let f = docker_fake();
+    assert_eq!(docker_up(&f, &[]), 0);
+    assert!(!f.called(&start));
+    let g = docker_fake();
+    g.when(&["exec", "n1", "loginctl", "enable-linger"], 1, "");
+    assert_eq!(docker_up(&g, &[]), 0);
+    assert!(g.called(&start));
+}
+
 #[test_id(tkm25yu)]
 #[test]
 fn up_on_docker_succeeds_only_once_init_and_the_users_session_are_active() {
