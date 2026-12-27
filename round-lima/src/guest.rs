@@ -273,7 +273,9 @@ impl Site {
         let runtime = Path::new(system_paths::RUN_USER).join("0");
         c.args(["--quiet", "--collect", "--unit", &unit(round)])
             .args(["-p", "Delegate=yes", "-p", "TasksMax=infinity"])
-            .args(["-p", "KillMode=control-group", "-p", "TimeoutStopSec=60"]);
+            .args(["-p", "KillMode=control-group", "-p", "TimeoutStopSec=60"])
+            // A service has none of root's groups unless named, and this one opens the test daemon's socket.
+            .args(["-p", &format!("SupplementaryGroups={DOCKER_GROUP}")]);
         for (k, v) in [
             ("HOME", system_paths::ROOT_HOME.to_string()),
             ("USER", "root".into()),
@@ -433,6 +435,8 @@ impl Site {
     }
 }
 
+/// The group the recipe puts root in, so that a pass reaches the rootless Docker of its tests.
+const DOCKER_GROUP: &str = "spira-docker";
 const RUSTUP: &str = ".rustup";
 const PASSES: &str = "refs/passes";
 const PASS_TAGS: &str = "refs/pass-tags";
