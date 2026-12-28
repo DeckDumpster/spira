@@ -1869,7 +1869,8 @@ mod tests {
             vec![
                 "SPIRA_ROUND_VM_HOST",
                 "SPIRA_CONTAINER_BACKEND",
-                "SPIRA_DOCKER_HOST"
+                "SPIRA_DOCKER_HOST",
+                "SPIRA_GATE_TARGET_ROOT"
             ]
         );
     }

@@ -358,7 +358,8 @@ Each pass, on the host or in a VM, starts its own cache server at a port of its 
 [the worker](#the-worker)) and stops it when it ends, so passes on one host never use or stop one another's.
 
 A harness pass on the host builds `target/debug` and `target/spawn-tally` under the gate target root, so that a
-green one's build can be kept for the landing (see [`gate`](../gate/README.md), `gate prebuild`). A green pass
+green one's build can be kept for the landing (see [`gate`](../gate/README.md), `gate prebuild`). Such a pass also runs
+`gate spawn-tally --all`, so the clippy build handed on covers every crate. A green pass
 on a VM or an executor keeps only the reason there is none.
 
 The home is kept bounded while the slot is held. Before and after the pass, `host::reclaim` removes

@@ -196,7 +196,7 @@ pub fn prepare(
         })
         .collect();
     let own = size_of(&out.dir);
-    let mut total: u64 = sizes.iter().map(|s| s.2).sum::<u64>() + own;
+    let mut total: u64 = sizes.iter().map(|s| s.2).sum::<u64>() + own + crate::handoff::size(root);
     let cap = lim.cap_mib * 1024 * 1024;
     let short = || free_mib(root).is_some_and(|f| f < lim.shed_free_mib);
     let mut pooled = crate::warm::size(root);
@@ -381,6 +381,7 @@ pub fn reap_stale(
         let p = e.path();
         let modified = mtime(&p);
         if n == crate::warm::POOL
+            || n == crate::handoff::DIR
             || !p.is_dir()
             || now.duration_since(modified).unwrap_or_default() < max_age
         {
@@ -894,6 +895,13 @@ mod tests {
         assert!(
             reap_stale(&root, &trees, two_h, None, false, &busy, &|_| false).is_empty(),
             "an idle warm pool is not a stale tree"
+        );
+        let round = root.join(crate::handoff::DIR);
+        write_mib(&round.join("debug/x"), 1);
+        fs::File::open(&round).unwrap().set_modified(old).unwrap();
+        assert!(
+            reap_stale(&root, &trees, two_h, None, false, &busy, &|_| false).is_empty(),
+            "the round's directory is no stale tree"
         );
         for n in ["held", "busy", "fresh"] {
             assert!(root.join(n).join("debug/x").is_file(), "{n} kept");

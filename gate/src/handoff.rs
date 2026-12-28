@@ -4,6 +4,7 @@
 
 use crate::warm;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// The round's directory under the target root. No gate tree has this name.
@@ -18,6 +19,23 @@ const SHARED: [&str; 2] = [warm::BUILD_DIR, warm::NESTED];
 
 fn entry(root: &Path, tree: &str) -> PathBuf {
     root.join(DIR).join(BUILT).join(tree)
+}
+
+/// Bytes only the round's directory holds: what the pool links is counted there.
+pub fn size(root: &Path) -> u64 {
+    fn own(p: &Path) -> u64 {
+        let Ok(md) = fs::symlink_metadata(p) else {
+            return 0;
+        };
+        if md.is_dir() {
+            fs::read_dir(p).map_or(0, |rd| rd.flatten().map(|e| own(&e.path())).sum())
+        } else if md.nlink() == 1 {
+            md.blocks() * 512
+        } else {
+            0
+        }
+    }
+    own(&root.join(DIR))
 }
 
 /// Point `work/target`'s shared build directories at the target root. A real directory there is
@@ -83,6 +101,12 @@ pub fn keep(root: &Path, work: &Path, commit: &str, tree: &str) -> Result<(), St
 
 fn keep_entry(root: &Path, work: &Path, commit: &str, tree: &str) -> Result<(), String> {
     let target = work.join("target");
+    // A re-clone or a clear puts real directories back, and the record then describes those.
+    let linked =
+        |d: &&str| fs::read_link(target.join(d)).is_ok_and(|to| to == root.join(DIR).join(d));
+    if !SHARED.iter().all(linked) {
+        return Err("the round's checkout stopped building under the target root".into());
+    }
     if !target.join(warm::RECORD[0]).is_file() {
         return Err("the round's selective clean left no record of what it built".into());
     }
@@ -220,6 +244,19 @@ mod tests {
         assert!(keep(&root, &work, "c", "t1").is_err());
         let why = promote(&root, "r", "c", "t1", "1.0 abc").unwrap_err();
         assert!(why.contains("no record"), "{why}");
+    }
+
+    #[test_id(txwu130)]
+    #[test]
+    fn a_checkout_that_stopped_building_under_the_root_keeps_nothing() {
+        let t = testkit::TempDir::new("gate-handoff-recloned");
+        let (root, work) = round(t.path());
+        fs::remove_file(work.join("target/debug")).unwrap();
+        fs::create_dir_all(work.join("target/debug")).unwrap();
+        fs::write(work.join("target").join(warm::RECORD[0]), "record").unwrap();
+        let why = keep(&root, &work, "c", "t1").unwrap_err();
+        assert!(why.contains("stopped building under"), "{why}");
+        assert!(promote(&root, "r", "c", "t1", "1.0 abc").is_err());
     }
 
     #[test_id(tiwpy34)]

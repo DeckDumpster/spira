@@ -1355,6 +1355,10 @@ unit_build_secs=$(( $(date +%s) - t_ut ))
 unit_total=$(grep -c '^ *Executable ' ~/round-unit-build.log)
 echo "round-vm: built ${unit_total} unit-test binaries in $(( $(date +%s) - t_ut ))s" >&2
 prune_superseded_unit
+# A host round's clippy build is handed on too: cover every crate, not only the ones this round touched.
+if [ -L target/spawn-tally ] && [ -d gate/spawn-tally ]; then
+    target/release/gate spawn-tally --tree . --all >&2 || echo "round-vm: spawn-tally --all did not pass: a gate rechecks what it left" >&2
+fi
 [ ! -f spira/target-clean.sh ] || bash spira/target-clean.sh --stamp "$HOME/round-work" >&2
 fi
 # One line per unit-test binary as it finishes, from cargo's own "Running" and "test result:"
@@ -4617,12 +4621,14 @@ fn run_pass_in(
         let keeps = plan
             .target_root
             .as_deref()
-            .filter(|_| args.ci_entry.is_none() && work.join(".git").is_dir());
-        if let Some(root) = keeps {
-            if let Err(e) = gate::handoff::link(root, &work) {
-                eprintln!("round-vm run: the round builds apart from the gates ({e})");
-            }
-        }
+            .filter(|_| args.ci_entry.is_none() && work.join(".git").is_dir())
+            .filter(|root| {
+                let linked = gate::handoff::link(root, &work);
+                if let Err(e) = &linked {
+                    eprintln!("round-vm run: the round builds apart from the gates ({e})");
+                }
+                linked.is_ok()
+            });
         let code = on_vm(
             &henv,
             args,
@@ -8306,6 +8312,8 @@ mod tests {
             .expect("the launcher declares the built release");
         let allowed = [
             "target/release/release config-stage",
+            // Lints the tree; reads no release.
+            "target/release/gate spawn-tally",
             "target/release/spira-config get",
             "target/release/spira-config validate",
             "target/release/release build",
@@ -13618,6 +13626,46 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             foreign_remote: Box::new(FakeRemote::green()),
             cache_pause: Box::new(|_| {}),
         }
+    }
+
+    #[test_id(t2fjgnq)]
+    #[test]
+    fn a_host_round_builds_under_the_target_root_and_says_what_it_kept() {
+        let fx = fixture();
+        let mut plan = host_plan(FakeRemote::green(), CALM);
+        let (home, root) = (fx.cfg.run_dir.join("home"), fx.cfg.run_dir.join("targets"));
+        std::fs::create_dir_all(home.join("round-work/.git")).unwrap();
+        plan.home = home.clone();
+        plan.target_root = Some(root.clone());
+        assert_eq!(
+            go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx)),
+            0
+        );
+        assert_eq!(
+            std::fs::read_link(home.join("round-work/target/debug")).unwrap(),
+            root.join(gate::handoff::DIR).join("debug")
+        );
+        // The fake round runs no script, so it leaves no record: the landing is told that.
+        let built = root.join(gate::handoff::DIR).join("built");
+        let why: Vec<String> = std::fs::read_dir(built)
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path().join("why")).unwrap())
+            .collect();
+        assert!(why.len() == 1 && why[0].contains("no record"), "{why:?}");
+    }
+
+    #[test_id(tbedqp6)]
+    #[test]
+    fn a_host_round_cleans_before_it_builds_and_stamps_after() {
+        let clean = REMOTE_SCRIPT
+            .find("bash spira/target-clean.sh \"$HOME/round-work\"")
+            .expect("cleans");
+        let build = REMOTE_SCRIPT.find("cargo build -j").unwrap();
+        let unit = REMOTE_SCRIPT.find("\nprune_superseded_unit\n").unwrap();
+        let stamp = REMOTE_SCRIPT
+            .find("bash spira/target-clean.sh --stamp")
+            .expect("stamps");
+        assert!(clean < build && unit < stamp);
     }
 
     fn go_with_host(
