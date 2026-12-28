@@ -329,11 +329,12 @@ impl World for Real {
         home: &Path,
         name: &str,
     ) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
-        let out = spira_config::bounded::bounded("gate")
+        let out = spira_config::bounded::bounded(spira_config::release_env::tool("gate")?)
             .arg("--home")
             .arg(home)
             .args(["--definition", "--json"])
             .arg(name)
+            .envs(self.child_env.iter().cloned())
             .stdin(Stdio::null())
             .output();
         match out {

@@ -309,8 +309,14 @@ fn an_installers_preflight_only_warns_about_product_repositories() {
             .collect::<Vec<_>>()
     };
     assert_eq!(of("served"), ["ok"], "{said}");
-    for name in ["broken", "missing", "bare"] {
+    for (name, why) in [
+        ("broken", "gate definition does not resolve"),
+        ("missing", "is not on disk"),
+        ("bare", "no reachable compile check"),
+    ] {
         assert_eq!(of(name), ["warn"], "{name}: {said}");
+        let line = section.iter().find(|l| l.contains(&format!("{name}: ")));
+        assert!(line.is_some_and(|l| l.contains(why)), "{name}: {said}");
     }
     assert!(!section.iter().any(|l| l.starts_with("FAIL")), "{said}");
 }
