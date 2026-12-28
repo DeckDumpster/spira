@@ -312,8 +312,17 @@ impl Gathered {
 
 /// The last full read, held until something it read moves. A change made while the program was
 /// down is read by its first pass, which holds nothing.
-#[derive(Default)]
-pub struct Observed(std::sync::Mutex<Option<Held>>);
+pub struct Observed {
+    held: std::sync::Mutex<Option<Held>>,
+    /// What a held read's deadlines are judged against.
+    now_ms: Box<dyn Fn() -> u64 + Send + Sync>,
+}
+
+impl Default for Observed {
+    fn default() -> Self {
+        Observed::clocked(now_ms)
+    }
+}
 
 struct Held {
     pinned: BTreeMap<String, String>,
@@ -340,8 +349,15 @@ fn dwarves_moved(e: &Env) -> bool {
 }
 
 impl Observed {
+    pub fn clocked(now_ms: impl Fn() -> u64 + Send + Sync + 'static) -> Observed {
+        Observed {
+            held: Default::default(),
+            now_ms: Box::new(now_ms),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// The held read, while it still stands.
@@ -358,7 +374,7 @@ impl Observed {
                 Err(_) => h.moved = true,
             }
         }
-        let now = now_ms();
+        let now = (self.now_ms)();
         (!h.moved && h.pinned == *pinned && now < h.until_ms).then(|| h.gathered.at(now))
     }
 }
@@ -634,6 +650,15 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
             ))
         })
         .collect();
+    // A reactive rune has no exclusion above, so its labels are keyed here.
+    let reactive: Vec<(&String, Option<(String, String)>)> = roster
+        .iter()
+        .filter(|f| snap.runes[*f].reactive)
+        .map(|f| {
+            let p = spira_config::runes::rune_predicate(&home, f).ok();
+            (f, p.map(|p| (p.labels, p.exclude_labels)))
+        })
+        .collect();
     scan_pidfiles(&run, &mut snap, &rune_name);
     snap.holds = holds::standing(&run)?
         .iter()
@@ -642,7 +667,7 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
     snap.band = (!snap.holds.is_empty())
         .then(|| as_decided(&holds::read_band(&run)))
         .transpose()?;
-    let local = local_inputs(&run, &snap, &express_parts);
+    let local = format!("{}{reactive:?}", local_inputs(&run, &snap, &express_parts));
     snap.marker_ends_ms = marker_ends_ms(&run, snap_ms);
     snap.start_refusals = standing_refusals(&run);
     snap.throttle = plan::ck7_throttled(

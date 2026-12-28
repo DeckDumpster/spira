@@ -465,12 +465,16 @@ fn leased_count(bases: &[PathBuf], repo: &str) -> usize {
         .count()
 }
 
-/// [`probe`]'s `Leased`, through a read-only open: a watcher of the lock files hears nothing of
-/// the asking.
 fn is_leased(dir: &Path) -> bool {
+    taken(dir) && !holder_of(dir).is_empty()
+}
+
+/// Whether the folder's lock is held, asked through a read-only open: a watcher of the lock files
+/// hears nothing of the asking.
+fn taken(dir: &Path) -> bool {
     let mut read = std::fs::OpenOptions::new();
     read.read(true);
-    try_lock_opened(dir, &read).is_none() && !holder_of(dir).is_empty()
+    try_lock_opened(dir, &read).is_none()
 }
 
 /// What a folder is to a lease. A deletion holds an unnamed lock: that folder is not a build's.
@@ -919,7 +923,7 @@ pub fn held(bases: &[PathBuf]) -> Vec<HeldLease> {
             let leased: Vec<PathBuf> = numbers
                 .iter()
                 .map(|n| repo_dir.join(n.to_string()))
-                .filter(|d| try_lock(d).is_none())
+                .filter(|d| taken(d))
                 .collect();
             for dir in leased {
                 let Ok(bytes) = std::fs::read(side(&dir, "holder")) else {

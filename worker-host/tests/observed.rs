@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 #[macro_use]
 extern crate spira_test_id;
@@ -277,6 +279,11 @@ fn a_pass_with_nothing_changed_reads_nothing_with_a_live_builder_a_hold_and_a_pa
     let third = pass(&env, Some(&second));
     assert_eq!(reads.take(), Vec::<PathBuf>::new());
     assert_eq!(third, second);
+    // Asking who holds the build folders, as the usage sampler does, changes none of them.
+    build_dir::held(std::slice::from_ref(&w.base));
+    reads.take();
+    assert_eq!(pass(&env, Some(&third)), third);
+    assert_eq!(reads.take(), Vec::<PathBuf>::new());
 }
 
 /// After `change`, the next pass of a program that holds a read answers as one that holds none,
@@ -291,6 +298,8 @@ fn heard(w: &World, what: &str, env: &Env, change: impl FnOnce()) {
         idle.is_empty(),
         "{what}: held before the change, read {idle:?}"
     );
+    // The host allows few inotify instances: one counter at a time.
+    drop(reads);
     change();
     // Armed again: a change may make a folder.
     let mut reads = Reads::of(w.root.path());
@@ -374,6 +383,14 @@ fn a_hold_a_pause_and_every_other_record_a_call_turns_on_are_heard() {
             "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_BUILDS=1\nRUNE_ELASTIC=1\n",
         );
     });
+    let rune = w.root.path().join("runes/builder.rune");
+    let reactive = "RUNE_NAME=builder\nRUNE_BUILDS=1\nRUNE_REACTIVE=1\nRUNE_LABELS=plan";
+    heard(&w, "rune made reactive", &env, || {
+        put(rune.clone(), &format!("{reactive}\n"));
+    });
+    heard(&w, "reactive rune's labels", &env, || {
+        put(rune.clone(), &format!("{reactive},spike\n"));
+    });
     let agent = w.root.path().join("agent-bin");
     heard(&w, "start refusal", &env, || {
         start_refusal::record(
@@ -424,6 +441,47 @@ fn a_session_or_holder_that_starts_and_one_that_dies_leaving_its_files_are_heard
     heard(&w, "unit holder gone", &env, || {
         std::fs::remove_dir(&cgroup).unwrap();
     });
+}
+
+/// The first millisecond at which a program that holds a read, taken with `written` in place,
+/// reads again with nothing changed but its clock.
+fn read_again_at(w: &World, deadline_ms: u64) {
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = now.clone();
+    let mut env = w.program();
+    env.observed = sentinel_call::Observed::clocked(move || clock.load(Ordering::SeqCst));
+    let first = pass(&env, None);
+    let held = pass(&env, Some(&first));
+    let mut reads = Reads::of(w.root.path());
+    now.store(deadline_ms - 1, Ordering::SeqCst);
+    pass(&env, Some(&held));
+    assert_eq!(reads.take(), Vec::<PathBuf>::new(), "before {deadline_ms}");
+    now.store(deadline_ms, Ordering::SeqCst);
+    pass(&env, Some(&held));
+    assert!(!reads.take().is_empty(), "at {deadline_ms}");
+}
+
+#[test_id(tdl4k7w)]
+#[test]
+fn a_pause_a_conflict_marker_and_a_sessionless_lease_are_each_read_again_when_they_end() {
+    let w = world();
+    let pause = w.run.join("capacity-pause");
+    put(pause.clone(), "9999999999 2286-01-01T00:00:00Z out\n");
+    read_again_at(&w, 9_999_999_999_000);
+    std::fs::remove_file(pause).unwrap();
+
+    spira_config::stack_conflict::record(&w.run, "sp-pre", "abc");
+    let ends = spira_config::stack_conflict::ends(&w.run, "sp-pre").unwrap();
+    read_again_at(
+        &w,
+        ends.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64,
+    );
+    std::fs::remove_dir_all(w.run.join(spira_config::stack_conflict::DIR)).unwrap();
+
+    let pidfile = w.run.join("dwarf-builder-sp-leased.pid");
+    put(pidfile.with_extension("lease"), "9999999999");
+    put(pidfile, "1");
+    read_again_at(&w, 9_999_999_999_000);
 }
 
 #[test_id(tn2fy6p)]
