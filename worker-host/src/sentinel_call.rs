@@ -667,7 +667,11 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
     snap.band = (!snap.holds.is_empty())
         .then(|| as_decided(&holds::read_band(&run)))
         .transpose()?;
-    let local = format!("{}{reactive:?}", local_inputs(&run, &snap, &express_parts));
+    // The claim verbs read the pinned settings first.
+    let local = format!(
+        "{}{reactive:?}{pinned:?}",
+        local_inputs(&run, &snap, &express_parts)
+    );
     snap.marker_ends_ms = marker_ends_ms(&run, snap_ms);
     snap.start_refusals = standing_refusals(&run);
     snap.throttle = plan::ck7_throttled(

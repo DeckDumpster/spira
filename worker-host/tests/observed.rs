@@ -55,6 +55,8 @@ struct World {
     said: Arc<Said>,
     builder: Child,
     _env: testkit::EnvGuard,
+    /// A user has few inotify instances and each world takes several: one world at a time.
+    _alone: std::fs::File,
 }
 
 impl Drop for World {
@@ -84,6 +86,9 @@ fn start_session(run: &Path, bead: &str, pid: u32) {
 
 /// Many worktrees and build folders, one live builder, one standing hold.
 fn world() -> World {
+    // This test program is the one file every one of its processes already has.
+    let alone = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+    alone.lock().unwrap();
     let store = LcStore::serving("host-observed");
     let root = testkit::TempDir::new("host-observed");
     let (run, base, runes) = (
@@ -147,6 +152,7 @@ fn world() -> World {
         said: Arc::default(),
         builder,
         _env: env,
+        _alone: alone,
     }
 }
 
@@ -162,8 +168,16 @@ impl World {
 }
 
 fn pass(env: &Env, last: Option<&sc::Snapshot>) -> sc::Snapshot {
+    pass_pinned(env, last, &[])
+}
+
+fn pass_pinned(env: &Env, last: Option<&sc::Snapshot>, more: &[(&str, &str)]) -> sc::Snapshot {
     let input = sc::ObserveIn {
-        pinned: [("SPIRA_RUNES".to_string(), "builder".to_string())].into(),
+        pinned: [("SPIRA_RUNES", "builder")]
+            .iter()
+            .chain(more)
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
         claimable: Some(CLAIMS.into()),
         reading: last.and_then(|s| {
             Some(sc::Reading {
@@ -309,6 +323,8 @@ fn heard(w: &World, what: &str, env: &Env, change: impl FnOnce()) {
     assert_eq!(w.inside(&read), Vec::<PathBuf>::new(), "{what}");
     assert_eq!(next, pass(&w.program(), Some(&held)), "{what}");
     assert_ne!(next, held, "{what}: the change decides something");
+    let unread = |s: sc::Snapshot| sc::Snapshot { read_at: None, ..s };
+    assert_eq!(unread(next), unread(pass(&w.program(), None)), "{what}");
 }
 
 #[test_id(te6qm2r)]
@@ -441,6 +457,18 @@ fn a_session_or_holder_that_starts_and_one_that_dies_leaving_its_files_are_heard
     heard(&w, "unit holder gone", &env, || {
         std::fs::remove_dir(&cgroup).unwrap();
     });
+}
+
+#[test_id(tpn6c2r)]
+#[test]
+fn a_reading_is_not_carried_across_a_change_of_pinned_settings() {
+    let w = world();
+    let env = w.program();
+    let first = pass(&env, None);
+    let held = pass(&env, Some(&first));
+    assert_eq!(held.read_at, first.read_at);
+    let moved = pass_pinned(&env, Some(&held), &[("SPIRA_SCOPE_LABEL", "elsewhere")]);
+    assert_ne!(moved.read_at, held.read_at);
 }
 
 /// The first millisecond at which a program that holds a read, taken with `written` in place,
