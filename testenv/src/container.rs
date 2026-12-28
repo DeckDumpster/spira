@@ -2226,9 +2226,7 @@ impl Host for RealHost {
         if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
             return "?".into();
         }
-        // `f_bavail` is u32 on macOS.
-        #[allow(clippy::useless_conversion)]
-        human(u64::from(st.f_bavail).saturating_mul(st.f_frsize))
+        human(st.f_bavail.saturating_mul(st.f_frsize))
     }
     fn free_mem(&self) -> String {
         spira_config::proc_table::memory_available_kib()
