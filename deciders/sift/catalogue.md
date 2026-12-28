@@ -8,4 +8,4 @@
 
 **Library:** `deciders::sift` (the decision); `sift` (git, identity and the machine the decider's table is held to)
 
-**On failure:** A failed fetch refuses that repository's pass. A send-back waits until its note landed; a failed note holds the bead instead. Send-backs are capped at three per bead; a conflict is never counted. Store writes are compare-and-set, so a moved bead fails harmlessly.
+**On failure:** A failed fetch refuses that repository's pass. A send-back waits until its note landed; a failed note holds the send-back instead. A write that fails or goes unanswered is asked for again a cadence later. Send-backs are capped at three per bead; a conflict is never counted. Store writes are compare-and-set, so a moved bead fails harmlessly.

@@ -277,6 +277,16 @@ fn a_pool_member_with_no_sift_pass_at_its_tip_is_noted_as_left_out_and_not_cut()
     let d = turn(observed(repo), &Kept::default(), &none());
     assert_eq!(state_of(&d.carry), State::Idle);
     assert_eq!(names(&d), [NOTE_LEFT_OUT]);
+    let lost = turn(
+        answer(&d, NOTE_LEFT_OUT, Outcome::Failed("no answer".into())),
+        &d.carry,
+        &waiting(),
+    );
+    assert_eq!(lost.next_wake_ms, Some(NOW + CADENCE_MS));
+    let mut unsifted = pooled(&["b1"]);
+    unsifted.pool[0].sifted_tip = Some("older".into());
+    let resent = turn(observed(unsifted), &lost.carry, &none());
+    assert_eq!(names(&resent), [NOTE_LEFT_OUT]);
 }
 
 #[test_id(t05vbd8)]
