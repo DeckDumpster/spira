@@ -281,7 +281,6 @@ mod admission_wait {
                 rounds_keep: num!("SPIRA_ROUNDS_KEEP").unwrap_or(100),
             },
             pids_limit: 32768,
-            foreign_target_max_gib: 40,
             foreign_target_idle_hours: 48,
             warm_slots: num!("SPIRA_TESTENV_WARM_SLOTS").unwrap_or(3),
             setup_share: num!("SPIRA_TESTENV_SETUP_SHARE")

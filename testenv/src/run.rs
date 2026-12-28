@@ -459,7 +459,6 @@ fn publish_share(args: &RunArgs, deps: &Deps) -> i32 {
 fn foreign_cache(s: &Settings, repo: &str, rt: &dyn ContainerRuntime) -> foreign::Cache {
     foreign::Cache::new(&spira_config::foreign_cache::root(&s.run), repo)
         .bounded(foreign::Bound {
-            max_bytes: s.foreign_target_max_gib << 30,
             idle: (s.foreign_target_idle_hours > 0)
                 .then(|| Duration::from_secs(s.foreign_target_idle_hours * 3600)),
         })

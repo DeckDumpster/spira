@@ -282,12 +282,6 @@ impl Host for Fake {
     fn sysctl(&self, path: &str) -> Option<String> {
         self.sysctls.borrow().get(path).cloned()
     }
-    fn free_disk(&self, _: &Path) -> String {
-        "3.1G".into()
-    }
-    fn free_mem(&self) -> String {
-        "7.5Gi".into()
-    }
     fn owner_dir(&self) -> PathBuf {
         PathBuf::from("tmp")
     }

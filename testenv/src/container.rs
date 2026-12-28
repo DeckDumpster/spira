@@ -136,8 +136,6 @@ pub trait Host {
     fn pid_live(&self, pid: u32) -> bool;
     fn ppid_of(&self, pid: u32) -> Option<u32>;
     fn sysctl(&self, path: &str) -> Option<String>;
-    fn free_disk(&self, p: &Path) -> String;
-    fn free_mem(&self) -> String;
     fn owner_dir(&self) -> PathBuf;
     /// Each of `dir`'s immediate entries that is a symlink, resolved to its target's own
     /// absolute, canonical parent directory, each listed once (sp-e5v53-3): the extra bind
@@ -580,12 +578,9 @@ impl Driver<'_> {
             .lines()
             .rfind(|l| !l.trim().is_empty())
             .map(|l| l.chars().take(160).collect::<String>());
-        let dir = self.conf.spira_dir().unwrap_or_default();
         self.err(&format!(
-            "testenv: building — {stage} — elapsed {}s — disk {} free, memory {} free",
-            self.host.now().saturating_sub(start),
-            self.host.free_disk(&dir),
-            self.host.free_mem()
+            "testenv: building — {stage} — elapsed {}s",
+            self.host.now().saturating_sub(start)
         ));
         if let Some(l) = last {
             self.err(&format!("testenv:   last output: {l}"));
@@ -766,10 +761,7 @@ impl Driver<'_> {
         }
         let lower = text.to_lowercase();
         if lower.contains("no space left on device") || text.contains("ENOSPC") {
-            self.err(&format!(
-                "testenv: image build failed — disk exhausted on this VM ({} free)",
-                self.host.free_disk(&dir)
-            ));
+            self.err("testenv: image build failed — disk exhausted on this VM");
         } else {
             self.err(&format!(
                 "testenv: image build failed — check Containerfile in {}",
@@ -1278,9 +1270,6 @@ impl Driver<'_> {
         };
         if !self.admit(queue_bound) {
             return RC_QUEUE;
-        }
-        if target_volume.is_some() {
-            self.with_store(|st| st.sweep_target_volumes(self.conf.target_cap));
         }
         // sp-e5v53-3: a checkout whose build directories are themselves symlinks elsewhere
         // (a gate tree's `target/{release,debug,tree-tools}`, gate/src/target.rs's
@@ -2215,23 +2204,6 @@ impl Host for RealHost {
     }
     fn sysctl(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
-    }
-    fn free_disk(&self, p: &Path) -> String {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
-            return "?".into();
-        };
-        // SAFETY: statvfs fills the zeroed struct from a valid NUL-terminated path.
-        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-            return "?".into();
-        }
-        human(st.f_bavail.saturating_mul(st.f_frsize))
-    }
-    fn free_mem(&self) -> String {
-        spira_config::proc_table::memory_available_kib()
-            .map(|kb| human(kb * 1024))
-            .unwrap_or_else(|| "?".into())
     }
     fn owner_dir(&self) -> PathBuf {
         PathBuf::from(system_paths::TMP)
