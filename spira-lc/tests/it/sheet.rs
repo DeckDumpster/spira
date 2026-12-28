@@ -210,3 +210,174 @@ fn a_priority_set_by_amend_stands_after_a_sheet_and_an_unamended_one_takes_the_s
     assert_eq!(priority(&amended), 0);
     assert_eq!(priority(&plain), 2);
 }
+
+fn labels(store: &FilingStore, id: &str) -> String {
+    row(store, &["content", "show", id, "--json"])["labels"].to_string()
+}
+
+fn state(store: &FilingStore, id: &str) -> String {
+    let bead = row(store, &["show", id]);
+    bead["bead"]["state"].as_str().expect("a state").to_string()
+}
+
+fn event(store: &FilingStore, id: &str, kind: Value) {
+    let bead = row(store, &["show", id]);
+    let (state, version) = (&bead["bead"]["state"], &bead["bead"]["version"]);
+    store.ok(&[
+        "event",
+        "bead",
+        id,
+        "--expect",
+        state.as_str().expect("a state"),
+        "--version",
+        version.as_str().expect("a version"),
+        "--actor",
+        "h",
+        "--kind",
+        &kind.to_string(),
+    ]);
+}
+
+fn claim(store: &FilingStore, id: &str, persona: &str) {
+    let kind = json!({"Claim": {"holder": "h", "lease_until": 4102444800i64, "persona": persona}});
+    event(store, id, kind);
+}
+
+/// `bead amend <id> <args>` as the Concierge, and what it printed.
+fn amend(store: &FilingStore, id: &str, args: &[&str]) -> String {
+    let out = store
+        .command(&testkit::bin_exe("bead"))
+        .arg("--home")
+        .arg(testkit::manifest_dir().join("../spira"))
+        .args(["amend", id])
+        .args(args)
+        .env("BEADS_ACTOR", "concierge")
+        .env("SPIRA_NOW", "0")
+        .current_dir(store.dir())
+        .output()
+        .expect("bead runs");
+    let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+    assert!(out.status.success(), "{said}");
+    said
+}
+
+fn assert_builders(store: &FilingStore, id: &str) {
+    let held = labels(store, id);
+    assert!(
+        held.contains("\"plan\"") && !held.contains("\"draft\""),
+        "{held}"
+    );
+}
+
+#[test_id(tsh33t5)]
+#[test]
+fn nothing_added_after_a_ready_sheet_sends_the_item_back_to_skuld() {
+    let store = world_with(&[("SPIRA_SCOPE_LABEL", "scoped")]);
+    let id = claimed(&store, 7);
+    store.ok(&["content", "label", "add", &id, "scoped"]);
+    let (taken, said) = hand_in(&store, &id, &READY.replace("#8", "none"));
+    assert!(taken, "{said}");
+    event(&store, &id, json!("Release"));
+
+    let body = store.dir().join("words");
+    std::fs::write(&body, "Retires: none\nmerge it\n").unwrap();
+    let body = body.display().to_string();
+    let changes: [&[&str]; 4] = [
+        &["--note", "a hint"],
+        &["--append-body", &body],
+        &["--body-file", &body, "--replace"],
+        &["--priority", "1"],
+    ];
+    for change in changes {
+        let said = amend(&store, &id, change);
+        assert!(said.contains("the next builder reads it"), "{said}");
+        assert_builders(&store, &id);
+    }
+
+    claim(&store, &id, "builder");
+    let tip = "a".repeat(40);
+    event(&store, &id, json!({"Submit": {"tip": tip}}));
+    let back = json!({"Reopened": {"tip": tip, "cause": "red", "bars_tip": true}});
+    event(&store, &id, back);
+    assert_eq!(state(&store, &id), "REWORK");
+    amend(&store, &id, &["--note", "after the send-back"]);
+    assert_builders(&store, &id);
+
+    let shown = store.ok(&["work", &id, "show"]);
+    for mark in [
+        "added 1970-01-01T00:00:00Z by concierge",
+        "replaced 1970-01-01T00:00:00Z by concierge",
+    ] {
+        assert!(shown.contains(mark), "{mark}: {shown}");
+    }
+    let at = |said: &str| {
+        shown
+            .find(said)
+            .unwrap_or_else(|| panic!("{said}: {shown}"))
+    };
+    assert!(at("Verdict: ready") < at("after the send-back"));
+}
+
+#[test_id(tsh33t6)]
+#[test]
+fn an_answered_question_goes_to_skuld_once() {
+    let maildirs = testkit::TempDir::new("sheet-answer-mail");
+    let store = world_with(&[
+        (
+            "SPIRA_MAIL_KINDS",
+            &testkit::manifest_dir()
+                .join("../spira/mail/kinds")
+                .display()
+                .to_string(),
+        ),
+        ("SPIRA_MAIL", &maildirs.path().display().to_string()),
+    ]);
+    let mail = store.dir().join("release/bin/mail");
+    std::os::unix::fs::symlink(testkit::bin_exe("mail"), mail).unwrap();
+    let id = claimed(&store, 7);
+    let asked = READY.replace("#8", "none").replace(
+        "Verdict: ready",
+        "Verdict: question\nQuestion: Blue? I would pick blue.",
+    );
+    let (taken, said) = hand_in(&store, &id, &asked);
+    assert!(taken, "{said}");
+    event(&store, &id, json!("Release"));
+    store.ok(&["reply", &id, "answer-1", "h"]);
+    assert!(labels(&store, &id).contains("\"draft\""));
+
+    claim(&store, &id, "skuld");
+    let (taken, said) = hand_in(&store, &id, &READY.replace("#8", "none"));
+    assert!(taken, "{said}");
+    event(&store, &id, json!("Release"));
+    amend(&store, &id, &["--note", "and a border"]);
+    assert_builders(&store, &id);
+}
+
+#[test_id(tsh33t7)]
+#[test]
+fn a_refused_item_stays_skulds_and_has_no_ready_sheet() {
+    let store = world();
+    let out = store.ok(&[
+        "content",
+        "create",
+        "Not from an issue",
+        "--silent",
+        "-l",
+        "draft,repo:demo",
+        "-d",
+        ISSUE,
+    ]);
+    let id = out.lines().last().expect("an id").trim().to_string();
+    store.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
+    claim(&store, &id, "skuld");
+    let refused = READY
+        .replace("#8", "none")
+        .replace("Verdict: ready", "Verdict: no\nWhy: already covered");
+    let (taken, said) = hand_in(&store, &id, &refused);
+    assert!(taken, "{said}");
+    let held = labels(&store, &id);
+    assert!(
+        held.contains("\"draft\"") && !held.contains("\"plan\""),
+        "opened again, it is Skuld's: {held}"
+    );
+}
