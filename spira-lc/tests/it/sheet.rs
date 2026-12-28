@@ -31,13 +31,17 @@ fn row(store: &FilingStore, args: &[&str]) -> Value {
 
 /// The issue `github:o/r#<n>` as the intake files it, claimed by a Skuld session.
 fn claimed(store: &FilingStore, n: u32) -> String {
+    claimed_labelled(store, n, "draft,repo:demo")
+}
+
+fn claimed_labelled(store: &FilingStore, n: u32, labels: &str) -> String {
     let out = store.ok(&[
         "content",
         "create",
         &format!("Issue {n}"),
         "--silent",
         "-l",
-        "draft,repo:demo",
+        labels,
         "--external-ref",
         &format!("github:o/r#{n}"),
         "-d",
@@ -273,8 +277,7 @@ fn assert_builders(store: &FilingStore, id: &str) {
 #[test]
 fn nothing_added_after_a_ready_sheet_sends_the_item_back_to_skuld() {
     let store = world_with(&[("SPIRA_SCOPE_LABEL", "scoped")]);
-    let id = claimed(&store, 7);
-    store.ok(&["content", "label", "add", &id, "scoped"]);
+    let id = claimed_labelled(&store, 7, "scoped,draft,repo:demo");
     let (taken, said) = hand_in(&store, &id, &READY.replace("#8", "none"));
     assert!(taken, "{said}");
     event(&store, &id, json!("Release"));
