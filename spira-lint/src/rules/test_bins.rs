@@ -20,13 +20,14 @@ struct Member {
     programs: BTreeSet<String>,
 }
 
-fn parse(path: &str, text: &str) -> Result<toml::Value, LintError> {
-    toml::from_str(text).map_err(|e| LintError::Refused(format!("{path}: {e}")))
+fn parse(path: &str, text: &str) -> Result<toml::Table, LintError> {
+    text.parse()
+        .map_err(|e| LintError::Refused(format!("{path}: {e}")))
 }
 
 /// The bin targets cargo gives the package at `dir`: the `[[bin]]` tables and, unless `autobins`
 /// is off, `src/main.rs` and `src/bin/`.
-fn programs(tree: &Tree, dir: &str, package: &str, doc: &toml::Value) -> BTreeSet<String> {
+fn programs(tree: &Tree, dir: &str, package: &str, doc: &toml::Table) -> BTreeSet<String> {
     let tables = doc
         .get("bin")
         .and_then(|b| b.as_array())
@@ -38,7 +39,12 @@ fn programs(tree: &Tree, dir: &str, package: &str, doc: &toml::Value) -> BTreeSe
         out.extend(t.get("name").and_then(|n| n.as_str()).map(String::from));
         claimed.extend(t.get("path").and_then(|p| p.as_str()));
     }
-    if doc["package"].get("autobins").and_then(|a| a.as_bool()) == Some(false) {
+    if doc
+        .get("package")
+        .and_then(|p| p.get("autobins"))
+        .and_then(|a| a.as_bool())
+        == Some(false)
+    {
         return out;
     }
     let prefix = format!("{dir}/");
@@ -61,19 +67,17 @@ fn programs(tree: &Tree, dir: &str, package: &str, doc: &toml::Value) -> BTreeSe
 }
 
 fn members(tree: &Tree) -> Result<BTreeMap<String, Member>, LintError> {
-    let root = tree.read_text(ROOT);
-    let root: toml::Table = root
-        .parse()
-        .map_err(|e| LintError::Refused(format!("{ROOT}: {e}")))?;
+    let root = parse(ROOT, &tree.read_text(ROOT))?;
     let mut out = BTreeMap::new();
     for dir in tree.workspace_members(&root).unwrap_or_default() {
         let manifest = format!("{dir}/{ROOT}");
         let doc = parse(&manifest, &tree.read_text(&manifest))?;
-        let Some(package) = doc["package"].get("name").and_then(|n| n.as_str()) else {
+        let table = doc.get("package");
+        let Some(package) = table.and_then(|p| p.get("name")).and_then(|n| n.as_str()) else {
             return Err(LintError::Refused(format!("{manifest}: names no package")));
         };
-        let listed = match doc["package"]
-            .get("metadata")
+        let listed = match table
+            .and_then(|p| p.get("metadata"))
             .and_then(|m| m.get("spira"))
             .and_then(|s| s.get("test-bins"))
         {
