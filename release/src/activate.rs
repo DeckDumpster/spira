@@ -11,7 +11,7 @@ use crate::git::Git;
 use crate::machine::{self, Cause, Detail, Previous, Ready, ReleaseState};
 use crate::sessions;
 use crate::spira_env;
-use crate::systemctl::{Loaded, ReloadFailure, Settled, Systemctl, Watch, MAX_UNIT_WAIT};
+use crate::systemctl::{Loaded, ReloadFailure, Settled, Systemctl, Watch};
 use crate::units;
 use crate::verify;
 use crate::waiting;
