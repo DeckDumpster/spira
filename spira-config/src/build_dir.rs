@@ -2817,9 +2817,9 @@ mod tests {
         };
         put(
             tree.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"a\", \"b\"]\n",
+            "[workspace]\nmembers = [\"a\", \"b\", \"a-b\"]\n",
         );
-        for name in ["a", "b"] {
+        for name in ["a", "b", "a-b"] {
             put(
                 tree.join(name).join("Cargo.toml"),
                 &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
@@ -2849,6 +2849,8 @@ mod tests {
             clean(&script, &tree, &dir, &path, release, "t", None).unwrap();
         };
         let left = || [unit("a").exists(), unit("b").exists()];
+        // a's name is a prefix of this one's.
+        let sibling = dir.join("debug/.fingerprint/a-b-00000000000000ab");
         let stamp = || {
             let file = std::fs::File::create(dir.join(BUILT_STAMP)).unwrap();
             file.set_modified(SystemTime::now()).unwrap();
@@ -2859,6 +2861,7 @@ mod tests {
         // The record now names what b's dep-info names.
         run(false);
         units();
+        std::fs::create_dir_all(&sibling).unwrap();
         stamp();
         run(false);
         stamp();
@@ -2866,6 +2869,7 @@ mod tests {
         std::fs::write(tree.join("a/src/lib.rs"), "// changed").unwrap();
         run(false);
         assert_eq!(left(), [false, true]);
+        assert!(sibling.is_dir(), "cleaning a took a-b's unit");
         std::fs::write(tree.join("shared.txt"), "2").unwrap();
         run(false);
         assert_eq!(left(), [false, false], "named only by b's dep-info");

@@ -7988,6 +7988,41 @@ mod tests {
         );
     }
 
+    #[test_id(tnl9d4m)]
+    #[test]
+    fn in_cargos_new_layout_only_a_compiles_program_without_dep_info_is_dropped() {
+        let d = TempDir::new();
+        let t = d.path().join("round-work/target/unittest/build/p");
+        let out = |hash: &str, print: &str, name: &str| {
+            let unit = t.join(hash);
+            std::fs::create_dir_all(unit.join("fingerprint")).unwrap();
+            std::fs::create_dir_all(unit.join("out")).unwrap();
+            std::fs::write(unit.join("fingerprint").join(print), "").unwrap();
+            testkit::write_exe(unit.join("out").join(name), "x");
+            unit.join("out").join(name)
+        };
+        let lost = out("1111111111111111", "dep-bin-tool", "tool");
+        let described = out("2222222222222222", "dep-test-lib-p", "p-2222222222222222");
+        std::fs::write(described.with_extension("d"), "").unwrap();
+        let scripted = out("3333333333333333", "run-build-script-x", "helper");
+        let script = format!(
+            "set -euo pipefail\n{}\ndrop_unit_binaries_without_dep_info\n",
+            script_fn("drop_unit_binaries_without_dep_info")
+        );
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", testkit::script_path())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(
+            [lost.exists(), described.exists(), scripted.exists()],
+            [false, true, true]
+        );
+    }
+
     #[test_id(t2bb5ga)]
     #[test]
     fn pruning_the_superseded_unit_artifacts_keeps_the_named_library_its_dep_info_and_a_binary_known_by_hard_link(

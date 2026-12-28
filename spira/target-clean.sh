@@ -192,21 +192,17 @@ package_name() {
 # with $2 = nested, only those a level below a profile. A unit is .fingerprint/<package>-<hash>
 # before cargo 1.100 and build/<package>/<hash>/fingerprint since; a folder can hold both.
 units_of() {
-  local d hash tops=()
+  local d tops=()
   [ "${2:-}" = nested ] || tops=("$TARGET"/*/.fingerprint/"$1"-* "$TARGET"/*/build/"$1"/*/fingerprint)
   for d in "${tops[@]}" "$TARGET"/*/*/.fingerprint/"$1"-* "$TARGET"/*/*/build/"$1"/*/fingerprint; do
     [ -d "$d" ] || continue
-    unit_hash_of "$d"
-    case "$hash" in *[!0-9a-f]*|"") continue ;; esac
+    # The .fingerprint glob for a also matches a-b-<hash>: all that follows the name must be a hash.
+    case "$d" in
+      */fingerprint) ;;
+      *) case "${d##*/$1-}" in *[!0-9a-f]*|"") continue ;; esac ;;
+    esac
     printf '%s\n' "$d"
   done
-}
-# The hash of the unit whose fingerprint directory is $1, left in the caller's hash.
-unit_hash_of() {
-  case "$1" in
-    */fingerprint) hash="${1%/fingerprint}"; hash="${hash##*/}" ;;
-    *) hash="${1##*-}" ;;
-  esac
 }
 # remove_member_units [nested]: every member's units that units_of names; the members that lost
 # one are left in member_units, and unit_bytes and unit_files count what went.
@@ -377,7 +373,8 @@ origin_of=""
 unit_origin() {
   local u="$1" hash f said dir="${2%/}" mount="" mark="$1/compiled-at-mount" first="" second=""
   local libs=() linked=() built=() base="${1%/.fingerprint/*}"
-  unit_hash_of "$u"
+  hash="${u%/fingerprint}"
+  hash="${hash##*[-/]}"
   origin_of=""
   [ "$dir" != . ] || dir=src
   if [ -f "$mark" ] && [ ! "$u/invoked.timestamp" -nt "$mark" ]; then

@@ -1,5 +1,5 @@
 //! What a compiling check reuses: the record of what a row recompiled, and the guard that keeps a
-//! unit cargo would reuse use from standing in for one that was never judged.
+//! unit cargo would reuse from standing in for one that was never judged.
 
 use serde_json::Value;
 use spira_config::cargo_layout;
