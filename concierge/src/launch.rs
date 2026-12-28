@@ -67,7 +67,8 @@ pub fn settings(release: &str) -> serde_json::Value {
                 "matcher": "Bash",
                 "hooks": [hook("concierge-raw-pr-fence", ""), hook("statute-check-hook", "")]
             }],
-            "PostCompact": [{"hooks": [hook("statute-check-hook", " --compacted")]}]
+            "PostCompact": [{"hooks": [hook("statute-check-hook", " --compacted")]}],
+            "Stop": [{"hooks": [hook("statute-check-hook", " --stop")]}]
         },
         "enabledPlugins": {"spira-sub@spira": true}
     })
