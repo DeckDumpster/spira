@@ -2,7 +2,7 @@
 //! environment `dwarf_settings` gives the session, then the client's own behaviour at a time
 //! limit (SIGTERM to the whole tree, SIGKILL a moment later).
 
-use spira_config::{compile_clock, proc_table};
+use spira_config::compile_clock;
 use spira_test_id::test_id;
 use std::io::{Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
@@ -455,17 +455,14 @@ fn a_command_that_moves_sleeps_as_declared_or_compiles_outlives_the_silence_boun
 
     let mut sleeps = s.start_driven(
         "sleeps",
-        "(echo $BASHPID > sleeping; exec sleep 3000); echo done",
+        "(exec 3>sleeping; echo $BASHPID >&3; { exec sleep 3000; } 3>&-); echo done",
     );
+    // Reads to the end: bash holds the closed fd 3 on a close-on-exec copy, so this is the exec.
     let sleeping: u32 = std::fs::read_to_string(s.dir.join("sleeping"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
-    // waits-on: the shell that said its pid to become the sleep; until then a scan finds it silent.
-    while !proc_table::cmdline(sleeping).is_ok_and(|c| c.starts_with(b"sleep\0")) {
-        std::thread::yield_now();
-    }
     for _ in 0..WINDOWS {
         sleeps.scan();
     }

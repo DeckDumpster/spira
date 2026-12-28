@@ -671,7 +671,7 @@ pub fn amendment_history_brief(amendments: &[spira_config::amendment::Record]) -
         return String::new();
     }
     format!(
-        "## Amendments — history, already answered\n\nThese were answered in an earlier session. An answered amendment is merged into the description under `--- appended <date> ---`, and a \"Live amendment … awaiting acknowledgement\" note above is history once answered: neither is an open instruction.\n\n{}\n",
+        "## Amendments — history, already answered\n\nThese were answered in an earlier session. An answered amendment is merged into the description under `--- appended <time> by <who> ---`, and a \"Live amendment … awaiting acknowledgement\" note above is history once answered: neither is an open instruction.\n\n{}\n",
         rows.join("\n")
     )
 }

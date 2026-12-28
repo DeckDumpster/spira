@@ -138,7 +138,8 @@ fn metrics_pass(
             r.read(&["memories".into(), "--json".into()])
                 .map_err(|e| crate::composed::ReadError::from(e).text)
         });
-        crate::store_gauges::hold_ask_week(store, memories, SystemTime::now());
+        let run = spira_config::process::cfg("SPIRA_RUN");
+        crate::store_gauges::hold_ask_week(store, memories, run, SystemTime::now());
         match store.open_attempts() {
             Ok(open) => {
                 let states: Vec<_> = open.iter().map(|a| a.row.state).collect();

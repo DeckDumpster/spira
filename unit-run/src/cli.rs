@@ -7,6 +7,7 @@ use crate::{
     accounting_dropin_path, ensure_io_accounting, io_controller_available, own_controllers_file,
     written_ids, Backlog, Proc, Record, Triggers, FAMILY,
 };
+use spira_pub::costs::{Costs, Used};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -177,6 +178,19 @@ impl Ends {
         Ok(())
     }
 
+    /// A broker that does not take it is offered the whole again at the next end.
+    fn say_costs(&self, costs: &Costs) {
+        if let Some(bus) = self.bus.as_ref() {
+            let payload = serde_json::json!(costs);
+            // A publisher logs its own failures.
+            let _ = bus.publish(
+                spira_pub::Class::State,
+                spira_pub::topics::UNIT_COSTS,
+                &payload,
+            );
+        }
+    }
+
     /// Publishes what is owed, keeping each value until the broker has taken it.
     fn say(&mut self) {
         let Some(bus) = self.bus.as_ref() else {
@@ -201,6 +215,24 @@ impl Ends {
             }
         }
     }
+}
+
+fn since_epoch(us: u64) -> i64 {
+    i64::try_from(us / 1_000_000).unwrap_or(i64::MAX)
+}
+
+fn stored_cost(row: &serde_json::Value) -> Option<(String, i64, Used)> {
+    let count = |k: &str| row.get(k).and_then(|v| v.as_u64());
+    let ended = tsd::parse_ts(row.get("ended_at")?.as_str()?)?;
+    Some((
+        row.get("unit")?.as_str()?.to_string(),
+        i64::try_from(ended).ok()?,
+        Used::of(
+            count("cpu_usec"),
+            count("io_read_bytes"),
+            count("io_write_bytes"),
+        ),
+    ))
 }
 
 fn stored_end(row: &serde_json::Value) -> Option<(u64, spira_pub::units::Ran)> {
@@ -232,6 +264,7 @@ struct Watcher {
     store_unit: String,
     marked_at: u64,
     ends: Ends,
+    costs: Costs,
     /// The installed timers whose next elapse is pushed on each run end.
     timers: [String; 3],
     clock: fn() -> timers::Now,
@@ -275,11 +308,20 @@ impl Watcher {
             store_unit: store_unit.into(),
             marked_at: spira_config::vtime::now_epoch(),
             ends,
+            costs: Costs::listening_since(since_epoch(
+                now_us().saturating_sub(RESUME_SECS * 1_000_000),
+            )),
             timers: spira_config::unit::shipped_timers(instance),
             clock: timers::now,
             sweep_due: true,
         };
         w.ends.recall(resume);
+        for row in resume {
+            if let Some((unit, ended, used)) = stored_cost(row) {
+                w.costs.add(&unit, ended, used);
+            }
+        }
+        w.ends.say_costs(&w.costs);
         let caught = watch::catch_up(&mut w.conn, &mut w.tracker, now_us)?;
         w.record_all(caught);
         let gone = watch::orphans(marks, &w.seen, &w.tracker.live_invocations(), now_us());
@@ -299,6 +341,11 @@ impl Watcher {
             recorded = true;
             self.ends.hear(&r);
             self.ends.say();
+            self.costs.add(
+                &r.unit,
+                since_epoch(r.ended_us),
+                Used::of(r.cpu_usec, r.io_read_bytes, r.io_write_bytes),
+            );
             let trig = self.triggers.of(&r.unit);
             let fields = crate::record_fields(&r, trig.as_deref(), &self.instance);
             let (dropped, stored) = self.rows.offer(
@@ -317,6 +364,7 @@ impl Watcher {
         }
         // Once a batch: a catch-up of many runs would push the same reading many times.
         if recorded {
+            self.ends.say_costs(&self.costs);
             self.push_state();
         }
     }
@@ -638,6 +686,34 @@ mod tests {
             said_invocation(&broker),
             [stored[0]["invocation_id"].as_str().unwrap()]
         );
+    }
+
+    // covers: UC-cockpit-observability-56
+    #[test_id(tf6twvg)]
+    #[test]
+    fn an_ends_counters_are_retained_as_costs_and_a_restart_keeps_them() {
+        let store = FakeStore::start();
+        let said = |broker: &testkit::broker::Broker| -> Vec<spira_pub::costs::Minute> {
+            let held = broker.retained(spira_pub::topics::UNIT_COSTS);
+            let costs: Costs = serde_json::from_str(&held[0].1).unwrap();
+            costs.minutes
+        };
+        let broker = testkit::broker::Broker::up();
+        let mut w = life_saying(&store, &bus(None, false), saying(&broker));
+        w.record_all(vec![Record {
+            unit: LANDING.into(),
+            cpu_usec: Some(7),
+            ..ran("counted", spira_config::vtime::now_epoch() * 1_000_000)
+        }]);
+        let first = said(&broker);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].used.cpu_usec, 7);
+        assert_eq!(first[0].used.disk_unread, 1);
+        w.flush();
+        drop(w);
+        let later = testkit::broker::Broker::up();
+        drop(life_saying(&store, &bus(None, false), saying(&later)));
+        assert_eq!(said(&later), first);
     }
 
     #[test_id(tdmsglh)]

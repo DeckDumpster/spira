@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-pub const CURRENT: &str = "current";
+pub use spira_config::config_delta::CURRENT;
 const HISTORY: &str = "history";
 const HOTFIX: &str = "hotfix";
 /// History is a rollback stack, not an audit log: the oldest entries go past this depth.

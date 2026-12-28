@@ -1,6 +1,65 @@
 //! The open asks, as `spira-lc list-asks` prints them: the one record every count of them reads.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// What a title says after the rulings found for its question; the repeat checks read past it.
+pub const FOUND_MARK: &str = " — rulings found: ";
+
+const RULING_LABEL: &str = "ruling:";
+const NONE_LABEL: &str = "ruling-lookup:none";
+const FAILED_LABEL: &str = "ruling-lookup:failed";
+
+pub fn without_rulings(title: &str) -> &str {
+    title.split(FOUND_MARK).next().unwrap_or(title)
+}
+
+/// How the ruling lookup for a question ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lookup {
+    /// Best match first, never empty.
+    Found(Vec<String>),
+    NoneFound,
+    Failed,
+}
+
+impl Lookup {
+    /// The ask bead's labels. The rank keeps the best match first in a store that sorts them.
+    pub fn labels(&self) -> Vec<String> {
+        match self {
+            Lookup::Found(slugs) => (slugs.iter().enumerate())
+                .map(|(rank, slug)| format!("{RULING_LABEL}{rank:02}:{slug}"))
+                .collect(),
+            Lookup::NoneFound => vec![NONE_LABEL.into()],
+            Lookup::Failed => vec![FAILED_LABEL.into()],
+        }
+    }
+
+    /// `None` when the question records no lookup, which is neither "none found" nor "failed".
+    pub fn read(labels: &[String], title: &str) -> Option<Lookup> {
+        let mut ranked: Vec<&str> = (labels.iter())
+            .filter_map(|l| l.strip_prefix(RULING_LABEL))
+            .collect();
+        ranked.sort_unstable();
+        let mut slugs: Vec<String> = (ranked.iter())
+            .filter_map(|r| r.split_once(':'))
+            .map(|(_, slug)| slug.to_string())
+            .collect();
+        if slugs.is_empty() {
+            if let Some((_, named)) = title.split_once(FOUND_MARK) {
+                slugs = named.split(", ").map(str::to_string).collect();
+            }
+        }
+        let has = |label: &str| labels.iter().any(|l| l == label);
+        if !slugs.is_empty() {
+            Some(Lookup::Found(slugs))
+        } else if has(NONE_LABEL) {
+            Some(Lookup::NoneFound)
+        } else {
+            has(FAILED_LABEL).then_some(Lookup::Failed)
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OpenAsk {

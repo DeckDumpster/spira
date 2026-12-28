@@ -7,6 +7,7 @@ use spira_lint::{all_rules, kept_by, run, DiffScope, Tree};
 use std::path::Path;
 
 mod new_shell_suite;
+mod scaling;
 
 const NAME: &str = "persona-prompt-refs";
 const WITH_SUBMIT: &str = "fn main() { \"submit\"; }\n";
