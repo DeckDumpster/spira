@@ -18,13 +18,18 @@ use dwarf::run::{Deps, Mode, Run, State};
 use dwarf::seam::Snapshot;
 use dwarf::session::{Launcher, SessionSpec, Stop};
 use dwarf::util::{Out, Sink};
+use spira_provider_sdk::paths::{PROC, PROC_LOADAVG, PROC_PRESSURE};
 
 // _IOWR('!', 0, seccomp_notif) and _IOWR('!', 1, seccomp_notif_resp).
 const NOTIF_RECV: libc::c_ulong = 0xc050_2100;
 const NOTIF_SEND: libc::c_ulong = 0xc018_2101;
 
-fn forbidden(path: &str) -> bool {
-    matches!(path, "/proc/loadavg" | "/proc/meminfo") || path.starts_with("/proc/pressure")
+fn proc(rest: impl AsRef<Path>) -> PathBuf {
+    Path::new(PROC).join(rest)
+}
+
+fn forbidden(path: &Path) -> bool {
+    path == Path::new(PROC_LOADAVG) || path == proc("meminfo") || path.starts_with(PROC_PRESSURE)
 }
 
 /// Filter this thread and everything it starts; the returned listener is asked about each open.
@@ -74,7 +79,7 @@ fn blind_this_thread() -> OwnedFd {
 }
 
 /// The path a filtered thread is opening; `None` when its memory cannot be read.
-fn opening(req: &libc::seccomp_notif) -> Option<String> {
+fn opening(req: &libc::seccomp_notif) -> Option<PathBuf> {
     let nr = libc::c_long::from(req.data.nr);
     #[cfg(target_arch = "x86_64")]
     let (dir, at) = if nr == libc::SYS_open {
@@ -84,7 +89,7 @@ fn opening(req: &libc::seccomp_notif) -> Option<String> {
     };
     #[cfg(not(target_arch = "x86_64"))]
     let (dir, at) = (req.data.args[0] as i32, req.data.args[1]);
-    let mem = std::fs::File::open(format!("/proc/{}/mem", req.pid)).ok()?;
+    let mem = std::fs::File::open(proc(format!("{}/mem", req.pid))).ok()?;
     let mut path = Vec::new();
     let mut byte = [0u8];
     while path.len() < libc::PATH_MAX as usize {
@@ -99,12 +104,12 @@ fn opening(req: &libc::seccomp_notif) -> Option<String> {
         path
     } else {
         let link = match dir {
-            libc::AT_FDCWD => format!("/proc/{}/cwd", req.pid),
-            fd => format!("/proc/{}/fd/{fd}", req.pid),
+            libc::AT_FDCWD => format!("{}/cwd", req.pid),
+            fd => format!("{}/fd/{fd}", req.pid),
         };
-        std::fs::read_link(link).ok()?.join(path)
+        std::fs::read_link(proc(link)).ok()?.join(path)
     };
-    Some(path.components().collect::<PathBuf>().display().to_string())
+    Some(path.components().collect())
 }
 
 /// Answer the listener until `done`, noting in `seen` every open refused.
@@ -129,8 +134,11 @@ fn supervise(listener: &OwnedFd, done: &AtomicBool, seen: &Mutex<Vec<String>>) {
         let refuse = path.as_deref().is_none_or(forbidden);
         if refuse {
             let who =
-                std::fs::read_to_string(format!("/proc/{}/comm", req.pid)).unwrap_or_default();
-            let what = path.unwrap_or_else(|| "a path that could not be read".into());
+                std::fs::read_to_string(proc(format!("{}/comm", req.pid))).unwrap_or_default();
+            let what = path.map_or_else(
+                || "a path that could not be read".into(),
+                |p| p.display().to_string(),
+            );
             seen.lock().unwrap().push(format!("{}: {what}", who.trim()));
         }
         let resp = libc::seccomp_notif_resp {
@@ -390,9 +398,9 @@ fn a_builders_whole_path_reads_nothing_of_the_machine() {
     let cwd = std::env::current_dir().unwrap();
     let (session, refused) = blinded(|refused| {
         // The filter has to bite, in this process and in a child, before silence means anything.
-        assert!(std::fs::read("/proc/loadavg").is_err());
+        assert!(std::fs::read(PROC_LOADAVG).is_err());
         assert!(!Command::new("cat")
-            .args(["/proc/meminfo", "/proc/pressure/memory"])
+            .args([proc("meminfo"), Path::new(PROC_PRESSURE).join("memory")])
             .output()
             .unwrap()
             .status
