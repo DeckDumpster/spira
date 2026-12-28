@@ -3131,7 +3131,7 @@ impl<'a> Run<'a> {
         })
     }
 
-    pub(crate) fn session(&mut self, work: &Path) -> Result<(), Abort> {
+    pub fn session(&mut self, work: &Path) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let logf = self.s.logf.clone().expect("armed");
         self.log(&format!(
