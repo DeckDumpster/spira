@@ -4873,7 +4873,7 @@ pub fn run_composed<W: World>(
             go("build", env, &build_cmd, test_secs)
         });
         if metered_unit {
-            compile.add_build(read, "");
+            compile.add_build(read, "", None);
         }
         phases.push(("build".to_string(), wall));
         if rc != 0 || w.signalled() {
@@ -5024,11 +5024,18 @@ pub fn run_composed<W: World>(
         if timed {
             w.remove(&report);
         }
+        let mark = (timed && metered_unit)
+            .then(|| w.build_mark(tree))
+            .flatten();
         let (ran, read) = crate::compile_meter::metered(w, timed && metered_unit, tree, || {
             go(name, asked.as_deref().unwrap_or(step_env), &c, test_secs)
         });
         if timed && metered_unit {
-            compile.add_build(read, if c.contains("--no-run") { &ran.1 } else { "" });
+            let listed = if c.contains("--no-run") { &ran.1 } else { "" };
+            let reused = mark.and_then(|m| {
+                w.written_before(tree, &crate::compile_meter::executables(listed), m)
+            });
+            compile.add_build(read, listed, reused);
         }
         let (mut r, mut o, wall) = ran;
         let cut = unit_test && r == 124 && budget.is_none_or(|b| limits.deadline <= b);

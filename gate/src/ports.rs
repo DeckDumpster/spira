@@ -356,6 +356,20 @@ pub trait World {
     fn dir_bytes(&self, _p: &Path) -> Option<u64> {
         None
     }
+    /// The filesystem's time now, taken before a build so what it wrote can be told apart.
+    fn build_mark(&self, _tree: &Path) -> Option<std::time::SystemTime> {
+        None
+    }
+    /// How many of `paths` under `tree` were last written before `mark`; `None` when one
+    /// cannot be read.
+    fn written_before(
+        &self,
+        _tree: &Path,
+        _paths: &[&str],
+        _mark: std::time::SystemTime,
+    ) -> Option<u64> {
+        None
+    }
     /// Sends one finished operation to the log store; a world with none sends nothing.
     fn emit_op(&self, _op: &spira_otel::ops::Op) {}
     /// `spira-lc certify <bead> <tip> <outcome> <detail> gate ...`: its exit code and stdout, or why

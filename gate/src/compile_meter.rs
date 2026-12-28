@@ -30,6 +30,8 @@ pub struct Compile {
     pub tools: Option<Reading>,
     pub build: Option<Reading>,
     pub test_binaries: u64,
+    /// Those of them no build wrote; `None` once one build's could not be told.
+    pub reused: Option<u64>,
 }
 
 fn merge(slot: &mut Option<Reading>, r: Reading) {
@@ -41,9 +43,15 @@ impl Compile {
         merge(&mut self.tools, r);
     }
 
-    pub fn add_build(&mut self, r: Reading, build_output: &str) {
+    pub fn add_build(&mut self, r: Reading, build_output: &str, reused: Option<u64>) {
+        let listed = executables(build_output).len() as u64;
+        self.reused = match (self.build.is_some(), listed) {
+            (_, 0) => self.reused,
+            (true, _) if self.test_binaries > 0 => add(self.reused, reused),
+            _ => reused,
+        };
         merge(&mut self.build, r);
-        self.test_binaries += linked(build_output);
+        self.test_binaries += listed;
     }
 
     /// `None` when no compile ran; else whether every reading was taken.
@@ -63,18 +71,25 @@ impl Compile {
         })
     }
 
-    /// The linked-binary count; `None` when no build phase ran or it printed no `Executable` line.
+    /// The test binaries the builds linked; `None` when no build listed one or which were
+    /// reused cannot be told.
     pub fn linked(&self) -> Option<u64> {
-        self.build.and(Some(self.test_binaries)).filter(|n| *n > 0)
+        self.test_binaries.checked_sub(self.reused()?)
+    }
+
+    /// The test binaries the builds found already linked; `None` as for [`Compile::linked`].
+    pub fn reused(&self) -> Option<u64> {
+        self.reused.filter(|_| self.test_binaries > 0)
     }
 }
 
-/// The test binaries `cargo test --no-run` printed as built.
-pub fn linked(output: &str) -> u64 {
+/// The paths of the test binaries `cargo test --no-run` listed, linked by it or not.
+pub fn executables(output: &str) -> Vec<&str> {
     output
         .lines()
-        .filter(|l| l.trim_start().starts_with("Executable "))
-        .count() as u64
+        .filter_map(|l| l.trim().strip_prefix("Executable "))
+        .filter_map(|l| l.strip_suffix(')')?.rsplit_once('(').map(|(_, p)| p))
+        .collect()
 }
 
 /// `after - before`; `None` when either is unread or the later reading is smaller.
@@ -149,9 +164,12 @@ mod tests {
 
     #[test_id(tuo6n1j)]
     #[test]
-    fn only_executable_lines_count_as_linked_test_binaries() {
+    fn only_executable_lines_are_test_binaries_and_the_reused_ones_are_not_linked() {
         let out = "   Compiling a\n  Executable unittests src/lib.rs (target/debug/deps/a-1)\n  Executable tests/it.rs (target/debug/deps/it-2)\n    Finished";
-        assert_eq!(linked(out), 2);
+        assert_eq!(
+            executables(out),
+            ["target/debug/deps/a-1", "target/debug/deps/it-2"]
+        );
         let mut c = Compile::default();
         assert_eq!(c.state(), None);
         c.add_build(
@@ -160,7 +178,13 @@ mod tests {
                 dir_growth: Some(1),
             },
             "build ok",
+            Some(0),
         );
         assert_eq!((c.state(), c.linked()), (Some("unreadable"), None));
+        let none = Reading::default();
+        c.add_build(none, out, Some(1));
+        assert_eq!((c.linked(), c.reused()), (Some(1), Some(1)));
+        c.add_build(none, out, None);
+        assert_eq!((c.linked(), c.reused()), (None, None));
     }
 }

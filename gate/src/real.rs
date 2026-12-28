@@ -1129,6 +1129,23 @@ impl World for Real {
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         spira_otel::cgroup::Mark::own()
     }
+    fn build_mark(&self, tree: &Path) -> Option<std::time::SystemTime> {
+        let mark = tree.join("target").join(".build-mark");
+        fs::write(&mark, "").ok()?;
+        fs::metadata(&mark).ok()?.modified().ok()
+    }
+    fn written_before(
+        &self,
+        tree: &Path,
+        paths: &[&str],
+        mark: std::time::SystemTime,
+    ) -> Option<u64> {
+        let mut older = 0;
+        for p in paths {
+            older += u64::from(fs::metadata(tree.join(p)).ok()?.modified().ok()? < mark);
+        }
+        Some(older)
+    }
     fn written_bytes(&self) -> Option<u64> {
         let m = spira_otel::cgroup::Mark::own()?;
         (!m.counters.io.is_empty()).then(|| m.counters.io.iter().map(|d| d.write_bytes).sum())
@@ -2582,6 +2599,21 @@ mod tests {
         p.real.bases = Some(p.bases.clone());
         let b = builder(&p);
         (p, b)
+    }
+
+    #[test_id(tuj80wa)]
+    #[test]
+    fn a_program_written_before_the_build_mark_is_reused_and_a_missing_one_is_unread() {
+        let t = testkit::TempDir::new("gate-build-mark");
+        let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (name, secs) in [("kept", 10), ("linked", 30)] {
+            let f = std::fs::File::create(t.join(name)).unwrap();
+            f.set_modified(at(secs)).unwrap();
+        }
+        let w = super::super::Real::new(t.to_path_buf());
+        use crate::ports::World as _;
+        assert_eq!(w.written_before(&t, &["kept", "linked"], at(20)), Some(1));
+        assert_eq!(w.written_before(&t, &["kept", "gone"], at(20)), None);
     }
 
     // Exception to the no-binary unit rule, as for `pool()`: the preparation reads git.

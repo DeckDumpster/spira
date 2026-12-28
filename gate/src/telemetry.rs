@@ -130,6 +130,7 @@ pub struct GateRun {
     pub tools_dir_growth_bytes: Option<u64>,
     pub build_dir_growth_bytes: Option<u64>,
     pub test_binaries_linked: Option<u64>,
+    pub test_binaries_reused: Option<u64>,
     /// gate.log's `outside=` value: the seconds of `ran_secs` no phase holds.
     pub outside: String,
 }
@@ -183,6 +184,7 @@ impl GateRun {
         self.tools_dir_growth_bytes = c.tools.and_then(|r| r.dir_growth);
         self.build_dir_growth_bytes = c.build.and_then(|r| r.dir_growth);
         self.test_binaries_linked = c.linked();
+        self.test_binaries_reused = c.reused();
         self
     }
 
@@ -198,13 +200,14 @@ impl GateRun {
             )
         };
         format!(
-            " compile_meter={}{}{}{}{}{}",
+            " compile_meter={}{}{}{}{}{}{}",
             self.compile_meter,
             f("tools_written_bytes", self.tools_written_bytes),
             f("build_written_bytes", self.build_written_bytes),
             f("tools_dir_growth_bytes", self.tools_dir_growth_bytes),
             f("build_dir_growth_bytes", self.build_dir_growth_bytes),
             f("test_binaries_linked", self.test_binaries_linked),
+            f("test_binaries_reused", self.test_binaries_reused),
         )
     }
 }
@@ -268,6 +271,10 @@ pub fn render(ts: &str, host: &str, r: &GateRun) -> Result<String, String> {
         (
             "test_binaries_linked".into(),
             Value::from(r.test_binaries_linked),
+        ),
+        (
+            "test_binaries_reused".into(),
+            Value::from(r.test_binaries_reused),
         ),
     ];
     if !r.rebuilt.is_empty() {
@@ -855,6 +862,7 @@ mod tests {
             tools_dir_growth_bytes: Some(40),
             build_dir_growth_bytes: Some(200),
             test_binaries_linked: Some(3),
+            test_binaries_reused: Some(2),
             ..Default::default()
         };
         let body = pushed(compiled.clone());

@@ -1260,6 +1260,14 @@ drop_unit_binaries_without_dep_info() {
     done
     [ "$n" -eq 0 ] || echo "round-vm: removed ${n} unit-build binaries without dep-info; cargo relinks them" >&2
 }
+# Cargo lists every test program it built or found built; one older than the build's mark was reused.
+report_test_programs() {
+    local f linked=0 reused=0
+    while IFS= read -r f; do
+        if [ "$f" -ot "$2" ]; then reused=$((reused + 1)); else linked=$((linked + 1)); fi
+    done < <(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$1")
+    echo "round-vm: TEST-PROGRAMS linked=$linked reused=$reused"
+}
 # Cargo never deletes a superseded artifact, so deps grows by a generation a round. Keep the files
 # the build just reported, anything hard-linked to one (a binary is named by its uplifted link,
 # which carries no hash) and the siblings (.d, .rmeta) of every hash so kept; a failed or empty
@@ -1331,6 +1339,7 @@ mkdir -p "$(dirname "$unit_build_mark")"
 echo building > "$unit_build_mark"
 drop_unit_binaries_without_dep_info
 t_ut=$(date +%s)
+: > ~/round-unit-build.mark
 if ! unit_cargo > ~/round-unit-build.log 2>&1; then
     echo "round-vm: the round's unit-test build failed:" >&2
     tail -60 ~/round-unit-build.log >&2
@@ -1350,6 +1359,7 @@ echo built > "$unit_build_mark"
 unit_build_secs=$(( $(date +%s) - t_ut ))
 unit_total=$(grep -c '^ *Executable ' ~/round-unit-build.log)
 echo "round-vm: built ${unit_total} unit-test binaries in $(( $(date +%s) - t_ut ))s" >&2
+report_test_programs ~/round-unit-build.log ~/round-unit-build.mark >&2
 prune_superseded_unit
 fi
 # One line per unit-test binary as it finishes, from cargo's own "Running" and "test result:"
@@ -6816,6 +6826,37 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} is in the script"));
         let end = a + REMOTE_SCRIPT[a..].find("\n}\n").unwrap() + 3;
         REMOTE_SCRIPT[a..end].to_string()
+    }
+
+    #[test_id(tg3r9cq)]
+    #[test]
+    fn a_test_program_older_than_the_build_mark_is_reported_reused() {
+        let d = TempDir::new();
+        let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (name, secs) in [("kept-1", 10), ("mark", 20), ("linked-2", 30)] {
+            let f = fs::File::create(d.path().join(name)).unwrap();
+            f.set_modified(at(secs)).unwrap();
+        }
+        fs::write(
+            d.path().join("log"),
+            "  Executable unittests src/lib.rs (kept-1)\n   Compiling x\n  Executable tests/it.rs (linked-2)\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new("bash")
+            .current_dir(d.path())
+            .args([
+                "-c",
+                &format!(
+                    "{}report_test_programs log mark",
+                    script_fn("report_test_programs")
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "round-vm: TEST-PROGRAMS linked=1 reused=1\n"
+        );
     }
 
     #[test_id(tmjb8qo)]
