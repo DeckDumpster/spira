@@ -3,7 +3,9 @@
 //! hold.
 
 use crate::env::Env;
-use std::collections::BTreeMap;
+use crate::waiting::{Filter, Waiting};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub use deciders::sentinel_call::*;
@@ -287,17 +289,12 @@ pub fn fleet(
 /// Everything an observe reads before the claim answers, and the key of the inputs they turn on.
 #[derive(Clone)]
 pub(crate) struct Gathered {
-    pub run: PathBuf,
     pub roster: Vec<String>,
     pub task: Vec<String>,
     pub express_parts: Vec<(String, sentinel::claim::Outcome)>,
     pub snap: Snapshot,
     pub snap_ms: u64,
     pub local: String,
-    /// Whether a stack-conflict marker exists, so one can age out.
-    marked: bool,
-    /// When the first marker stops blocking, in epoch milliseconds.
-    marker_ends_ms: Option<u64>,
 }
 
 impl Gathered {
@@ -308,126 +305,216 @@ impl Gathered {
         }
     }
 
-    /// Whether the answers stand while no input moves: nothing is live, whose end no file reports,
-    /// and no exclusion is full or unread.
-    fn stands_unmoved(&self) -> bool {
+    fn live(&self) -> bool {
         let s = &self.snap;
-        s.holds.is_empty()
-            && s.live_dwarves.is_empty()
-            && s.live_units.is_empty()
-            && s.live_by_rune.is_empty()
-            && s.other_live == 0
-            && self
-                .express_parts
-                .iter()
-                .all(|(_, o)| o.code == 0 && !o.out.contains("repo:"))
+        !s.live_units.is_empty() || !s.live_by_rune.is_empty() || s.other_live != 0
     }
 }
 
-struct HeldGather {
-    stamp: u64,
-    until_ms: u64,
+/// The last full read, held until something it read moves. A change made while the program was
+/// down is read by its first pass, which holds nothing.
+#[derive(Default)]
+pub struct Observed(std::sync::Mutex<Option<Held>>);
+
+struct Held {
+    pinned: BTreeMap<String, String>,
     gathered: Gathered,
+    waiting: Waiting,
+    /// The first time the clock alone changes the answer, in epoch milliseconds.
+    until_ms: u64,
+    moved: bool,
 }
 
-static HELD_GATHER: std::sync::Mutex<Option<HeldGather>> = std::sync::Mutex::new(None);
-static GATHERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many times the inputs were read in full, for a test to tell a read from a held answer.
-pub fn gathers_run() -> u64 {
-    GATHERS.load(std::sync::atomic::Ordering::SeqCst)
+/// Whether the manager has said a dwarf unit changed; an unreadable answer is a change.
+fn dwarves_moved(e: &Env) -> bool {
+    let dwarf = |name: &str| {
+        units::dwarf_globs()
+            .iter()
+            .any(|g| units::glob_match(g, name))
+    };
+    e.unit_changes
+        .as_deref()
+        .is_some_and(|u| u.drain_matching(&dwarf).unwrap_or(true))
 }
 
-/// The key of everything [`gather_fresh`] reads, taken from stats, directory listings and the
-/// unit-move counter, never from a file's content; and whether a holder record exists, whose
-/// liveness no file reports.
-fn input_stamp(e: &Env, pinned: &BTreeMap<String, String>, run: &Path, home: &Path) -> (u64, bool) {
-    use cockpit_collect::probes::inputs::Inputs;
-    let mut i = Inputs::bare();
-    i.value(
-        e.units
-            .as_deref()
-            .map(|u| u as *const dyn runtime::units::Units as *const () as usize),
-    );
-    i.value(pinned);
-    i.value(run);
-    for layer in spira_config::process::spec().unwrap_or_default().split(':') {
-        i.file(Path::new(layer));
+impl Observed {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
-    i.tree(&spira_config::runes::runes_dir(home), 1);
-    for name in [
-        "world.halted",
-        "world.draining",
-        "capacity-pause",
-        "capacity-pause.d",
-        "worktree",
-    ] {
-        i.tree(&run.join(name), if name == "worktree" { 2 } else { 1 });
+
+    /// The held read, while it still stands.
+    fn current(&self, e: &Env, pinned: &BTreeMap<String, String>) -> Option<Gathered> {
+        let units = dwarves_moved(e);
+        let mut held = self.lock();
+        let h = held.as_mut()?;
+        h.moved |= units || h.waiting.moved();
+        let now = now_ms();
+        (!h.moved && h.pinned == *pinned && now < h.until_ms).then(|| h.gathered.at(now))
     }
-    i.tree(&spira_config::scoped_stop::dir(run), 1);
-    i.tree(&holds::dir(run), 2);
-    i.file(&holds::band_path(run));
-    i.tree(&run.join(spira_config::stack_conflict::DIR), 1);
-    let mut held: Vec<PathBuf> = std::fs::read_dir(run)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with("dwarf-") || n.starts_with("hold-"))
-        })
-        .map(|e| e.path())
-        .collect();
-    held.sort();
-    let holders = held.iter().any(|p| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("hold-"))
-    });
-    for path in held {
-        i.file(&path);
-    }
-    for base in spira_config::build_dir::configured_bases() {
-        i.tree(&base, 2);
-    }
-    i.units();
-    (i.key().digest, holders)
 }
 
 fn gather(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
+    if let Some(held) = e.observed.current(e, pinned) {
+        return Ok(held);
+    }
+    *e.observed.lock() = None;
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
-    let (stamp, holders) = input_stamp(e, pinned, &run, &home);
-    let now = now_ms();
-    if let Some(held) = HELD_GATHER
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-        .filter(|h| h.stamp == stamp && now < h.until_ms)
-    {
-        return Ok(held.gathered.at(now));
-    }
+    let (waiting, lease_ends_ms) = arm(&run, &home);
     let gathered = gather_fresh(e, pinned)?;
-    let until_ms = [
-        gathered.snap.capacity_ends_s.map(|s| (s * 1000) as u64),
-        gathered.marker_ends_ms,
-    ]
-    .into_iter()
-    .flatten()
-    .min()
-    .unwrap_or(u64::MAX);
-    *HELD_GATHER.lock().unwrap_or_else(|p| p.into_inner()) =
-        (!holders && gathered.stands_unmoved()).then(|| HeldGather {
-            stamp,
-            until_ms,
-            gathered: gathered.clone(),
-        });
+    let until_ms = gathered
+        .snap
+        .capacity_ends_s
+        .map(|s| (s * 1000) as u64)
+        .into_iter()
+        .chain(gathered.snap.marker_ends_ms.iter().copied())
+        .chain(lease_ends_ms)
+        .min()
+        .unwrap_or(u64::MAX);
+    // An unread exclusion is asked again; a dwarf whose end nothing would report is read again.
+    let holds = !waiting.deaf()
+        && gathered.express_parts.iter().all(|(_, o)| o.code == 0)
+        && (e.unit_changes.is_some() || !gathered.live());
+    *e.observed.lock() = holds.then(|| Held {
+        pinned: pinned.clone(),
+        gathered: gathered.clone(),
+        waiting,
+        until_ms,
+        moved: false,
+    });
     Ok(gathered)
 }
 
+/// Watches everything [`gather_fresh`] reads, and when the first lease that decides a dwarf's
+/// life runs out. Nothing here lists a build directory or a worktree.
+fn arm(run: &Path, home: &Path) -> (Waiting, Option<u64>) {
+    let mut w = Waiting::default();
+    for layer in spira_config::process::spec().unwrap_or_default().split(':') {
+        w.file(Path::new(layer));
+    }
+    if let Ok(map) = spira_config::process::cfg("SPIRA_REPO_MAP") {
+        w.file(Path::new(&map));
+    }
+    if let Some(releases) = std::env::var_os(spira_config::RELEASE_ENV)
+        .filter(|r| !r.is_empty())
+        .and_then(|r| std::fs::canonicalize(r).ok())
+        .and_then(|own| own.parent().map(Path::to_path_buf))
+    {
+        w.dir(
+            &releases,
+            Filter::Named(spira_config::release_skew::CURRENT.into()),
+        );
+    }
+    w.dir(&spira_config::runes::runes_dir(home), Filter::Any);
+    let (renewals, lease_ends_ms) = arm_holders(&mut w, run);
+    w.dir(run, Filter::Run { renewals });
+    for dir in [
+        run.join("capacity-pause.d"),
+        spira_config::scoped_stop::dir(run),
+        holds::dir(run).join("standing"),
+        run.join(spira_config::stack_conflict::DIR),
+        spira_config::start_refusal::dir(run),
+        run.join(crate::exit_record::DIR),
+    ] {
+        w.dir(&dir, Filter::Any);
+    }
+    // The band is read only while a hold stands, and it is written often.
+    if !holds::standing(run).is_ok_and(|h| h.is_empty()) {
+        w.file(&holds::band_path(run));
+    }
+    let trees = run.join("worktree");
+    w.dir(&trees, Filter::Any);
+    for tree in subdirs(&trees) {
+        w.dir(&tree, Filter::Named(hel::terminal::KEEP_MARKER.into()));
+    }
+    for base in spira_config::build_dir::configured_bases() {
+        w.dir(&base, Filter::Visible);
+        for repo in subdirs(&base) {
+            w.dir(&repo, Filter::Visible);
+        }
+    }
+    arm_refusals(&mut w, run);
+    (w, lease_ends_ms)
+}
+
+/// The visible directories directly under `dir`.
+fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+}
+
+/// Watches each holder's process or unit. Returns the leases whose renewal decides nothing, and
+/// when the first lease that does decide runs out.
+fn arm_holders(w: &mut Waiting, run: &Path) -> (BTreeSet<OsString>, Option<u64>) {
+    let mut renewals = BTreeSet::new();
+    let mut ends: Option<u64> = None;
+    let Some(names) = hel::reap::holder_names(run) else {
+        return (renewals, ends);
+    };
+    let now_s = now_ms() / 1000;
+    for name in names.iter() {
+        let path = run.join(name);
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        if name.ends_with(".unit") {
+            if let Some(cgroup) = read(&path).lines().nth(1) {
+                w.file(Path::new(cgroup.trim()));
+            }
+        } else if name.starts_with("hold-") {
+            if let Ok(pid) = read(&path).trim().parse() {
+                w.process(pid);
+            }
+        } else if let Some(session) =
+            spira_config::session::parse(read(&hel::reap::session_file(&path)).trim())
+        {
+            w.process(session.pid);
+            let lease = hel::reap::lease_file(&path);
+            // A renewal is written beside the lease and renamed over it.
+            for p in [lease.with_extension("lease.tmp"), lease] {
+                renewals.extend(p.file_name().map(OsString::from));
+            }
+        } else if let Ok(end) = read(&hel::reap::lease_file(&path)).trim().parse::<u64>() {
+            if end > now_s {
+                let end = end.saturating_mul(1000);
+                ends = Some(ends.map_or(end, |e| e.min(end)));
+            }
+        }
+    }
+    (renewals, ends)
+}
+
+/// Watches the input of each standing refusal, so its mending is heard.
+fn arm_refusals(w: &mut Waiting, run: &Path) {
+    use spira_config::start_refusal::{self, Kind};
+    let registry = spira_config::resolve::locate_home_for_process().map(|home| {
+        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home)
+    });
+    for r in start_refusal::read_all(run) {
+        match r.kind {
+            Kind::SignIn => w.file(&Path::new(&r.input).join(".credentials.json")),
+            Kind::Agent if r.input.contains('/') => w.file(Path::new(&r.input)),
+            Kind::Agent => {
+                for dir in std::env::var_os("PATH")
+                    .iter()
+                    .flat_map(std::env::split_paths)
+                {
+                    w.file(&dir.join(&r.input));
+                }
+            }
+            Kind::Repo => {
+                if let Some(root) = registry.as_ref().ok().and_then(|g| g.root(&r.input)) {
+                    w.file(&Path::new(&root).join(".git"));
+                }
+            }
+        }
+    }
+}
+
 fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
-    GATHERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
     let unitp = e.units.as_deref().ok_or("no unit manager configured")?;
@@ -532,26 +619,21 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
         .then(|| as_decided(&holds::read_band(&run)))
         .transpose()?;
     let local = local_inputs(&run, &snap, &express_parts);
-    let markers: Vec<u64> = spira_config::stack_conflict::marked(&run)
-        .into_iter()
-        .filter_map(|id| spira_config::stack_conflict::age(&run, &id))
-        .filter_map(|age| spira_config::stack_conflict::MAX_AGE.checked_sub(age))
-        .map(|left| left.as_millis() as u64)
-        .collect();
-    let (marked, marker_ends_ms) = (
-        !markers.is_empty(),
-        markers.into_iter().min().map(|left| snap_ms + left),
+    snap.marker_ends_ms = marker_ends_ms(&run, snap_ms);
+    snap.start_refusals = standing_refusals(&run);
+    snap.throttle = plan::ck7_throttled(
+        run.join("queue-throttled").is_file(),
+        pinned
+            .get("SPIRA_QUEUE_THROTTLE_OVERRIDE")
+            .map_or("", String::as_str),
     );
     Ok(Gathered {
-        run,
         roster,
         task,
         express_parts,
         snap,
         snap_ms,
         local,
-        marked,
-        marker_ends_ms,
     })
 }
 
@@ -579,8 +661,10 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
             cuts: Default::default(),
         };
         let now_s = (now_ms() / 1000) as i64;
+        // Exit records are listed for sweeping only when something has moved.
+        let sweep = e.observed.current(e, &req.pinned).is_none();
         crate::attempts::say(crate::attempts::reconcile_local(
-            &attempts, &**units, &adapters, now_s,
+            &attempts, &**units, &adapters, now_s, sweep,
         ));
         crate::attempts::reconcile_apart(
             std::sync::Arc::new(attempts),
@@ -591,17 +675,14 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
     }
     let pinned = &req.pinned;
     let Gathered {
-        run,
         roster,
         task,
         express_parts,
         mut snap,
         snap_ms,
         local,
-        marked,
         ..
     } = gather(e, pinned)?;
-    snap.start_refusals = standing_refusals(&run);
     let local = format!("{local}{:?}", snap.start_refusals);
     let rev = req.claimable.as_deref().and_then(claim_fact::rev_of);
     let now_s = (snap_ms / 1000) as i64;
@@ -628,15 +709,6 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
                 reader: reader_stamp(),
             });
         }
-    }
-    snap.throttle = plan::ck7_throttled(
-        run.join("queue-throttled").is_file(),
-        pinned
-            .get("SPIRA_QUEUE_THROTTLE_OVERRIDE")
-            .map_or("", String::as_str),
-    );
-    if marked {
-        snap.marker_ends_ms = marker_ends_ms(&run, now_ms());
     }
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }

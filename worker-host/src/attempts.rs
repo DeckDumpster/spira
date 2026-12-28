@@ -427,7 +427,7 @@ pub fn reconcile(
     adapters: &Adapters,
     now_s: i64,
 ) -> Result<Reconciled, String> {
-    pass(attempts, units, adapters, now_s, |_| true)
+    pass(attempts, units, adapters, now_s, true, |_| true)
 }
 
 /// [`reconcile`] of the attempts that record no executor: settled from their units' facts, asking
@@ -437,8 +437,11 @@ pub fn reconcile_local(
     units: &dyn Units,
     adapters: &Adapters,
     now_s: i64,
+    sweep: bool,
 ) -> Result<Reconciled, String> {
-    pass(attempts, units, adapters, now_s, |a| a.executor.is_none())
+    pass(attempts, units, adapters, now_s, sweep, |a| {
+        a.executor.is_none()
+    })
 }
 
 /// [`reconcile`] of the attempts that record an executor, whose adapter is asked.
@@ -448,7 +451,9 @@ pub fn reconcile_executed(
     adapters: &Adapters,
     now_s: i64,
 ) -> Result<Reconciled, String> {
-    pass(attempts, units, adapters, now_s, |a| a.executor.is_some())
+    pass(attempts, units, adapters, now_s, false, |a| {
+        a.executor.is_some()
+    })
 }
 
 fn pass(
@@ -456,14 +461,17 @@ fn pass(
     units: &dyn Units,
     adapters: &Adapters,
     now_s: i64,
+    sweep: bool,
     only: impl Fn(&Attempt) -> bool,
 ) -> Result<Reconciled, String> {
     let mut done = Reconciled::default();
     // Listed before the attempts are read: a record is only ever written for an attempt already
     // reserved, so one listed here and not open is finished with.
-    let records = exit_record::listed(&adapters.run_dir);
+    let records = sweep.then(|| exit_record::listed(&adapters.run_dir));
     let open = attempts.open()?;
-    exit_record::sweep(records, |id| open.iter().any(|a| a.attempt_id == id));
+    if let Some(records) = records {
+        exit_record::sweep(records, |id| open.iter().any(|a| a.attempt_id == id));
+    }
     for a in open.into_iter().filter(|a| only(a)) {
         let handle = UnitHandle::named(&a.slot);
         let facts = match units.facts(&handle) {
