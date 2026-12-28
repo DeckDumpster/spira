@@ -482,7 +482,10 @@ fn pass(
             }
         };
         let live = is_live_dwarf(&a.slot, facts.state);
-        let exit = exit_record::read(&adapters.run_dir, &a.attempt_id)
+        // A live unit has not ended, so there is no record to look for.
+        let exit = (!live)
+            .then(|| exit_record::read(&adapters.run_dir, &a.attempt_id))
+            .flatten()
             .or_else(|| facts.exit.and_then(Witnessed::of));
         let (ended_what, ended_to) = if exit.as_ref().is_some_and(Witnessed::clean) {
             ("completed", "COMPLETED")
