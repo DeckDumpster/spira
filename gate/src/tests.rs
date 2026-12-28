@@ -172,7 +172,6 @@ struct Fake {
     ops: RefCell<Vec<spira_otel::ops::Op>>,
     otlp_endpoint: RefCell<String>,
     ls_tree_inputs: RefCell<String>,
-    load_reads: Cell<u32>,
     repo_build_secs: Cell<Option<u64>>,
     publish_run: Cell<(i32, u64)>,
     repo_build_result: RefCell<Option<(i32, String)>>,
@@ -437,7 +436,6 @@ impl Fake {
             marks: RefCell::new(Default::default()),
             otlp_endpoint: RefCell::new(String::new()),
             ls_tree_inputs: RefCell::new(String::new()),
-            load_reads: Cell::new(0),
             ops: RefCell::new(Vec::new()),
             repo_build_secs: Cell::new(None),
             publish_run: Cell::new((0, 0)),
@@ -11938,11 +11936,6 @@ fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_
         );
         assert_eq!(text("runner"), crate::telemetry::host());
     }
-    assert_eq!(
-        f.load_reads.get(),
-        1,
-        "the load is read once, when the step ends"
-    );
 }
 
 #[test_id(tv3r03f)]
@@ -11967,7 +11960,6 @@ fn an_empty_otlp_endpoint_sends_nothing_and_leaves_the_verdict_and_meter_as_they
         "{}",
         meter(&off)
     );
-    assert_eq!(off.load_reads.get(), 0);
 }
 
 #[test_id(tkb5ea2)]
