@@ -124,6 +124,17 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
     )?;
     let mut ran = vec![];
     let mut failed = vec![];
+    if step == wire::DISK_PRUNE {
+        // The pool's service owns its space: a short disk is its cue.
+        let bases = spira_config::build_dir::parse_bases(
+            &host
+                .cfg(spira_config::build_dir::BASE_ENV)
+                .unwrap_or_default(),
+        );
+        if let Err(e) = spira_config::build_dir::pool::signal_low_space(&bases) {
+            failed.push(format!("cannot signal the build pool: {e}"));
+        }
+    }
     for Cmd {
         program,
         args,

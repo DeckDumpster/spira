@@ -571,6 +571,13 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::EachPathUnder(key, under) => out.extend(
+                s.task_config()
+                    .get(key)
+                    .into_iter()
+                    .flat_map(|v| v.split_whitespace())
+                    .map(|p| std::path::Path::new(p).join(under)),
+            ),
             Watch::PathList(key) => out.extend(
                 s.task_config()
                     .get(key)
@@ -784,6 +791,7 @@ fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
         | Watch::PathTree(k)
         | Watch::PathTreeTo(k, _)
         | Watch::PathList(k)
+        | Watch::EachPathUnder(k, _)
         | Watch::Numbered(_, _, k) => Some(*k),
         Watch::EachWord { key, .. } | Watch::IfSet { key, .. } | Watch::PathOrBelow { key, .. } => {
             Some(*key)

@@ -1,0 +1,658 @@
+//! The pool's service side: the one place that reads free space, sizes folders, trims and deletes.
+//! The host's `sweep.pool` task runs [`sweep`] on a release or a low-space signal. No builder
+//! program calls it.
+//!
+//! Sizes are kept in `<first base>/.pool.json`. The pool can have grown by no more than its disks
+//! have since, so nothing is walked while that bound is within budget and no disk is short.
+
+use super::*;
+use std::os::unix::fs::MetadataExt;
+
+/// Under a base: one file per release not yet trimmed.
+pub const RELEASED_DIR: &str = ".released";
+const LOW_SPACE: &str = "low-space";
+/// Under a base: why the service has no room for another folder there.
+const NO_ROOM: &str = ".no-room";
+const LEDGER: &str = ".pool.json";
+const LEDGER_VERSION: u32 = 1;
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct Released {
+    dir: PathBuf,
+    #[serde(serialize_with = "write_utc_stamp", deserialize_with = "utc_stamp")]
+    started: SystemTime,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Ledger {
+    version: u32,
+    sizes: BTreeMap<PathBuf, Size>,
+    /// Bytes each disk held when the sizes were last complete, by device.
+    used: BTreeMap<u64, u64>,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct Size {
+    bytes: u64,
+    /// Nanoseconds since the epoch; 0 once the folder has changed.
+    at: u128,
+}
+
+fn nanos(t: SystemTime) -> u128 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+/// Leave the release of `dir` for the service.
+pub(super) fn mark_released(dir: &Path, started: SystemTime) -> std::io::Result<()> {
+    let parts = || {
+        let repo_dir = dir.parent()?;
+        Some((
+            repo_dir.parent()?,
+            repo_dir.file_name()?.to_str()?,
+            dir.file_name()?.to_str()?,
+        ))
+    };
+    let (base, repo, n) = parts().ok_or_else(|| std::io::Error::other("not a pool folder"))?;
+    let marks = base.join(RELEASED_DIR);
+    std::fs::create_dir_all(&marks)?;
+    let text = serde_json::to_string(&Released {
+        dir: dir.to_path_buf(),
+        started,
+    })?;
+    crate::write_atomic(&marks.join(format!("{repo}.{n}")), &text)
+}
+
+/// Tell the service a disk is short.
+pub fn signal_low_space(bases: &[PathBuf]) -> std::io::Result<()> {
+    for base in bases.iter().filter(|b| b.is_dir()) {
+        let marks = base.join(RELEASED_DIR);
+        std::fs::create_dir_all(&marks)?;
+        crate::write_atomic(&marks.join(LOW_SPACE), "")?;
+    }
+    Ok(())
+}
+
+/// The service's statement that `base` has no room for another folder.
+pub(super) fn no_room(base: &Path) -> Option<String> {
+    std::fs::read_to_string(base.join(NO_ROOM)).ok()
+}
+
+/// What one disk holds, in bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct Disk {
+    pub used: u64,
+    pub free: u64,
+    pub total: u64,
+}
+
+/// The disk holding `p`, as `statvfs` says.
+pub fn statvfs(p: &Path) -> Option<Disk> {
+    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: statvfs into a zeroed struct we own, on a NUL-terminated path.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let (unit, blocks, bfree, avail) = (
+        st.f_frsize as u64,
+        st.f_blocks as u64,
+        st.f_bfree as u64,
+        st.f_bavail as u64,
+    );
+    Some(Disk {
+        used: blocks.saturating_sub(bfree) * unit,
+        free: avail * unit,
+        total: blocks * unit,
+    })
+}
+
+/// Whether some process holds the lock on the file `path`. Opened to read, so the probe is no
+/// write a watcher would hear.
+pub fn lock_held(path: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    // SAFETY: flock on a descriptor we own; closing it releases what was taken.
+    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+}
+
+/// Whether a release build of a landing holds a folder of the pool.
+pub fn release_build_running(bases: &[PathBuf]) -> bool {
+    held(bases).iter().any(|l| l.kind == HolderKind::Queue)
+}
+
+pub struct Limits<'a> {
+    pub budget_bytes: u64,
+    /// The percentage of each disk to keep free.
+    pub floor_pct: u64,
+    pub registry: &'a crate::repos::Registry,
+}
+
+/// What one pass did.
+#[derive(Debug, Default)]
+pub struct Pass {
+    /// A landing round is building: nothing was touched.
+    pub deferred: bool,
+    pub trimmed: Vec<(PathBuf, Trimmed)>,
+    pub deleted: Vec<Deleted>,
+    pub notes: Vec<String>,
+    pub no_room: Option<String>,
+    pub samples: Vec<Sample>,
+}
+
+fn read_ledger(path: &Path) -> Option<Ledger> {
+    read_versioned(path, LEDGER_VERSION).ok()
+}
+
+/// Every slot and stray under the bases.
+fn pool_dirs(bases: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut slots, mut strays) = (Vec::new(), Vec::new());
+    for b in bases {
+        let repos = repo_dirs(b);
+        slots.extend(base_slots(b));
+        strays.extend(dirs(b).into_iter().filter(|p| {
+            !repos.contains(p) && *p != b.join(REAP_DIR) && *p != b.join(RELEASED_DIR)
+        }));
+        strays.extend(
+            repos
+                .iter()
+                .flat_map(|r| dirs(r).into_iter().filter(|d| !is_slot(d))),
+        );
+    }
+    (slots, strays)
+}
+
+/// Trim what was released, delete what is surplus, unregistered or over budget, and say whether
+/// there is room. One directory at a time, never a leased one, and nothing while `building`.
+pub fn sweep(
+    bases: &[PathBuf],
+    limits: &Limits,
+    building: bool,
+    now: SystemTime,
+    disk: &dyn Fn(&Path) -> Option<Disk>,
+    size: &dyn Fn(&Path) -> u64,
+) -> Pass {
+    let mut pass = Pass {
+        deferred: building,
+        ..Pass::default()
+    };
+    let Some(first) = bases.first() else {
+        return pass;
+    };
+    for b in bases {
+        let _ = std::fs::create_dir_all(b.join(RELEASED_DIR));
+    }
+    if building {
+        return pass;
+    }
+    let path = first.join(LEDGER);
+    let known = read_ledger(&path);
+    let complete = known.is_some();
+    let mut ledger = known.unwrap_or_default();
+    ledger.version = LEDGER_VERSION;
+    let device = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).unwrap_or_default();
+
+    let mut released = BTreeSet::new();
+    for base in bases {
+        let marks = base.join(RELEASED_DIR);
+        let _ = std::fs::remove_file(marks.join(LOW_SPACE));
+        for mark in children(&marks) {
+            let Some(r) = std::fs::read(&mark)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Released>(&b).ok())
+            else {
+                continue;
+            };
+            let Some(repo) = r
+                .dir
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            released.insert(repo.clone());
+            if !r.dir.is_dir() {
+                let _ = std::fs::remove_file(&mark);
+                continue;
+            }
+            // A reserved folder waits for its gate's own release.
+            if reserved(&r.dir, now) {
+                continue;
+            }
+            let lock = {
+                let Ok(_alloc) = alloc_lock(bases, &repo) else {
+                    continue;
+                };
+                try_lock(&r.dir)
+            };
+            let Some(_held) = lock else { continue };
+            // Before the trim: a release after this one marks it again.
+            let _ = std::fs::remove_file(&mark);
+            let t = trim(&r.dir, r.started, now);
+            if let Some(s) = ledger.sizes.get_mut(&r.dir) {
+                let gone = t.bytes().min(s.bytes);
+                s.bytes -= gone;
+                s.at = 0;
+                if let Some(used) = ledger.used.get_mut(&device(base)) {
+                    *used = used.saturating_sub(gone);
+                }
+            }
+            pass.trimmed.push((r.dir, t));
+        }
+    }
+
+    match evict_unregistered(
+        bases,
+        limits.registry.home_repo(),
+        &registered_repos(limits.registry),
+    ) {
+        Ok(gone) => pass.deleted.extend(gone),
+        Err(refused) => pass.notes.push(refused),
+    }
+    for repo in &released {
+        pass.deleted.extend(delete_surplus(bases, repo));
+    }
+    for gone in &pass.deleted {
+        if let Some(s) = ledger.sizes.remove(&gone.dir) {
+            if let Some(used) = gone
+                .dir
+                .parent()
+                .and_then(Path::parent)
+                .and_then(|b| ledger.used.get_mut(&device(b)))
+            {
+                *used = used.saturating_sub(s.bytes);
+            }
+        }
+    }
+    reap(bases);
+    ledger.sizes.retain(|d, _| d.is_dir());
+
+    let disks: Vec<(PathBuf, u64, Disk)> = bases
+        .iter()
+        .filter_map(|b| Some((b.clone(), device(b), disk(b)?)))
+        .collect();
+    let by_device: BTreeMap<u64, Disk> = disks.iter().map(|(_, d, k)| (*d, *k)).collect();
+    let wanted = |k: &Disk| (k.total / 100 * limits.floor_pct).saturating_sub(k.free);
+    let shortfall: u64 = by_device.values().map(wanted).sum();
+    let growth: u64 = by_device
+        .iter()
+        .map(|(d, k)| {
+            // The lowest seen since: space another frees must not hide the pool's growth.
+            let base = ledger.used.entry(*d).or_insert(k.used);
+            *base = (*base).min(k.used);
+            k.used - *base
+        })
+        .sum();
+    let recorded: u64 = ledger.sizes.values().map(|s| s.bytes).sum();
+
+    let mut over = None;
+    if !complete || shortfall > 0 || recorded + growth > limits.budget_bytes {
+        let ledger_cell = std::cell::RefCell::new(&mut ledger);
+        let walked = std::cell::RefCell::new(BTreeMap::<PathBuf, u64>::new());
+        let measure = |p: &Path| {
+            if let Some(bytes) = walked.borrow().get(p) {
+                return *bytes;
+            }
+            let used_at = read_record(p).ok().map(|r| nanos(r.last_used));
+            let fresh = ledger_cell
+                .borrow()
+                .sizes
+                .get(p)
+                .copied()
+                .filter(|s| used_at.is_some_and(|u| s.at >= u) && holder_of(p).is_empty());
+            if let Some(s) = fresh {
+                return s.bytes;
+            }
+            let bytes = size(p);
+            walked.borrow_mut().insert(p.to_path_buf(), bytes);
+            let at = nanos(SystemTime::now());
+            ledger_cell
+                .borrow_mut()
+                .sizes
+                .insert(p.to_path_buf(), Size { bytes, at });
+            bytes
+        };
+        let (slots, strays) = pool_dirs(bases);
+        let in_slots: u64 = slots.iter().map(|d| measure(d)).sum();
+        let in_strays: u64 = strays.iter().map(|d| measure(d)).sum();
+        let waiting: u64 = bases.iter().flat_map(|b| stuck(b)).map(|d| size(&d)).sum();
+        let total = in_slots + in_strays + waiting;
+        let target = limits.budget_bytes.min(total.saturating_sub(shortfall));
+        let short: Vec<&PathBuf> = disks
+            .iter()
+            .filter(|(_, _, k)| wanted(k) > 0)
+            .map(|(b, _, _)| b)
+            .collect();
+        let over_budget = total > limits.budget_bytes;
+        let gone = evict_budget(bases, target, &measure, &|p| {
+            over_budget || short.iter().any(|b| p.starts_with(b))
+        });
+        let freed: u64 = gone.iter().map(|c| c.bytes).sum();
+        let why = Why::OverBudget {
+            gib: limits.budget_bytes >> 30,
+        };
+        pass.deleted.extend(gone.into_iter().map(|c| Deleted {
+            repo: c.repo().map(str::to_string),
+            dir: c.path,
+            why: why.clone(),
+        }));
+        reap(bases);
+        ledger.sizes.retain(|d, _| d.is_dir());
+        let left = total.saturating_sub(freed);
+        if left > limits.budget_bytes {
+            over = Some(format!(
+                "the pool holds {left} bytes of a {} byte budget and nothing idle is left to delete",
+                limits.budget_bytes
+            ));
+        }
+        for (b, d, _) in &disks {
+            if let Some(k) = disk(b) {
+                ledger.used.insert(*d, k.used);
+            }
+        }
+        pass.samples.extend([
+            sample("build_dir_reap_bytes", waiting, None),
+            sample("build_dir_base_bytes", total.saturating_sub(freed), None),
+        ]);
+    }
+
+    for base in bases {
+        let said = over.clone().or_else(|| {
+            let k = disk(base)?;
+            (wanted(&k) > 0).then(|| {
+                format!(
+                    "{} has {} bytes free, under the {}% floor, and nothing idle is left to delete",
+                    base.display(),
+                    k.free,
+                    limits.floor_pct
+                )
+            })
+        });
+        match said {
+            Some(why) => {
+                if let Err(e) = crate::write_atomic(&base.join(NO_ROOM), &why) {
+                    pass.notes.push(format!("cannot say there is no room: {e}"));
+                }
+                pass.no_room = Some(why);
+            }
+            None => {
+                let _ = std::fs::remove_file(base.join(NO_ROOM));
+            }
+        }
+    }
+
+    let pooled: u64 = ledger
+        .sizes
+        .iter()
+        .filter(|(d, _)| is_slot(d))
+        .map(|(_, s)| s.bytes)
+        .sum();
+    pass.samples.extend([
+        sample("build_dir_pool_bytes", pooled, None),
+        sample("build_dir_budget_bytes", limits.budget_bytes, None),
+    ]);
+    pass.samples
+        .extend(pass.trimmed.iter().filter_map(|(d, _)| {
+            let s = ledger.sizes.get(d)?;
+            Some(sample(
+                "build_dir_bytes",
+                s.bytes,
+                Some(d.display().to_string()),
+            ))
+        }));
+    pass.samples.extend(eviction_samples(&pass.deleted));
+    let written = serde_json::to_string(&ledger)
+        .map_err(std::io::Error::other)
+        .and_then(|t| crate::write_atomic(&path, &t));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&path);
+        pass.notes
+            .push(format!("cannot keep the pool's sizes: {e}"));
+    }
+    pass
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lease(base: &Path, who: &str) -> Lease {
+        lease_for(&[base.to_path_buf()], who, "spira", 9, HolderKind::Hand).unwrap()
+    }
+
+    fn fill(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, [1u8; 64]).unwrap();
+    }
+
+    fn roomy(_: &Path) -> Option<Disk> {
+        Some(Disk {
+            used: 0,
+            free: 100,
+            total: 100,
+        })
+    }
+
+    fn pass(
+        base: &Path,
+        budget_bytes: u64,
+        building: bool,
+        size: &dyn Fn(&Path) -> u64,
+        disk: &dyn Fn(&Path) -> Option<Disk>,
+    ) -> Pass {
+        let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), "spira".to_string())]);
+        let registry = crate::repos::Registry::new(Some("spira|x\n"), &env, Path::new("x"));
+        let limits = Limits {
+            budget_bytes,
+            floor_pct: 10,
+            registry: &registry,
+        };
+        let now = SystemTime::now();
+        sweep(&[base.to_path_buf()], &limits, building, now, disk, size)
+    }
+
+    fn ten(p: &Path) -> u64 {
+        u64::from(p.is_dir()) * 10
+    }
+
+    #[test_id(tq8m2vd)]
+    #[test]
+    fn a_release_is_trimmed_by_the_pass_and_not_while_a_round_builds() {
+        let d = testkit::TempDir::new("pool-trim");
+        let base = d.path().join("base");
+        let l = lease(&base, "a");
+        let dir = l.dir().to_path_buf();
+        let orphan = dir.join("debug/deps/libx-00000000000000bb.rlib");
+        fill(&orphan);
+        fill(&dir.join("debug/.fingerprint/y-00000000000000aa/lib-y"));
+        l.release();
+        assert!(orphan.exists(), "a release removes nothing");
+        let held = pass(&base, 1 << 30, true, &ten, &roomy);
+        assert!(held.deferred && held.trimmed.is_empty() && orphan.exists());
+        let done = pass(&base, 1 << 30, false, &ten, &roomy);
+        assert!(!orphan.exists());
+        assert!(done.trimmed[0].1.orphaned > 0, "{done:?}");
+        assert!(pass(&base, 1 << 30, false, &ten, &roomy).trimmed.is_empty());
+    }
+
+    #[test_id(tw3k9fe)]
+    #[test]
+    fn nothing_is_walked_within_budget_and_eviction_stops_once_enough_is_freed() {
+        let d = testkit::TempDir::new("pool-budget");
+        let base = d.path().join("base");
+        let leases = [lease(&base, "a"), lease(&base, "b"), lease(&base, "c")];
+        let folders: Vec<PathBuf> = leases.iter().map(|l| l.dir().to_path_buf()).collect();
+        folders.iter().for_each(|f| fill(&f.join("x")));
+        let [a, b, live] = leases;
+        a.release();
+        b.release();
+        let walks = std::cell::Cell::new(0);
+        let size = |p: &Path| {
+            walks.set(walks.get() + 1);
+            ten(p)
+        };
+        pass(&base, 1000, false, &size, &roomy);
+        assert!(walks.get() > 0, "the first pass learns the sizes");
+        walks.set(0);
+        pass(&base, 1000, false, &size, &roomy);
+        assert_eq!(walks.get(), 0);
+        let gone = pass(&base, 25, false, &size, &roomy).deleted;
+        assert_eq!(gone.len(), 1, "one of the two idle ones: {gone:?}");
+        assert!(folders[2].join("x").exists(), "the live one stays");
+        drop(live);
+    }
+
+    #[test_id(tb7r4xn)]
+    #[test]
+    fn with_nothing_idle_to_delete_the_service_says_why_and_a_new_folder_is_refused() {
+        let d = testkit::TempDir::new("pool-no-room");
+        let base = d.path().join("base");
+        let held = lease(&base, "a");
+        let full = |_: &Path| {
+            Some(Disk {
+                used: 100,
+                free: 1,
+                total: 100,
+            })
+        };
+        let said = pass(&base, 1000, false, &ten, &full).no_room.unwrap();
+        assert!(said.contains("10% floor"), "{said}");
+        let refused = lease_for(
+            std::slice::from_ref(&base),
+            "b",
+            "spira",
+            9,
+            HolderKind::Hand,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(refused, LeaseError::NoRoom(ref why) if *why == said),
+            "{refused}"
+        );
+        assert!(held.dir().is_dir());
+        pass(&base, 1000, false, &ten, &roomy);
+        lease(&base, "b");
+    }
+
+    #[cfg(target_os = "linux")]
+    static STATFS_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    #[cfg(target_os = "linux")]
+    extern "C" fn count_statfs(_: libc::c_int) {
+        STATFS_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Trap every `statfs` and `fstatfs` this thread makes from now on, and count it.
+    #[cfg(target_os = "linux")]
+    fn trap_statfs() {
+        let stmt = |code: u32, k: u32| libc::sock_filter {
+            code: code as u16,
+            jt: 0,
+            jf: 0,
+            k,
+        };
+        let jeq = |k: libc::c_long, jt: u8| libc::sock_filter {
+            code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+            jt,
+            jf: 0,
+            k: k as u32,
+        };
+        let ret = libc::BPF_RET | libc::BPF_K;
+        let mut filter = [
+            stmt(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+            jeq(libc::SYS_statfs, 2),
+            jeq(libc::SYS_fstatfs, 1),
+            stmt(ret, libc::SECCOMP_RET_ALLOW),
+            stmt(ret, libc::SECCOMP_RET_TRAP),
+        ];
+        let prog = libc::sock_fprog {
+            len: filter.len() as u16,
+            filter: filter.as_mut_ptr(),
+        };
+        // SAFETY: the handler only adds to an atomic; the filter outlives both calls.
+        unsafe {
+            libc::signal(
+                libc::SIGSYS,
+                count_statfs as *const () as libc::sighandler_t,
+            );
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+            let set = libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog);
+            assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+        }
+    }
+
+    /// How many times a directory under `root` was opened while `run` ran.
+    #[cfg(target_os = "linux")]
+    fn directory_reads(root: &Path, run: impl FnOnce()) -> usize {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK) };
+        assert!(fd >= 0);
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            todo.extend(dirs(&d));
+            let c = std::ffi::CString::new(d.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a NUL-terminated path on a descriptor we own.
+            assert!(unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_OPEN) } >= 0);
+        }
+        run();
+        let (mut reads, mut buf) = (0, [0u8; 8192]);
+        loop {
+            // SAFETY: reading into a buffer we own, of the length given.
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            let mut at = 0;
+            while at < n as usize {
+                let word =
+                    |o: usize| u32::from_ne_bytes(buf[at + o..at + o + 4].try_into().unwrap());
+                // A watched directory reports its own open with no name; its parent's names it.
+                if word(4) & libc::IN_ISDIR != 0 && word(12) == 0 {
+                    reads += 1;
+                }
+                at += 16 + word(12) as usize;
+            }
+        }
+        // SAFETY: closing our own descriptor.
+        unsafe { libc::close(fd) };
+        reads
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test_id(td5j1ha)]
+    #[test]
+    fn a_lease_and_a_release_read_a_few_directories_and_no_free_space() {
+        let d = testkit::TempDir::new("pool-count");
+        let base = d.path().join("base");
+        let folders = [lease(&base, "a"), lease(&base, "b")];
+        for l in &folders {
+            for i in 0..200 {
+                fill(&l.dir().join(format!("debug/deps/u{i}/f")));
+            }
+        }
+        folders.into_iter().for_each(Lease::release);
+        let all = directory_reads(&base, || {
+            crate::build::size_of(&base);
+        });
+        assert!(all > 400, "positive control: {all}");
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                trap_statfs();
+                let reads = directory_reads(&base, || lease(&base, "c").release());
+                assert!(reads <= 24, "{reads} directory reads");
+                assert_eq!(STATFS_CALLS.load(std::sync::atomic::Ordering::SeqCst), 0);
+                statvfs(&base);
+                assert_eq!(
+                    STATFS_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+                    1,
+                    "positive control"
+                );
+            });
+        });
+    }
+}

@@ -1088,24 +1088,13 @@ fn remove_unscoped(root: &Path) {
     }
 }
 
-/// Hold the whole pool at or under `cap_bytes`: trim `repo`'s newest entry of what no build can
-/// reuse, drop `repo`'s older entries while over, then the other repositories' oldest, and empty
+/// Hold the whole pool at or under `cap_bytes`: drop `repo`'s older entries while over, then the other repositories' oldest, and empty
 /// the pool when `repo`'s newest alone is still over. The line for the gate's log, with the
 /// pool's size before and after.
 pub fn bound(root: &Path, repo: &str, cap_bytes: u64) -> String {
     remove_unscoped(root);
     let before = size(root);
     let mut held = before;
-    let now = SystemTime::now();
-    if let Some(newest) = entries(root, repo).pop() {
-        // Trimming edits the entry in place: no adoption may be cloning it meanwhile.
-        if let Ok(_alone) = spira_config::admission::Mutex::lock(&repo_pool(root, repo), ADOPT_LOCK)
-        {
-            let untrimmed = crate::target::size_of(&newest);
-            spira_config::build_dir::trim(&newest, now, now);
-            held = held.saturating_sub(untrimmed - untrimmed.min(crate::target::size_of(&newest)));
-        }
-    }
     let others = || pooled_oldest_first(root, Some(&repo_pool(root, repo)));
     let mut older: Vec<PathBuf> = entries(root, repo).into_iter().rev().skip(1).collect();
     older.extend(others());
@@ -2096,27 +2085,6 @@ mod tests {
         let line = bound(root, "r", 1 << 20);
         assert_eq!(size(root), 0, "{line}");
         assert!(line.contains("emptied"), "{line}");
-    }
-
-    #[test_id(tfdtv21)]
-    #[test]
-    fn trimming_a_pooled_entry_drops_the_dependency_files_nothing_touched_for_a_day() {
-        let t = testkit::TempDir::new("gate-warm-trim");
-        let root = t.path();
-        let d = root.join("t/debug");
-        fill(&d, 1);
-        let stale = d.join("deps/libstale.rlib");
-        fs::write(&stale, "s").unwrap();
-        let old = SystemTime::now() - Duration::from_secs(3 * 86_400);
-        let f = fs::File::options().write(true).open(&stale).unwrap();
-        f.set_modified(old).unwrap();
-        f.set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
-            .unwrap();
-        assert!(donate(root, "r", &d, "c", Path::new("t")));
-        bound(root, "r", 1 << 30);
-        let kept = entries(root, "r").pop().unwrap().join("debug/deps");
-        assert!(kept.join("libbig.rlib").is_file());
-        assert!(!kept.join("libstale.rlib").exists());
     }
 
     /// A tree of one commit, a donor slot at `root/<slot>` holding both builds, and a record.

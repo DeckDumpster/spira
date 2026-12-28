@@ -37,30 +37,16 @@
 //!   unit built since the last release whose outputs name another checkout as its source.
 //! - **Flat folders move once.** [`migrate_flat`] moves each idle `dir.<n>` that records its
 //!   repository into that repository's directory and deletes the other idle ones.
-//! - **Three deletions, no age rule.** A whole folder is deleted only while idle, and only:
-//!   (a) over the disk budget (`SPIRA_DWARF_BUILD_BUDGET_GIB`, [`evict_over_budget`]): from the
-//!   repository holding the most idle folders, least recently used first; no repository's last
-//!   folder goes while any repository holds two. (b) [`evict_unregistered`]: its repository is no
-//!   longer in the registry. (c) At a release: its repository is cut back to the most folders it
-//!   leased at once in the day ending at its newest lease (`<repo>/peaks.json`), never below one.
-//!   A directory that is no folder goes by the age of its newest write, unless its lease lock is
-//!   held or it was written within `PROFILE_IDLE_AFTER`. A lease is never refused or delayed for
-//!   want of space.
-//! - **Deleting is a rename.** The folder moves into `<base>/.reap` under the repository's
-//!   allocation lock and its own; [`reap`] removes it later. Bytes still waiting count only once
-//!   a finished reap has left them: one that began after they arrived (`<base>/.reap.done`), or
-//!   at once when the entry's name carries no arrival. The rest are about to go.
-//!
-//! - **Trim on release.** [`trim`] drops what no later build can use: idle profiles;
-//!   incremental, `deps`, `.fingerprint` and `build` entries untouched in the lease and a day old;
-//!   and at any age the `deps` outputs of a unit whose `.fingerprint` is gone, which is what a
-//!   clean leaves of a changed crate.
+//! - **A builder never measures.** A lease hands over a folder by the record alone; a release
+//!   records it, leaves `<base>/.released/<repo>.<n>` and exits. Trimming, deletion and every
+//!   look at the disk are [`pool`]'s, which the host's `sweep.pool` task runs.
 //!
 //! - **Every lease reports.** Its holder logs and pushes one [`LeaseReport`] when it releases.
 //!
 //! Dependencies still come from sccache, which is shared, content-addressed and append-only, so
 //! no lease can make another session's dependencies cold.
 
+pub mod pool;
 mod repoint;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,8 +126,6 @@ pub struct Lease {
     started: SystemTime,
     /// What the lease-time clean did; None until the caller says.
     cleaned: Option<LeaseState>,
-    /// The bases it was leased under: what a release cuts back.
-    bases: Vec<PathBuf>,
     /// What went wrong or moved on the way to this lease: for the caller's log.
     pub notes: Vec<String>,
 }
@@ -173,7 +157,7 @@ impl Lease {
         }
     }
 
-    /// When the lease was taken: the cut [`trim`] measures "touched during the lease" against.
+    /// When the lease was taken: the cut a trim measures "touched during the lease" against.
     pub fn started(&self) -> SystemTime {
         self.started
     }
@@ -319,22 +303,9 @@ impl Lease {
         write_holder(&self.dir, &self.holder);
     }
 
-    /// Trim the directory ([`trim`]), release it to idle, recording now as its last use so
-    /// the next lease prefers it, then delete the repository's surplus idle folders.
-    pub fn release(self) -> Released {
-        self.release_stamped()
-    }
-
-    /// [`Lease::release`], leaving the folder reserved for `bead`'s gate ([`reserved`]): only
-    /// [`lease_dir`] takes it while the reservation holds. The second value is the result of
-    /// writing the reservation; the folder is released either way.
-    pub fn release_reserved(self, bead: &str) -> (Released, std::io::Result<()>) {
-        let reserved = std::fs::write(side(&self.dir, "gate"), bead);
-        (self.release_stamped(), reserved)
-    }
-
-    fn release_stamped(self) -> Released {
-        let trimmed = trim(&self.dir, self.started, SystemTime::now());
+    /// Release the folder to idle, recording now as its last use so the next lease prefers it,
+    /// and leave the release for the pool's service. Reads nothing under the folder.
+    pub fn release(self) {
         write_record(
             &self.dir,
             &FolderRecord::new(
@@ -345,29 +316,27 @@ impl Lease {
             ),
         );
         let Lease {
-            lock,
-            bases,
-            repo,
-            dir,
-            ..
+            lock, dir, started, ..
         } = self;
         let _ = std::fs::remove_file(side(&dir, "holder"));
         let _ = lock.0.set_len(0);
-        // Unlocked first: the folder just released is one of those the cut counts as idle.
         drop(lock);
-        Released {
-            trimmed,
-            deleted: delete_surplus(&bases, &repo),
+        if let Err(e) = pool::mark_released(&dir, started) {
+            eprintln!(
+                "cannot mark {} released ({e}): it is not trimmed until its next release",
+                dir.display()
+            );
         }
     }
-}
 
-/// What a release did: what [`trim`] removed inside the folder, and the whole idle folders of its
-/// repository it deleted as surplus.
-#[derive(Debug)]
-pub struct Released {
-    pub trimmed: Trimmed,
-    pub deleted: Vec<Deleted>,
+    /// [`Lease::release`], leaving the folder reserved for `bead`'s gate ([`reserved`]): only
+    /// [`lease_dir`] takes it while the reservation holds. The result is that of writing the
+    /// reservation; the folder is released either way.
+    pub fn release_reserved(self, bead: &str) -> std::io::Result<()> {
+        let reserved = std::fs::write(side(&self.dir, "gate"), bead);
+        self.release();
+        reserved
+    }
 }
 
 /// Why a whole folder was deleted.
@@ -657,14 +626,6 @@ impl Reaping {
     }
 }
 
-/// Everything waiting in the bases' [`REAP_DIR`]s.
-fn awaiting_reap(bases: &[PathBuf]) -> Vec<PathBuf> {
-    bases
-        .iter()
-        .flat_map(|b| children(&b.join(REAP_DIR)))
-        .collect()
-}
-
 /// What waits under `base` and counts against the budget: what a finished reap that began after
 /// it arrived has left, and anything whose name carries no arrival.
 fn stuck(base: &Path) -> Vec<PathBuf> {
@@ -728,18 +689,6 @@ pub fn reap(bases: &[PathBuf]) {
         .iter()
         .filter_map(|b| begin_reap(b, &epoch_nanos))
         .for_each(Reaping::finish);
-}
-
-/// Remove what is waiting now, on a thread the callers do not join: what the process does not
-/// finish, a later lease's does. Every lease starts one.
-pub fn reap_in_background(bases: &[PathBuf]) -> Option<std::thread::JoinHandle<()>> {
-    let reaping: Vec<Reaping> = bases
-        .iter()
-        .filter_map(|b| begin_reap(b, &epoch_nanos))
-        .filter(|r| !r.waiting.is_empty())
-        .collect();
-    (!reaping.is_empty())
-        .then(|| std::thread::spawn(move || reaping.into_iter().for_each(Reaping::finish)))
 }
 
 /// What a lease's folder held for it when it started.
@@ -1178,12 +1127,15 @@ pub enum LeaseError {
     },
     /// The repository's name cannot name a directory.
     BadRepository(String),
+    /// The pool's service said there is no room for another folder, and why.
+    NoRoom(String),
     Io(std::io::Error),
 }
 
 impl std::fmt::Display for LeaseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            LeaseError::NoRoom(why) => write!(f, "no room for a new build directory: {why}"),
             LeaseError::Ceiling { repo, ceiling, key } => write!(f, "repo:{repo} already has {ceiling} build folders leased, the most builds that can run at once ({key})"),
             LeaseError::BadRepository(repo) => write!(f, "{repo:?} cannot name a repository's build directory: it must be non-empty, hold no `/` and not start with `.`"),
             LeaseError::Io(e) => e.fmt(f),
@@ -1275,7 +1227,7 @@ pub fn lease_for_profile(
     drop(alloc);
     Ok(Lease {
         notes,
-        ..take(bases, dir, repo, lock, kind)?
+        ..take(dir, repo, lock, kind)?
     })
 }
 
@@ -1399,7 +1351,7 @@ pub fn lease_dir_noting(
         }
         std::thread::sleep(std::time::Duration::from_millis(100).min(wait));
     };
-    let mut lease = take(bases, dir.to_path_buf(), repo, lock, kind)?;
+    let mut lease = take(dir.to_path_buf(), repo, lock, kind)?;
     notes.iter().for_each(|n| eprintln!("{n}"));
     // The caller named the folder for what it holds: warm unless that had to be emptied.
     lease.reused = lease.unreadable.is_none();
@@ -1407,10 +1359,16 @@ pub fn lease_dir_noting(
 }
 
 /// Make the repository's next folder, locked; the caller holds the allocation lock.
-fn new_slot(bases: &[PathBuf], repo: &str) -> std::io::Result<(PathBuf, SlotLock)> {
+fn new_slot(bases: &[PathBuf], repo: &str) -> Result<(PathBuf, SlotLock), LeaseError> {
+    let said: Vec<Option<String>> = bases.iter().map(|b| pool::no_room(b)).collect();
+    if !said.is_empty() && said.iter().all(Option::is_some) {
+        let why: Vec<String> = said.into_iter().flatten().collect();
+        return Err(LeaseError::NoRoom(why.join("; ")));
+    }
     let mut fewest: Vec<(usize, usize)> = bases
         .iter()
         .enumerate()
+        .filter(|(i, _)| said[*i].is_none())
         .map(|(i, b)| (base_slots(b).len(), i))
         .collect();
     fewest.sort_unstable();
@@ -1421,7 +1379,9 @@ fn new_slot(bases: &[PathBuf], repo: &str) -> std::io::Result<(PathBuf, SlotLock
             Err(e) => last = Some(e),
         }
     }
-    Err(last.unwrap_or_else(|| std::io::Error::other("no build base is configured")))
+    Err(last
+        .unwrap_or_else(|| std::io::Error::other("no build base is configured"))
+        .into())
 }
 
 /// [`new_slot`] on `base`, numbered past every folder the repository has on any of `bases`.
@@ -1460,14 +1420,7 @@ fn claim(lock: &mut SlotLock, who: &str) {
     let _ = lock.0.write_all(who.as_bytes());
 }
 
-fn take(
-    bases: &[PathBuf],
-    dir: PathBuf,
-    repo: &str,
-    lock: SlotLock,
-    kind: HolderKind,
-) -> std::io::Result<Lease> {
-    reap_in_background(bases);
+fn take(dir: PathBuf, repo: &str, lock: SlotLock, kind: HolderKind) -> std::io::Result<Lease> {
     std::fs::create_dir_all(&dir)?;
     let _ = std::fs::remove_file(side(&dir, "gate"));
     for profile in TIMED_PROFILES {
@@ -1514,7 +1467,6 @@ fn take(
         holder,
         started: SystemTime::now(),
         cleaned: None,
-        bases: bases.to_vec(),
         notes: Vec::new(),
     })
 }
@@ -1636,45 +1588,85 @@ pub const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 *
 /// A profile folder nothing wrote in this long is dropped on release.
 pub const PROFILE_IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
-/// What a release's [`trim`] measured and removed.
+/// What a [`trim`] removed, each summed from the entries it removed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Trimmed {
-    pub before: u64,
-    pub after: u64,
     pub idle_profiles: u64,
     pub incremental: u64,
     pub stale: u64,
     pub orphaned: u64,
 }
 
+impl Trimmed {
+    pub fn bytes(&self) -> u64 {
+        self.idle_profiles + self.incremental + self.stale + self.orphaned
+    }
+}
+
 impl std::fmt::Display for Trimmed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} bytes before, {} after; removed {} in idle profiles, {} of stale incremental state, {} of stale deps/fingerprint/build, {} of outputs with no fingerprint",
-            self.before, self.after, self.idle_profiles, self.incremental, self.stale, self.orphaned
+            "removed {} bytes: {} in idle profiles, {} of stale incremental state, {} of stale deps/fingerprint/build, {} of outputs with no fingerprint",
+            self.bytes(), self.idle_profiles, self.incremental, self.stale, self.orphaned
         )
     }
 }
 
-/// The newest access (unless `writes_only`) or modification time of any file under `p`.
-/// Directories' own times are ignored: listing one moves its atime, and this scan lists them.
+/// The newest access (unless `writes_only`) or modification time of the unit entry `p`: a file's
+/// own, else that of the files directly in it, which are cargo's records of the unit. Nothing
+/// deeper is read. Directories' own times count only where there is no file: listing moves atime.
 fn newest_touch(p: &Path, writes_only: bool) -> SystemTime {
     let Ok(md) = std::fs::symlink_metadata(p) else {
         return SystemTime::UNIX_EPOCH;
     };
-    if md.is_dir() {
-        return children(p)
-            .iter()
-            .map(|c| newest_touch(c, writes_only))
-            .max()
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+    let touched = |md: &std::fs::Metadata| {
+        let w = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if writes_only {
+            w
+        } else {
+            w.max(md.accessed().unwrap_or(SystemTime::UNIX_EPOCH))
+        }
+    };
+    if !md.is_dir() {
+        return touched(&md);
     }
-    let w = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    if writes_only {
-        w
-    } else {
-        w.max(md.accessed().unwrap_or(SystemTime::UNIX_EPOCH))
+    children(p)
+        .iter()
+        .filter_map(|c| std::fs::symlink_metadata(c).ok())
+        .filter(|m| !m.is_dir())
+        .map(|m| touched(&m))
+        .max()
+        .unwrap_or_else(|| md.modified().unwrap_or(SystemTime::UNIX_EPOCH))
+}
+
+/// When cargo last wrote in `profile`: the newest write among the unit entries it names.
+fn profile_written(profile: &Path) -> SystemTime {
+    let files = children(profile).into_iter().filter(|p| !p.is_dir());
+    let units = ["deps", ".fingerprint", "build"]
+        .iter()
+        .flat_map(|s| children(&profile.join(s)));
+    let sessions = dirs(&profile.join("incremental"))
+        .into_iter()
+        .flat_map(|c| children(&c));
+    files
+        .chain(units)
+        .chain(sessions)
+        .map(|p| newest_touch(&p, true))
+        .max()
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// The newest write of any file under `p`: a stray has no record to say.
+fn newest_write(p: &Path) -> SystemTime {
+    match std::fs::symlink_metadata(p) {
+        Ok(md) if md.is_dir() => children(p)
+            .iter()
+            .map(|c| newest_write(c))
+            .max()
+            .unwrap_or(SystemTime::UNIX_EPOCH),
+        Ok(md) => md.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        Err(_) => SystemTime::UNIX_EPOCH,
     }
 }
 
@@ -1751,10 +1743,7 @@ fn unit_hash(name: &str) -> Option<&str> {
 /// [`STALE_AFTER`] read or wrote; then, at any age, the outputs with no fingerprint
 /// ([`remove_orphaned`]). `now` is injected.
 pub fn trim(dir: &Path, lease_start: SystemTime, now: SystemTime) -> Trimmed {
-    let mut t = Trimmed {
-        before: crate::build::size_of(dir),
-        ..Trimmed::default()
-    };
+    let mut t = Trimmed::default();
     let stale_cut = lease_start.min(now - STALE_AFTER);
     let profiles = dirs(dir).into_iter().filter(|d| {
         ["deps", ".fingerprint", "build", "incremental"]
@@ -1762,7 +1751,7 @@ pub fn trim(dir: &Path, lease_start: SystemTime, now: SystemTime) -> Trimmed {
             .any(|s| d.join(s).is_dir())
     });
     for profile in profiles {
-        if newest_touch(&profile, true) < now - PROFILE_IDLE_AFTER {
+        if profile_written(&profile) < now - PROFILE_IDLE_AFTER {
             t.idle_profiles += crate::build::size_of(&profile);
             remove_any(&profile);
             continue;
@@ -1777,35 +1766,17 @@ pub fn trim(dir: &Path, lease_start: SystemTime, now: SystemTime) -> Trimmed {
         }
         t.orphaned += remove_orphaned(&profile);
     }
-    t.after = crate::build::size_of(dir);
     t
 }
 
-/// Delete idle directories until everything under the bases holds at most `budget_bytes`, in
-/// [`next_victim`]'s order. A live folder is measured but never touched; a directory that is not a
-/// folder goes by the age of its newest write unless its lease lock is held or it was written within [`PROFILE_IDLE_AFTER`]. Bytes are each
-/// directory's own blocks ([`crate::build::size_of`]); the filesystem's fullness is never read.
-pub fn evict_over_budget(bases: &[PathBuf], budget_bytes: u64) -> Vec<Deleted> {
-    let why = Why::OverBudget {
-        gib: budget_bytes >> 30,
-    };
-    evict_budget(bases, budget_bytes, &crate::build::size_of)
-        .into_iter()
-        .map(|c| Deleted {
-            repo: c.repo().map(str::to_string),
-            dir: c.path,
-            why: why.clone(),
-        })
-        .collect()
-}
-
-/// [`evict_over_budget`]'s paths, with the measurement injected.
-pub fn evict_idle_in(
+/// [`evict_budget`]'s paths.
+#[cfg(test)]
+fn evict_idle_in(
     bases: &[PathBuf],
     budget_bytes: u64,
     size: &dyn Fn(&Path) -> u64,
 ) -> Vec<PathBuf> {
-    evict_budget(bases, budget_bytes, size)
+    evict_budget(bases, budget_bytes, size, &|_| true)
         .into_iter()
         .map(|c| c.path)
         .collect()
@@ -1820,10 +1791,15 @@ fn is_idle(bases: &[PathBuf], repo: &str, dir: &Path) -> bool {
     probe.is_some()
 }
 
+/// Delete idle directories until everything under the bases holds at most `budget_bytes`, one at
+/// a time in [`next_victim`]'s order, among those `eligible` names. A live folder is measured but
+/// never touched; a directory that is not a folder goes by the age of its newest write unless its
+/// lease lock is held or it was written within [`PROFILE_IDLE_AFTER`].
 fn evict_budget(
     bases: &[PathBuf],
     budget_bytes: u64,
     size: &dyn Fn(&Path) -> u64,
+    eligible: &dyn Fn(&Path) -> bool,
 ) -> Vec<Candidate> {
     let mut sized = Vec::new();
     let mut waiting = 0;
@@ -1838,7 +1814,7 @@ fn evict_budget(
         let reap = b.join(REAP_DIR);
         for path in dirs(b)
             .into_iter()
-            .filter(|p| !repos.contains(p) && *p != reap)
+            .filter(|p| !repos.contains(p) && *p != reap && *p != b.join(pool::RELEASED_DIR))
             .chain(in_repos)
         {
             sized.push((Kind::Stray, size(&path), path));
@@ -1875,8 +1851,12 @@ fn evict_budget(
         }
         c.age = match kind {
             Kind::Slot => last_used(&c.path),
-            Kind::Stray => newest_touch(&c.path, true),
+            Kind::Stray => newest_write(&c.path),
         };
+        if !eligible(&c.path) {
+            fixed += bytes;
+            continue;
+        }
         candidates.push(c);
     }
     evict_walk(
@@ -1904,7 +1884,7 @@ fn evict_budget(
             // Read at the removal, not before the age scan: a lease or a write may have begun since.
             None => {
                 let leased = side(&c.path, "lock").exists() && try_lock(&c.path).is_none();
-                if leased || newest_touch(&c.path, true) > SystemTime::now() - PROFILE_IDLE_AFTER {
+                if leased || newest_write(&c.path) > SystemTime::now() - PROFILE_IDLE_AFTER {
                     return false;
                 }
                 remove_any(&c.path);
@@ -1912,23 +1892,6 @@ fn evict_budget(
             }
         },
     )
-}
-
-/// What a lease deletes: for repositories no longer registered, then over the budget, so the
-/// budget never deletes for space the first is already freeing. The second value is
-/// [`evict_unregistered`]'s refusal, for the caller's log.
-pub fn evict_at_lease(
-    bases: &[PathBuf],
-    budget_bytes: u64,
-    registry: &crate::repos::Registry,
-) -> (Vec<Deleted>, Option<String>) {
-    let (mut gone, refused) =
-        match evict_unregistered(bases, registry.home_repo(), &registered_repos(registry)) {
-            Ok(gone) => (gone, None),
-            Err(refused) => (Vec::new(), Some(refused)),
-        };
-    gone.extend(evict_over_budget(bases, budget_bytes));
-    (gone, refused)
 }
 
 /// The registry as [`evict_unregistered`] reads it: the rows of its map, none without a map.
@@ -2084,36 +2047,6 @@ fn sample(name: &'static str, value: u64, dir: Option<String>) -> Sample {
     }
 }
 
-/// What a lease or a release of `dir` reports: its own bytes, the pool the budget counts (every
-/// repository's folders and what a finished reap has left), everything waiting to be reaped,
-/// counted or not, the base total (everything under each base, including what no budget counts)
-/// and the budget itself. `size` answers the bytes one path holds.
-pub fn lease_samples(
-    bases: &[PathBuf],
-    dir: &Path,
-    budget_bytes: u64,
-    size: &dyn Fn(&Path) -> u64,
-) -> Vec<Sample> {
-    let pool: u64 = bases
-        .iter()
-        .flat_map(|b| base_slots(b).into_iter().chain(stuck(b)))
-        .map(|d| size(&d))
-        .sum();
-    let waiting: u64 = awaiting_reap(bases).iter().map(|d| size(d)).sum();
-    let base: u64 = bases.iter().map(|b| size(b)).sum();
-    vec![
-        sample(
-            "build_dir_bytes",
-            size(dir),
-            Some(dir.display().to_string()),
-        ),
-        sample("build_dir_pool_bytes", pool, None),
-        sample("build_dir_reap_bytes", waiting, None),
-        sample("build_dir_base_bytes", base, None),
-        sample("build_dir_budget_bytes", budget_bytes, None),
-    ]
-}
-
 /// One event per deleted directory.
 pub fn eviction_samples(gone: &[Deleted]) -> Vec<Sample> {
     gone.iter()
@@ -2183,15 +2116,6 @@ pub fn push(sink: &spira_otel::metrics::MetricsSink, samples: &[Sample]) {
     if !series.is_empty() {
         let _ = sink.try_push_series(&series);
     }
-}
-
-/// Measure the pool on disk and push it: called after a lease and after a release.
-pub fn meter(bases: &[PathBuf], dir: &Path, budget_bytes: u64) {
-    let sink = crate::process::metrics_sink("build-dir");
-    push(
-        &sink,
-        &lease_samples(bases, dir, budget_bytes, &crate::build::size_of),
-    );
 }
 
 /// Push one lease's report: called once, at its release.
@@ -2722,7 +2646,7 @@ mod tests {
             "untouched but under 24 hours old stays"
         );
         assert!(
-            t.incremental > 0 && t.stale == 0 && t.idle_profiles == 0 && t.after < t.before,
+            t.incremental > 0 && t.stale == 0 && t.idle_profiles == 0 && t.bytes() == t.incremental,
             "{t:?}"
         );
     }
@@ -2757,7 +2681,7 @@ mod tests {
 
     #[test_id(tjay0sr)]
     #[test]
-    fn releasing_a_lease_drops_the_outputs_of_units_whose_fingerprint_is_gone() {
+    fn trimming_drops_the_outputs_of_units_whose_fingerprint_is_gone() {
         let d = testkit::TempDir::new("bdir-release-orphans");
         let base = d.path().join("base");
         let l = lease(std::slice::from_ref(&base), "sp-a").unwrap();
@@ -2779,14 +2703,14 @@ mod tests {
         }
         let unhashed = ["deps/libplugin.so", "deps/odd-name.d"].map(|n| p.join(n));
         unhashed.iter().for_each(|f| touch(f, 0, 0));
-        let t = l.release();
+        let t = trim(l.dir(), l.started(), SystemTime::now());
         for f in outputs(gone) {
             assert!(!f.exists(), "no later build can reuse {}", f.display());
         }
         for f in outputs(live).iter().chain(&unhashed) {
             assert!(f.exists(), "{} must stay", f.display());
         }
-        assert!(t.trimmed.orphaned > 0, "{t:?}");
+        assert!(t.orphaned > 0, "{t:?}");
     }
 
     #[test_id(t56sjoh)]
@@ -2834,31 +2758,6 @@ mod tests {
         assert!(t.idle_profiles > 0, "{t:?}");
     }
 
-    #[test_id(t9k0vio)]
-    #[test]
-    fn trimmed_display_names_bytes_before_after_and_each_step() {
-        let t = Trimmed {
-            before: 900,
-            after: 100,
-            idle_profiles: 5,
-            incremental: 7,
-            stale: 11,
-            orphaned: 13,
-        };
-        let line = t.to_string();
-        for want in [
-            "900 bytes before",
-            "100 after",
-            "5 in idle profiles",
-            "7 of stale incremental",
-            "11 of stale deps",
-            "13 of outputs with no fingerprint",
-        ] {
-            assert!(line.contains(want), "{line}");
-        }
-        assert!(!line.contains('\n'));
-    }
-
     #[test_id(twym2l8)]
     #[test]
     fn trim_drops_an_idle_profile_even_if_the_lease_only_read_it() {
@@ -2890,19 +2789,6 @@ mod tests {
             "touched after the lease began stays, though over 24 hours old"
         );
         assert!(!p.join("deps/before_lease.rlib").exists());
-    }
-
-    #[test_id(t9qxmkm)]
-    #[test]
-    fn releasing_a_lease_trims_its_directory() {
-        let d = testkit::TempDir::new("bdir-release-trim");
-        let base = d.path().join("base");
-        let l = lease(std::slice::from_ref(&base), "sp-a").unwrap();
-        touch(&l.dir().join("debug/anchor"), 0, 0);
-        touch(&l.dir().join("debug/deps/old.rlib"), 30 * H, 30 * H);
-        let t = l.release();
-        assert!(!base.join("spira/1/debug/deps/old.rlib").exists());
-        assert!(t.trimmed.stale > 0, "{t:?}");
     }
 
     #[test_id(twlh7hs)]
@@ -3157,7 +3043,7 @@ mod tests {
         fill(&d1.join("x"), 8);
         fill(&d2.join("x"), 8);
         two.release();
-        one.release_reserved("sp-a").1.unwrap();
+        one.release_reserved("sp-a").unwrap();
         set_last_used(&d2, 1);
         let got = lease(&bases, "c").unwrap();
         assert_eq!(got.dir(), d2);
@@ -3193,15 +3079,15 @@ mod tests {
         let one = lease(&bases, "a").unwrap();
         let dir = one.dir().to_path_buf();
         fill(&dir.join("x"), 8);
-        one.release_reserved("sp-a").1.unwrap();
+        one.release_reserved("sp-a").unwrap();
         let got = lease(&bases, "b").unwrap();
         assert_ne!(got.dir(), dir);
         assert!(side(&dir, "gate").exists());
-        let released = got.release();
+        got.release();
+        let gone = delete_surplus(&bases, "spira");
         assert!(
-            released.deleted.is_empty() && dir.join("x").exists(),
-            "a reserved folder is not cut as surplus: {:?}",
-            released.deleted
+            gone.is_empty() && dir.join("x").exists(),
+            "a reserved folder is not cut as surplus: {gone:?}"
         );
     }
 
@@ -3214,7 +3100,7 @@ mod tests {
         let (d1, d2) = (one.dir().to_path_buf(), two.dir().to_path_buf());
         fill(&d1.join("x"), 8);
         two.release();
-        one.release_reserved("sp-a").1.unwrap();
+        one.release_reserved("sp-a").unwrap();
         assert_eq!(lease(&bases, "c").unwrap().dir(), d2);
     }
 
@@ -3229,7 +3115,7 @@ mod tests {
             if blocked {
                 std::fs::create_dir(side(&dir, "gate")).unwrap();
             }
-            let (_, written) = one.release_reserved("sp-a");
+            let written = one.release_reserved("sp-a");
             assert_eq!(written.is_err(), blocked, "{written:?}");
             if !blocked {
                 assert_eq!(std::fs::read_to_string(side(&dir, "gate")).unwrap(), "sp-a");
@@ -3291,7 +3177,7 @@ mod tests {
         let base = d.path().join("base");
         let l = lease(std::slice::from_ref(&base), "sp-a").unwrap();
         fill(&l.dir().join("x"), 64);
-        l.release_reserved("sp-a").1.unwrap();
+        l.release_reserved("sp-a").unwrap();
         let gate = base.join("spira/1.gate");
         assert!(gate.exists());
         evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of);
@@ -3454,53 +3340,6 @@ mod tests {
             lease(&bases[..1], "sp-b").is_err(),
             "positive control: with only the unusable base there is no slot"
         );
-    }
-
-    fn value(s: &[Sample], name: &str, dir: Option<&str>) -> Option<f64> {
-        s.iter()
-            .find(|x| {
-                x.name == name
-                    && x.labels
-                        .iter()
-                        .find(|(k, _)| *k == "dir")
-                        .map(|(_, v)| v.as_str())
-                        == dir
-            })
-            .map(|x| x.value)
-    }
-
-    #[test_id(tgzkyg9)]
-    #[test]
-    fn a_lease_reports_its_directory_the_pool_the_budget_counts_and_everything_under_the_base() {
-        let d = testkit::TempDir::new("bdir-meter");
-        let base = d.path().join("base");
-        let leases: Vec<Lease> = (0..2)
-            .map(|i| lease(std::slice::from_ref(&base), &format!("sp-{i}")).unwrap())
-            .collect();
-        std::fs::create_dir_all(base.join("orphan")).unwrap();
-        let (a, b) = (leases[0].dir().to_path_buf(), leases[1].dir().to_path_buf());
-        let (orphan, whole) = (base.join("orphan"), base.clone());
-        let size = move |p: &Path| match p {
-            p if p == a => 100,
-            p if p == b => 20,
-            p if p == orphan => 3000,
-            p if p == whole => 3120,
-            _ => 0,
-        };
-        let s = lease_samples(std::slice::from_ref(&base), leases[0].dir(), 777, &size);
-        let n = leases[0].dir().display().to_string();
-        assert_eq!(value(&s, "build_dir_bytes", Some(&n)), Some(100.0));
-        assert_eq!(
-            value(&s, "build_dir_pool_bytes", None),
-            Some(120.0),
-            "the pool is the directories the budget counts"
-        );
-        assert_eq!(
-            value(&s, "build_dir_base_bytes", None),
-            Some(3120.0),
-            "the base total includes what the budget does not count"
-        );
-        assert_eq!(value(&s, "build_dir_budget_bytes", None), Some(777.0));
     }
 
     fn report_of(json: &str) -> CleanReport {
@@ -4168,7 +4007,7 @@ mod tests {
         let stray = base.join("hand.1");
         touch(&stray.join("x"), 4 * 86400, 4 * 86400);
         let before = ports::thread_read_calls().expect("syscr is readable");
-        let gone = evict_over_budget(std::slice::from_ref(&base), 0);
+        let gone = evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of);
         let reads = ports::read_calls_since(before).unwrap();
         assert_eq!(gone.len(), 1);
         assert!(reads <= 2, "{reads} reads: eviction of one stray reads no more than the fixture's own files, never /proc");
@@ -4952,6 +4791,7 @@ mod tests {
         let one = lease_in(&bases, "a-again", "A");
         assert_eq!(one.dir(), a[2]);
         one.release();
+        delete_surplus(&bases, "A");
         assert_eq!(
             folders_of(&base, "A"),
             [3],
@@ -4982,6 +4822,7 @@ mod tests {
         .unwrap()
         .unwrap()
         .release();
+        delete_surplus(&bases, "A");
         assert_eq!(folders_of(&base, "A"), [1, 3]);
     }
 
@@ -5022,6 +4863,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .release();
+            delete_surplus(&bases, "A");
             let want: &[u64] = if name == "sound" { &[1] } else { &[1, 2] };
             assert_eq!(folders_of(&base, "A"), want, "{name}");
         }
@@ -5128,57 +4970,6 @@ mod tests {
             Some(recorded + 1),
             "positive control: a later one does"
         );
-    }
-
-    #[test_id(td8e7ia)]
-    #[test]
-    fn a_background_reap_records_when_it_began_once_it_has_removed_what_waited() {
-        let d = testkit::TempDir::new("bdir-reap-record-background");
-        let base = d.path().join("base");
-        let left = base.join(".reap/A.1.7");
-        fill(&left.join("x"), 1);
-        let called = epoch_nanos();
-        reap_in_background(std::slice::from_ref(&base))
-            .expect("something waits")
-            .join()
-            .unwrap();
-        assert!(!left.exists());
-        assert!(reaped_through(&base).is_some_and(|started| started >= called));
-    }
-
-    #[test_id(t3zmqv7)]
-    #[test]
-    fn an_unregistered_repositorys_folder_goes_before_the_budget_is_measured() {
-        let d = testkit::TempDir::new("bdir-lease-order");
-        let base = d.path().join("base");
-        let bases = vec![base.clone()];
-        let home = idle_folders(&bases, "home", 1);
-        let u = idle_folders(&bases, "U", 1);
-        let a = idle_folders(&bases, "A", 2);
-        for dir in home.iter().chain(&u).chain(&a) {
-            fill(&dir.join("x"), 256);
-        }
-        set_last_used(&a[0], 1);
-        // Room for the three that stay and half a folder of side files, not for U's.
-        let budget = home
-            .iter()
-            .chain(&a)
-            .map(|d| crate::build::size_of(d))
-            .sum::<u64>()
-            + (128 << 10);
-        let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), "home".to_string())]);
-        let registry = crate::repos::Registry::new(Some("home|x\nA|y\n"), &env, Path::new("x"));
-        let (gone, refused) = evict_at_lease(&bases, budget, &registry);
-        assert_eq!(
-            gone,
-            [Deleted {
-                dir: u[0].clone(),
-                repo: Some("U".into()),
-                why: Why::Unregistered
-            }]
-        );
-        assert_eq!(refused, None);
-        assert!(a.iter().all(|d| d.join("x").exists()));
     }
 
     #[test_id(tpqq1c1)]
@@ -5344,6 +5135,7 @@ mod tests {
                 None => std::fs::remove_file(base.join("A/peaks.json")).unwrap(),
             }
             lease_in(&bases, "one", "A").release();
+            delete_surplus(&bases, "A");
             assert_eq!(
                 folders_of(&base, "A"),
                 [1, 2, 3],
@@ -5374,23 +5166,9 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        builder.release_reserved("sp-a").1.unwrap();
+        builder.release_reserved("sp-a").unwrap();
+        delete_surplus(&bases, "A");
         assert_eq!(folders_of(&base, "A"), [1, 2], "two were leased at once");
-    }
-
-    #[test_id(tylirmn)]
-    #[test]
-    fn a_lease_removes_what_an_earlier_process_left_waiting() {
-        let d = testkit::TempDir::new("bdir-reap-leftover");
-        let base = d.path().join("base");
-        let left = base.join(".reap/A.1.7");
-        fill(&left.join("x"), 1);
-        let _l = lease_in(std::slice::from_ref(&base), "one", "A");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20); // clock-safe: a cap on waiting for the reaper
-        while left.exists() && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(!left.exists());
     }
 
     #[test_id(ta0rkc0)]
@@ -5447,46 +5225,6 @@ mod tests {
         };
         assert!(evict_idle_in(&bases, 0, &size).is_empty());
         assert!(a[1].join("x").exists() && b[0].join("x").exists());
-    }
-
-    #[test_id(tvjw5vp)]
-    #[test]
-    fn the_pool_gauge_counts_what_waits_to_be_reaped_as_the_budget_does() {
-        let d = testkit::TempDir::new("bdir-meter-reap");
-        let base = d.path().join("base");
-        let bases = vec![base.clone()];
-        let l = lease_in(&bases, "a", "A");
-        fill(&l.dir().join("x"), 1);
-        for entry in [".reap/B.1.7", ".reap/B.2.9"] {
-            fill(&base.join(entry).join("x"), 1);
-        }
-        record_reap(&base, 8);
-        let s = lease_samples(&bases, l.dir(), 777, &|p| {
-            if p.join("x").exists() {
-                10
-            } else {
-                0
-            }
-        });
-        assert_eq!(
-            value(&s, "build_dir_reap_bytes", None),
-            Some(20.0),
-            "everything waiting"
-        );
-        assert_eq!(
-            value(&s, "build_dir_pool_bytes", None),
-            Some(20.0),
-            "the folder and the entry a reap left"
-        );
-        record_reap(&base, 10);
-        let s = lease_samples(&bases, l.dir(), 777, &|p| {
-            if p.join("x").exists() {
-                10
-            } else {
-                0
-            }
-        });
-        assert_eq!(value(&s, "build_dir_pool_bytes", None), Some(30.0));
     }
 
     #[test_id(tu291h4)]
