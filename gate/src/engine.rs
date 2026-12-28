@@ -9,7 +9,8 @@ use crate::machine::{self, GateState, Run};
 use crate::own;
 use crate::parse::{self, Attribution};
 use crate::ports::{
-    Call, Ctx, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Merge, OtherRed, Side, World,
+    Call, Ctx, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Merge, OtherRed, RoundBuild, Side,
+    World,
 };
 use crate::recording::{Offer, Recording};
 use crate::stall;
@@ -990,6 +991,28 @@ impl<'w, W: World> Trial<'w, W> {
         let Some(commit) = w.prebuild_claim(target_root, &self.s.run, &name, &resolve)? else {
             return Ok(format!("{landref} is already built"));
         };
+        let tree_id = w
+            .rev_parse(&repo, &format!("{commit}^{{tree}}"))
+            .ok_or_else(|| format!("{commit} has no tree"))?;
+        match w.prebuild_take_round(&RoundBuild {
+            explicit_root: target_root,
+            run: &self.s.run,
+            repo: &name,
+            repo_path: &repo,
+            path: &self.s.path,
+            commit: &commit,
+            tree: &tree_id,
+            cap_mib,
+        }) {
+            Ok(()) => {
+                return Ok(format!(
+                    "{commit} handed on from its round's build; nothing compiled"
+                ))
+            }
+            Err(why) => w.eprint(&format!(
+                "gate prebuild: compiling {commit}, no round build to hand on: {why}"
+            )),
+        }
 
         let tree = PathBuf::from(format!(
             "{}/worktree/.gate.{}{}",

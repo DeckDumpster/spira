@@ -172,7 +172,7 @@ pub fn prepare(
         .flatten()
     {
         let n = e.file_name().to_string_lossy().into_owned();
-        if n == name || n == crate::warm::POOL {
+        if n == name || n == crate::warm::POOL || n == crate::handoff::DIR {
             continue;
         }
         if !trees_dir.join(&n).is_dir() && !pinned(&e.path()) && !held(&n) {

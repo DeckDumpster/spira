@@ -246,6 +246,10 @@ struct Fake {
     /// Seconds preparing the build directory, and releasing it, advance the clock by.
     target_secs: Cell<(u64, u64)>,
     prebuild_wait: Cell<u64>,
+    /// What `prebuild_claim` answers, and what taking the round's build does.
+    claim: RefCell<Option<String>>,
+    round_build: RefCell<Result<(), String>>,
+    round_asked: RefCell<Vec<(String, String)>>,
     /// `<BASE>^{tree}` answers this instead of the default `tree-of-<BASE>`, for a test that needs a
     /// real-looking tree id.
     base_tree_override: RefCell<Option<String>>,
@@ -480,6 +484,9 @@ impl Fake {
             release_caps: RefCell::new(Vec::new()),
             target_secs: Cell::new((0, 0)),
             prebuild_wait: Cell::new(0),
+            claim: RefCell::new(None),
+            round_build: RefCell::new(Ok(())),
+            round_asked: RefCell::default(),
             base_tree_override: RefCell::new(None),
             certify_par_live: Cell::new(None),
             certify_par_live_after: Cell::new(0),
@@ -1422,6 +1429,21 @@ impl World for Fake {
     fn machine_clear_cancel(&self, _: &Path, _: &str) {}
     fn eprint(&self, s: &str) {
         self.err.borrow_mut().push(s.to_string());
+    }
+    fn prebuild_claim(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &dyn Fn() -> Option<String>,
+    ) -> Result<Option<String>, String> {
+        Ok(self.claim.borrow().clone())
+    }
+    fn prebuild_take_round(&self, of: &crate::ports::RoundBuild<'_>) -> Result<(), String> {
+        self.round_asked
+            .borrow_mut()
+            .push((of.commit.to_string(), of.tree.to_string()));
+        self.round_build.borrow().clone()
     }
 }
 
@@ -3448,6 +3470,40 @@ fn a_wait_for_a_running_prebuild_is_its_own_field_and_not_in_the_take_on() {
     assert!(
         m.contains(" outside=setup:40,wrapup:900,take_on:15,hand_on:900,prebuild_wait:25"),
         "{m}"
+    );
+}
+
+#[test_id(toow3ak)]
+#[test]
+fn a_prebuild_of_a_tree_its_round_built_hands_that_build_on_and_compiles_nothing() {
+    let f = Fake::new();
+    f.claim.replace(Some(BASE.into()));
+    assert_eq!(crate::engine::prebuild(&f, "h".into(), None), 0);
+    assert_eq!(
+        f.round_asked.borrow().as_slice(),
+        &[(BASE.to_string(), format!("tree-of-{BASE}"))]
+    );
+    assert!(f.cmds.borrow().is_empty(), "{:?}", f.cmds.borrow());
+    assert!(f.ran.borrow().is_empty());
+    assert!(f
+        .err
+        .borrow()
+        .iter()
+        .any(|l| l.contains("nothing compiled")));
+}
+
+#[test_id(ts9g8tp)]
+#[test]
+fn a_prebuild_with_no_round_build_logs_why_it_compiles() {
+    let f = Fake::new();
+    f.claim.replace(Some(BASE.into()));
+    f.round_build.replace(Err("the round ran on a VM".into()));
+    crate::engine::prebuild(&f, "h".into(), None);
+    let said = f.err.borrow();
+    assert!(
+        said.iter()
+            .any(|l| l.contains("compiling") && l.contains("the round ran on a VM")),
+        "{said:?}"
     );
 }
 

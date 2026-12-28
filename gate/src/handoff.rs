@@ -1,0 +1,229 @@
+//! A host round's build becomes the pool's landed entry, so a landing compiles nothing. The
+//! round builds under the gate target root (one filesystem, so keeping it is links), keeps a copy
+//! per tree it judged green, and `gate prebuild` promotes the copy of the landed tree.
+
+use crate::warm;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The round's directory under the target root. No gate tree has this name.
+pub const DIR: &str = "host-round";
+const BUILT: &str = "built";
+/// Kept builds: the landing one, and the next round's.
+const KEEP: usize = 2;
+const WHY: &str = "why";
+const RUSTC: &str = "rustc-id";
+/// The build directories the round shares with a gate.
+const SHARED: [&str; 2] = [warm::BUILD_DIR, warm::NESTED];
+
+fn entry(root: &Path, tree: &str) -> PathBuf {
+    root.join(DIR).join(BUILT).join(tree)
+}
+
+/// Point `work/target`'s shared build directories at the target root. A real directory there is
+/// removed: its bytes are on another filesystem and could never be linked from the pool.
+pub fn link(root: &Path, work: &Path) -> Result<(), String> {
+    let target = work.join("target");
+    let named = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    fs::create_dir_all(&target).map_err(|e| named(&target, e))?;
+    for d in SHARED {
+        let (dest, at) = (root.join(DIR).join(d), target.join(d));
+        fs::create_dir_all(&dest).map_err(|e| named(&dest, e))?;
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => {
+                if fs::read_link(&at).ok().as_deref() == Some(dest.as_path()) {
+                    continue;
+                }
+                fs::remove_file(&at).map_err(|e| named(&at, e))?;
+            }
+            Ok(_) => fs::remove_dir_all(&at).map_err(|e| named(&at, e))?,
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(&dest, &at).map_err(|e| named(&at, e))?;
+    }
+    // A program run from the root finds the harness beside its build directory.
+    let home = root.join(DIR).join("spira");
+    let _ = fs::remove_file(&home);
+    std::os::unix::fs::symlink(work.join("spira"), &home).map_err(|e| named(&home, e))
+}
+
+fn prune(root: &Path) {
+    let mut all: Vec<_> = fs::read_dir(root.join(DIR).join(BUILT))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    all.sort();
+    for (_, old) in all.iter().take(all.len().saturating_sub(KEEP)) {
+        let _ = fs::remove_dir_all(old);
+    }
+}
+
+/// Say why the round of `tree` left nothing to hand on; a landing of it logs this.
+pub fn refuse(root: &Path, tree: &str, why: &str) {
+    let at = entry(root, tree);
+    let _ = fs::remove_dir_all(&at);
+    if fs::create_dir_all(&at).is_ok() {
+        let _ = fs::write(at.join(WHY), why);
+    }
+    prune(root);
+}
+
+/// Keep what the round in `work` built of `commit` (whose tree is `tree`). The selective clean's
+/// record is what shows a gate which units are of which bytes, so without one nothing is kept.
+pub fn keep(root: &Path, work: &Path, commit: &str, tree: &str) -> Result<(), String> {
+    let kept = keep_entry(root, work, commit, tree);
+    match &kept {
+        Ok(()) => prune(root),
+        Err(why) => refuse(root, tree, why),
+    }
+    kept
+}
+
+fn keep_entry(root: &Path, work: &Path, commit: &str, tree: &str) -> Result<(), String> {
+    let target = work.join("target");
+    if !target.join(warm::RECORD[0]).is_file() {
+        return Err("the round's selective clean left no record of what it built".into());
+    }
+    let at = entry(root, tree);
+    let _ = fs::remove_dir_all(&at);
+    let named = |e: std::io::Error| format!("{}: {e}", at.display());
+    fs::create_dir_all(&at).map_err(named)?;
+    for d in SHARED {
+        let from = root.join(DIR).join(d);
+        if d == warm::BUILD_DIR && !from.join("deps").is_dir() {
+            return Err(format!("the round built nothing in {}", from.display()));
+        }
+        if from.is_dir() {
+            warm::share_tree(&from, &at.join(d))
+                .map_err(|e| format!("the round's build could not be linked ({e})"))?;
+        }
+    }
+    for f in warm::RECORD {
+        if target.join(f).is_file() {
+            fs::copy(target.join(f), at.join(f)).map_err(named)?;
+        }
+    }
+    let rustc = fs::read_to_string(target.join(".rustc-id")).map_err(named)?;
+    fs::write(at.join(RUSTC), rustc).map_err(named)?;
+    fs::write(at.join("built-at"), work.as_os_str().as_encoded_bytes()).map_err(named)?;
+    fs::write(at.join("built-from"), commit).map_err(named)
+}
+
+/// `rustc -vV` as the round writes it beside its build.
+pub fn rustc_id(verbose: &str) -> String {
+    verbose
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("release: ")
+                .or_else(|| l.strip_prefix("commit-hash: "))
+        })
+        .map(|v| format!("{v} "))
+        .collect()
+}
+
+/// Make the kept build of `tree` the landed entry of `repo`, as built from `commit`. Err is why
+/// there is nothing to hand on.
+pub fn promote(
+    root: &Path,
+    repo: &str,
+    commit: &str,
+    tree: &str,
+    rustc: &str,
+) -> Result<(), String> {
+    let at = entry(root, tree);
+    let read = |f: &str| fs::read_to_string(at.join(f)).unwrap_or_default();
+    let why = read(WHY);
+    if !why.is_empty() {
+        return Err(why);
+    }
+    if !at.join(warm::BUILD_DIR).is_dir() {
+        return Err(format!(
+            "no round on this host kept a build of tree {tree} under {}",
+            root.display()
+        ));
+    }
+    let built = read(RUSTC);
+    if built.trim() != rustc.trim() {
+        return Err(format!(
+            "the round compiled with rustc {}, a gate compiles with rustc {}",
+            built.trim(),
+            rustc.trim()
+        ));
+    }
+    let built_at = PathBuf::from(read("built-at"));
+    let published = warm::publish(root, repo, commit, &built_at, true, |into| {
+        SHARED
+            .iter()
+            .chain(&warm::RECORD)
+            .filter(|f| at.join(f).exists())
+            .all(|f| fs::rename(at.join(f), into.join(f)).is_ok())
+    });
+    let _ = fs::remove_dir_all(&at);
+    published
+        .then_some(())
+        .ok_or_else(|| "the round's build could not be listed in the pool".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    fn round(t: &Path) -> (PathBuf, PathBuf) {
+        let (root, work) = (t.join("root"), t.join("round-work"));
+        fs::create_dir_all(work.join("target/debug")).unwrap();
+        fs::write(work.join("target/debug/stale"), "x").unwrap();
+        link(&root, &work).unwrap();
+        fs::create_dir_all(work.join("target/debug/deps")).unwrap();
+        fs::write(work.join("target/debug/deps/libx.rlib"), "lib").unwrap();
+        fs::write(work.join("target/.rustc-id"), "1.0 abc ").unwrap();
+        (root, work)
+    }
+
+    #[test_id(t5j2vcv)]
+    #[test]
+    fn a_kept_round_build_becomes_the_landed_entry_of_the_same_tree_only() {
+        let t = testkit::TempDir::new("gate-handoff");
+        let (root, work) = round(t.path());
+        assert!(!root.join(DIR).join("debug/stale").exists());
+        fs::write(work.join("target").join(warm::RECORD[0]), "record").unwrap();
+        keep(&root, &work, "c-round", "t1").unwrap();
+
+        let other = promote(&root, "r", "c-land", "t2", "1.0 abc").unwrap_err();
+        assert!(other.contains("no round on this host"), "{other}");
+        let rustc = promote(&root, "r", "c-land", "t1", "2.0 def").unwrap_err();
+        assert!(rustc.contains("2.0 def"), "{rustc}");
+        assert_eq!(warm::landed(&root, "r"), None);
+
+        promote(&root, "r", "c-land", "t1", "1.0 abc\n").unwrap();
+        assert_eq!(warm::landed(&root, "r").as_deref(), Some("c-land"));
+        let dest = t.path().join("gate/debug");
+        fs::create_dir_all(&dest).unwrap();
+        let claim = warm::adopt(&root, "r", &dest, t.path()).unwrap();
+        assert!(
+            matches!(&claim, warm::Claim::Got { built_in, .. } if built_in == &work),
+            "{claim:?}"
+        );
+        assert!(dest.join("deps/libx.rlib").is_file());
+        assert!(dest.parent().unwrap().join(warm::RECORD[0]).is_file());
+    }
+
+    #[test_id(tnaohc5)]
+    #[test]
+    fn a_round_with_no_record_keeps_nothing_and_the_landing_is_told_why() {
+        let t = testkit::TempDir::new("gate-handoff-unrecorded");
+        let (root, work) = round(t.path());
+        assert!(keep(&root, &work, "c", "t1").is_err());
+        let why = promote(&root, "r", "c", "t1", "1.0 abc").unwrap_err();
+        assert!(why.contains("no record"), "{why}");
+    }
+
+    #[test_id(tiwpy34)]
+    #[test]
+    fn rustc_id_reads_the_two_lines_the_round_writes() {
+        let v = "rustc 1.0\nbinary: rustc\ncommit-hash: abc\nhost: h\nrelease: 1.0\n";
+        assert_eq!(rustc_id(v), "abc 1.0 ");
+    }
+}

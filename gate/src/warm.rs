@@ -17,9 +17,9 @@ pub const POOL: &str = "warm-debug";
 pub const KEEP: usize = 2;
 const BUILT_FROM: &str = "built-from";
 const BUILT_AT: &str = "built-at";
-const BUILD_DIR: &str = "debug";
+pub(crate) const BUILD_DIR: &str = "debug";
 /// Handed on beside `debug`: the selective clean's record judges its units too.
-const NESTED: &str = crate::spawn_tally::TARGET;
+pub(crate) const NESTED: &str = crate::spawn_tally::TARGET;
 /// What the selective clean keeps beside `debug` to say what the units there were built from.
 pub(crate) const RECORD: [&str; 3] = [
     spira_config::build_dir::BUILT_RECORD,
@@ -27,7 +27,7 @@ pub(crate) const RECORD: [&str; 3] = [
     spira_config::build_dir::BUILT_RELEASED,
 ];
 const ADOPT_LOCK: &str = ".adopt.lock";
-/// The name of the entry [`crate::engine::prebuild`] built of a landed commit. Adoption shares
+/// The name of the entry [`crate::engine::prebuild`] built or promoted of a landed commit. Adoption shares
 /// it and never moves it, and no gate's donation displaces it.
 const LANDED: &str = "landed-";
 const PREBUILD_LOCK: &str = ".prebuild.lock";
@@ -227,11 +227,12 @@ pub fn evict_oldest(root: &Path) -> Option<u64> {
 /// A new entry of `repo`, filled by `fill` and recorded as built from `commit` in `tree`. It is
 /// listed only once whole. A landed one replaces the last landed one; of the others, those past
 /// [`KEEP`] go.
-fn publish(
+pub(crate) fn publish(
     root: &Path,
     repo: &str,
     commit: &str,
     tree: &Path,
+    landed: bool,
     fill: impl FnOnce(&Path) -> bool,
 ) -> bool {
     let pool = repo_pool(root, repo);
@@ -242,7 +243,6 @@ fn publish(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let landed = is_prebuild_tree(tree);
     let prefix = if landed { LANDED } else { "" };
     let name = format!("{prefix}{nanos}-{}", std::process::id());
     let (staged, entry) = (pool.join(format!("{name}.claimed-new")), pool.join(name));
@@ -276,7 +276,7 @@ pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -
     if commit.is_empty() || !dest.join("deps").is_dir() {
         return false;
     }
-    publish(root, repo, commit, tree, |entry| {
+    publish(root, repo, commit, tree, is_prebuild_tree(tree), |entry| {
         if fs::rename(dest, entry.join(BUILD_DIR)).is_err() {
             return false;
         }
@@ -310,7 +310,7 @@ pub fn donate_shared(
         return None;
     }
     let mut failed = None;
-    publish(root, repo, &commit, tree, |entry| {
+    publish(root, repo, &commit, tree, false, |entry| {
         let shared = [BUILD_DIR]
             .iter()
             .chain(&RECORD)
@@ -424,7 +424,7 @@ fn is_in_build(out: &Path) -> bool {
 /// freshness by them), that a build in either leaves the other unchanged: a file a build replaces
 /// is hard-linked, and one a build writes into gets bytes of its own. `incremental` is a cache no
 /// gate build reads and stays behind. A link that cannot be made is an error, never a copy.
-fn share_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn share_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let named = |p: &Path, e: std::io::Error| {
         std::io::Error::new(e.kind(), format!("{}: {e}", p.display()))
