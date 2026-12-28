@@ -166,7 +166,15 @@ pub fn server_unit_args(sccache_bin: &Path, store: &Store, tmp: &Path) -> Vec<St
 }
 
 /// Read with `env!`, these are hashed as written rather than relative to the base folders.
-const VERBATIM_ENV_DEPS: &str = "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH,SPIRA_HOME";
+const VERBATIM_ENV_DEPS: &str = crate::verbatim_env_deps!();
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! verbatim_env_deps {
+    () => {
+        "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH,SPIRA_HOME"
+    };
+}
 
 /// The settings that let a build in `checkout`, writing to `build`, share the cache with the
 /// same code in any other folder. sccache reads them from each compile's environment. A folder
@@ -203,7 +211,8 @@ macro_rules! base_dirs_words {
             $checkout,
             ":",
             $build,
-            "\" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH,SPIRA_HOME"
+            "\" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=",
+            $crate::verbatim_env_deps!()
         )
     };
 }
