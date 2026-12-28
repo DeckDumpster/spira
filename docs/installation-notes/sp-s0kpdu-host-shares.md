@@ -3,7 +3,7 @@
 The `sweep.pool` task now also writes `.shares.json` (jobs, tests at once) under the first
 `SPIRA_DWARF_BUILD_BASE`. A builder starts only when it is there, so the scheduler must be running.
 `testenv` and `gate` read nothing of the machine: whoever starts them by hand sets `CARGO_BUILD_JOBS`
-and, for a parallel testenv run, `SPIRA_TESTS_AT_ONCE`.
+and, for a parallel testenv run, `TESTENV_SUITES_AT_ONCE`.
 
 `SPIRA_TESTENV_MAX_RUNS` now defaults to 4. `SPIRA_CERTIFY_PAR` and `SPIRA_TEST_PAR` are required.
 

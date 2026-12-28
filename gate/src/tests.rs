@@ -285,7 +285,7 @@ fn ctx() -> Ctx {
         ("SPIRA_VERDICT_TTL", "86400"),
         ("SPIRA_CERTIFY_PAR", "2"),
         ("CARGO_BUILD_JOBS", "8"),
-        ("SPIRA_TESTS_AT_ONCE", "3"),
+        ("TESTENV_SUITES_AT_ONCE", "3"),
         ("HOME", "fixture-home"),
         ("SPIRA_RELEASE", "rel"),
         // The box's own tool tail (sp-c7b85) — cargo, for the tree builds a gate step runs.

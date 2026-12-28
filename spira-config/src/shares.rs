@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 pub const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
-pub const TESTS_ENV: &str = "SPIRA_TESTS_AT_ONCE";
+pub const TESTS_ENV: &str = "TESTENV_SUITES_AT_ONCE";
 /// Under the first build base.
 pub const FILE: &str = ".shares.json";
 

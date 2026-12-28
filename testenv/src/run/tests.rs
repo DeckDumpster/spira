@@ -458,7 +458,7 @@ mod admission_wait {
         let env: HashMap<String, String> = [
             ("SPIRA_RUN", root.join("run").display().to_string()),
             ("SPIRA_BATCH_LIVENESS_SLEEP", "0".into()),
-            ("SPIRA_TESTS_AT_ONCE", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
             ("CARGO_BUILD_JOBS", "4".into()),
             ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
@@ -1543,7 +1543,7 @@ mod admission_wait {
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
             ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
-            ("SPIRA_TESTS_AT_ONCE", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
             ("CARGO_BUILD_JOBS", "4".into()),
             ("HOME", root.display().to_string()),
         ]
@@ -1729,7 +1729,7 @@ mod admission_wait {
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
             ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
-            ("SPIRA_TESTS_AT_ONCE", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
             ("CARGO_BUILD_JOBS", "4".into()),
             (
                 gate::tier::EVENTS_ENV,
@@ -2655,7 +2655,7 @@ mod admission_wait {
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
             ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
-            ("SPIRA_TESTS_AT_ONCE", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
             ("CARGO_BUILD_JOBS", "4".into()),
             ("HOME", root.display().to_string()),
         ]
@@ -2896,7 +2896,7 @@ mod admission_wait {
         let env: HashMap<String, String> = [
             ("SPIRA_RUN", root.join("run").display().to_string()),
             ("SPIRA_BATCH_LIVENESS_SLEEP", "0".into()),
-            ("SPIRA_TESTS_AT_ONCE", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
             ("CARGO_BUILD_JOBS", "4".into()),
             ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
@@ -3013,7 +3013,7 @@ mod admission_wait {
         let env: HashMap<String, String> = [
             ("SPIRA_RUN", root.join("run").display().to_string()),
             ("SPIRA_BATCH_LIVENESS_SLEEP", "0".into()),
-            ("SPIRA_TESTS_AT_ONCE", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
             ("CARGO_BUILD_JOBS", "4".into()),
             ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),

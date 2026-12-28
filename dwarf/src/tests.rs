@@ -2722,7 +2722,7 @@ pub(crate) mod verdict_run {
         assert_eq!(env.get("CARGO_BUILD_JOBS").map(String::as_str), Some("6"));
         assert_eq!(env.get("RUST_TEST_THREADS").map(String::as_str), Some("4"));
         assert_eq!(
-            env.get("SPIRA_TESTS_AT_ONCE").map(String::as_str),
+            env.get("TESTENV_SUITES_AT_ONCE").map(String::as_str),
             Some("3")
         );
         assert!(

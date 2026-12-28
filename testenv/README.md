@@ -306,7 +306,7 @@ A repository other than the harness has no `spira/` directory and declares its t
 `reason=no-test-entry`.
 
 Run. Suites are scheduled up to a parallel width at a time: suites marked `# exclusive:` first and alone,
-then the rest in the order given. The caller states how many suites run at once, as `SPIRA_TESTS_AT_ONCE`, and how many cargo
+then the rest in the order given. The caller states how many suites run at once, as `TESTENV_SUITES_AT_ONCE`, and how many cargo
 jobs, as `CARGO_BUILD_JOBS`; testenv reads nothing of the machine to choose either, and refuses by name without
 them. A builder is handed both by the host's `sweep.pool` task. Each suite is
 bounded by `SPIRA_SUITE_TIMEOUT`. Before each launch the scheduler checks that the container is still alive. In parallel mode each suite gets
@@ -567,7 +567,7 @@ next run boots cold.
 | `VERDICT FAULT rc=2 reason=usage` | Bad flags, or flags that exclude each other. | Fix the command line. |
 | `reason=harness-missing` | The harness directory with `spira/testenv/Containerfile` cannot be found above the binary. | Set `SPIRA_TESTENV_HARNESS` or run from a release. |
 | `reason=settings-refused` | A registered config key is missing or invalid, for example an unset or relative scratch root. | Fix the key. |
-| `reason=no-tests-at-once`, `no-jobs` | The caller did not hand over `SPIRA_TESTS_AT_ONCE` or `CARGO_BUILD_JOBS`. | State it; a builder gets it from the scheduler. |
+| `reason=no-tests-at-once`, `no-jobs` | The caller did not hand over `TESTENV_SUITES_AT_ONCE` or `CARGO_BUILD_JOBS`. | State it; a builder gets it from the scheduler. |
 | `reason=repo`, `base-ref`, `revision` | The repository name is not in the repo map, its landing ref cannot be resolved, or the branch does not resolve. | Fix the name or the repo map. |
 | `reason=merge-conflict`, `base-merge` | The branch does not merge onto its landing ref. Nothing was tested. | Rebase the branch. |
 | `reason=worktree` | No worktree could be prepared. | Read the message; check the scratch root. |
