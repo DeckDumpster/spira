@@ -37,7 +37,6 @@ pub struct BatchCfg {
     pub pids_budget: u32,
     pub exec_fault_threshold: usize,
     pub quarantined: BTreeSet<String>,
-    pub psi_pause: Duration,
     pub liveness_every: Duration,
     /// `--deadline`: measured from the start of [`run`]. None = no deadline (D7).
     pub deadline: Option<Duration>,
@@ -55,8 +54,6 @@ pub struct Hooks<'a> {
     pub line: &'a (dyn Fn(&str) + Sync),
     /// suite, rc, wall_secs, bd_calls, bd_ms
     pub timing: &'a (dyn Fn(&str, i32, u64, u64, u64) + Sync),
-    /// Memory pressure above the admission threshold right now.
-    pub psi_high: &'a (dyn Fn() -> bool + Sync),
 }
 
 #[derive(Debug, Default)]
@@ -552,10 +549,6 @@ fn run_parallel(sh: &Shared, jobs: &[Job], outcome: &mut BatchOutcome) {
                     job.name
                 ));
             }
-            while (sh.hooks.psi_high)() && !cancelled() && !sh.past_deadline() {
-                (sh.hooks.log)("memory pressure above threshold — pausing suite launch");
-                std::thread::sleep(sh.cfg.psi_pause);
-            }
             let n = idx + 1;
             if sh.past_deadline() {
                 outcome.deadline_hit = true;
@@ -660,7 +653,6 @@ mod tests {
             pids_budget: crate::schedule::pids_budget(),
             exec_fault_threshold: 5,
             quarantined: BTreeSet::new(),
-            psi_pause: Duration::from_millis(1),
             liveness_every: Duration::ZERO,
             deadline: None,
             embedded_only: BTreeSet::new(),
@@ -690,12 +682,10 @@ mod tests {
         let timing = |s: &str, rc: i32, _: u64, _: u64, _: u64| {
             seen.timings.lock().unwrap().push((s.to_string(), rc))
         };
-        let psi = || false;
         let hooks = Hooks {
             log: &log,
             line: &line,
             timing: &timing,
-            psi_high: &psi,
         };
         f(&hooks, &seen)
     }
@@ -1213,7 +1203,6 @@ mod tests {
             log: &|_| {},
             line: &line,
             timing: &|_, _, _, _, _| {},
-            psi_high: &|| false,
         };
         run(&s, &c, &hooks, &Fixtures::PerSuite, &jobs(&["test-a.sh"]));
         seen.into_inner().unwrap()

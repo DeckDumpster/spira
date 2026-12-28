@@ -9,7 +9,6 @@
 # --- overrides a sibling function by name after sourcing this file (the EXEC-BOUNDARY
 # --- TRAP: shimming onto a subprocess would make that override unreachable). Each is
 # --- already named in this file's own header comment at the function's definition.
-spira/lib.sh:host_cores
 spira/lib.sh:ready_raw_args
 spira/lib.sh:ready_count
 spira/lib.sh:rune_free

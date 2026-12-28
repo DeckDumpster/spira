@@ -19,7 +19,6 @@ pub struct Ctx {
     pub declared_base: String,
     /// `repo_gate <name>`.
     pub gate_cmd: String,
-    pub host_cores: String,
     /// `repo_land <name>`: how the repository's work lands (`queue.local`, `queue`, `push`, …).
     pub land: String,
 }
@@ -445,13 +444,11 @@ pub trait World {
     fn harness_hash(&self) -> Option<String>;
 
     // ---- admission and the tree
-    fn nproc_all(&self) -> u64;
-    fn mem_avail_mib(&self) -> u64;
     /// `[spira] certify_par` read fresh from the config document on every call (sp-q20wb) —
     /// never the frozen `Ctx.SPIRA_CERTIFY_PAR`, which conf.sh resolved once, before this
     /// process's `exec`, and which therefore cannot see a limit raised in the document while
     /// a gate already waits on it. None when no document is in force, or it sets no
-    /// `certify_par`: the caller then falls back to the environment, then the derived
+    /// `certify_par`: the caller then falls back to the environment, then refuses
     /// default, as before. The one mechanism `admission_par` re-reads from on every poll;
     /// `admission_wait_line` below takes the result as its own `par` argument rather than
     /// re-deriving it, so there is still only one source for what the pool's size is.

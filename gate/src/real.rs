@@ -68,7 +68,7 @@ fn close_inherited_fds(cmd: &mut Command) {
 /// [`RETIRED_VARS`] for a parity diff): `Real::context` read each one back out of the bash
 /// process that had just sourced `lib.sh`/conf.sh, a second, bash-shaped derivation of
 /// values `spira_config::resolve()` already computes in-process. `. "$HERE/lib.sh"` still
-/// runs (the fixed VARS list below and `host_cores` are all this script still echoes back),
+/// runs (the fixed VARS list below is all this script still echoes back),
 /// but the retired names are no longer echoed through the NUL-framed dump;
 /// `merge_resolved_config` (below) computes them afterward and merges them into the same
 /// `kv` map. `repo_root`/`spira_landref`/`repo_gate`/`spira_home_repo` are ALSO no longer
@@ -120,7 +120,8 @@ pub const RETIRED_VARS: &[&str] = &[
     "SPIRA_UNIT_TEST_DEADLINE_PERIODS",
     "SPIRA_INTEGRATION_TEST_DEADLINE_SECS",
     "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS",
-    "SPIRA_BATCH_MAXPAR",
+    spira_config::shares::JOBS_ENV,
+    spira_config::shares::TESTS_ENV,
     "SPIRA_PATH",
     // sp-xtdqi: the shared compilation cache's own address — a config-file-only setting
     // (no default) must reach the gate's build the same way `SPIRA_RUN` etc. do, never only
@@ -150,7 +151,6 @@ HERE="$1"; RN="$2"; shift 2
 __kv() { printf '%s=%s\0' "$1" "$2"; }
 __kv repo_name "$RN"
 for __v in "$@"; do __kv "$__v" "${!__v-}"; done
-__kv host_cores "$(host_cores)"
 exit 0
 "#;
 
@@ -667,11 +667,10 @@ impl World for Real {
         }
         let mut take = |k: &str| kv.remove(k);
         let raw_repo_name = take("repo_name").unwrap_or_default();
-        let host_cores = take("host_cores").unwrap_or_else(|| "1".into());
 
         // spira_config::repos (sp-37rmg/sp-o88bx, in-process here since sp-k6lku, "wave
         // 4.13"): repo_root/spira_landref/repo_gate/spira_home_repo no longer a bash seam
-        // call — the CONTEXT script above only sources lib.sh now for VARS and host_cores.
+        // call — the CONTEXT script above only sources lib.sh now for VARS.
         // Registry::from_env (sp-k6lku, following the Concierge's structural directive)
         // is the one door onto a registry built from a bare env map — `kv` already carries
         // SPIRA_REPO_MAP if `merge_resolved_config` just resolved it, and `from_env` fills
@@ -705,7 +704,6 @@ impl World for Real {
             landref,
             declared_base,
             gate_cmd,
-            host_cores,
             land,
         })
     }
@@ -1347,17 +1345,6 @@ impl World for Real {
         Some(crate::key::sha256_hex(&buf))
     }
 
-    fn nproc_all(&self) -> u64 {
-        let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) };
-        if n > 0 {
-            n as u64
-        } else {
-            4
-        }
-    }
-    fn mem_avail_mib(&self) -> u64 {
-        spira_config::proc_table::memory_available_kib().map_or(1600, |kib| kib / 1024)
-    }
     fn admission_try(&self, dir: &Path, slot: u64, who: &str) -> bool {
         let Ok(f) = OpenOptions::new()
             .create(true)

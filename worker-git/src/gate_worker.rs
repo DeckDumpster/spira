@@ -31,9 +31,14 @@ pub fn classify(rc: i32, out: &str) -> GateRun {
 /// `SPIRA_GATE_LOCK_WAIT` folded to at least twice the timeout.
 pub fn pins(pinned: &BTreeMap<String, String>) -> Snapshot {
     let timeout = pinned.get("SPIRA_GATE_TIMEOUT").map(String::as_str);
-    let base_env = spira_config::process::spec()
+    let mut base_env = spira_config::process::spec()
         .map(|toml| base_env(vec![], &toml))
         .unwrap_or_default();
+    // A leg's gate is told its numbers; with none published it refuses by name.
+    match spira_config::shares::configured() {
+        Ok(env) => base_env.extend(env),
+        Err(why) => eprintln!("gate-worker: {why}"),
+    }
     Snapshot {
         run_dir: pinned.get("SPIRA_RUN").cloned().unwrap_or_default(),
         gate_timeout: gate_timeout(timeout),

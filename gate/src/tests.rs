@@ -284,6 +284,8 @@ fn ctx() -> Ctx {
         ("SPIRA_RUN", RUN),
         ("SPIRA_VERDICT_TTL", "86400"),
         ("SPIRA_CERTIFY_PAR", "2"),
+        ("CARGO_BUILD_JOBS", "8"),
+        ("SPIRA_TESTS_AT_ONCE", "3"),
         ("HOME", "fixture-home"),
         ("SPIRA_RELEASE", "rel"),
         // The box's own tool tail (sp-c7b85) — cargo, for the tree builds a gate step runs.
@@ -310,7 +312,6 @@ fn ctx() -> Ctx {
         landref: Some(BASE.into()),
         declared_base: String::new(),
         gate_cmd: "bash spira/fence.sh && run-suites".into(),
-        host_cores: "8".into(),
         land: "push".into(),
     }
 }
@@ -1106,12 +1107,6 @@ impl World for Fake {
     }
     fn harness_hash(&self) -> Option<String> {
         Some(self.harness.get().into())
-    }
-    fn nproc_all(&self) -> u64 {
-        8
-    }
-    fn mem_avail_mib(&self) -> u64 {
-        4000
     }
     fn certify_par_live(&self) -> Option<u64> {
         let left = self.certify_par_live_after.get();

@@ -897,6 +897,7 @@ fn gate_command(branch: &str, repo: &str, bead: &str, lock_wait: &str) -> Comman
         .arg(repo)
         .env("SPIRA_GATE_BEAD", bead)
         .env("SPIRA_GATE_LOCK_WAIT", lock_wait);
+    spira_config::shares::hand_to(&mut c);
     c
 }
 

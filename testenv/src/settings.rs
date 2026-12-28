@@ -66,30 +66,15 @@ pub struct Settings {
     pub unit_deadline: Deadline,
     pub integration_deadline: Deadline,
     pub gate_cap: u64,
-    /// Per-core load ceiling, percent, before a capped run starts; 0 disables.
-    pub load_max_pct: u64,
-    pub load_wait: u64,
     /// Runs admitted at once, host-wide; absent derives it from the host's cores.
-    pub max_runs: Option<u64>,
+    pub max_runs: u64,
     /// The most admission-slot waiting the cap excuses.
     pub slot_wait: u64,
     /// `SPIRA_TESTENV_RUN_SCOPE`: a run re-execs into its own scope whose `RuntimeMaxSec` is its cap.
     pub run_scope: bool,
-    pub maxpar_requested: Option<i64>,
-    /// Set when SPIRA_BATCH_MAXPAR (declared in spira.toml) was given but is not usable:
-    /// zero, negative, or not a whole number. Absent is never folded in here — only a given,
-    /// bad value refuses (sp-tj8k3: a removed/empty key must stay "unset", and a zero or a
-    /// typo must never be read as "unlimited" or silently become the default either).
-    pub maxpar_refusal: Option<String>,
-    pub maxpar_ceiling: Option<u32>,
-    pub mem_reserve_mib: i64,
     pub mem_per_suite_mib: i64,
-    pub mem_avail_mib: Option<i64>,
-    /// 0 disables.
-    pub psi_threshold: f64,
     pub orphan_min_age: u64,
     pub orphan_prefix: String,
-    pub peak_warn_frac: u64,
     pub exec_fault_threshold: usize,
     pub liveness_retries: u32,
     pub liveness_sleep: u64,
@@ -131,9 +116,6 @@ pub struct Settings {
     pub setup_share: u64,
     /// DESIGN.md §11.2: how long a refill may wait for its slot and boot its spare.
     pub warm_boot_timeout: u64,
-    /// sp-s8v5r: below this much free on the scratch root, drop idle warm slots
-    /// oldest-first (law-reduce-the-count-never-throttle-the-job).
-    pub warm_shed_free_mib: u64,
     pub landing_containers: Option<PathBuf>,
     pub spira_db: Option<String>,
     /// The Collector each run's `testenv.verdict` record is pushed to; empty sends none.
@@ -164,54 +146,6 @@ pub fn required_path(key: &str, declared: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
-/// SPIRA_BATCH_MAXPAR: empty (the key carries no value anywhere) is `(None, None)` — the
-/// scheduler's own bounded, host-derived default applies (`schedule::maxpar`). A positive
-/// whole number is `(Some(n), None)` — a request, clamped to the hardware bound. Anything
-/// else given (zero, negative, or not a number) is `(None, Some(reason))` — refused by name,
-/// never folded into "unset" or "unlimited" (sp-tj8k3: a batch_maxpar of 0 in production
-/// read as unlimited concurrency and put 61 containers on one host).
-///
-/// Pure over the already-fetched string (never calls `cfg` itself) so it stays testable
-/// without touching spira-config's per-process resolution cache. `pub(crate)`: `run/tests.rs`
-/// reuses it to build a `Settings` fixture directly from a fake env map (DESIGN.md's
-/// top-level `run()`/`report()`/etc. now read `Settings` off `Deps`, not the environment).
-pub(crate) fn resolve_maxpar(raw: &str) -> (Option<i64>, Option<String>) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return (None, None);
-    }
-    match trimmed.parse::<i64>() {
-        Ok(n) if n > 0 => (Some(n), None),
-        Ok(n) => (
-            None,
-            Some(format!(
-                "SPIRA_BATCH_MAXPAR={n} is refused — 0 no longer means unlimited; omit the key for the scheduler's bounded default, or set a positive suite count"
-            )),
-        ),
-        Err(_) => (
-            None,
-            Some(format!("SPIRA_BATCH_MAXPAR={trimmed:?} is not a whole number")),
-        ),
-    }
-}
-
-/// A declared value, empty read as absent — for a registered key whose `conf.d` entry
-/// carries NO DEFAULT (resolves to the empty string unless spira.toml sets it). Pure over
-/// the already-fetched string; see [`resolve_maxpar`].
-fn optional_num<T: std::str::FromStr>(key: &str, raw: &str) -> Result<Option<T>, String>
-where
-    T::Err: std::fmt::Display,
-{
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    trimmed
-        .parse::<T>()
-        .map(Some)
-        .map_err(|e| format!("{key}={trimmed:?} does not parse: {e}"))
-}
-
 /// Names the round a run belongs to.
 pub const ROUND_BATCH_ID_ENV: &str = "SPIRA_ROUND_BATCH_ID";
 
@@ -226,7 +160,6 @@ impl Settings {
     pub fn load(src: &Source, now: u64) -> Result<Settings, String> {
         let run = PathBuf::from(cfg("SPIRA_RUN")?);
         let path = |env: &str| src.get(env).map(PathBuf::from);
-        let (maxpar_requested, maxpar_refusal) = resolve_maxpar(&cfg("SPIRA_BATCH_MAXPAR")?);
         let spira_db = cfg("SPIRA_DB")?;
         Ok(Settings {
             results_root: path("SPIRA_BATCH_RESULTS").unwrap_or_else(|| run.join("batch-results")),
@@ -250,30 +183,14 @@ impl Settings {
                 "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS",
             )?,
             gate_cap: cfg_parse("SPIRA_TESTENV_GATE_CAP")?,
-            load_max_pct: cfg_parse("SPIRA_TESTENV_LOAD_MAX_PCT")?,
-            load_wait: cfg_parse("SPIRA_TESTENV_LOAD_WAIT")?,
-            max_runs: optional_num("SPIRA_TESTENV_MAX_RUNS", &cfg("SPIRA_TESTENV_MAX_RUNS")?)?
-                .filter(|n| *n > 0),
+            max_runs: cfg_parse::<u64>("SPIRA_TESTENV_MAX_RUNS")?.max(1),
             slot_wait: cfg_parse("SPIRA_TESTENV_SLOT_WAIT")?,
             run_scope: matches!(cfg("SPIRA_TESTENV_RUN_SCOPE")?.as_str(), "1" | "true"),
-            maxpar_requested,
-            maxpar_refusal,
-            maxpar_ceiling: optional_num(
-                "SPIRA_BATCH_MAXPAR_CEILING",
-                &cfg("SPIRA_BATCH_MAXPAR_CEILING")?,
-            )?,
-            mem_reserve_mib: cfg_parse("SPIRA_BATCH_MEM_RESERVE_MIB")?,
             mem_per_suite_mib: cfg_parse("SPIRA_BATCH_MEM_PER_SUITE_MIB")?,
-            mem_avail_mib: optional_num(
-                "SPIRA_BATCH_MEM_AVAIL_MIB",
-                &cfg("SPIRA_BATCH_MEM_AVAIL_MIB")?,
-            )?,
-            psi_threshold: cfg_parse("SPIRA_BATCH_PSI_THRESHOLD")?,
             orphan_min_age: cfg_parse("SPIRA_BATCH_ORPHAN_MIN_AGE")?,
             orphan_prefix: src
                 .get("SPIRA_BATCH_ORPHAN_PREFIX")
                 .unwrap_or_else(|| "spira-batch-".into()),
-            peak_warn_frac: cfg_parse("SPIRA_BATCH_PEAK_WARN_FRAC")?,
             exec_fault_threshold: src
                 .num("SPIRA_BATCH_EXEC_FAULT_THRESHOLD")
                 .unwrap_or(5)
@@ -314,7 +231,6 @@ impl Settings {
                 .num("SPIRA_TESTENV_WARM_BOOT_TIMEOUT")
                 .unwrap_or(600u64)
                 .max(1),
-            warm_shed_free_mib: src.num("SPIRA_TMPFS_SHED_FREE_MIB").unwrap_or(6144),
             landing_containers: path("SPIRA_LANDING_CONTAINERS"),
             spira_db: Some(spira_db).filter(|v| !v.is_empty()),
             otlp_endpoint: cfg("SPIRA_OTEL_COLLECTOR_ENDPOINT")?,
@@ -344,37 +260,6 @@ mod tests {
     /// sp-tj8k3: unset must stay unset (no refusal, no override) — only a *given* bad value
     /// refuses. Zero and a non-numeric value both refuse, by name; a positive value never
     /// does.
-    #[test_id(t21v8cv)]
-    #[test]
-    fn maxpar_unset_is_silent_zero_and_garbage_refuse() {
-        assert_eq!(resolve_maxpar(""), (None, None));
-        assert_eq!(resolve_maxpar("  "), (None, None));
-
-        let (v, r) = resolve_maxpar("0");
-        assert_eq!(v, None);
-        assert!(r.as_deref().is_some_and(|r| r.contains('0')), "{r:?}");
-
-        let (v, r) = resolve_maxpar("lots");
-        assert_eq!(v, None);
-        assert!(r.as_deref().is_some_and(|r| r.contains("lots")), "{r:?}");
-
-        assert_eq!(resolve_maxpar("4"), (Some(4), None));
-        assert_eq!(resolve_maxpar("-3").0, None);
-    }
-
-    #[test_id(t3youjh)]
-    #[test]
-    fn optional_num_is_absent_on_empty_and_refuses_a_given_bad_value() {
-        assert_eq!(
-            optional_num::<u32>("SPIRA_BATCH_MAXPAR_CEILING", ""),
-            Ok(None)
-        );
-        assert_eq!(
-            optional_num::<u32>("SPIRA_BATCH_MAXPAR_CEILING", "24"),
-            Ok(Some(24))
-        );
-        assert!(optional_num::<u32>("SPIRA_BATCH_MAXPAR_CEILING", "nope").is_err());
-    }
 
     /// A round VM's testenv reads `spira/testlib/complete.toml` as its base layer, so a required
     /// key the fixture leaves empty refuses every round before any suite runs.

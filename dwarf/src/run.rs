@@ -3215,7 +3215,13 @@ impl<'a> Run<'a> {
         // anywhere else. A rune that does not compile leases nothing and builds nowhere warm.
         if self.rune.builds {
             self.lease_build_dir(work)?;
-            for (k, v) in spira_config::build::session_env() {
+            let bases = spira_config::build_dir::parse_bases(
+                &self.conf.s(spira_config::build_dir::BASE_ENV),
+            );
+            for (k, v) in spira_config::shares::published(&bases)
+                .map_err(Abort::Harness)?
+                .env()
+            {
                 env.set(&k, &v);
             }
         } else {

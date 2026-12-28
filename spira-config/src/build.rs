@@ -336,22 +336,6 @@ pub fn one_shot_words(profile: &str) -> String {
     format!("--config profile.{profile}.incremental=false")
 }
 
-/// The cargo settings a builder session compiles under: its jobs and test threads, from the
-/// harness's own sizes ([`crate::admission`]) rather than any host cargo config. The manifest keeps
-/// dev incremental off, and every gate and check build also opts out per call ([`one_shot`]).
-pub fn session_env() -> [(String, String); 2] {
-    [
-        (
-            "CARGO_BUILD_JOBS".into(),
-            crate::admission::RUN_CARGO_JOBS.to_string(),
-        ),
-        (
-            "RUST_TEST_THREADS".into(),
-            crate::admission::RUN_TEST_THREADS.to_string(),
-        ),
-    ]
-}
-
 /// The keys of a cargo config file that the harness states on every cargo call it makes: the
 /// jobs, the test threads and the retired `spira-admit` wrapper. Incremental, profiles and
 /// `env.TMPDIR` are the manifest's or the host's, and `SCCACHE_*` serves interactive shells;
@@ -492,18 +476,6 @@ codegen-units = 4
         let got = host_drift("[build\njobs = ");
         assert_eq!(got.len(), 1);
         assert!(got[0].starts_with("unparsable"), "{got:?}");
-    }
-
-    #[test_id(tpkr2ex)]
-    #[test]
-    fn session_env_is_the_harness_jobs_and_test_threads() {
-        assert_eq!(
-            session_env(),
-            [
-                ("CARGO_BUILD_JOBS".to_string(), "6".to_string()),
-                ("RUST_TEST_THREADS".to_string(), "4".to_string())
-            ]
-        );
     }
 
     #[test_id(trfsicp)]
