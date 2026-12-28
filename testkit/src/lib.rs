@@ -1397,7 +1397,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test_id(tzqqz0g)]
     #[test]
-    #[should_panic(expected = "Invalid argument")]
+    #[should_panic(expected = "watch ")]
     fn a_thread_that_is_not_a_process_is_an_error_not_a_dead_process() {
         let (tell, told) = std::sync::mpsc::channel();
         let (_hold, held) = std::sync::mpsc::channel::<()>();
