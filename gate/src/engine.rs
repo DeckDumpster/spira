@@ -1064,7 +1064,7 @@ impl<'w, W: World> Trial<'w, W> {
         let members = self.members(ctx, tree)?;
         let crates: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
         let test_bins = compose::test_bins_of(&crates, &members);
-        let jobs = handed_jobs(&ctx)?;
+        let jobs = handed_jobs(ctx)?;
         let env = self.compile_env(ctx, tmpdir);
         let run = |cmd: &str| match w.run_build(tree, &env, timeout, stall, cmd) {
             (0, _) => Ok(()),
