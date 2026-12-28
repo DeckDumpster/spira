@@ -13,6 +13,7 @@
 
 use saga::{Body, Entry, Sort, Speaker};
 use serde::{Deserialize, Serialize};
+use spira_store::asks::Lookup;
 use std::collections::{BTreeMap, HashMap};
 
 /// Every running unit of work as the collector's `inflight` probe composed it: the headline
@@ -496,16 +497,25 @@ pub fn duty_page(out: &str) -> Result<(Vec<DutyRow>, Option<String>), String> {
     Ok((duties, v["next"].as_str().map(String::from)))
 }
 
-/// Fills each untitled ask from its decision bead's `plan items` row.
-pub fn fill_ask_titles(asks: &mut [AskRow], content: &[serde_json::Value]) {
-    for a in asks.iter_mut().filter(|a| a.title.is_empty()) {
-        if let Some(t) = content
-            .iter()
-            .find(|c| c["id"] == a.id.as_str())
-            .and_then(|c| c["title"].as_str())
-        {
+/// Adds what each ask's decision bead holds in its `plan items` row: the labels, and the title
+/// of an ask listed without one.
+pub fn fill_asks(
+    asks: &mut [AskRow],
+    meta: &mut HashMap<String, Meta>,
+    content: &[serde_json::Value],
+) {
+    for a in asks.iter_mut() {
+        let Some(c) = content.iter().find(|c| c["id"] == a.id.as_str()) else {
+            continue;
+        };
+        if let (true, Some(t)) = (a.title.is_empty(), c["title"].as_str()) {
             a.title = t.to_string();
         }
+        let labels = c["labels"].as_array().into_iter().flatten();
+        meta.entry(a.id.clone())
+            .or_default()
+            .labels
+            .extend(labels.filter_map(|l| l.as_str().map(String::from)));
     }
 }
 
@@ -1170,6 +1180,9 @@ pub struct Item {
     pub holds: Vec<String>,
     #[serde(default)]
     pub class: String,
+    /// A decide item that is a question only; none when it records no ruling lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub law: Option<Lookup>,
     /// Under a bias, the rule the item falls under, or `rest`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
@@ -2883,6 +2896,10 @@ pub fn view(s: &Snapshot) -> View {
     // Ahead of the asks: few, and the overflow line would otherwise hide them.
     v.decide = trees
         .chain(asks.iter().map(|a| {
+            let titled = Some(a.title.clone())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| title(&a.id));
+            let labels = s.meta.get(&a.id).map_or(&[][..], |m| &m.labels);
             Item {
                 id: a.id.clone(),
                 age: a.opened_at.map_or_else(|| "?".into(), |at| age(s.now - at)),
@@ -2897,9 +2914,8 @@ pub fn view(s: &Snapshot) -> View {
                         format!("holds {}", held.join(" "))
                     }
                 },
-                title: Some(a.title.clone())
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| title(&a.id)),
+                law: Lookup::read(labels, &titled),
+                title: titled,
                 ..Default::default()
             }
         }))
@@ -4772,7 +4788,7 @@ mod tests {
         }];
         let content: Vec<serde_json::Value> =
             serde_json::from_str(r#"[{"id":"sp-dec","title":"Fill credentials?"}]"#).unwrap();
-        fill_ask_titles(&mut s.asks, &content);
+        fill_asks(&mut s.asks, &mut s.meta, &content);
         let v = view(&s);
         assert_eq!(v.decide[0].title, "Fill credentials?");
     }
