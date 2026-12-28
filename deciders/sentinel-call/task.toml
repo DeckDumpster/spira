@@ -9,6 +9,7 @@ effects = [
     "sentinel-call.preempt_log",
     "sentinel-call.metric",
     "sentinel-call.hold_lift",
+    "store.call",
 ]
 keys = [
     "SPIRA_RUN",
