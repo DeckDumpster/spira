@@ -69,6 +69,7 @@ pub mod script_exec;
 pub mod sift_state_readers;
 pub mod state_from_text;
 pub mod store_door;
+pub mod test_bins;
 pub mod test_id_duplicate;
 pub mod test_id_row_orphan;
 pub mod test_id_unstamped;

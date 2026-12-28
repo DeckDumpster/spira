@@ -297,8 +297,8 @@ fn bin_beside(test_exe: &Path, name: &str) -> PathBuf {
 /// found from `current_exe` at run time. `CARGO_BIN_EXE_*` is deliberately not read: cargo
 /// and nextest differ on it, and there is one way to find the binary.
 ///
-/// A binary that is neither the crate's own nor in its `[package.metadata.spira] test-bins` is refused,
-/// because nothing builds it for the test, and so is one older than the sources it is built from.
+/// A binary that is neither the crate's own nor built by a package in its
+/// `[package.metadata.spira] test-bins` is refused, because nothing builds it for the test, and so is one older than the sources it is built from.
 pub fn bin_exe(name: &str) -> PathBuf {
     let dir = manifest_dir();
     if let Err(why) = declared_bin(&dir, name) {
@@ -364,19 +364,22 @@ fn names_bin_target(dir: &Path, doc: &toml::Value, name: &str) -> bool {
 fn declared_bin(manifest_dir: &Path, name: &str) -> Result<(), String> {
     let manifest = manifest_dir.join("Cargo.toml");
     let doc = read_manifest(manifest_dir, name)?;
-    let own = package_name(&doc) == Some(name) || names_bin_target(manifest_dir, &doc, name);
+    if package_name(&doc) == Some(name) || names_bin_target(manifest_dir, &doc, name) {
+        return Ok(());
+    }
+    let (_, package, _) = building_member(manifest_dir, name)?;
     let declared = doc
         .get("package")
         .and_then(|p| p.get("metadata"))
         .and_then(|m| m.get("spira"))
         .and_then(|s| s.get("test-bins"))
         .and_then(|t| t.as_array())
-        .is_some_and(|t| t.iter().any(|t| t.as_str() == Some(name)));
-    if own || declared {
+        .is_some_and(|t| t.iter().any(|t| t.as_str() == Some(package.as_str())));
+    if declared {
         Ok(())
     } else {
         Err(format!(
-            "binary {name} is neither built by this crate nor declared: add {name:?} to `test-bins` under `[package.metadata.spira]` in {}",
+            "binary {name} is neither built by this crate nor declared: add {package:?}, the package that builds it, to `test-bins` under `[package.metadata.spira]` in {}",
             manifest.display()
         ))
     }
@@ -415,7 +418,8 @@ fn staleness(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
 /// Why `bin` is older than what it is built from; None when it is not. Reads files only, and
 /// panics or refuses where it cannot tell, since a pass would run the binary unchecked.
 fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
-    let (root, package, dir) = building_member(manifest_dir, name);
+    let (root, package, dir) =
+        building_member(manifest_dir, name).unwrap_or_else(|why| panic!("{why}"));
     let built = modified(bin).unwrap_or_else(|| {
         panic!(
             "binary {name}: cannot read the build time of {}",
@@ -597,7 +601,7 @@ fn manifest_of(dir: &Path, name: &str) -> toml::Value {
 }
 
 /// The workspace root, and the package name and directory of the member that builds the binary `name`.
-fn building_member(manifest_dir: &Path, name: &str) -> (PathBuf, String, PathBuf) {
+fn building_member(manifest_dir: &Path, name: &str) -> Result<(PathBuf, String, PathBuf), String> {
     let (root, members) = manifest_dir
         .ancestors()
         .filter(|dir| dir.join("Cargo.toml").is_file())
@@ -605,12 +609,12 @@ fn building_member(manifest_dir: &Path, name: &str) -> (PathBuf, String, PathBuf
             let members = workspace_members::disk_members(dir, manifest_of(dir, name).as_table()?)?;
             Some((dir.to_path_buf(), members))
         })
-        .unwrap_or_else(|| {
-            panic!(
-                "binary {name}: no workspace holds {}, so its age cannot be judged",
+        .ok_or_else(|| {
+            format!(
+                "binary {name}: no workspace holds {}, so what builds it cannot be told",
                 manifest_dir.display()
             )
-        });
+        })?;
     let crates: Vec<(PathBuf, toml::Value)> = members
         .iter()
         .map(|m| {
@@ -629,9 +633,9 @@ fn building_member(manifest_dir: &Path, name: &str) -> (PathBuf, String, PathBuf
             })
         })
         .and_then(|(dir, doc)| Some((root.clone(), package_name(doc)?.to_string(), normal(dir))))
-        .unwrap_or_else(|| {
-            panic!(
-                "binary {name}: no member of {} builds it, so its age cannot be judged",
+        .ok_or_else(|| {
+            format!(
+                "binary {name}: no member of {} builds it, so it cannot be declared or judged",
                 root.display()
             )
         })
@@ -885,13 +889,38 @@ mod tests {
         reader.join().unwrap();
     }
 
+    /// A workspace of `me`, listing `listed` as its test-bins, and `launchd-units`, which
+    /// builds `unit-supervise` and `no-such-bin-xyz`; `me`'s directory is `join("me")`.
+    fn declaring(listed: &str) -> TempDir {
+        let t = TempDir::new("testkit-declaring");
+        let put = |rel: &str, body: String| {
+            std::fs::create_dir_all(t.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(t.join(rel), body).unwrap();
+        };
+        put(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"me\", \"launchd-units\"]\n".into(),
+        );
+        put(
+            "me/Cargo.toml",
+            format!("[package]\nname = \"me\"\n[package.metadata.spira]\ntest-bins = [{listed}]\n"),
+        );
+        put(
+            "launchd-units/Cargo.toml",
+            "[package]\nname = \"launchd-units\"\n[[bin]]\nname = \"unit-supervise\"\n[[bin]]\nname = \"no-such-bin-xyz\"\n".into(),
+        );
+        t
+    }
+
     #[test_id(te3sqtk)]
     #[test]
-    fn an_undeclared_binary_is_refused_naming_the_manifest_line_to_add() {
-        let t = crate_with("[package]\nname = \"me\"\n", &[]);
-        let why = declared_bin(t.path(), "testenv").unwrap_err();
+    fn an_undeclared_binary_is_refused_naming_the_package_to_add() {
+        let t = declaring("");
+        let why = declared_bin(&t.join("me"), "unit-supervise").unwrap_err();
         assert!(
-            why.contains("testenv") && why.contains("test-bins") && why.contains("Cargo.toml"),
+            why.contains("add \"launchd-units\"")
+                && why.contains("test-bins")
+                && why.contains("Cargo.toml"),
             "{why}"
         );
     }
@@ -900,22 +929,25 @@ mod tests {
     #[test]
     #[should_panic(expected = "test-bins")]
     fn bin_exe_panics_on_an_undeclared_binary() {
-        let t = crate_with("[package]\nname = \"me\"\n", &[]);
-        let _g = env(&[("CARGO_MANIFEST_DIR", Some(t.path().to_str().unwrap()))]);
-        bin_exe("testenv");
+        let t = declaring("");
+        let me = t.join("me");
+        let _g = env(&[("CARGO_MANIFEST_DIR", Some(me.to_str().unwrap()))]);
+        bin_exe("unit-supervise");
     }
 
     #[test_id(t9v9osw)]
     #[test]
-    fn a_declared_binary_and_the_crates_own_are_accepted() {
-        let t = crate_with(
-            "[package]\nname = \"me\"\n[package.metadata.spira]\ntest-bins = [\"testenv\"]\n[[bin]]\nname = \"tool\"\npath = \"src/x.rs\"\n",
+    fn a_program_of_a_declared_package_and_the_crates_own_are_accepted() {
+        let t = declaring("\"launchd-units\"");
+        assert_eq!(declared_bin(&t.join("me"), "unit-supervise"), Ok(()));
+        let own = crate_with(
+            "[package]\nname = \"me\"\n[[bin]]\nname = \"tool\"\npath = \"src/x.rs\"\n",
             &["extra.rs"],
         );
-        for ok in ["testenv", "me", "tool", "extra"] {
-            assert!(declared_bin(t.path(), ok).is_ok(), "{ok}");
+        for ok in ["me", "tool", "extra"] {
+            assert!(declared_bin(own.path(), ok).is_ok(), "{ok}");
         }
-        assert!(declared_bin(t.path(), "other").is_err());
+        assert!(declared_bin(&t.join("me"), "other").is_err());
     }
 
     #[test_id(tc000z5)]
@@ -1329,8 +1361,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "binary no-such-bin-xyz is not built")]
     fn bin_exe_refuses_a_binary_that_is_not_built() {
-        let t = crate_with("[package]\nname = \"me\"\n[package.metadata.spira]\ntest-bins = [\"no-such-bin-xyz\"]\n", &[]);
-        let _g = env(&[("CARGO_MANIFEST_DIR", Some(t.path().to_str().unwrap()))]);
+        let t = declaring("\"launchd-units\"");
+        let me = t.join("me");
+        let _g = env(&[("CARGO_MANIFEST_DIR", Some(me.to_str().unwrap()))]);
         bin_exe("no-such-bin-xyz");
     }
 

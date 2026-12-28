@@ -115,11 +115,11 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Fourteen rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Fifteen rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`workspace-license`, `persona-prompt-refs`, `published-command-refs` and `new-shell-suite`. The list is `BASE_RELATIVE` in `lib.rs`.
+`workspace-license`, `persona-prompt-refs`, `published-command-refs`, `new-shell-suite` and `test-bins`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
@@ -198,6 +198,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `sift-state-readers` | Operator-facing tooling reading the pre-round screen's files instead of `sift status --json`. | `spira-lint/sift-state-readers-allow` |
 | `state-from-text` | A decision about an object's state made by parsing text output. The four classes are `output` (a predicate on a command's output), `cannot-tell` (matching the words "cannot tell"), `state-word` (matching a state name as a substring) and `unit-name` (taking an identity out of a unit name). | `spira-lint/state-from-text-allow` (`<count> <class>`) |
 | `store-door` | Code other than the store's door invoking the database or the bead tool, or connecting to the database server. The doors are the module's `DOORS` table. | `spira-lint/store-door-allow` (a count of sites); line marker `STORE_DOOR_CONSIDERED="<why>"`, which is logged on stderr each run |
+| `test-bins` | A `[package.metadata.spira] test-bins` entry that is not a package of the workspace, or is a package that builds no program; the finding names the package that builds a program of that name. No package without a program is a right entry: the list exists to have programs built. | none |
 | `test-id-duplicate` | A literal `#[test_id(<id>)]` that appears more than once in the tree. | none |
 | `test-id-row-orphan` | A branch removing the last `#[test_id(<id>)]` that an active registry row names. | none; the gated bead may delete its own disabled test |
 | `test-id-unstamped` | A Rust `#[test]` or `#[tokio::test]` without `#[test_id(<id>)]`. | none |
