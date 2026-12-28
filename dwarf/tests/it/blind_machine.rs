@@ -392,6 +392,12 @@ fn a_builders_whole_path_reads_nothing_of_the_machine() {
         handed: Default::default(),
     };
 
+    // `session` reads the lease ceiling from the process's config: pin the fixture's.
+    spira_config::process::config_with(&BTreeMap::from([
+        ("SPIRA_HOME".into(), home.display().to_string()),
+        ("SPIRA_TOML".into(), toml.display().to_string()),
+    ]))
+    .unwrap();
     let mut vars = vars_of(&toml);
     vars.insert("SPIRA_REPO".into(), "shared".into());
     let quiet = Quiet(Default::default());
