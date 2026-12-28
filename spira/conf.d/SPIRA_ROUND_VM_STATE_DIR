@@ -1,9 +1,7 @@
 TYPE=string
 GROUP=round
-DOC=SPIRA_ROUND_VM_STATE_DIR — no explicit default in spira/conf.sh; resolves empty unless set via environment or spira.toml.
+DOC=Where a landing round keeps its state (the host slot, the VM pool, results on their way back). Empty: round-vm under SPIRA_RUN.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # NO DEFAULT. This key carries no `:=`/`=` statement anywhere in
-    # spira_conf_defaults() today; it resolves to an empty string unless the
-    # environment or spira.toml sets it. Registered here only so the allowlist is
-    # generated from one source — conf-gen.sh contributes the name, nothing else.
+    # Where a landing round keeps its state. Every reader takes an empty value as this one.
+    : "${SPIRA_ROUND_VM_STATE_DIR:=$SPIRA_RUN/round-vm}"
 SPIRA_CONF_DEFAULT_EOF

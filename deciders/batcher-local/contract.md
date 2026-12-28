@@ -96,6 +96,7 @@ Illegal: any leg event whose `round_key` is not the carried round's is refused n
 | `batcher.local.eject` | store | 30 s | batch + bead | not in round (`io.rs:1600`, `:1628`) |
 | `batcher.local.eject_red` | store | 30 s | batch + members | not in round |
 | `batcher.local.withdraw` | store | 30 s | bead + version | state ≠ CERTIFIED, or a tip other than the conflicting one |
+| `batcher.local.settle_unchanged` | store | 30 s | bead + version + `unchanged` | a member not SUBMITTED or CERTIFIED, or at another tip, is left alone; a failure releases the held cut, so the next tick asks again |
 | `batcher.local.rebase_stale` | unit | 600 s (unverified) | bead + base sha | not due (`io.rs:178`) |
 | `batcher.local.image_build` | unit (class `image-build`) | `SPIRA_BATCHER_WALL_SECS` | `<repo>:image:<tag>` | a second build of the same tag |
 | `batcher.local.image_clean` | git | 60 s | `<repo>:image:<tag>:clean` | the tag's build is running (also asked by each tick's sweep of leftover checkouts) |

@@ -382,3 +382,50 @@ fn a_failed_conflict_note_is_forgotten_and_one_noted_earlier_is_not() {
         ["b9"]
     );
 }
+
+fn unchanged(landed: &str, merged: &[&str]) -> Outcome {
+    ok(&Assembled {
+        unchanged: vec![Unchanged {
+            id: "b2".into(),
+            tip: "tip-b2".into(),
+            landed: landed.into(),
+        }],
+        ..assembled(merged)
+    })
+}
+
+#[test_id(tfa9n8h)]
+#[test]
+fn a_member_with_nothing_to_merge_is_settled_and_the_rest_are_cut_without_it() {
+    let alone = reply(
+        &observed(&Kept::default(), versioned(&["b2"])),
+        ASSEMBLE,
+        unchanged("sha0", &[]),
+    );
+    assert_eq!(names(&alone), [SETTLE_UNCHANGED]);
+    assert_eq!(key_of(&alone, SETTLE_UNCHANGED), "b2:4:unchanged");
+    let leg = leg_asked(&alone, SETTLE_UNCHANGED);
+    assert_eq!((leg.bead.as_str(), leg.head.as_str(), leg.why.as_str()), ("b2", "tip-b2", "sha0"));
+    let beside = reply(
+        &observed(&Kept::default(), versioned(&["b1", "b2"])),
+        ASSEMBLE,
+        unchanged("", &["b1"]),
+    );
+    assert_eq!(names(&beside), [SETTLE_UNCHANGED, ROUND_OPEN]);
+}
+
+#[test_id(t4hyk1k)]
+#[test]
+fn a_settle_that_failed_is_asked_again_and_one_that_worked_is_not() {
+    let asked = reply(
+        &observed(&Kept::default(), versioned(&["b2"])),
+        ASSEMBLE,
+        unchanged("", &[]),
+    );
+    let failed_once = reply(&asked, SETTLE_UNCHANGED, failed("store away"));
+    let again = observed(&failed_once.carry, versioned(&["b2"]));
+    assert!(names(&again).contains(&ASSEMBLE.to_string()), "{:?}", names(&again));
+    let done = reply(&asked, SETTLE_UNCHANGED, Outcome::Succeeded("{}".into()));
+    let quiet = observed(&done.carry, versioned(&["b2"]));
+    assert!(!names(&quiet).contains(&ASSEMBLE.to_string()), "{:?}", names(&quiet));
+}

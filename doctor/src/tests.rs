@@ -2257,6 +2257,27 @@ fn prod_checkout_probe_failure_fails() {
     assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Fail]);
 }
 
+#[test_id(t6lse9t)]
+#[test]
+fn identity_pages_fail_when_two_repositories_are_registered_and_no_page_can_be_read() {
+    let f = Fake::default();
+    *f.repo_names.borrow_mut() = vec!["a".into()];
+    assert_eq!(levels(&check_identity_pages(&f)), vec![Level::Ok]);
+    *f.repo_names.borrow_mut() = vec!["a".into(), "b".into()];
+    f.set("SPIRA_WIKI", "w");
+    let unset = check_identity_pages(&f);
+    assert_eq!(levels(&unset), vec![Level::Fail]);
+    assert!(
+        unset[0].msg.contains("SPIRA_IDENTITY_PROJECTS"),
+        "{}",
+        unset[0].msg
+    );
+    f.set("SPIRA_IDENTITY_PROJECTS", "projects");
+    assert_eq!(levels(&check_identity_pages(&f)), vec![Level::Fail]);
+    f.dirs.borrow_mut().push("w/projects".into());
+    assert_eq!(levels(&check_identity_pages(&f)), vec![Level::Ok]);
+}
+
 #[test_id(tzd96f1)]
 #[test]
 fn mirror_check_warns_on_a_daemon_serving_another_state_dir() {

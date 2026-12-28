@@ -59,6 +59,9 @@ the queued modes.
 4. **Cut.** [`batcher-cut`](../../batcher-cut/README.md) takes the screened pool and asks the
    [`batcher`](../../batcher/README.md) library which beads form the next round and in what order. It merges
    them into the round worktree and calls `queue round open`.
+   A tip the landing ref already holds has nothing to merge. If a commit there names its bead, the bead is
+   recorded landed; if none does, an untouched branch looks the same, so the bead goes back to its dwarf
+   saying so.
 
 5. **Certify.** For `queue.local`, `batcher-cut` runs the test corpus on the merged tree through
    [`round-vm`](../../round-vm/README.md), which places the pass on the host or in a virtual machine on the

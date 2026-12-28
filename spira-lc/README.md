@@ -166,7 +166,7 @@ key has a revision, and a write names the revision it expects.
 | `locks/lifecycle/<id>` | The claim lock. The lock's creation revision is the claim's fencing token, and the row's `lease_until` is read from the lock. |
 | `deliveries/<id>`, `batches/<repo>/<id>` (and `/progress`), `batch-ids/<id>`, `batch-members/<bead>/<round>` | Delivery and batch rows and their indexes |
 | `asks/<id>`, `mendings/<batch#pass#suite>`, `mends/<bead>/...` | Ask and mending rows |
-| `gates/<id>`, `readiness/<id>` | The gate verdict per bead and the published claim decision |
+| `gates/<id>`, `readiness/<id>` | The gate verdict per bead and the published claim decision. A `stopped`, `occupied` or run-out `snoozed` decision never refuses a claim: each ends with no change in the store, and the claim view reads it afresh |
 | `events/<rev>` | The audit log: one entry per attempted transition, refusals included |
 | `history/<id>/...`, `facts/<bead>/<request>` | Per-bead history entries and facts (attempts, poison, kept logs) |
 | `stays/`, `edges/`, `refusals/`, `landed/at/` (each with a cursor) | Tallies folded from the audit log, which answer the `ops-*` views without reading the log |

@@ -498,10 +498,12 @@ mod tests {
     fn the_decider_watches_the_file_a_round_takes_the_host_with() {
         use decider::{Decider, Watch};
         assert!(
-            deciders::gate_worker::Decide::WATCHES.contains(&Watch::PathUnder(
-                "SPIRA_ROUND_VM_STATE_DIR",
-                round_vm::host::SLOT_FILE
-            ))
+            deciders::gate_worker::Decide::WATCHES.contains(&Watch::PathOrBelow {
+                key: "SPIRA_ROUND_VM_STATE_DIR",
+                root: decider::Root::Run,
+                under: "round-vm",
+                below: &[round_vm::host::SLOT_FILE],
+            })
         );
     }
 
