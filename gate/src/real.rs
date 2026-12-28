@@ -81,6 +81,9 @@ pub(crate) const VARS: &[&str] = &[
     "SPIRA_GATE_BEAD",
     spira_config::admission::CALLER_ENV,
     "SPIRA_GATE_ALL",
+    // The hand-over, stated by the gate's caller: no config key holds it.
+    spira_config::shares::JOBS_ENV,
+    spira_config::shares::TESTS_ENV,
     "SPIRA_VERDICT_REPEAT_CONSIDERED",
     "SPIRA_TESTENV_SETUP_SHARE",
     "SPIRA_TESTENV_WARM_SLOTS",
@@ -120,8 +123,6 @@ pub const RETIRED_VARS: &[&str] = &[
     "SPIRA_UNIT_TEST_DEADLINE_PERIODS",
     "SPIRA_INTEGRATION_TEST_DEADLINE_SECS",
     "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS",
-    spira_config::shares::JOBS_ENV,
-    spira_config::shares::TESTS_ENV,
     "SPIRA_PATH",
     // sp-xtdqi: the shared compilation cache's own address — a config-file-only setting
     // (no default) must reach the gate's build the same way `SPIRA_RUN` etc. do, never only

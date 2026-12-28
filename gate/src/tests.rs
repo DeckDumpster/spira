@@ -11918,7 +11918,7 @@ fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_
             r.attr("duration_ms"),
             Some(&spira_otel::logs::Attr::Int(ms))
         );
-        assert_eq!(r.attr("load1"), Some(&spira_otel::logs::Attr::Float(3.25)));
+        assert_eq!(r.attr("load1"), None);
         assert_eq!(text("input_hash"), hashes[krate]);
         assert_eq!(
             [

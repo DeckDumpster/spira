@@ -213,7 +213,7 @@ mod tests {
 
     #[test_id(tksu6j3)]
     #[test]
-    fn a_suite_run_scope_is_bounded_by_cap_load_wait_slot_wait_and_grace() {
+    fn a_suite_run_scope_is_bounded_by_cap_slot_wait_and_grace() {
         let got = argv(None, &Quota::default());
         assert!(got.contains(&"--scope".to_string()));
         assert!(
@@ -221,10 +221,7 @@ mod tests {
             "{got:?}"
         );
         assert!(
-            got.contains(&format!(
-                "--property=RuntimeMaxSec={}s",
-                900 + 240 + 600 + 60
-            )),
+            got.contains(&format!("--property=RuntimeMaxSec={}s", 900 + 600 + 60)),
             "{got:?}"
         );
         assert_eq!(

@@ -129,7 +129,8 @@ pub fn doc_size(pool: Pool, doc: &crate::SpiraToml) -> Option<u64> {
     crate::said(match pool {
         Pool::Test => s.get_u32("SPIRA_TEST_PAR"),
         Pool::Gate => s.get_u32("SPIRA_CERTIFY_PAR"),
-        Pool::Cold | Pool::Unit | Pool::Run => Ok(None),
+        Pool::Run => s.get_u32("SPIRA_TESTENV_MAX_RUNS"),
+        Pool::Cold | Pool::Unit => Ok(None),
     })
     .map(u64::from)
     .filter(|n| *n > 0)

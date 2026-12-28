@@ -1412,7 +1412,7 @@ fn run_recorded(
     let setup_so_far = || t_batch.elapsed().saturating_sub(excused.get()).as_secs();
     // HOST-WIDE ADMISSION (sp-f4ig1): the container, through teardown, takes a test slot.
     // Waiting never fails; it is said on stderr.
-    let admit = |pool: admission::Pool| -> Option<admission::Guard> {
+    let admit = |pool: admission::Pool| -> Result<admission::Guard, &'static str> {
         // The wait for a slot is queueing, not this run's work: the cap stands still (sp-u56az1).
         let _held = cap::hold();
         let inherit = (deps.env)(admission::INHERIT_ENV);
@@ -1430,7 +1430,7 @@ fn run_recorded(
             Ok(n) => n,
             Err(e) => {
                 stderr(&format!("batch: {e}"));
-                return None;
+                return Err("no-pool-size");
             }
         };
         let size_of = || read().unwrap_or(first);
@@ -1449,6 +1449,7 @@ fn run_recorded(
             sleep: deps.sleep,
         };
         admission::acquire_unless(&q, &seams, &mut |l: &str| deps.log(l), &cancelled)
+            .ok_or("interrupted")
     };
     // A setup phase cut at its share: say so, and still leave the trial's `__batch__` row
     // (rc 2), so a reader sees the overrun and which phase it was (D11).
@@ -1685,8 +1686,9 @@ fn run_recorded(
     let has_suite_dir = git(&repo.path, &["cat-file", "-e", &format!("{br}:spira")]).is_ok();
     match entry {
         Some(entry) => {
-            let Some(lease) = admit(admission::Pool::Test) else {
-                return Finish::fault(2, "interrupted", 0);
+            let lease = match admit(admission::Pool::Test) {
+                Ok(l) => l,
+                Err(why) => return Finish::fault(2, why, 0),
             };
             crate::telemetry::note_queue_wait("test", lease.waited);
             if lease.waited > 0 {
@@ -2276,8 +2278,9 @@ fn run_recorded(
             .as_deref()
             .is_some_and(admission::is_gate_token)
     {
-        let Some(l) = admit(admission::Pool::Unit) else {
-            return Finish::fault(2, "interrupted", 0);
+        let l = match admit(admission::Pool::Unit) {
+            Ok(l) => l,
+            Err(why) => return Finish::fault(2, why, 0),
         };
         shift(Duration::from_secs(l.waited));
         crate::telemetry::note_queue_wait("unit", l.waited);
@@ -2379,8 +2382,9 @@ fn run_recorded(
         return fin;
     }
     ph.mark("build");
-    let Some(_test_lease) = admit(admission::Pool::Test) else {
-        return Finish::fault(2, "interrupted", 0);
+    let _test_lease = match admit(admission::Pool::Test) {
+        Ok(l) => l,
+        Err(why) => return Finish::fault(2, why, 0),
     };
     shift(Duration::from_secs(_test_lease.waited));
     crate::telemetry::note_queue_wait("test", _test_lease.waited);
