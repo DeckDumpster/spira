@@ -111,9 +111,11 @@ unit_bytes=0
 unit_files=0
 remove_error=""
 clean_error=""
-# Remove unit directory $1, counting it into unit_bytes and unit_files only once it is gone.
+# Remove the unit whose fingerprint directory is $1 (the new layout's whole unit with it),
+# counting it into unit_bytes and unit_files only once it is gone.
 remove_unit() {
   local b f
+  case "$1" in */fingerprint) set -- "${1%/fingerprint}" ;; esac
   b="$(du -sb -- "$1" | cut -f1)"
   f="$(find "$1" -type f | wc -l)"
   remove_error="$(rm -rf -- "$1" 2>&1)" || { remove_error="${remove_error:-rm -rf $1 failed}"; return 1; }
@@ -186,15 +188,19 @@ done < <(manifest_list members | while IFS= read -r e; do member_paths "$e"; don
 package_name() {
   awk '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^name[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,""); print; exit}' "$1/Cargo.toml"
 }
-# The fingerprint directories of package $1's units in every profile of the folder
-# (<profile>/.fingerprint and <triple>/<profile>/.fingerprint), one per line; with $2 = nested,
-# only those a level below a profile.
+# The fingerprint directories of package $1's units in every profile of the folder, one per line;
+# with $2 = nested, only those a level below a profile. A unit is .fingerprint/<package>-<hash>
+# before cargo 1.100 and build/<package>/<hash>/fingerprint since; a folder can hold both.
 units_of() {
   local d tops=()
-  [ "${2:-}" = nested ] || tops=("$TARGET"/*/.fingerprint/"$1"-*)
-  for d in "${tops[@]}" "$TARGET"/*/*/.fingerprint/"$1"-*; do
+  [ "${2:-}" = nested ] || tops=("$TARGET"/*/.fingerprint/"$1"-* "$TARGET"/*/build/"$1"/*/fingerprint)
+  for d in "${tops[@]}" "$TARGET"/*/*/.fingerprint/"$1"-* "$TARGET"/*/*/build/"$1"/*/fingerprint; do
     [ -d "$d" ] || continue
-    case "${d##*/$1-}" in *[!0-9a-f]*|"") continue ;; esac
+    # The .fingerprint glob for a also matches a-b-<hash>: all that follows the name must be a hash.
+    case "$d" in
+      */fingerprint) ;;
+      *) case "${d##*/$1-}" in *[!0-9a-f]*|"") continue ;; esac ;;
+    esac
     printf '%s\n' "$d"
   done
 }
@@ -249,6 +255,10 @@ dep_paths() {
 extras() {
   local dirs=() d
   for d in "$TARGET"/*/deps "$TARGET"/*/*/deps; do [ ! -d "$d" ] || dirs+=("$d"); done
+  # A build script's run unit has a run/ beside its out/, and what it wrote there is no dep-info.
+  for d in "$TARGET"/*/build/*/*/out "$TARGET"/*/*/build/*/*/out; do
+    [ ! -d "$d" ] || [ -d "${d%/out}/run" ] || dirs+=("$d")
+  done
   [ "${#dirs[@]}" -gt 0 ] || return 0
   find "${dirs[@]}" -maxdepth 1 -name '*.d' -print0 2>/dev/null | xargs -0r cat 2>/dev/null \
     | dep_paths | LC_ALL=C sort -u | while IFS= read -r f; do
@@ -362,22 +372,31 @@ list_outputs() {
 origin_of=""
 unit_origin() {
   local u="$1" hash f said dir="${2%/}" mount="" mark="$1/compiled-at-mount" first="" second=""
-  local libs=() linked=() base="${1%/.fingerprint/*}"
-  hash="${u##*-}"
+  local libs=() linked=() built=() base="${1%/.fingerprint/*}"
+  hash="${u%/fingerprint}"
+  hash="${hash##*[-/]}"
   origin_of=""
   [ "$dir" != . ] || dir=src
   if [ -f "$mark" ] && [ ! "$u/invoked.timestamp" -nt "$mark" ]; then
     { read -r first; read -r second; } < "$mark" || true
     [ "$second" != "$ROOT" ] || mount="$first"
   fi
-  while IFS= read -r f; do
+  case "$u" in
+    */fingerprint)
+      for f in "${u%/fingerprint}"/out/*; do
+        case "$f" in *.d|*.o|*.dwo) ;; *) built+=("$f") ;; esac
+      done ;;
+    *)
+      mapfile -t built < <(printf '%s' "${outputs[$base/$hash]-}"
+                           printf '%s\n' "$base/build/${u##*/}"/build_script_*-"$hash") ;;
+  esac
+  for f in "${built[@]}"; do
     [ -f "$f" ] || continue
     case "$f" in
       *.rlib|*.rmeta) libs+=("$f") ;;
       *) linked+=("$f") ;;
     esac
-  done < <(printf '%s' "${outputs[$base/$hash]-}"
-           printf '%s\n' "$base/build/${u##*/}"/build_script_*-"$hash")
+  done
   for f in "${linked[@]}"; do
     said="$(linked_in "$f" "$2" "$hash" "$mount")"
     [ "$said" != here ] || { origin_of=here; return; }
@@ -409,7 +428,7 @@ drop_other_checkouts_units() {
     for u in "${member_units_now[@]}"; do
       built="${stamp[$u/invoked.timestamp]-}"
       [ -n "$built" ] && [ "$built" -ge "$since" ] || continue
-      list_outputs "${u%/.fingerprint/*}"
+      case "$u" in */fingerprint) ;; *) list_outputs "${u%/.fingerprint/*}" ;; esac
       unit_origin "$u" "$m"
       case "$origin_of" in
         elsewhere) other+=("$u") ;;
@@ -493,7 +512,10 @@ dep_info_of() {
   local u
   cat "$DEPS_DIR/${1//-/_}"-*.d 2>/dev/null
   while IFS= read -r u; do
-    cat "${u%/.fingerprint/*}"/deps/*-"${u##*-}".d 2>/dev/null
+    case "$u" in
+      */fingerprint) [ -d "${u%/fingerprint}/run" ] || cat "${u%/fingerprint}"/out/*.d 2>/dev/null ;;
+      *) cat "${u%/.fingerprint/*}"/deps/*-"${u##*-}".d 2>/dev/null ;;
+    esac
   done < <(units_of "$1")
 }
 # Drop the units of package $1 stamped before the newest edit in $2; succeeds when one is kept.
