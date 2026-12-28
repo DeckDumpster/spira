@@ -84,7 +84,7 @@ In the tables below, "install" means `SPIRA_DOCTOR_INSTALLING` is set and "fixtu
 
 | Section | What is read | Level and advice |
 |---|---|---|
-| gate compile check | For each registered repository whose path holds a `Cargo.toml`: the resolved gate definition. | `FAIL` unless it contains `build-fence.sh`; advice is to add `step bash spira/build-fence.sh` to the gate steps. |
+| gate compile check | For each registered repository whose landing ref holds a `Cargo.toml`: the resolved gate definition. A check policy, a testenv gate and forge CI are taken as they are. | Any other gate is reported unless it contains `build-fence.sh`; so is a definition that does not resolve, or no landing ref. `FAIL` for the home repository (`SPIRA_HOME_REPO`), `warn` for any other, whose missing checkout is also a `warn`: a product repository never fails the report. |
 | time series query layer | `SPIRA_DUCKDB_BIN` (default `duckdb`) on `PATH`. | `FAIL duckdb is not on PATH`. |
 | compilation cache | `sccache` on `PATH`; the `WebDAV:` line of its `--help` output. | `FAIL` when absent, silent, or built without the backend, with the reinstall command; `warn` on a fixture. |
 | compilation cache backend | Only when `SPIRA_SCCACHE_DAV_ADDR` is set: the `Cache location` line of `sccache --show-stats`. | `FAIL` unless it names `webdav`: `systemctl --user restart spira-sccache-server`; `warn` on a fixture. |

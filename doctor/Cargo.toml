@@ -23,7 +23,7 @@ required-features = ["integration"]
 [features]
 integration = ["spira-config/integration", "system-paths/integration", "runtime/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration"]
 [package.metadata.spira]
-test-bins = ["spira-config"]
+test-bins = ["spira-config", "gate"]
 
 [dependencies]
 spira-config = { path = "../spira-config" }
