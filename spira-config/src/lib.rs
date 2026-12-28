@@ -82,6 +82,7 @@ pub mod git_refs;
 pub mod hold_diagnosis;
 pub mod holds;
 pub mod host_disk;
+pub mod host_slot;
 pub mod hostaddr;
 pub mod init;
 pub mod input_hash;
