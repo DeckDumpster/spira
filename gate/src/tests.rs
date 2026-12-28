@@ -578,7 +578,7 @@ impl Fake {
                 .cloned()
                 .unwrap_or((0, format!("{kind} ok")));
             // nextest runs a tests/ target only when the command selects those targets
-            if kind == "test-rerun" && !cmd.contains(" --test ") {
+            if kind == "test-rerun" && !cmd.contains(" --test ") && !cmd.contains(" --tests ") {
                 let integration = |l: &str| {
                     spira_config::unit_tier::nextest_status(l)
                         && l.split_whitespace()

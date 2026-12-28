@@ -844,7 +844,7 @@ mod tests {
         let env = fs::read_to_string(home.join("cargo.env")).unwrap_or_default();
         if cargo_rc == 0 && build == "unit" {
             assert!(
-                ran.contains("--lib --bins"),
+                ran.contains("--tests -E not kind(test)"),
                 "the unit phase's targets: {ran}"
             );
             assert!(!env.contains("SPIRA_"), "a scrubbed environment: {env}");

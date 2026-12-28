@@ -1831,7 +1831,7 @@ write_integration_timings() {
     r#"' ~/round-integration-tests.log; } > "$rdir/integration-timings" || true
 }
 # THE WORKSPACE'S OWN TESTS, once per round (per Ryan 2026-10-05: no suite invokes cargo), in the
-# standard two phases (sp-cddf76). UNIT FIRST: the tests inside src/ (--lib --bins) run to the end
+# standard two phases (sp-cddf76). UNIT FIRST: the tests inside src/ run to the end
 # BEFORE any suite. They are the cheapest red the round can find, so a red there ends the pass:
 # unit.json records it and no suite is run. THEN THE INTEGRATION TESTS (every crate's tests/) run beside the suites, and a red there makes the round red: integration.json.
 # No suite has run when either record is written, so both go at the top of the results, where
