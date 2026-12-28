@@ -38,6 +38,25 @@ use spira_provider_sdk::host::Raised;
 use spira_store::lc_call::LcClient;
 use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
 
+/// Runs a push; a failure names what was pushed where and what git, or the door, said.
+fn reported(
+    push: &mut spira_config::outside::Change,
+    remote: &str,
+    refspec: &str,
+) -> Result<(), String> {
+    let o = push
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if o.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "push {refspec} to {remote}: {}",
+        String::from_utf8_lossy(&o.stderr).trim()
+    ))
+}
+
 /// Close every fd >= 3 in the child before it execs. This process's own fds are already
 /// close-on-exec (Rust's std opens them that way), but a caller's lock fd this process
 /// never opened itself — inherited from whatever bash wrapper invoked `queue` (an
@@ -1234,11 +1253,15 @@ impl Lib for RealLib {
         // (`spira_git_push ... 2>/dev/null`) did for this call site specifically —
         // spira_git_push itself never redirected anything; that stays the caller's choice,
         // which is why the CLI shim for bash callers (below, in main.rs) does not.
-        ok(crate::ops::helpers::git_push_cmd(
+        // A timeout is still said, on this process's own stderr, by the door.
+        crate::ops::helpers::git_push_cmd(
             path,
             &["-q".to_string(), remote.to_string(), refspec.to_string()],
         )
-        .stderr(Stdio::null()))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
     }
     fn push_leased(
         &self,
@@ -1248,7 +1271,7 @@ impl Lib for RealLib {
         branch: &str,
         expect: &str,
     ) -> Result<(), String> {
-        let o = crate::ops::helpers::git_push_cmd(
+        let mut push = crate::ops::helpers::git_push_cmd(
             path,
             &[
                 "-q".to_string(),
@@ -1256,18 +1279,8 @@ impl Lib for RealLib {
                 remote.to_string(),
                 refspec.to_string(),
             ],
-        )
-        .stdin(Stdio::null())
-        .counted()
-        .output()
-        .map_err(|e| e.to_string())?;
-        if o.status.success() {
-            return Ok(());
-        }
-        Err(format!(
-            "push {refspec} to {remote}: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
+        );
+        reported(&mut push, remote, refspec)
     }
     fn rebase(&self, branch: &str, onto: &str, path: &Path, name: &str) -> Result<(), String> {
         let (rc, why) = self.answer(
@@ -4851,6 +4864,24 @@ mod tests {
     // notify/divergence/push/sort_rows/cancel_runs run in process now ("wave 4.32"); these
     // prove RealLib's own implementation against real git, a fake `mail` and a fake forge
     // binary — not the TestLib fakes ops.rs tests use elsewhere.
+
+    #[test_id(tzzu23z)]
+    #[test]
+    fn a_push_to_a_remote_that_accepts_and_hangs_is_stopped_and_reported() {
+        let dir = testkit::TempDir::new("push-hang");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        // Listening and never accepting: the kernel completes the connection, nothing answers.
+        let remote = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r.git", remote.local_addr().unwrap());
+        let args = [url.clone(), "main".to_string()];
+        let mut push = crate::ops::helpers::push_command(&repo, &args, false);
+        push.at_most(std::time::Duration::from_secs(1));
+        let why = reported(&mut push, &url, "main").unwrap_err();
+        assert!(why.contains("git was killed at its 1s deadline"), "{why}");
+    }
 
     #[test_id(tm10b3t)]
     #[test]

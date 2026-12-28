@@ -999,6 +999,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/one_runtime.rs", r)),
     );
     all.extend(
+        rules::outside_door::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/outside_door.rs", r)),
+    );
+    all.extend(
         rules::otel_binaries::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/otel_binaries.rs", r)),

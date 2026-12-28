@@ -117,7 +117,7 @@ fn expire_when_ready(script: &str, tree: bool) -> String {
         !pid.is_empty(),
         "the child exited without printing its readiness pid"
     );
-    expire(child.id() as libc::pid_t, tree);
+    expire(child.id() as libc::pid_t, tree, true);
     assert_eq!(child.wait().unwrap().code(), Some(137));
     pid
 }

@@ -51,6 +51,7 @@ pub mod new_shell_suite;
 pub mod no_download_install;
 pub mod one_runtime;
 pub mod otel_binaries;
+pub mod outside_door;
 pub mod payload_argv;
 pub mod persona_prompt_refs;
 pub mod plan_matrix;

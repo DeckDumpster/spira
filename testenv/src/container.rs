@@ -887,6 +887,7 @@ impl Driver<'_> {
             return 1;
         }
         self.err(&format!("testenv: pushing {remote}"));
+        // outside-door: an image publish, run only by workflows on GitHub's runners.
         if self.host.engine(&sv(&["push", &remote]), Io::ToStderr).0 != 0 {
             self.err("testenv publish: push failed");
             return 1;

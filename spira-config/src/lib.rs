@@ -89,6 +89,7 @@ pub mod legacy_map;
 pub mod local_pass;
 pub mod locate;
 pub mod mark;
+pub mod outside;
 mod test_daemon;
 pub mod tool_usage;
 pub mod toolbox;
