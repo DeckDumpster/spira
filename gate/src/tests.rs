@@ -7931,6 +7931,8 @@ fn every_run_compiles_through_the_wrapper_resolved_on_the_commands_path() {
     assert!(asked[0].0.ends_with(":box/.cargo/bin"), "{asked:?}");
     assert_eq!(f.env_of(0, "RUSTC_WRAPPER"), "box/.cargo/bin/sccache");
     assert_eq!(f.env_of(0, "SCCACHE_IGNORE_SERVER_IO_ERROR"), "1");
+    assert_eq!(f.env_of(0, "RUSTC"), "rustc", "or clippy is never cached");
+    assert_ne!(f.env_of(0, "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"), "");
     // No CARGO_* variable: sccache hashes those into every key (DESIGN-build-cache.md §2.2).
     for e in f.ran.borrow().iter() {
         assert!(e.iter().all(|(k, _)| !k.starts_with("CARGO_")), "{e:?}");

@@ -25,7 +25,7 @@ fn an_install_reaches_the_database_phase_without_building_anything() {
     for (name, says) in [
         ("duckdb", ""),
         ("inotifywait", ""),
-        ("sccache", "WebDAV: true"),
+        ("sccache", "sccache 999.0.0\nWebDAV: true"),
     ] {
         testkit::write_exe(stubs.join(name), &format!("#!/bin/sh\necho '{says}'\n"));
     }
