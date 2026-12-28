@@ -1909,11 +1909,10 @@ mod tests {
             "held",
             "an unmoved stamp answers from memory"
         );
-        // A different length: a same-sized rewrite within one mtime tick leaves the stamp unmoved.
-        std::fs::write(&p, row("second")).unwrap();
+        std::fs::write(&p, row("two")).unwrap();
         assert_eq!(
             dwarf_static_load(&p, 1000).unwrap().name,
-            "second",
+            "two",
             "a moved stamp parses the file again"
         );
         std::fs::remove_file(&p).unwrap();
