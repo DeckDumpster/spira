@@ -829,7 +829,7 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
             if did.is_empty() {
                 println!("repo add: {name} already registered, nothing changed");
             } else {
-                repo_map_written();
+                let _ = repo_map_written();
             }
             if let Some(line) = spira_config::repo_admin::existing_issues_notice(name, &targets) {
                 println!("repo add: {line}");

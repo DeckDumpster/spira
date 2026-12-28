@@ -33,8 +33,10 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-provider-sdk = { path = "../spira-provider-sdk" }
-spira-config = { path = "../spira-config" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 spira-otel = { path = "../spira-otel" }
+spira-config = { path = "../spira-config" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
