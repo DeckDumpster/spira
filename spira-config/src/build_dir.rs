@@ -2871,7 +2871,7 @@ mod tests {
         assert_eq!(left(), [false, false], "named only by b's dep-info");
         run(true);
         units();
-        put(unit("a").join("out/liba.rlib"), "/elsewhere/a/src/lib.rs");
+        put(unit("a").join("out/liba.rlib"), "elsewhere/a/src/lib.rs");
         run(true);
         assert_eq!(left(), [false, true], "another checkout compiled a");
     }

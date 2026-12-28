@@ -2048,7 +2048,7 @@ mod tests {
         put(&format!("{lib}/out/libbound.rlib"), "x");
         put(
             &format!("{lib}/out/bound.d"),
-            "x: src/lib.rs\n# env-dep:D=/w/.gate.h.a/bound\n",
+            "x: src/lib.rs\n# env-dep:D=w/.gate.h.a/bound\n",
         );
         put(&format!("{run}/fingerprint/run-build-script-x"), "");
         put(&format!("{run}/out/generated.rlib"), "x");
@@ -2057,10 +2057,7 @@ mod tests {
             &format!("{reg}/out/reg.d"),
             "x: c/registry/src/i/reg-1.0.0/src/lib.rs\n",
         );
-        put(
-            &format!("{reg}/run/stdout"),
-            "p=/w/.gate.h.a/target/debug\n",
-        );
+        put(&format!("{reg}/run/stdout"), "p=w/.gate.h.a/target/debug\n");
 
         donate_shared(&root, "r", &folder, &tree, 1 << 20)
             .expect("a split layout is worth pooling");
@@ -2076,11 +2073,11 @@ mod tests {
             "a script rewrites its out"
         );
 
-        let (from, to) = (Path::new("/w/.gate.h.a"), Path::new("/w/.gate.h.b"));
+        let (from, to) = (Path::new("w/.gate.h.a"), Path::new("w/.gate.h.b"));
         assert_eq!(rehome_downloaded_units(&pooled, from, to), Ok(1));
         assert_eq!(
             fs::read_to_string(pooled.join(format!("{reg}/run/stdout"))).unwrap(),
-            "p=/w/.gate.h.b/target/debug\n"
+            "p=w/.gate.h.b/target/debug\n"
         );
         assert_eq!(purge_path_bound_units(&pooled, from), 1);
         assert!(!pooled.join(lib).exists() && pooled.join(reg).exists());
