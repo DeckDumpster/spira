@@ -104,7 +104,8 @@ impl<'a> Watch<'a> {
 
     /// The unit's state. A unit the manager does not have is not running, so it reads inactive.
     pub fn state(&mut self, unit: &str) -> Result<UnitState, String> {
-        Ok(self.events.state(unit)?.unwrap_or_else(|| UnitState {
+        let got = said_while(&format!("the state of {unit}"), || self.events.state(unit));
+        Ok(got?.unwrap_or_else(|| UnitState {
             active: "inactive".into(),
             ..UnitState::default()
         }))
@@ -113,8 +114,9 @@ impl<'a> Watch<'a> {
     /// Takes the unit's current invocation, before it is cycled.
     pub fn mark(&mut self, unit: &str) -> Result<(), String> {
         self.drain()?;
-        let seen = self.events.read(unit)?;
-        let bound = self.events.stop_bound(unit)?;
+        let (seen, bound) = said_while(&format!("the invocation of {unit}"), || {
+            Ok::<_, String>((self.events.read(unit)?, self.events.stop_bound(unit)?))
+        })?;
         let running = seen.active.as_deref() == Some("active");
         let before = seen.invocation.filter(|_| running).unwrap_or_default();
         let marked = (self.now)();
@@ -240,9 +242,31 @@ impl<'a> Watch<'a> {
     }
 }
 
-/// Whether a read failed for want of an answer, which says nothing of the unit.
-pub fn unanswered(e: &str) -> bool {
-    e.contains("no reply within")
+pub use runtime::units::unanswered;
+
+/// How long a question to systemd goes unmentioned, and how often it is mentioned after that.
+const SAY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+const SAY_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs `call`, saying on stderr what is being waited on while it takes long.
+pub fn said_while<T>(what: &str, call: impl FnOnce() -> T) -> T {
+    std::thread::scope(|s| {
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        s.spawn(move || {
+            let (mut wait, mut waited) = (SAY_AFTER, std::time::Duration::ZERO);
+            while ended.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                waited += wait;
+                eprintln!(
+                    "waiting on systemd: no answer yet to {what} after {} s",
+                    waited.as_secs()
+                );
+                wait = SAY_EVERY;
+            }
+        });
+        let got = call();
+        drop(done);
+        got
+    })
 }
 
 /// The program file each of `pids` runs; a pid that is gone or unreadable is left out.
@@ -387,9 +411,6 @@ pub fn main_pid_exe(shown: &str) -> Option<std::path::PathBuf> {
 
 pub struct RealSystemctl {
     pub program: String,
-    /// `daemon-reload`'s deadline, in `timeout` seconds. Every other call waits for systemd up
-    /// to [`MAX_UNIT_WAIT`]: a slow answer must not fail an activation.
-    pub reload_secs: String,
 }
 
 impl RealSystemctl {
@@ -399,20 +420,27 @@ impl RealSystemctl {
                 .ok()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "systemctl".into()),
-            reload_secs: spira_config::bounded::CALL_TIMEOUT_SECS.into(),
         }
     }
 
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        self.run_classed(args, &MAX_UNIT_WAIT.as_secs().to_string())
-            .map_err(|f| f.said().to_string())
+        self.run_classed(args).map_err(|f| f.said().to_string())
     }
 
-    fn run_classed(&self, args: &[&str], secs: &str) -> Result<String, ReloadFailure> {
-        let out = spira_config::bounded::bounded_for(&self.program, secs)
-            .arg("--user")
-            .args(args)
-            .output()
+    /// A slow systemd must not fail an activation, so each call waits up to [`MAX_UNIT_WAIT`].
+    fn call(&self, args: &[&str]) -> std::io::Result<std::process::Output> {
+        let secs = MAX_UNIT_WAIT.as_secs().to_string();
+        said_while(&format!("`systemctl {}`", args.join(" ")), || {
+            spira_config::bounded::bounded_for(&self.program, &secs)
+                .arg("--user")
+                .args(args)
+                .output()
+        })
+    }
+
+    fn run_classed(&self, args: &[&str]) -> Result<String, ReloadFailure> {
+        let out = self
+            .call(args)
             .map_err(|e| ReloadFailure::Failed(format!("cannot run {}: {e}", self.program)))?;
         if !out.status.success() {
             let said = format!(
@@ -489,11 +517,10 @@ pub fn parse_show(text: &str) -> UnitState {
 
 impl Systemctl for RealSystemctl {
     fn daemon_reload(&self) -> Result<(), String> {
-        self.reload().map_err(|f| f.said().to_string())
+        self.run(&["daemon-reload"]).map(|_| ())
     }
     fn reload(&self) -> Result<(), ReloadFailure> {
-        self.run_classed(&["daemon-reload"], &self.reload_secs)
-            .map(|_| ())
+        self.run_classed(&["daemon-reload"]).map(|_| ())
     }
     fn loaded(&self, units: &[String]) -> Loaded {
         let mut args = vec!["show"];
@@ -518,9 +545,12 @@ impl Systemctl for RealSystemctl {
         .map(|t| parse_show(&t))
     }
     fn open_events(&self) -> Result<Box<dyn Events + '_>, String> {
-        runtime::units::UnitWatch::open()
-            .map(|w| Box::new(w) as Box<dyn Events>)
-            .map_err(|e| format!("cannot subscribe to the user manager's events: {e}"))
+        said_while(
+            "opening the user manager's bus",
+            runtime::units::UnitWatch::open,
+        )
+        .map(|w| Box::new(w) as Box<dyn Events>)
+        .map_err(|e| format!("cannot subscribe to the user manager's events: {e}"))
     }
     fn start_budget(&self, unit: &str) -> Option<std::time::Duration> {
         self.run(&["show", unit, "-p", "RestartUSec", "-p", "TimeoutStartUSec"])
@@ -569,10 +599,8 @@ impl Systemctl for RealSystemctl {
         self.run(&["disable", "--now", unit]).map(|_| ())
     }
     fn is_enabled(&self, unit: &str) -> Result<bool, String> {
-        let secs = MAX_UNIT_WAIT.as_secs().to_string();
-        let out = spira_config::bounded::bounded_for(&self.program, &secs)
-            .args(["--user", "is-enabled", unit])
-            .output()
+        let out = self
+            .call(&["is-enabled", unit])
             .map_err(|e| format!("cannot run {}: {e}", self.program))?;
         let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
         match said.as_str() {

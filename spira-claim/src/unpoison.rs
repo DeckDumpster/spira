@@ -795,7 +795,7 @@ pub fn stop_occupants_via(
     };
     let live = |unit: &str| {
         port.as_ref().is_none_or(|u| {
-            u.facts(&UnitHandle::named(unit))
+            runtime::units::asked_again(|| u.facts(&UnitHandle::named(unit)).map_err(|e| e.0))
                 .map_or(true, |f| runtime::units::is_live(f.state))
         })
     };

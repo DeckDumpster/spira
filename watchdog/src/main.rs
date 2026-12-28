@@ -11,7 +11,7 @@ use watchdog::render::{render, Platform, TimerSpec};
 use watchdog::{publisher, watch, Config, Deps, FileMarkerAge, SocketStatus, TopicPager};
 
 fn units(clock: Arc<dyn Clock>) -> Result<Box<dyn Units>, String> {
-    runtime::units::connect_waiting(clock)
+    runtime::units::connect(clock)
         .map(|u| Box::new(u) as Box<dyn Units>)
         .map_err(|e| e.0)
 }
@@ -24,7 +24,7 @@ fn run_pass() -> Result<(String, bool), String> {
     )?;
     let pager = TopicPager(Reporter::new("spira-watchdog"));
     let clock: Arc<dyn Clock> = Arc::new(WallClock);
-    let units = units(clock.clone())?;
+    let units = units(clock.clone()).map_err(|e| watchdog::unread(&cfg.unit, &e))?;
     let deps = Deps {
         clock: &*clock,
         units: &*units,

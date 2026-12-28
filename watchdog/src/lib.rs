@@ -433,6 +433,15 @@ fn kick(units: &dyn Units, h: &UnitHandle, state: UnitState) -> Result<(), Strin
     }
 }
 
+/// Why the unit's facts could not be read. Silence is its own answer, never an absent scheduler.
+pub fn unread(unit: &str, e: &str) -> String {
+    if runtime::units::unanswered(e) {
+        format!("systemd is not answering: whether {unit} runs is not known ({e})")
+    } else {
+        format!("{unit}: facts: {e}")
+    }
+}
+
 /// One pass. `Err` is a pass that could not look (the unit's facts unreadable, the incident file
 /// unwritable); it changes nothing.
 ///
@@ -443,10 +452,7 @@ fn kick(units: &dyn Units, h: &UnitHandle, state: UnitState) -> Result<(), Strin
 pub fn pass(cfg: &Config, d: &Deps) -> Result<Outcome, String> {
     let now = d.clock.now_ms();
     let h = UnitHandle::named(&cfg.unit);
-    let detail = d
-        .units
-        .detail(&h)
-        .map_err(|e| format!("{}: facts: {e}", cfg.unit))?;
+    let detail = d.units.detail(&h).map_err(|e| unread(&cfg.unit, &e.0))?;
     let facts = detail.facts();
     let open = load(&cfg.incident)?;
     let seen_file = restarts_file(cfg);

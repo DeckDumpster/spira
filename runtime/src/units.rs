@@ -506,6 +506,27 @@ pub use spira_config::reach::glob_match;
 /// waits for it.
 pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
 
+/// Whether a call failed for want of a reply, which says nothing of the unit.
+pub fn unanswered(e: &str) -> bool {
+    e.contains("no reply within")
+}
+
+/// How often [`asked_again`] asks before the silence is returned.
+pub const ASKS: u32 = 24;
+
+/// `ask`, asked again while it gets no reply. For a question, never for a command.
+pub fn asked_again<T>(
+    mut ask: impl FnMut() -> std::result::Result<T, String>,
+) -> std::result::Result<T, String> {
+    for _ in 1..ASKS {
+        match ask() {
+            Err(e) if unanswered(&e) => eprintln!("{e}; asking again"),
+            got => return got,
+        }
+    }
+    ask()
+}
+
 pub const UNIT_START: &str = "unit.start";
 pub const UNIT_RESTART: &str = "unit.restart";
 pub const UNIT_DETAIL: &str = "unit.detail";
@@ -2587,14 +2608,6 @@ mod systemd {
             SystemdUnits::new(Conn::connect(&path).map_err(fault)?, clock)
         }
 
-        /// [`connect`](Self::connect) for a caller whose work fails on an unread unit: a slow
-        /// answer is waited for up to [`MAX_UNIT_WAIT`](super::MAX_UNIT_WAIT).
-        pub fn connect_waiting(clock: Arc<dyn Clock>) -> Result<Self> {
-            let path = unit_run::dbus::bus_path().map_err(fault)?;
-            let conn = Conn::connect_waiting(&path, super::MAX_UNIT_WAIT).map_err(fault)?;
-            SystemdUnits::new(conn, clock)
-        }
-
         /// The user manager on the session bus at a start: every answer the connection and its
         /// subscriptions wait for is waited for up to [`START_BUS_BUDGET`], not the call deadline.
         pub fn connect_for_start(clock: Arc<dyn Clock>) -> Result<Self> {
@@ -2605,13 +2618,6 @@ mod systemd {
                 START_BUS_BUDGET,
                 unit_run::dbus::CALL_DEADLINE,
             )
-        }
-
-        /// [`connect_for_start`](Self::connect_for_start) for a worker, whose work fails on an
-        /// unread unit: every later call waits as [`connect_waiting`](Self::connect_waiting)'s does.
-        pub fn connect_for_worker(clock: Arc<dyn Clock>) -> Result<Self> {
-            let path = unit_run::dbus::bus_path().map_err(fault)?;
-            Self::connect_for_start_at(&path, clock, START_BUS_BUDGET, super::MAX_UNIT_WAIT)
         }
 
         /// [`connect_for_start`](Self::connect_for_start) over `path` with its deadlines given;
@@ -2817,6 +2823,26 @@ mod systemd {
 
     fn find<'a>(d: &'a [(String, Val)], k: &str) -> Option<&'a Val> {
         d.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+    }
+
+    /// [`get_all`], keeping a missing reply apart from a unit that states nothing.
+    fn answered_all(bus: &mut impl Bus, path: &str, iface: &str) -> Result<Vec<(String, Val)>> {
+        match try_get_all(bus, path, iface) {
+            Err(e) if super::unanswered(&e) => Err(fault(e)),
+            got => Ok(got.unwrap_or_default()),
+        }
+    }
+
+    /// A start that was sent and not yet answered is still in the manager's queue and will be
+    /// carried out: the unit's own facts say how it went.
+    fn sent(name: &str, got: Result<Vec<Val>>) -> Result<()> {
+        match got {
+            Err(e) if super::unanswered(&e.0) => {
+                eprintln!("{name}: start sent, no reply yet: {}", e.0);
+                Ok(())
+            }
+            got => got.map(drop),
+        }
     }
 
     /// The facts a unit's `Unit` and `Service` property sets state.
@@ -3066,8 +3092,9 @@ mod systemd {
 
         fn start_with(&self, spec: &UnitSpec, props: &UnitProps) -> Result<UnitHandle> {
             let args = start_transient_args_with(spec, props)?;
-            self.manager("StartTransientUnit", &args)?;
-            Ok(UnitHandle::of(&spec.task, &spec.key)?)
+            let h = UnitHandle::of(&spec.task, &spec.key)?;
+            sent(&h.name, self.manager("StartTransientUnit", &args))?;
+            Ok(h)
         }
 
         fn stop(&self, h: &UnitHandle) -> Result<()> {
@@ -3085,8 +3112,8 @@ mod systemd {
         fn detail(&self, h: &UnitHandle) -> Result<UnitDetail> {
             let mut bus = lock(&self.bus);
             let path = Self::unit_path(&mut bus, &h.name)?;
-            let unit = get_all(&mut *bus, &path, UNIT_IFACE);
-            let ty = get_all(&mut *bus, &path, &type_iface(&h.name));
+            let unit = answered_all(&mut *bus, &path, UNIT_IFACE)?;
+            let ty = answered_all(&mut *bus, &path, &type_iface(&h.name))?;
             Ok(detail_from(&h.name, &unit, &ty))
         }
 
@@ -3096,8 +3123,8 @@ mod systemd {
             let mut bus = lock(&self.bus);
             let mut out = BTreeMap::new();
             for (name, _, path) in Self::loaded(&mut bus, glob)? {
-                let unit = get_all(&mut *bus, &path, UNIT_IFACE);
-                let ty = get_all(&mut *bus, &path, &type_iface(&name));
+                let unit = answered_all(&mut *bus, &path, UNIT_IFACE)?;
+                let ty = answered_all(&mut *bus, &path, &type_iface(&name))?;
                 out.insert(name.clone(), detail_from(&name, &unit, &ty));
             }
             let files = bus
@@ -3193,7 +3220,7 @@ mod systemd {
             let group = {
                 let mut bus = lock(&self.bus);
                 let path = Self::unit_path(&mut bus, &h.name)?;
-                let props = get_all(&mut *bus, &path, &type_iface(&h.name));
+                let props = answered_all(&mut *bus, &path, &type_iface(&h.name))?;
                 find(&props, "ControlGroup")
                     .and_then(Val::as_str)
                     .filter(|g| !g.is_empty())
@@ -3243,8 +3270,8 @@ mod systemd {
             }
             // Registered before the start, so an end read on another thread finds its files.
             lock(&self.scopes).insert(h.name.clone(), (o.clone(), e.clone()));
-            let started =
-                scope_args(spec, &o, &e).and_then(|args| self.manager("StartTransientUnit", &args));
+            let started = scope_args(spec, &o, &e)
+                .and_then(|args| sent(&h.name, self.manager("StartTransientUnit", &args)));
             if let Err(err) = started {
                 lock(&self.scopes).remove(&h.name);
                 let _ = std::fs::remove_file(&o);
@@ -3613,23 +3640,12 @@ pub fn for_host(
 /// each process holds its own, so a program asking it about another's unit would be told that
 /// nothing runs.
 pub fn session(clock: Arc<dyn AlarmClock>) -> Result<Arc<dyn Units>> {
-    Ok(Arc::new(connect_waiting(clock)?))
+    Ok(Arc::new(connect(clock)?))
 }
 
 /// [`session`] with every face of it.
 pub fn connect(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
     SessionUnits::connect(clock)
-}
-
-/// [`connect`] that waits out a slow manager: see [`SystemdUnits::connect_waiting`].
-#[cfg(target_os = "linux")]
-pub fn connect_waiting(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
-    SessionUnits::connect_waiting(clock)
-}
-
-#[cfg(target_os = "macos")]
-pub fn connect_waiting(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
-    connect(clock)
 }
 
 #[cfg(target_os = "linux")]
@@ -3639,16 +3655,6 @@ fn connect_for_start(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
 
 #[cfg(target_os = "macos")]
 fn connect_for_start(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
-    connect(clock)
-}
-
-#[cfg(target_os = "linux")]
-fn connect_for_worker(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
-    SessionUnits::connect_for_worker(clock)
-}
-
-#[cfg(target_os = "macos")]
-fn connect_for_worker(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
     connect(clock)
 }
 
@@ -3714,41 +3720,29 @@ pub fn host(systemctl: Option<&str>) -> Arc<dyn Units> {
 
 /// The backend `value` names; see [`UNITS_KEY`]. An unknown value is refused, naming it.
 pub fn from_value(clock: Arc<dyn AlarmClock>, value: Option<&str>) -> Result<Backend> {
-    backend(clock, value, Opening::Plain)
+    backend(clock, value, false)
 }
 
 /// [`from_value`] for the runtime's own start: a `systemd` backend waits for the bus up to
 /// [`START_BUS_BUDGET`].
 pub fn from_value_for_start(clock: Arc<dyn AlarmClock>, value: Option<&str>) -> Result<Backend> {
-    backend(clock, value, Opening::Start)
+    backend(clock, value, true)
 }
 
-/// [`from_value_for_start`] for an effect worker: see [`SystemdUnits::connect_for_worker`].
-pub fn from_value_for_worker(clock: Arc<dyn AlarmClock>, value: Option<&str>) -> Result<Backend> {
-    backend(clock, value, Opening::Worker)
-}
-
-#[derive(Clone, Copy)]
-enum Opening {
-    Plain,
-    Start,
-    Worker,
-}
-
-fn backend(clock: Arc<dyn AlarmClock>, value: Option<&str>, opening: Opening) -> Result<Backend> {
+fn backend(clock: Arc<dyn AlarmClock>, value: Option<&str>, start: bool) -> Result<Backend> {
     match value.map(str::trim).filter(|v| !v.is_empty()) {
         Some("scripted") => Ok(Backend::Scripted(Arc::new(ScriptedUnits::new(clock)))),
         Some("process") => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
         Some("cli") => Ok(Backend::Systemctl(Arc::new(
             crate::systemctl::SystemctlUnits::system(),
         ))),
-        Some(SESSION) => Ok(Backend::Session(Arc::new(match opening {
-            Opening::Plain => connect(clock)?,
-            Opening::Start => connect_for_start(clock)?,
-            Opening::Worker => connect_for_worker(clock)?,
+        Some(SESSION) => Ok(Backend::Session(Arc::new(if start {
+            connect_for_start(clock)?
+        } else {
+            connect(clock)?
         }))),
         #[cfg(target_os = "linux")]
-        None => backend(clock, Some(SESSION), opening),
+        None => backend(clock, Some(SESSION), start),
         #[cfg(not(target_os = "linux"))]
         None => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
         Some(other) => Err(RuntimeError::refused(format!(
