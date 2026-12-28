@@ -351,10 +351,14 @@ impl Wire {
     }
 }
 
+pub(crate) fn lone_select(script: &str) -> bool {
+    let first = script.trim_start().get(..7).unwrap_or_default();
+    first.eq_ignore_ascii_case("SELECT ") && !script.contains(';')
+}
+
 /// A request that has sent only reads has changed nothing, so it may be sent again whole.
 fn note_sent(script: &str) {
-    let first = script.trim_start().get(..7).unwrap_or_default();
-    if first.eq_ignore_ascii_case("SELECT ") && !script.contains(';') {
+    if lone_select(script) {
         return;
     }
     if let Some(request) = state_store::phases::current() {
