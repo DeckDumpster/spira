@@ -174,7 +174,7 @@ pub fn cmd_plan(host: &Host, args: &[String]) -> (i32, String) {
     static HELD: HeldAnswers = Mutex::new((None, BTreeMap::new()));
     let answer = match args.first().map(String::as_str) {
         Some("watermark") => read_watermark(host).map(|w| json!({ "watermark": w })),
-        Some("stamp") => stamp(host).map(|w| json!({ "watermark": w })),
+        Some("stamp") => stamp(host, stamps_refs(args)).map(|w| json!({ "watermark": w })),
         Some("schema") => return schema(),
         Some("items" | "edges" | "children") => read_watermark(host)
             .and_then(|w| answer_with(args, bd()?, content_db()?, Some(w), Instant::now(), &HELD)),
@@ -846,7 +846,13 @@ pub fn read_watermark(host: &Host) -> Result<u64, String> {
 fn control_seq<B: state_store::Backend>(
     store: &crate::control::store::Store<B>,
 ) -> Result<(u64, Option<state_store::Rev>), String> {
-    let key = crate::control::keys::PLANNING_WATERMARK;
+    seq_of(store, crate::control::keys::PLANNING_WATERMARK)
+}
+
+fn seq_of<B: state_store::Backend>(
+    store: &crate::control::store::Store<B>,
+    key: &str,
+) -> Result<(u64, Option<state_store::Rev>), String> {
     let item = store
         .contract()
         .get(key)
@@ -862,25 +868,34 @@ fn control_seq<B: state_store::Backend>(
 
 const STAMP_ATTEMPTS: usize = 16;
 
-/// Advances the watermark by one, in one transaction, and returns the value it now holds.
-pub fn stamp(host: &Host) -> Result<u64, String> {
+/// Advances the watermark by one, in one transaction, and returns the value it now holds;
+/// with `refs`, the GitHub references' watermark moves in the same transaction.
+pub fn stamp(host: &Host, refs: bool) -> Result<u64, String> {
     let store = host.store().map_err(|e| format!("cannot tell: {e}"))?;
-    let seq = stamp_control(&store)?;
+    let seq = stamp_control(&store, refs)?;
     mirror(seq);
     Ok(seq)
 }
 
 pub(crate) fn stamp_control<B: state_store::Backend>(
     store: &crate::control::store::Store<B>,
+    refs: bool,
 ) -> Result<u64, String> {
     use state_store::{Compare, Object, Request, Txn};
     let key = crate::control::keys::PLANNING_WATERMARK;
     for _ in 0..STAMP_ATTEMPTS {
         let (seq, rev) = control_seq(store)?;
         let next = seq + 1;
-        let txn = Txn::new()
+        let mut txn = Txn::new()
             .when(Compare::ModRev(key.into(), rev))
             .put(key, Object::new(json!({ "seq": next })));
+        if refs {
+            let key = crate::control::keys::GITHUB_REFS_WATERMARK;
+            let (seq, rev) = seq_of(store, key)?;
+            txn = txn
+                .when(Compare::ModRev(key.into(), rev))
+                .put(key, Object::new(json!({ "seq": seq + 1 })));
+        }
         let req = Request::new(
             &crate::control::served::request_id(),
             "spira-lc",
@@ -902,17 +917,17 @@ pub(crate) fn stamp_control<B: state_store::Backend>(
 /// Stamps after a planning write this process made itself: in-process inside lc-serve, else
 /// through the service, else against the store directly. A failed stamp is reported and never
 /// fails the write, which has already happened.
-pub fn stamp_after_write(host: &Host) {
-    if crate::settle::owe_stamp() {
+pub fn stamp_after_write(host: &Host, refs: bool) {
+    if crate::settle::owe_stamp(refs) {
         return;
     }
     let done = if serving() {
-        stamp(host).map(|_| ())
+        stamp(host, refs).map(|_| ())
     } else {
-        match crate::client::try_socket(&["plan".to_string(), "stamp".to_string()]) {
+        match crate::client::try_socket(&stamp_argv(refs)) {
             Some((0, _)) => Ok(()),
             Some((code, out)) => Err(format!("exit {code}: {out}")),
-            None => stamp(host).map(|_| ()),
+            None => stamp(host, refs).map(|_| ()),
         }
     };
     if let Err(e) = done {
@@ -921,8 +936,22 @@ pub fn stamp_after_write(host: &Host) {
 }
 
 /// The stamp lc-serve's settler thread makes.
-pub fn stamp_served(host: &Host) -> Result<u64, String> {
-    stamp(host)
+pub fn stamp_served(host: &Host, refs: bool) -> Result<u64, String> {
+    stamp(host, refs)
+}
+
+const STAMP_REFS: &str = "--refs";
+
+/// The request a process that does not serve sends for its stamp.
+fn stamp_argv(refs: bool) -> Vec<String> {
+    let mut argv = vec!["plan".to_string(), "stamp".to_string()];
+    argv.extend(refs.then(|| STAMP_REFS.to_string()));
+    argv
+}
+
+/// Whether the `plan` request `args` asks for the references' watermark too.
+fn stamps_refs(args: &[String]) -> bool {
+    args.iter().any(|a| a == STAMP_REFS)
 }
 
 /// The value bd's kv must come to hold, and the last one written there.
@@ -1892,6 +1921,21 @@ mod merge_tests {
             (Value::Null, Value::Null),
             "a record bd does not know stays untitled"
         );
+    }
+}
+
+#[cfg(test)]
+mod stamp_request_tests {
+    use super::*;
+
+    #[test_id(tg4w7pz)]
+    #[test]
+    fn a_stamp_request_carries_the_references_to_the_service_that_reads_it() {
+        for refs in [true, false] {
+            let argv = stamp_argv(refs);
+            assert_eq!(argv[..2], ["plan", "stamp"]);
+            assert_eq!(stamps_refs(&argv[1..]), refs, "{argv:?}");
+        }
     }
 }
 

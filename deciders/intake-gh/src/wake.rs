@@ -9,11 +9,11 @@ use decider::{retry_at_ms, Asked, Decision, Effect, Input, Outcome, Request};
 use super::judge::{
     given_up, keeping_the_end, limit_after_ms, publication, standing, unclaimable, Topics, UNREAD,
 };
-use super::text::{in_flight, BeadFact};
+use super::text::BeadFact;
 use super::{
     not_created, Act, Carry, Close, Config, DoorRefused, Failing, Filing, Note, ObserveIn, Pages,
-    Pinned, Ref, Refusal, Settled, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NOTE_SEEN,
-    NO_IDS, OBSERVE, OBSERVE_DEADLINE_MS, OBSERVE_FAILING, PUBLISH, REFS,
+    Pinned, Refusal, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NOTE_SEEN, NO_IDS,
+    OBSERVE, OBSERVE_DEADLINE_MS, OBSERVE_FAILING, PUBLISH,
 };
 
 type In<'a> = Input<'a, Carry, Config>;
@@ -27,33 +27,6 @@ pub fn unchanged(input: &In) -> Decision<Carry> {
         carry: input.carried.clone(),
         next_wake_ms: None,
     }
-}
-
-/// The store's GitHub refs, from what the declared read printed: a bare list, or the `items` of
-/// a `plan items` answer.
-fn refs_of(printed: &str) -> Result<Vec<Ref>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(printed).map_err(|e| format!("{REFS} is not JSON: {e}"))?;
-    let rows = match &v {
-        serde_json::Value::Array(rows) => rows,
-        other => match other.get("items") {
-            Some(serde_json::Value::Array(rows)) => rows,
-            _ => return Err(format!("{REFS} is no item list")),
-        },
-    };
-    let text = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
-    Ok(rows
-        .iter()
-        .map(|r| Ref {
-            id: text(r, "id"),
-            ext_ref: text(r, "external_ref"),
-            labels: r["labels"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|l| l.as_str().map(String::from)).collect())
-                .unwrap_or_default(),
-        })
-        .filter(|r| r.ext_ref.starts_with("github:") || r.ext_ref.starts_with("github-untrusted:"))
-        .collect())
 }
 
 /// The lifecycle rows the declared read printed: (id, state, last write in epoch seconds). A row
@@ -84,25 +57,6 @@ fn rows_given(input: &In) -> Option<Vec<BeadFact>> {
 fn issue_of(ext_ref: &str) -> Option<(String, u64)> {
     let (slug, number) = ext_ref.strip_prefix("github:")?.rsplit_once('#')?;
     Some((slug.to_string(), number.parse().ok()?))
-}
-
-/// The issues whose work beads the rows show all terminal.
-fn settled(refs: &[Ref], rows: &[BeadFact]) -> Vec<Settled> {
-    let mut beads: BTreeMap<(String, u64), Vec<BeadFact>> = BTreeMap::new();
-    for r in refs {
-        let Some(issue) = issue_of(&r.ext_ref) else { continue };
-        let row = rows.iter().find(|(id, ..)| *id == r.id);
-        beads.entry(issue).or_default().push(row.cloned().unwrap_or((r.id.clone(), String::new(), 0)));
-    }
-    beads
-        .into_iter()
-        .filter(|(_, facts)| in_flight(facts).is_none())
-        .map(|((slug, number), facts)| Settled {
-            slug,
-            number,
-            last_write: facts.iter().map(|b| b.2).max().unwrap_or(0),
-        })
-        .collect()
 }
 
 /// The deadline of the read still out: past it, an unanswered ask holds nothing back.
@@ -196,15 +150,6 @@ pub fn woke(input: &In) -> Decision<Carry> {
     if cause {
         carry.owed_at = None;
     }
-    let refs = input
-        .facts
-        .map_err(str::to_string)
-        .and_then(|f| f.read(REFS).and_then(refs_of));
-    let refs = match refs {
-        Ok(refs) => refs,
-        Err(why) => return failed(input, carry, REFS, &why, cause),
-    };
-    carry.failing.remove(REFS);
     let ask = ObserveIn {
         cfg: input.config.0.clone(),
         seen: carry.seen.clone(),
@@ -215,8 +160,7 @@ pub fn woke(input: &In) -> Decision<Carry> {
         delivered,
         owed: carry.failing.keys().filter(|k| k.contains('/')).cloned().collect(),
         no_start: carry.failing.contains_key(OBSERVE_FAILING),
-        settled: rows_given(input).map_or(vec![], |rows| settled(&refs, &rows)),
-        refs,
+        rows: rows_given(input).unwrap_or_default(),
     };
     let body = conditions::asked_with(
         serde_json::to_value(&ask).unwrap_or_default(),
@@ -262,7 +206,13 @@ pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry>
     if let Some((ext_ref, refusal)) = refusal_of(asked, outcome, input.now_ms) {
         let mut next = carry.clone();
         record(&mut next.refused, ext_ref, refusal);
-        return waiting(input, next);
+        // A newly held refusal is said by the next pass, which nothing else may bring.
+        let fresh = next.refused != carry.refused;
+        let mut decided = waiting(input, next);
+        if fresh {
+            decided.next_wake_ms = Some(input.now_ms);
+        }
+        return decided;
     }
     let lost = matches!(outcome, Outcome::TimedOut { lost_at_restart: true });
     match (asked.name.as_str(), outcome) {
@@ -315,7 +265,7 @@ pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry>
 /// Moves `next`'s failing reads and rate-limit due on by what a pass that asked GitHub read.
 fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
     next.failing
-        .retain(|k, _| !k.contains('/') || snap.targets.iter().any(|t| t.slug == *k));
+        .retain(|k, _| k == LIFECYCLE || snap.targets.iter().any(|t| t.slug == *k));
     next.failing.remove(OBSERVE_FAILING);
     let reset_ahead = snap
         .pages

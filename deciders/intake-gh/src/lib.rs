@@ -1,13 +1,13 @@
 //! What `intake.gh` decides: which open GitHub issues become work, which are recorded as
 //! untrusted and told to the operator, which tracked ones are noted, and which promoted records
-//! are closed. The store's refs arrive as a declared fact; GitHub, the page cache, git config and
+//! are closed. The store's refs for the open issues, GitHub, the page cache, git config and
 //! the registry are the observe's answer (`intake.gh.observe`, a request); each filing, note,
 //! close, mail and topic publish is a request.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::Watching;
-use decider::{Ask, Decider, Decision, Event, ForgeKind, Input, Row, Values};
+use decider::{Ask, Decider, Decision, Event, ForgeKind, Input, Root, Row, Values, Watch};
 use serde::{Deserialize, Serialize};
 
 mod judge;
@@ -65,12 +65,13 @@ pub const FILE_DEADLINE_MS: u64 = 390_000;
 const NOTE_DEADLINE_MS: u64 = 30_000;
 const HOUR_S: u64 = 3_600;
 
-/// The fact the store's ingested refs arrive as.
-pub const REFS: &str = "refs";
 /// The fact the lifecycle rows of the beads in the carry's `asking` arrive as.
 pub const LIFECYCLE: &str = "lifecycle";
 /// Stands for no id until the carry holds the ids to read.
 pub const NO_IDS: &str = "none";
+/// The file under the run directory the observe's program writes when it starts with nothing
+/// read, so the reads it owes are asked for.
+pub const STARTED_FILE: &str = "intake-gh-started";
 
 /// A bead repo's `existing-issues` choice, as the registry spells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,18 +362,9 @@ pub fn not_created(ext_ref: &str, why: &str) -> String {
     format!("could not create a bead for {ext_ref}: {why}")
 }
 
-/// A bead the store holds for a GitHub ref, as the declared read of its refs prints it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ref {
-    pub id: String,
-    pub ext_ref: String,
-    #[serde(default)]
-    pub labels: Vec<String>,
-}
-
 /// What the observe is asked: the pinned config, what the carry holds of each slug, whether the
-/// run has no cause to read GitHub, the store's refs, and the reopened issues whose work beads
-/// have all settled, the only ones whose reopen it reads from GitHub.
+/// run has no cause to read GitHub, and the lifecycle rows of reopened issues' beads, which say
+/// whose reopen it reads from GitHub.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ObserveIn {
@@ -389,8 +381,7 @@ pub struct ObserveIn {
     pub owed: BTreeSet<String>,
     /// The observe itself is failing: an offline ask reads nothing.
     pub no_start: bool,
-    pub refs: Vec<Ref>,
-    pub settled: Vec<Settled>,
+    pub rows: Vec<text::BeadFact>,
 }
 
 /// A reopened issue whose work beads the lifecycle shows all terminal.
@@ -415,15 +406,7 @@ impl Default for Decide {
         let mut ids = ["list", "--ids"].map(decider::Arg::text).to_vec();
         ids.push(decider::Arg::carried("/asking", NO_IDS)); // not a path: a JSON pointer into the carry
         Decide {
-            asks: vec![
-                Ask::read(
-                    REFS,
-                    ["plan", "items", "--external-prefix", "github", "--full"]
-                        .map(decider::Arg::text)
-                        .to_vec(),
-                ),
-                Ask::read(LIFECYCLE, ids),
-            ],
+            asks: vec![Ask::read(LIFECYCLE, ids)],
         }
     }
 }
@@ -449,6 +432,12 @@ impl Decider for Decide {
         Row::Field("reading"),
     ];
     const FORGE: &'static [ForgeKind] = &[ForgeKind::Issue];
+    const TOPICS: &'static [&'static str] = &["world/state"];
+    const WATCHES: &'static [Watch] = &[
+        Watch::File(Root::Run, STARTED_FILE),
+        Watch::RepoMap,
+        Watch::ConfigLayers,
+    ];
     const DELIVERS_KEYS: bool = true;
 
     fn configure(values: &Values) -> Result<Config, String> {
