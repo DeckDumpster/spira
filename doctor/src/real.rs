@@ -128,6 +128,9 @@ const RESOLVED_KEYS: &[&str] = &[
     "SPIRA_CONTAINER_BACKEND",
     "SPIRA_DB",
     "SPIRA_DOLT_DATA",
+    "SPIRA_FORGE_HOOK_FUNNEL_PORT",
+    "SPIRA_FORGE_HOOK_PORT",
+    "SPIRA_IDENTITY_PROJECTS",
     "SPIRA_INSTANCE",
     "SPIRA_MAIL_MUTE",
     "SPIRA_METRICS_DATA",
@@ -136,9 +139,11 @@ const RESOLVED_KEYS: &[&str] = &[
     "SPIRA_RELEASES",
     "SPIRA_REPO_MAP",
     "SPIRA_ROUND_VM_MIRROR_PORT",
+    "SPIRA_ROUND_VM_STATE_DIR",
     "SPIRA_RUN",
     "SPIRA_SNAP_STALE_S",
     "SPIRA_TAILSCALE",
+    "SPIRA_WIKI",
 ];
 
 impl Real {
@@ -1444,4 +1449,24 @@ fn mounted_disks() -> Result<Vec<String>, String> {
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+#[cfg(test)]
+mod resolved_keys_tests {
+    use super::RESOLVED_KEYS;
+
+    /// The tests of the checks answer `env()` from a map, so only this sees a key left out.
+    #[test_id(tikw3ft)]
+    #[test]
+    fn every_config_key_a_check_reads_is_read_from_the_settings() {
+        let root = testkit::manifest_dir().join("..");
+        let source = std::fs::read_to_string(root.join("doctor/src/lib.rs")).unwrap();
+        let read: Vec<&str> = source
+            .split('"')
+            .filter(|w| w.starts_with("SPIRA_") && root.join("spira/conf.d").join(w).is_file())
+            .collect();
+        assert!(read.contains(&"SPIRA_RUN"), "{read:?}");
+        let missed: Vec<&&str> = read.iter().filter(|k| !RESOLVED_KEYS.contains(k)).collect();
+        assert!(missed.is_empty(), "not in RESOLVED_KEYS: {missed:?}");
+    }
 }
