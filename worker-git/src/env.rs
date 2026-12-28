@@ -12,6 +12,7 @@ type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type RepoRoot = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 type Hold = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 type BeadState = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
+type GateWait = Box<dyn Fn(&[&str]) -> Result<(), String>>;
 type Make<T> = Box<dyn Fn() -> Result<T, String> + Send + Sync>;
 type Said = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type FindRepo = Box<dyn Fn(&io::Env, &str) -> Result<io::Repo, String> + Send + Sync>;
@@ -40,6 +41,7 @@ pub struct Env {
     pub repo_root: RepoRoot,
     pub hold: Hold,
     pub bead_state: BeadState,
+    pub gate_wait: GateWait,
     /// The VM pool's config, read again for each section read.
     pub vm_config: Make<round_vm::config::Config>,
     /// The batchers' seam, built again for each request.
@@ -84,6 +86,7 @@ impl Env {
             spira_config::process::cfg_parse::<u8>("SPIRA_LC_LIFECYCLE_ON_STORE")? != 0;
         let hold_lc = lc.within(std::time::Duration::from_secs(5));
         let state_lc = hold_lc.clone();
+        let wait_lc = hold_lc.clone();
         let queue_dir = PathBuf::from(cfg("SPIRA_QUEUE_DIR")?);
         let repo_map = PathBuf::from(cfg("SPIRA_REPO_MAP")?);
         let home_repo = cfg("SPIRA_HOME_REPO")?;
@@ -121,6 +124,17 @@ impl Env {
                     Ok(())
                 } else {
                     Err(format!("spira-lc hold exited {}: {}", r.code, r.why()))
+                }
+            }),
+            gate_wait: Box::new(move |args| {
+                let argv: Vec<&str> = std::iter::once("gate-wait")
+                    .chain(args.iter().copied())
+                    .collect();
+                let r = wait_lc.call(&argv).map_err(|e| e.to_string())?;
+                if r.code == 0 {
+                    Ok(())
+                } else {
+                    Err(format!("spira-lc gate-wait exited {}: {}", r.code, r.why()))
                 }
             }),
             bead_state: Box::new(move |bead| {
@@ -193,6 +207,7 @@ impl Env {
             repo_root: &*self.repo_root,
             hold: &*self.hold,
             bead_state: &*self.bead_state,
+            gate_wait: &*self.gate_wait,
         }
     }
 }

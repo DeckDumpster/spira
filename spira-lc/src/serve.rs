@@ -94,7 +94,12 @@ fn hold_waits(
         .filter(|r| registry.land(r) == "pr")
         .cloned()
         .collect();
-    match store.waits(&pr) {
+    let (open, round_repo) = spira_config::process::cfg("SPIRA_ROUND_VM_STATE_DIR")
+        .map(|dir| spira_config::host_slot::state(std::path::Path::new(&dir)))
+        .unwrap_or_default();
+    // As the gate worker holds gates back: a round that named no repository holds them all.
+    let host_held = |repo: &str| open && round_repo.as_deref().is_none_or(|r| r == repo);
+    match store.waits(&pr, &host_held) {
         Ok(waits) => crate::slow::hold_gauges(crate::control::waits::series(
             &waits,
             &repos,
