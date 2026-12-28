@@ -411,6 +411,8 @@ pub fn main_pid_exe(shown: &str) -> Option<std::path::PathBuf> {
 
 pub struct RealSystemctl {
     pub program: String,
+    /// Each call's deadline, in `timeout` seconds.
+    pub call_secs: String,
 }
 
 impl RealSystemctl {
@@ -420,6 +422,8 @@ impl RealSystemctl {
                 .ok()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "systemctl".into()),
+            // A slow systemd must not fail an activation.
+            call_secs: MAX_UNIT_WAIT.as_secs().to_string(),
         }
     }
 
@@ -427,11 +431,15 @@ impl RealSystemctl {
         self.run_classed(args).map_err(|f| f.said().to_string())
     }
 
-    /// A slow systemd must not fail an activation, so each call waits up to [`MAX_UNIT_WAIT`].
+    /// For a command that is no activation: the ordinary call limit.
+    pub fn brief(mut self) -> RealSystemctl {
+        self.call_secs = spira_config::bounded::CALL_TIMEOUT_SECS.into();
+        self
+    }
+
     fn call(&self, args: &[&str]) -> std::io::Result<std::process::Output> {
-        let secs = MAX_UNIT_WAIT.as_secs().to_string();
         said_while(&format!("`systemctl {}`", args.join(" ")), || {
-            spira_config::bounded::bounded_for(&self.program, &secs)
+            spira_config::bounded::bounded_for(&self.program, &self.call_secs)
                 .arg("--user")
                 .args(args)
                 .output()

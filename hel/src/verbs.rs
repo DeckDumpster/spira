@@ -46,12 +46,20 @@ pub fn stop_holder_in(
             failed.push(format!("{unit}: {}", e.0));
         }
     };
-    let live = |unit: &str| {
-        runtime::units::asked_again(|| units.facts(&UnitHandle::named(unit)).map_err(|e| e.0))
-            .map_or(true, |f| runtime::units::is_live(f.state))
+    // An unread unit counts as live; the tries are what ask it again.
+    let silent = std::cell::Cell::new(false);
+    let live = |unit: &str| match units.facts(&UnitHandle::named(unit)) {
+        Ok(f) => runtime::units::is_live(f.state),
+        Err(e) => {
+            silent.set(silent.get() || runtime::units::unanswered(&e.0));
+            true
+        }
     };
     match reap::stop_occupants(proc_root, run, id, &mut stop, &live, tries, settle) {
         Ok(()) => Ok(()),
+        Err(left) if silent.get() => Err(format!(
+            "systemd is not answering, so whether {id}'s unit(s) {left:?} stopped is not known yet; run it again"
+        )),
         Err(left) if failed.is_empty() => Err(format!(
             "{id} still has live unit(s) {left:?} after the unit stop"
         )),
@@ -153,10 +161,10 @@ pub fn reap_landed_branch(
 
 /// The host's unit manager.
 pub fn default_units() -> Result<Box<dyn Units>, String> {
-    let units = runtime::units::connect(Arc::new(runtime::ports::WallClock));
-    units
-        .map(|u| Box::new(u) as Box<dyn Units>)
-        .map_err(|e| e.0)
+    runtime::units::asked_again(|| {
+        runtime::units::connect(Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)
+    })
+    .map(|u| Box::new(u) as Box<dyn Units>)
 }
 
 /// `hel hand-tree`: a worktree no bead names, cut by hand and held by a unit or a pid.

@@ -735,7 +735,10 @@ impl UnitsPort {
 }
 
 fn host_units() -> Option<Arc<dyn Units>> {
-    runtime::units::session(Arc::new(runtime::ports::WallClock)).ok()
+    runtime::units::asked_again(|| {
+        runtime::units::session(Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)
+    })
+    .ok()
 }
 
 /// Stop whatever still works on `id`: the claim's holder file first, then the unit of every
@@ -793,9 +796,10 @@ pub fn stop_occupants_via(
             let _ = u.stop(&UnitHandle::named(unit));
         }
     };
+    // An unread unit counts as live; the tries below are what ask it again.
     let live = |unit: &str| {
         port.as_ref().is_none_or(|u| {
-            runtime::units::asked_again(|| u.facts(&UnitHandle::named(unit)).map_err(|e| e.0))
+            u.facts(&UnitHandle::named(unit))
                 .map_or(true, |f| runtime::units::is_live(f.state))
         })
     };

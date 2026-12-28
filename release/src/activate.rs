@@ -2090,7 +2090,8 @@ pub fn ensure_new_units(cfg: &Config, sha: &str) -> Result<(), String> {
     }
     // Only the activation waits long for systemd; the landing pass runs unit-ensure without this.
     let args = ["--retire", WAIT_FOR_SYSTEMD];
-    let status = run_new_release(cfg, &rel, "unit-ensure", &args, MAX_UNIT_WAIT)?;
+    // No limit on the whole step: each of its calls to systemd has its own.
+    let status = run_new_release(cfg, &rel, "unit-ensure", &args, Duration::ZERO)?;
     if status.success() {
         return Ok(());
     }
@@ -2137,11 +2138,13 @@ fn run_new_release(
     bound: Duration,
 ) -> Result<std::process::ExitStatus, String> {
     let bin = rel.join("bin").join(tool);
-    // batch-job: one step of the new release's own, bounded by timeout(1)
+    // batch-job: one step of the new release's own; a zero bound is none to timeout(1)
     let mut cmd = spira_config::bounded::timeout();
     cmd.arg(bound.as_secs().to_string()).arg(&bin).args(args);
-    // Live, so that what the step is waiting on is seen while it waits.
-    cmd.stderr(std::process::Stdio::inherit());
+    if args.contains(&WAIT_FOR_SYSTEMD) {
+        // Live, so that what the step is waiting on is seen while it waits.
+        cmd.stderr(std::process::Stdio::inherit());
+    }
     in_release(&mut cmd, cfg, rel)?;
     let out = cmd
         .counted()
