@@ -1404,6 +1404,7 @@ fn inside(
         "GIT_COMMITTER_EMAIL",
         spira_config::shares::JOBS_ENV,
         "RUST_TEST_THREADS",
+        "NEXTEST_TEST_THREADS",
         spira_config::shares::TESTS_ENV,
     ]
     .iter()

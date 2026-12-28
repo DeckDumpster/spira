@@ -19,11 +19,16 @@ pub struct Shares {
 
 impl Shares {
     /// The environment a session is started with.
-    pub fn env(&self) -> [(String, String); 3] {
+    pub fn env(&self) -> [(String, String); 4] {
         [
             (JOBS_ENV.into(), self.jobs.to_string()),
             (
                 "RUST_TEST_THREADS".into(),
+                crate::admission::RUN_TEST_THREADS.to_string(),
+            ),
+            // nextest counts the cores itself unless told.
+            (
+                "NEXTEST_TEST_THREADS".into(),
                 crate::admission::RUN_TEST_THREADS.to_string(),
             ),
             (TESTS_ENV.into(), self.tests.to_string()),
@@ -87,7 +92,7 @@ pub fn published(bases: &[PathBuf]) -> Result<Shares, String> {
 }
 
 /// The hand-over for a host caller starting work outside a builder, from the configured bases.
-pub fn configured() -> Result<[(String, String); 3], String> {
+pub fn configured() -> Result<[(String, String); 4], String> {
     let bases = crate::process::cfg(crate::build_dir::BASE_ENV)?;
     Ok(published(&crate::build_dir::parse_bases(&bases))?.env())
 }
