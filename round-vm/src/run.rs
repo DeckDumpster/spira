@@ -734,6 +734,7 @@ macro_rules! unit_env_words {
         concat!(r#"env -i RUST_TEST_THREADS="#, spira_config::run_test_threads_literal!(), r#" CARGO_BUILD_JOBS="$(nproc)" HOME="$HOME" PATH="$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
         CARGO_HOME="$CARGO_HOME" RUSTC_WRAPPER="${RUSTC_WRAPPER:-}" SCCACHE_IGNORE_SERVER_IO_ERROR=1 SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-}" \
         SCCACHE_WEBDAV_ENDPOINT="${SCCACHE_WEBDAV_ENDPOINT:-}" SCCACHE_WEBDAV_KEY_PREFIX="${SCCACHE_WEBDAV_KEY_PREFIX:-}" \
+        "#, spira_config::base_dirs_words!("$PWD", "${CARGO_TARGET_DIR:-$PWD/target}"), r#" \
         ${SPIRA_TEST_DOCKER_HOST:+SPIRA_TEST_DOCKER_HOST="$SPIRA_TEST_DOCKER_HOST"} \
         ${SPIRA_TEST_DOCKER_BIN:+SPIRA_TEST_DOCKER_BIN="$SPIRA_TEST_DOCKER_BIN"} \
         ${ROUND_TEST_DOCKER_LOCKED:+ROUND_TEST_DOCKER_LOCKED="$ROUND_TEST_DOCKER_LOCKED"} \
@@ -1211,6 +1212,9 @@ export SCCACHE_IGNORE_SERVER_IO_ERROR=1
 export SCCACHE_WEBDAV_ENDPOINT="http://${host_addr}:9431"
 export SCCACHE_WEBDAV_KEY_PREFIX="/"
 export SCCACHE_ERROR_LOG="$HOME/sccache-error.log"
+export "#,
+    spira_config::base_dirs_words!("$HOME/round-work", "$HOME/round-work/target"),
+    r#"
 sccache_mode="with sccache"
 if ! sccache_begin; then
     echo "round-vm: sccache server would not start; building WITHOUT sccache (cold, slower)" >&2

@@ -15,7 +15,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 spira-provider-sdk = { path = "../spira-provider-sdk" }
-spira-test-id = { path = "../spira-test-id" }
 
 [dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
