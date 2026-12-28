@@ -248,7 +248,7 @@ fn a_bump_bead_filed_outside_the_ledger_is_amended_not_duplicated() {
     let foreign = vec![(
         "old".to_string(),
         "sp-hand".to_string(),
-        "Bump Rust toolchain 1.82.0 -> 1.99.1".to_string(),
+        "Bump Rust toolchain 1.82.0 -> 1.101.0".to_string(),
     )];
     let w = Fake {
         rust: Some("1.94.0".into()),
@@ -264,7 +264,7 @@ fn a_bump_bead_filed_outside_the_ledger_is_amended_not_duplicated() {
 #[test_id(t40lxrt)]
 #[test]
 fn names_bump_needs_the_runtime_and_a_bump_word() {
-    assert!(names_bump("bump rust 1.82.0 to 1.99.1", Runtime::Rust));
+    assert!(names_bump("bump rust 1.82.0 to 1.101.0", Runtime::Rust));
     assert!(names_bump("Upgrade the Rust toolchain", Runtime::Rust));
     assert!(!names_bump("bump node 18 to 22", Runtime::Rust));
     assert!(!names_bump("rust build is slow", Runtime::Rust));

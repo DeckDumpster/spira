@@ -10629,7 +10629,7 @@ fn absolve_clears_a_red_only_the_gate_recorded() {
     assert!(!rec.exists());
 }
 
-const OWN_IMAGE: &str = "docker.io/library/rust:1.99.1-bookworm";
+const OWN_IMAGE: &str = "docker.io/library/rust:1.101.0-bookworm";
 
 pub(super) fn declare_own_testenv(t: &T) {
     let wt = PathBuf::from(&kv_of(t, "round")["worktree"]);
