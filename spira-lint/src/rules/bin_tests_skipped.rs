@@ -13,7 +13,7 @@ const ROOT: &str = "Cargo.toml";
 
 /// The first test, as (fn name, file), in the crate rooted at `root` and the files it loads.
 /// Test-gated modules are followed too: their tests are skipped like any other.
-fn first_test(tree: &Tree, root: &str) -> Result<Option<(String, String)>, LintError> {
+pub(crate) fn first_test(tree: &Tree, root: &str) -> Result<Option<(String, String)>, LintError> {
     if tree.entry(root).is_none() {
         return Err(LintError::Refused(format!(
             "{root}: bin source is not in the walk"
@@ -70,7 +70,7 @@ fn test_key_line(manifest: &str, nth: usize) -> Option<usize> {
     None
 }
 
-fn parse(path: &str, text: &str) -> Result<toml::Table, LintError> {
+pub(crate) fn parse(path: &str, text: &str) -> Result<toml::Table, LintError> {
     text.parse()
         .map_err(|e| LintError::Refused(format!("{path}: {e}")))
 }

@@ -5,6 +5,7 @@ pub mod bd_stdin_lint;
 pub mod bdq_read;
 pub mod bdq_resolve;
 pub mod bin_tests_skipped;
+pub mod bin_without_tests;
 pub mod chmod_exec_leak;
 pub mod cockpit_no_bd;
 pub mod cockpit_no_round_files;

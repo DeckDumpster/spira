@@ -118,7 +118,7 @@ Everything else is dropped, so a violation already on the base never fails a bra
 run without `--diff` is where such a violation is judged. Fourteen rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
-`otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
+`otel-binaries`, `bin-tests-skipped`, `bin-without-tests`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
 `workspace-license`, `persona-prompt-refs`, `published-command-refs` and `new-shell-suite`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
@@ -133,6 +133,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `bdq-read` | A new raw read of bead content outside the store's own code. | `spira-lint/bdq-read-allow` (a count of sites); line marker `BDQ_READ_CONSIDERED="<why>"` |
 | `bdq-resolve` | Rust source outside test modules that resolves `bdq` or runs `gh` through it. `spira-lint/` is exempt: its fixtures name what it refuses. | none |
 | `bin-tests-skipped` | A `[[bin]]` marked `test = false` whose source holds tests, which would then never run. | none |
+| `bin-without-tests` | A bin whose source holds no test and is not marked `test = false`, or a `test = false` `[lib]` that holds tests. | count list `spira-lint/bin-without-tests-allow` |
 | `chmod-exec-leak` | Test code that writes an executable fixture and sets its mode by hand instead of through `testkit::write_exe`. | `spira-lint/chmod-exec-leak-allow` |
 | `cockpit-no-bd` | Anything under `cockpit/` or `cockpit-collect/` invoking the bead tool; bead state comes through `spira-lc`. | none |
 | `cockpit-no-round-files` | Anything under `cockpit/` or `cockpit-collect/` reading a round's pass from a file instead of the batch row. | none |

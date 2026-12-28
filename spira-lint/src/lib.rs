@@ -390,6 +390,7 @@ pub const BASE_RELATIVE: &[&str] = &[
     "workflow-config",
     "otel-binaries",
     "bin-tests-skipped",
+    "bin-without-tests",
     "journal-reads",
     "release-tool-exec",
     "bare-unit-name",
@@ -772,6 +773,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
         rules::bin_tests_skipped::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/bin_tests_skipped.rs", r)),
+    );
+    all.extend(
+        rules::bin_without_tests::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/bin_without_tests.rs", r)),
     );
     all.extend(
         rules::chmod_exec_leak::rules()
