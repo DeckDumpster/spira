@@ -481,6 +481,12 @@ pub trait UnitChanges: Send + Sync {
     /// Drains the signals held now, reading no unit: true when one reports a change. A service or
     /// timer saying what it last said is none: loading any unit makes the manager say it again.
     fn drain_changes(&self) -> Result<bool>;
+
+    /// [`drain_changes`](Self::drain_changes), counting a unit's own signals only when `wanted`
+    /// takes its name. A backend whose signals name no unit counts every one.
+    fn drain_matching(&self, _wanted: &dyn Fn(&str) -> bool) -> Result<bool> {
+        self.drain_changes()
+    }
 }
 
 /// The `topic.changed` a unit's end arrives as, for a test or the simulator.
@@ -3277,6 +3283,10 @@ mod systemd {
         }
 
         fn drain_changes(&self) -> Result<bool> {
+            self.drain_matching(&|_| true)
+        }
+
+        fn drain_matching(&self, wanted: &dyn Fn(&str) -> bool) -> Result<bool> {
             let mut bus = lock(&self.bus);
             let mut said = lock(&self.said);
             let mut changed = false;
@@ -3295,8 +3305,16 @@ mod systemd {
                         .body
                         .get(2)
                         .and_then(Val::as_str)
-                        .is_some_and(service_or_timer),
-                    Some("PropertiesChanged") => news(&mut said, &m),
+                        .is_some_and(|n| service_or_timer(n) && wanted(n)),
+                    Some("PropertiesChanged") => {
+                        let ours = m
+                            .path
+                            .as_deref()
+                            .and_then(unit_run::watch::unit_name)
+                            .is_some_and(|n| wanted(&n));
+                        // Heard either way, so a later repeat is still a repeat.
+                        news(&mut said, &m) && ours
+                    }
                     _ => false,
                 };
             }
@@ -3532,6 +3550,14 @@ impl Backend {
             Backend::Process(u) => u.clone(),
             Backend::Systemctl(u) => u.clone(),
             Backend::Session(u) => u.clone(),
+        }
+    }
+
+    /// The manager's signals of unit changes; `None` for a backend that sends none.
+    pub fn changes(&self) -> Option<Arc<dyn UnitChanges>> {
+        match self {
+            Backend::Session(u) => Some(u.clone()),
+            _ => None,
         }
     }
 
@@ -6482,6 +6508,31 @@ mod tests {
                 ],
                 ..manager_signal("NameOwnerChanged")
             }
+        }
+
+        #[test_id(tw8nc3q)]
+        #[test]
+        fn a_matching_drain_counts_the_wanted_units_and_every_change_of_the_manager_itself() {
+            let f = Fake::default();
+            let u = f.units();
+            u.follow_changes().unwrap();
+            let said = |name: &str, state: &str| {
+                changed(
+                    &unit_run::dbus::unit_object_path(name),
+                    d(&[("ActiveState", Val::S(state.into()))]),
+                )
+            };
+            let drain = |m: Msg| {
+                f.signal(m);
+                u.drain_matching(&|n| n.starts_with("spira-dwarf-"))
+                    .unwrap()
+            };
+            assert!(drain(said("spira-dwarf-a.service", "active")));
+            assert!(drain(said("spira-dwarf-a.service", "inactive")));
+            assert!(drain(job_removed("spira-dwarf-a.service", "done")));
+            assert!(!drain(said("cron.service", "active")));
+            assert!(!drain(job_removed("cron.service", "done")));
+            assert!(drain(manager_signal("Reloading")));
         }
 
         #[test_id(tmdw3wm)]
