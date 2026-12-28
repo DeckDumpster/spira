@@ -153,7 +153,7 @@ printf 'build-fence: cargo check %s\n' "${scope[*]}" >&2
 stream="$CARGO_TARGET_DIR/build-fence.$$.json"
 errs="$CARGO_TARGET_DIR/build-fence.$$.err"
 trap 'rm -f "$stream" "$errs"' EXIT
-"$CARGO_BIN" check -j "$(nproc)" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json >"$stream" 2>"$errs"; rc=$?
+"$CARGO_BIN" check -j "${CARGO_BUILD_JOBS:?was not handed over}" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json >"$stream" 2>"$errs"; rc=$?
 # `work checks` reads from it what this row recompiled.
 [ ! -f "$CARGO_TARGET_DIR/spira-row-units" ] || cat "$stream" >> "$CARGO_TARGET_DIR/spira-row-units"
 if [ "$rc" -ne 0 ]; then

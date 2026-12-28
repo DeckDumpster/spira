@@ -771,7 +771,7 @@ container_run() {
     shift 2
     rm -rf "$res"
     # No cached verdict: a rerun of this tree runs them again.
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" "$tenv" --runner container --suites unit-tests --tests "$names" "$@" || rc=$?
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" SPIRA_TESTS_AT_ONCE=1 "$tenv" --runner container --suites unit-tests --tests "$names" "$@" || rc=$?
     cat "$res"/*/unit-tests.sh.out 2>/dev/null
     case "$rc" in 0 | 1) return "$rc" ;; *) return 3 ;; esac
 }
@@ -925,6 +925,7 @@ unset SPIRA_HOME
     system_path!(),
     pass_home_export!(),
     r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
+export SPIRA_TESTS_AT_ONCE="$maxpar"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
 deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}" resume_pass="${34:-}" upgrade_item="${35:-}"
 probe_fixture=""

@@ -41,6 +41,11 @@ pub(crate) fn complete_vars() -> BTreeMap<String, String> {
         .collect()
 }
 
+pub(crate) fn publish_shares(base: &std::path::Path) {
+    spira_config::shares::publish(base, &spira_config::shares::Shares { jobs: 6, tests: 3 })
+        .unwrap();
+}
+
 /// `Run::verdict` end to end over fakes: which directory the dirty guard reads, and whether a
 /// dirty tree reaches `bead_reopen`/`requeue`. No process, no repository.
 pub(crate) mod verdict_run {
@@ -2544,6 +2549,7 @@ pub(crate) mod verdict_run {
         vars.insert("SPIRA_REPO".into(), "shared".into());
         vars.insert("SPIRA_RUN".into(), "run/spira".into());
         vars.insert("SPIRA_DWARF_BUILD_BASE".into(), base.display().to_string());
+        crate::tests::publish_shares(&base);
         vars.insert("SPIRA_DWARF_BUILD_BUDGET_GIB".into(), "60".into());
         let _env = testkit::env(&[(
             spira_config::process::TOML_ENV,
@@ -2645,7 +2651,16 @@ pub(crate) mod verdict_run {
                     r.rune.name = "mender".into();
                 }
                 r.rune.env = declared.iter().map(|k| k.to_string()).collect();
+                r.conf.v.insert(
+                    spira_config::build_dir::BASE_ENV.into(),
+                    w.join("builds").display().to_string(),
+                );
                 if builds {
+                    spira_config::shares::publish(
+                        &w.join("builds"),
+                        &spira_config::shares::Shares { jobs: 6, tests: 3 },
+                    )
+                    .unwrap();
                     r.s.build_dir = Some(
                         spira_config::build_dir::lease_for(
                             &[w.join("builds")],
@@ -2706,6 +2721,10 @@ pub(crate) mod verdict_run {
         let env = session_env_of(true);
         assert_eq!(env.get("CARGO_BUILD_JOBS").map(String::as_str), Some("6"));
         assert_eq!(env.get("RUST_TEST_THREADS").map(String::as_str), Some("4"));
+        assert_eq!(
+            env.get("SPIRA_TESTS_AT_ONCE").map(String::as_str),
+            Some("3")
+        );
         assert!(
             !env.contains_key("CARGO_INCREMENTAL") && !env.contains_key("CARGO_BUILD_INCREMENTAL"),
             "{env:?}"
@@ -4269,6 +4288,7 @@ pub(crate) mod verdict_run {
                 r.rune.builds = true;
                 r.rune.reactive = true;
                 r.s.repo_name = "spira".into();
+                crate::tests::publish_shares(&root.join("build"));
                 r.conf.v.insert(
                     spira_config::build_dir::BASE_ENV.into(),
                     root.join("build").display().to_string(),
@@ -6193,6 +6213,7 @@ pub(crate) mod verdict_run {
         vars.insert("SPIRA_TOML".into(), toml.display().to_string());
         vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
         vars.insert("SPIRA_DWARF_BUILD_BASE".into(), base.display().to_string());
+        crate::tests::publish_shares(&base);
         vars.insert("SPIRA_RAPID_RECUR_THRESHOLD".into(), "3".into());
         let ledger = dir.path().join("dwarf-ledger.log");
         std::fs::write(&ledger, prior).unwrap();

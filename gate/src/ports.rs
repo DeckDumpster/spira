@@ -342,7 +342,6 @@ pub trait World {
     /// The Collector's OTLP/HTTP address; empty sends no `test.result` record.
     fn otlp_endpoint(&self) -> String;
     /// The host's one-minute load average; `None` where it cannot be read.
-    fn load1(&self) -> Option<f64>;
     /// This process's cgroup counters now; `None` where they cannot be read.
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         None

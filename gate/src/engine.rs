@@ -2053,7 +2053,7 @@ impl<'w, W: World> Trial<'w, W> {
         let tiers_file = self.s.tiers_file.clone();
         self.s.ran_testenv =
             build_phase.is_some() || compose::gate_string(&comp, &cmd).0.contains("testenv");
-        let mut test_steps: Vec<(String, Option<f64>)> = Vec::new();
+        let mut test_steps: Vec<String> = Vec::new();
         let (rc, out, ph, tiers) = {
             let (run_dir, machine, op_marks) = (
                 Path::new(&self.s.run),
@@ -2075,10 +2075,9 @@ impl<'w, W: World> Trial<'w, W> {
                 }
             };
             self.s.setup_secs = w.now().saturating_sub(self.s.start);
-            let report = !w.otlp_endpoint().trim().is_empty();
             let steps = &mut test_steps;
             let mut tested = |o: &str| {
-                steps.push((o.to_string(), if report { w.load1() } else { None }));
+                steps.push(o.to_string());
             };
             let mut run = |envs: Vec<(String, String)>| {
                 run_composed(
@@ -2138,7 +2137,7 @@ impl<'w, W: World> Trial<'w, W> {
                 gate: &self.s.key,
                 tree: &merged_tree,
             };
-            for (step, load1) in test_steps
+            for step in test_steps
                 .iter()
                 .filter(|_| !w.otlp_endpoint().trim().is_empty())
             {
@@ -2149,7 +2148,6 @@ impl<'w, W: World> Trial<'w, W> {
                     *targets,
                     &judged,
                     step,
-                    *load1,
                     &mut self.s.test_events,
                 );
             }

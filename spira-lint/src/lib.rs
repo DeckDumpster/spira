@@ -1205,11 +1205,7 @@ pub fn run(tree: &Tree, rules: &[Box<dyn Rule>]) -> Vec<RuleResult> {
             report: r.report(),
         }
     };
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(MAX_WORKERS)
-        .min(rules.len());
+    let workers = MAX_WORKERS.min(rules.len());
     if workers <= 1 {
         return rules.iter().map(|r| one(r.as_ref())).collect();
     }

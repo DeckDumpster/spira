@@ -595,11 +595,6 @@ fn trim_nl(s: String) -> String {
     s.trim_end_matches('\n').to_string()
 }
 
-/// This box's one-minute load average.
-pub fn load1() -> Option<f64> {
-    spira_config::proc_table::load_average()
-}
-
 /// An unreadable key sends nothing, as an empty one does.
 pub fn collector_endpoint(read: impl FnOnce(&str) -> Result<String, String>) -> String {
     read("SPIRA_OTEL_COLLECTOR_ENDPOINT").unwrap_or_default()
@@ -1116,9 +1111,6 @@ impl World for Real {
     }
     fn otlp_endpoint(&self) -> String {
         collector_endpoint(spira_config::process::cfg)
-    }
-    fn load1(&self) -> Option<f64> {
-        load1()
     }
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         spira_otel::cgroup::Mark::own()

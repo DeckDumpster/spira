@@ -682,6 +682,13 @@ fn run_foreign(
     let pending = std::sync::Mutex::new(Vec::<String>::new());
     let waited_for = std::sync::Mutex::new(None::<String>);
     let owner = session_owner(deps);
+    let jobs = match shares::handed(shares::JOBS_ENV, (deps.env)(shares::JOBS_ENV).as_deref()) {
+        Ok(n) => n as usize,
+        Err(e) => {
+            stderr(&format!("batch: {e}"));
+            return Finish::fault(2, "no-jobs", 0);
+        }
+    };
     let runner = foreign::TierRun {
         cache: &cache,
         rt: deps.rt,
@@ -699,7 +706,7 @@ fn run_foreign(
             }
             pending.lock().unwrap().push(m.to_string())
         },
-        cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        cores: jobs,
         concurrent: if share.is_some() { 1 } else { tiers.len() },
         pids_limit: s.pids_limit,
         deny_list: deny.as_ref().map(|(path, _)| path.as_path()),

@@ -25,6 +25,10 @@ Add only what the builder would otherwise have to guess. Don't describe how
 to build it. Don't split the request, combine it with another, or create
 new work.
 
+A builder never measures hardware or timing. A check that asks one to goes
+back as a question: rewrite it, or give the measuring to the Concierge or a
+spike.
+
 Waits for: other open work this can't be finished without.
 
 Priority:

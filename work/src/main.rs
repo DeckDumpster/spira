@@ -2082,7 +2082,6 @@ impl RowLog {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok());
         let staged = row.deferred_to.is_some();
-        let load1 = work::load1_now();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -2105,7 +2104,6 @@ impl RowLog {
             staged,
             ran_s,
             budget_s: row.budget_ms.div_ceil(1000),
-            load1,
             record: record.as_ref(),
             units: units.as_ref(),
             deferred_to: row.deferred_to.as_deref(),

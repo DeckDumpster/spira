@@ -1371,10 +1371,6 @@ impl World for Fake {
     fn otlp_endpoint(&self) -> String {
         self.otlp_endpoint.borrow().clone()
     }
-    fn load1(&self) -> Option<f64> {
-        self.load_reads.set(self.load_reads.get() + 1);
-        Some(3.25)
-    }
     fn input_trees(&self, _: &Path, tree: &str) -> Result<String, String> {
         assert_eq!(tree, "mergedtree", "the hashes read the merged tree");
         Ok(self.ls_tree_inputs.borrow().clone())
