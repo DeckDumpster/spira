@@ -365,7 +365,7 @@ fn session_hooks_are_registered_through_the_release_link() {
             .to_string()
             .matches("\"command\":")
             .count(),
-        3,
+        4,
         "{}",
         o.out
     );
