@@ -1379,6 +1379,38 @@ mod tests {
         assert!(!alive(pid));
     }
 
+    #[test_id(t94omph)]
+    #[test]
+    fn a_reaped_leader_whose_group_still_has_a_member_is_not_alive() {
+        use std::os::unix::process::CommandExt;
+        let mut leader = ChildGuard::spawn(std::process::Command::new("sleep").arg("600"));
+        let pid = leader.id();
+        let mut member = std::process::Command::new("sleep")
+            .arg("600")
+            .process_group(pid as i32)
+            .spawn()
+            .unwrap();
+        // Kills the group and reaps the leader; the member stays a zombie until waited for.
+        leader.kill();
+        assert!(!alive(pid));
+        member.wait().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test_id(tzqqz0g)]
+    #[test]
+    #[should_panic(expected = "watch ")]
+    fn a_thread_that_is_not_a_process_is_an_error_not_a_dead_process() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (_hold, held) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            // SAFETY: gettid takes nothing.
+            tell.send(unsafe { libc::gettid() } as u32).unwrap();
+            let _ = held.recv();
+        });
+        alive(told.recv().unwrap());
+    }
+
     #[test_id(tkwjzwz)]
     #[test]
     fn a_child_that_has_exited_and_not_been_reaped_is_not_alive() {
