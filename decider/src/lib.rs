@@ -626,6 +626,8 @@ pub enum Watch {
     /// The nearest existing directory above each agent program named by a path: each persona's own
     /// `agent` and the declared config key `SPIRA_AGENT`.
     AgentDirs,
+    /// The path under each word of the declared config key's value.
+    EachPathUnder(&'static str, &'static str),
     /// Each configured build-output base and the directories below it down to this many levels.
     BuildBases(usize),
     /// The directory `<root>/<value of the declared config key>` and the directories below it down

@@ -535,16 +535,12 @@ impl Real {
         cleaned.map(drop)
     }
 
-    /// Release a pool lease, send its one report and say which surplus folders went.
+    /// Release a pool lease and send its one report.
     fn release_lease(&self, lease: spira_config::build_dir::Lease, bead: &str) {
         let report = lease.report(bead);
-        let released = lease.release();
+        lease.release();
         eprintln!("{report}");
         spira_config::build_dir::meter_report(&report);
-        for gone in &released.deleted {
-            self.eprint(&format!("gate: {gone}"));
-        }
-        spira_config::build_dir::meter_evictions(&released.deleted);
     }
 
     fn git(&self, repo: &Path) -> Command {
@@ -2327,42 +2323,6 @@ mod tests {
         assert!(real.leases.borrow().is_empty());
     }
 
-    #[test_id(tltngq9)]
-    #[test]
-    fn a_gates_release_of_a_builder_directory_deletes_the_repositorys_surplus_folder() {
-        let p = pool("exit 0\n");
-        let two = ["a", "b"].map(|w| {
-            spira_config::build_dir::lease_for(
-                &p.bases,
-                w,
-                "r",
-                2,
-                spira_config::build_dir::HolderKind::Hand,
-            )
-            .unwrap()
-        });
-        two.into_iter().for_each(|l| {
-            l.release();
-        });
-        p.real
-            .build_in_bases(&p.tree, &builder(&p), &p.bases)
-            .unwrap();
-        // A day whose newest lease is in the far future and held one folder.
-        std::fs::write(
-            p.bases[0].join("r/peaks.json"),
-            r#"{"version":1,"peaks":[{"at":"2999-01-01T00:00:00.000000000Z","live":1}]}"#,
-        )
-        .unwrap();
-        p.real.release_target(&p.tree, false, false, 1 << 10, "r");
-        assert_eq!(
-            ["r/1", "r/2"]
-                .iter()
-                .filter(|d| p.bases[0].join(d).exists())
-                .count(),
-            1
-        );
-    }
-
     #[test_id(tplaceh)]
     #[test]
     fn a_slot_released_reserved_for_the_bead_is_leased_by_its_gate() {
@@ -2379,7 +2339,6 @@ mod tests {
         .ok()
         .unwrap()
         .release_reserved("sp-a")
-        .1
         .unwrap();
         let line = p
             .real
@@ -2600,7 +2559,6 @@ mod tests {
         bd::lease_for(&p.bases, "sp-a", "r", 4, bd::HolderKind::Hand)
             .unwrap()
             .release_reserved("sp-a")
-            .1
             .unwrap();
         let _next = bd::lease_for(&p.bases, "sp-next", "r", 4, bd::HolderKind::Hand).unwrap();
         assert_eq!(prepare(&p, &p.tree, Some(&b)), BuildDir::Builder);

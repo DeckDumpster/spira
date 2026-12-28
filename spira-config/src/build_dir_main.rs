@@ -149,26 +149,10 @@ fn hold(args: &[String]) -> Result<(), String> {
     }
     let dir = lease.dir().to_path_buf();
     let report = lease.report(who);
-    let released = lease.release();
-    eprintln!(
-        "released build directory {}: {}",
-        dir.display(),
-        released.trimmed
-    );
+    lease.release();
+    eprintln!("released build directory {}", dir.display());
     log_report(&report);
     bd::meter_report(&report);
-    released.deleted.iter().for_each(|d| eprintln!("{d}"));
-    bd::meter_evictions(&released.deleted);
-    if let Some(bases) = spira_config::process::cfg(bd::BASE_ENV)
-        .ok()
-        .map(|v| bd::parse_bases(&v))
-    {
-        bd::reap_in_background(&bases);
-        let budget = spira_config::process::cfg_parse::<i64>(bd::BUDGET_ENV)
-            .unwrap_or(0)
-            .max(0) as u64;
-        bd::meter(&bases, &dir, budget.saturating_mul(1 << 30));
-    }
     Ok(())
 }
 
@@ -246,22 +230,6 @@ fn take(
             );
         }
     }
-    let budget = spira_config::process::cfg_parse::<i64>(bd::BUDGET_ENV)?.max(0) as u64;
-    let budget = budget.saturating_mul(1 << 30);
-    let registry = spira_config::repos::Registry::from_env(
-        std::env::vars().collect(),
-        &spira_config::resolve::locate_home_for_process()?,
-    );
-    let (deleted, refused) = bd::evict_at_lease(&bases, budget, &registry);
-    for line in refused
-        .into_iter()
-        .chain(deleted.iter().map(ToString::to_string))
-    {
-        let _ = writeln!(out, "# {line}");
-    }
-    bd::meter_evictions(&deleted);
-    bd::reap_in_background(&bases);
-    bd::meter(&bases, lease.dir(), budget);
     let _ = writeln!(out, "{}\t{}", lease.start(), lease.dir().display());
     let _ = out.flush();
     Ok(lease)
