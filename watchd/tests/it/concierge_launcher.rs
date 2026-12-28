@@ -1260,7 +1260,8 @@ fn a_client_its_pane_started_is_no_stray_and_one_of_no_pane_is() {
     let fx = Fx::new();
     let d = fx.path().to_path_buf();
     // The client reads its input until this test lets it go.
-    let script = "exec 3<&0; sh -c 'read x' x --remote-control \"$1\" <&3 & echo $!; wait";
+    // The client says its own pid, so it is the client by the time the pid is read.
+    let script = "exec 3<&0; sh -c 'echo $$; read x' x --remote-control \"$1\" <&3 & wait";
     let mut pane = Command::new("sh")
         .args(["-c", script, "sh"])
         .arg(fx.session())
@@ -1272,11 +1273,6 @@ fn a_client_its_pane_started_is_no_stray_and_one_of_no_pane_is() {
     std::io::BufReader::new(pane.stdout.take().unwrap())
         .read_line(&mut client)
         .unwrap();
-    let named = |c: Vec<u8>| c.windows(16).any(|w| w == b"--remote-control");
-    let pid = client.trim().parse().unwrap();
-    while !spira_config::proc_table::cmdline(pid).is_ok_and(named) {
-        std::thread::yield_now();
-    }
     let stray = fx.concierge(&["_stray-holders"], &[]);
     testkit::write_exe(
         d.join("bin/tmux"),
