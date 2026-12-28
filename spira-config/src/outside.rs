@@ -187,24 +187,26 @@ mod tests {
     fn a_change_past_its_limit_is_killed_with_its_children_and_says_so() {
         let dir = testkit::TempDir::new("outside-limit");
         let left = dir.path().join("left");
-        let out = change_within("sh", Duration::from_millis(100))
-            .args(["-c", "sleep 30 & echo $! >\"$1\"; wait", "sh"])
-            .arg(&left)
-            .output()
-            .unwrap();
+        // The child's child holds none of our pipes: `output` would wait for one that survived.
+        let script = "sleep 300 >/dev/null 2>&1 & echo $! >\"$1\"; wait";
+        // A loaded host can reach a short limit before the shell has started its child.
+        let (out, limit, child) = ["0.1", "1", "5"]
+            .into_iter()
+            .find_map(|limit| {
+                let out = change_within("sh", limit_named(limit))
+                    .args(["-c", script, "sh"])
+                    .arg(&left)
+                    .output()
+                    .unwrap();
+                let child = std::fs::read_to_string(&left).ok()?;
+                Some((out, limit, child.trim().parse::<u32>().ok()?))
+            })
+            .expect("the shell never started its child");
         assert_eq!(out.status.code(), Some(EXIT_DEADLINE));
         let said = String::from_utf8_lossy(&out.stderr);
-        assert!(said.contains("was killed at its 0.1s deadline"), "{said}");
-        let child = std::fs::read_to_string(&left).unwrap();
-        let stat = std::fs::read_to_string(
-            Path::new(spira_provider_sdk::paths::PROC)
-                .join(child.trim())
-                .join("stat"),
-        );
-        assert!(
-            stat.map_or(true, |s| s.contains(") Z ")),
-            "the child's child outlived the limit"
-        );
+        let want = format!("was killed at its {limit}s deadline");
+        assert!(said.contains(&want), "{said}");
+        assert!(testkit::gone(child), "the child's child outlived the limit");
     }
 
     #[test_id(tcd34py)]
