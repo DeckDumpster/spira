@@ -1157,6 +1157,45 @@ mod tests {
         }
     }
 
+    struct Silent;
+    impl Units for Silent {
+        fn start(&self, _: &runtime::units::UnitSpec) -> runtime::Result<UnitHandle> {
+            panic!("a silent manager is told to start nothing")
+        }
+        fn stop(&self, _: &UnitHandle) -> runtime::Result<()> {
+            panic!("a silent manager is told to stop nothing")
+        }
+        fn restart(&self, _: &UnitHandle) -> runtime::Result<()> {
+            panic!("a silent manager is told to restart nothing")
+        }
+        fn facts(&self, _: &UnitHandle) -> runtime::Result<UnitFacts> {
+            Err(runtime::RuntimeError::new(
+                "systemd: GetAll: no reply within 5s",
+            ))
+        }
+    }
+
+    #[test_id(tv5m1qz)]
+    #[test]
+    fn a_manager_that_does_not_reply_is_said_to_be_silent_and_opens_no_incident() {
+        let tmp = testkit::TempDir::new("watchdog");
+        let c = cfg(tmp.path());
+        let clock = VirtualClock::new(1_000_000);
+        let e = pass(
+            &c,
+            &Deps {
+                clock: &clock,
+                units: &Silent,
+                status: &Fixed(RefCell::new(Reading::Unreachable("refused".into()))),
+                marker: &Marker(None),
+                pager: &Bodies::default(),
+            },
+        )
+        .unwrap_err();
+        assert!(e.starts_with("systemd is not answering"), "{e}");
+        assert!(!c.incident.exists());
+    }
+
     #[derive(Default)]
     struct Bodies(RefCell<Vec<String>>, RefCell<bool>);
     impl Pager for Bodies {

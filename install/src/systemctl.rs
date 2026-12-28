@@ -557,6 +557,15 @@ mod tests {
         n.iter().map(|s| s.to_string()).collect()
     }
 
+    #[test_id(tq3h7wd)]
+    #[test]
+    fn a_waiting_systemctl_outlasts_the_deadline_its_calls_otherwise_have() {
+        let (_d, mut sc, _log) = stub("sleep 1");
+        sc.call_secs = "0.2".into();
+        assert!(sc.enable("a.service").is_err());
+        assert_eq!(sc.waiting().enable("a.service"), Ok(()));
+    }
+
     #[test_id(tb6py11)]
     #[test]
     fn many_units_are_asked_about_in_one_call_and_keep_their_own_answers() {

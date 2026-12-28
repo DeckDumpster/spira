@@ -5922,6 +5922,71 @@ mod tests {
             assert_eq!(w.state("gone.service"), Ok(None));
         }
 
+        const SILENT: &str = "GetAll: no reply within 5s";
+
+        #[test_id(tn6k2vr)]
+        #[test]
+        fn a_unit_whose_read_gets_no_reply_is_unknown_and_not_absent() {
+            let f = Fake::default();
+            let key = format!("GetAll {PATH_X} org.freedesktop.systemd1.Unit");
+            f.errors.lock().unwrap().insert(key.clone(), SILENT.into());
+            let u = f.units();
+            let h = UnitHandle::named("web.service");
+            let e = u.facts(&h).unwrap_err();
+            assert!(super::super::unanswered(&e.0), "{e:?}");
+            f.errors.lock().unwrap().insert(
+                key,
+                "GetAll: org.freedesktop.DBus.Error.UnknownObject".into(),
+            );
+            assert_eq!(u.facts(&h).unwrap().state, UnitState::Absent);
+        }
+
+        #[test_id(tx4p9cm)]
+        #[test]
+        fn a_start_with_no_reply_was_sent_and_a_refused_one_fails() {
+            let f = Fake::default();
+            let u = f.units();
+            let spec = UnitSpec {
+                task: "t".into(),
+                key: "k".into(),
+                argv: vec!["true".into()],
+                env: vec![],
+                cwd: None,
+            };
+            let h = UnitHandle::of("t", "k").unwrap();
+            let key = format!("StartTransientUnit /org/freedesktop/systemd1 {}", h.name);
+            f.errors
+                .lock()
+                .unwrap()
+                .insert(key.clone(), "StartTransientUnit: no reply within 5s".into());
+            assert_eq!(u.start(&spec).unwrap(), h);
+            f.errors.lock().unwrap().insert(
+                key,
+                "StartTransientUnit: org.freedesktop.DBus.Error.InvalidArgs".into(),
+            );
+            assert!(u.start(&spec).is_err());
+        }
+
+        #[test_id(tj8w3fb)]
+        #[test]
+        fn a_question_with_no_reply_is_asked_again_and_a_refusal_is_not() {
+            let asks = |first: &str, silent: u32| {
+                let mut n = 0;
+                let got = super::super::asked_again(|| {
+                    n += 1;
+                    if n <= silent {
+                        Err(first.to_string())
+                    } else {
+                        Ok(())
+                    }
+                });
+                (got.is_ok(), n)
+            };
+            assert_eq!(asks(SILENT, 2), (true, 3));
+            assert_eq!(asks("GetAll: NoSuchUnit", 2), (false, 1));
+            assert_eq!(asks(SILENT, u32::MAX), (false, super::super::ASKS));
+        }
+
         #[test_id(tuo6dtt)]
         #[test]
         fn installed_unit_verbs_are_manager_methods_and_file_changes_reload() {
