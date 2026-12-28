@@ -115,6 +115,11 @@ program that parses the snapshot.
    `health once [rows [cols]]` prints that same tree once, at the size asked, from the same document and
    the pane's saved fold state.
 
+The pane's last section, COST, is what the units that ended in the last hour used: processor time and disk
+bytes for Spira's own, sessions, tests and builds, per bead being worked, or as totals when none is.
+`unit-run` reads each unit's counters once, as it ends, and publishes the sums retained on `cost/units`.
+A service still running is not in them. No counter gives file or folder operations, so those show `?`.
+
 A reader always knows how old its data is: each file is written only when what it shows changes (a heartbeat
 or a repeated rate-limit reading is written only before the copy on file would mislead), and one
 gone unwritten is as old as the scheduler says its writer is overdue. The pane says so after five minutes. A
