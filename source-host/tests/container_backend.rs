@@ -706,10 +706,12 @@ images)
     n=1
     while ! mkdir "call$n" 2>/dev/null; do n=$((n + 1)); done
     case $n in
-    1) setsid sleep 120 & echo $! > detached ;;
-    2) setsid sleep 120 & echo $! > child
-       echo $$ > client
-       : > ready
+    1) mkfifo said
+       setsid sh -c 'echo $$ > said; exec sleep 120' &
+       read -r pid < said
+       echo "$pid" > detached.new && mv detached.new detached ;;
+    2) echo $$ > client
+       setsid sh -c 'echo $$ > child; : > ready; exec sleep 120' &
        wait ;;
     4|5) echo x ;;
     *) exec sleep 120 ;;
