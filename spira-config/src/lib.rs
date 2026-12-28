@@ -79,6 +79,7 @@ pub mod gate_owned;
 pub mod gate_source;
 pub mod git_lock;
 pub mod git_refs;
+pub mod history;
 pub mod hold_diagnosis;
 pub mod holds;
 pub mod host_disk;

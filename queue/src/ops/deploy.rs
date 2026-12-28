@@ -338,10 +338,15 @@ fn activation_bin(w: &World, plan: &Plan, sha: &str) -> Result<PathBuf, String> 
     release_bin(plan.bins.as_deref(), || w.scripts.release_tool())
 }
 
+/// Under the run folder: one log per activation, out of the folder programs list.
+const RELEASE_LOGS: &str = "release-logs";
+
 fn activate_once(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
     let bin = activation_bin(w, plan, sha)?;
     let key: String = sha.chars().take(12).collect();
-    let log = plan.run.join(format!("release-activate-{key}.log"));
+    let logs = plan.run.join(RELEASE_LOGS);
+    std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    let log = logs.join(format!("release-activate-{key}.log"));
     let detached = w
         .scripts
         .own_unit_restarted_by(&plan.releases.join(sha))

@@ -18,6 +18,8 @@ mod intake;
 mod overrides;
 mod pending;
 mod reconcile;
+#[cfg(target_os = "linux")]
+mod run_listings;
 mod sentinel_call;
 mod slay_attempts;
 mod watchers;

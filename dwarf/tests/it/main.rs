@@ -22,5 +22,6 @@ mod session_tmp_ignored;
 mod ship_files;
 mod ship_pass;
 mod shipped_core;
+mod tidy_run;
 mod transcript;
 mod verbs;
