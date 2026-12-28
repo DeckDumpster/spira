@@ -56,12 +56,15 @@ pub(super) fn mark_released(dir: &Path, started: SystemTime) -> std::io::Result<
     };
     let (base, repo, n) = parts().ok_or_else(|| std::io::Error::other("not a pool folder"))?;
     let marks = base.join(RELEASED_DIR);
-    std::fs::create_dir_all(&marks)?;
     let text = serde_json::to_string(&Released {
         dir: dir.to_path_buf(),
         started,
     })?;
-    crate::write_atomic(&marks.join(format!("{repo}.{n}")), &text)
+    let mark = marks.join(format!("{repo}.{n}"));
+    crate::write_atomic(&mark, &text).or_else(|_| {
+        std::fs::create_dir_all(&marks)?;
+        crate::write_atomic(&mark, &text)
+    })
 }
 
 /// The service's statement, beside a folder it has locked, that it is trimming it: a lease waits
@@ -206,6 +209,16 @@ pub fn sweep(
     };
     for b in bases {
         let _ = std::fs::create_dir_all(b.join(RELEASED_DIR));
+    }
+    let repos: BTreeSet<String> = bases
+        .iter()
+        .flat_map(|b| repo_dirs(b))
+        .filter_map(|d| d.file_name()?.to_str().map(str::to_string))
+        .collect();
+    for repo in &repos {
+        if let Ok(_alloc) = alloc_lock(bases, repo) {
+            reindex(bases, repo);
+        }
     }
     if stop() {
         pass.deferred = true;
@@ -578,6 +591,26 @@ mod tests {
             });
             assert_eq!(lease(&base, "b").dir(), dir);
         });
+    }
+
+    #[test_id(ti6w2kp)]
+    #[test]
+    fn a_pass_makes_a_dead_holders_folder_and_an_unmarked_one_leasable_again() {
+        let d = testkit::TempDir::new("pool-reindex");
+        let base = d.path().join("base");
+        let folders = [lease(&base, "a"), lease(&base, "b")];
+        let dirs = [
+            folders[0].dir().to_path_buf(),
+            folders[1].dir().to_path_buf(),
+        ];
+        folders.into_iter().for_each(Lease::release);
+        let repo = base.join("spira");
+        unmark(&Index::read(&repo), &dirs[0]);
+        unmark(&Index::read(&repo), &dirs[1]);
+        std::fs::write(side(&dirs[1], "live"), "").unwrap();
+        pass(&base, 1000, false, &ten, &roomy);
+        let again = [lease(&base, "c"), lease(&base, "e")];
+        assert!(again.iter().all(|l| dirs.iter().any(|d| d == l.dir())));
     }
 
     #[test_id(tk8d3rv)]

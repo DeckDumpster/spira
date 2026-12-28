@@ -49,6 +49,7 @@
     "sweep.tsd.observe": "{}",
     "sweep.archive.observe": "{}",
     "mail.tidy.observe": "{}",
+    "sweep.pool.run": "",
     "lc.ship.observe": "{}"
   }
 }

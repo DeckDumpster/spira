@@ -4,7 +4,8 @@
 //! The directories live under the bases on the compile disks (`SPIRA_DWARF_BUILD_BASE`, a
 //! whitespace-separated list of directories), as `<base>/<repository>/<n>`: a folder belongs to
 //! one repository for its whole life. Beside folder `<n>` sit `<n>.lock` (its lease), `<n>.json`
-//! (its [`FolderRecord`]) and `<n>.gate` (a gate's reservation). `<n>` counts from 1 per
+//! (its [`FolderRecord`]), `<n>.gate` (a gate's reservation) and `<n>.live` or `<n>.idle.<nanos>`
+//! (the [`Index`] a lease reads in one listing, so that it opens no folder it does not take). `<n>` counts from 1 per
 //! repository and is unique across the bases. A new folder is made on the base holding the fewest;
 //! an existing one stays where it is. A lease is a non-blocking exclusive `flock` on the lock
 //! file, held by the dwarf process from the session's start to its teardown; the kernel drops it
@@ -136,6 +137,14 @@ impl std::fmt::Debug for Lease {
             .field("dir", &self.dir)
             .field("reused", &self.reused)
             .finish()
+    }
+}
+
+/// A lease that ends any way short of its process dying leaves its folder marked idle, while the
+/// lock is still held.
+impl Drop for Lease {
+    fn drop(&mut self) {
+        mark_idle(&self.dir, SystemTime::now());
     }
 }
 
@@ -315,12 +324,10 @@ impl Lease {
                 SystemTime::now(),
             ),
         );
-        let Lease {
-            lock, dir, started, ..
-        } = self;
+        let (dir, started) = (self.dir.clone(), self.started);
         let _ = std::fs::remove_file(side(&dir, "holder"));
-        let _ = lock.0.set_len(0);
-        drop(lock);
+        let _ = self.lock.0.set_len(0);
+        drop(self);
         if let Err(e) = pool::mark_released(&dir, started) {
             eprintln!(
                 "cannot mark {} released ({e}): it is not trimmed until its next release",
@@ -420,10 +427,11 @@ fn peaks_path(bases: &[PathBuf], repo: &str) -> Option<PathBuf> {
 
 /// The record; None when there is none, Err when it cannot be trusted.
 fn read_peaks(path: &Path) -> Result<Option<Peaks>, String> {
-    if matches!(path.try_exists(), Ok(false)) {
-        return Ok(None);
+    match read_versioned(path, PEAKS_VERSION) {
+        Ok(peaks) => Ok(Some(peaks)),
+        Err(_) if matches!(path.try_exists(), Ok(false)) => Ok(None),
+        Err(why) => Err(why),
     }
-    read_versioned(path, PEAKS_VERSION).map(Some)
 }
 
 /// How many of the repository's folders a lease holds. The caller holds the allocation lock.
@@ -572,6 +580,7 @@ fn discard(dir: &Path, held: SlotLock) -> bool {
     for ext in ["json", "gate"] {
         let _ = std::fs::rename(side(dir, ext), side(&to, ext));
     }
+    unmark(&Index::read(&base.join(repo)), dir);
     let _ = std::fs::remove_file(side(dir, "lock"));
     drop(held);
     true
@@ -932,7 +941,11 @@ pub fn read_record(dir: &Path) -> Result<FolderRecord, String> {
 /// A typed record whose `version` is `want`; the error names the file and what is wrong with it.
 fn read_versioned<T: serde::de::DeserializeOwned>(path: &Path, want: u32) -> Result<T, String> {
     let fail = |why: String| format!("{}: {why}", path.display());
-    let bytes = std::fs::read(path).map_err(|e| fail(e.to_string()))?;
+    // `take` drops the size hint `fs::read` asks for with a stat of its own.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, u64::MAX), &mut bytes))
+        .map_err(|e| fail(e.to_string()))?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))?;
     match value.get("version").and_then(serde_json::Value::as_u64) {
@@ -1000,6 +1013,130 @@ pub fn is_slot(dir: &Path) -> bool {
     dir.file_name().is_some() && side(dir, "lock").is_file()
 }
 
+/// What one repository directory's names say, without opening anything under it. A folder with no
+/// marker is unknown to a lease until the pool's service marks it ([`pool::sweep`]).
+#[derive(Default)]
+struct Index {
+    slots: BTreeSet<u64>,
+    live: BTreeSet<u64>,
+    gated: BTreeSet<u64>,
+    /// Each idle marker: the folder's number and when it was last used.
+    idle: Vec<(u64, u128)>,
+}
+
+impl Index {
+    fn read(repo_dir: &Path) -> Index {
+        let mut index = Index::default();
+        for name in names(repo_dir) {
+            let Some((n, kind)) = name.split_once('.') else {
+                continue;
+            };
+            let Some(n) = slot_number(n) else {
+                continue;
+            };
+            match kind {
+                "lock" => {
+                    index.slots.insert(n);
+                }
+                "live" => {
+                    index.live.insert(n);
+                }
+                "gate" => {
+                    index.gated.insert(n);
+                }
+                _ => {
+                    if let Some(at) = kind.strip_prefix("idle.").and_then(|s| s.parse().ok()) {
+                        index.idle.push((n, at));
+                    }
+                }
+            }
+        }
+        index
+    }
+}
+
+fn idle_marker(dir: &Path, at: u128) -> PathBuf {
+    side(dir, &format!("idle.{at}"))
+}
+
+/// Remove `dir`'s markers, `index` being its repository directory's.
+fn unmark(index: &Index, dir: &Path) {
+    let Some(n) = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(slot_number)
+    else {
+        return;
+    };
+    let _ = std::fs::remove_file(side(dir, "live"));
+    for (_, at) in index.idle.iter().filter(|(of, _)| *of == n) {
+        let _ = std::fs::remove_file(idle_marker(dir, *at));
+    }
+}
+
+/// Only under the folder's lock.
+fn mark_live(index: &Index, dir: &Path) {
+    unmark(index, dir);
+    let _ = std::fs::write(side(dir, "live"), "");
+}
+
+/// Only under the folder's lock.
+fn mark_idle(dir: &Path, used: SystemTime) {
+    let at = used
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let _ = std::fs::write(idle_marker(dir, at), "");
+    let _ = std::fs::remove_file(side(dir, "live"));
+}
+
+/// Bring the markers of `repo` into line with its locks: a holder that died left its folder
+/// marked live. The caller holds the allocation lock.
+fn reindex(bases: &[PathBuf], repo: &str) {
+    for base in bases {
+        let repo_dir = base.join(repo);
+        let index = Index::read(&repo_dir);
+        let gone = index
+            .live
+            .iter()
+            .chain(index.idle.iter().map(|(n, _)| n))
+            .filter(|n| !index.slots.contains(n));
+        for n in gone {
+            unmark(&index, &repo_dir.join(n.to_string()));
+        }
+        for n in &index.slots {
+            let dir = repo_dir.join(n.to_string());
+            let Some(_held) = try_lock(&dir) else {
+                if !index.live.contains(n) && !holder_of(&dir).is_empty() {
+                    mark_live(&index, &dir);
+                }
+                continue;
+            };
+            let marked = index.idle.iter().any(|(of, _)| of == n);
+            if index.live.contains(n) || !marked {
+                unmark(&index, &dir);
+                mark_idle(&dir, last_used(&dir));
+            }
+        }
+    }
+}
+
+/// How many folders of the repository are marked live.
+fn marked_live(indexes: &[(PathBuf, Index)]) -> usize {
+    indexes
+        .iter()
+        .map(|(_, i)| i.live.intersection(&i.slots).count())
+        .sum()
+}
+
+fn indexes(bases: &[PathBuf], repo: &str) -> Vec<(PathBuf, Index)> {
+    bases
+        .iter()
+        .map(|b| b.join(repo))
+        .map(|d| (d.clone(), Index::read(&d)))
+        .collect()
+}
+
 const ALLOC_LOCK: &str = ".alloc.lock";
 
 /// Whether `repo` can name a repository's directory: one path component, not hidden.
@@ -1042,7 +1179,11 @@ fn repo_dirs(base: &Path) -> Vec<PathBuf> {
                 .and_then(|n| n.to_str())
                 .is_some_and(valid_repo)
         })
-        .filter(|d| d.join(ALLOC_LOCK).is_file() || !slots(d).is_empty())
+        .filter(|d| {
+            names(d)
+                .iter()
+                .any(|n| n == ALLOC_LOCK || n.strip_suffix(".lock").and_then(slot_number).is_some())
+        })
         .collect()
 }
 
@@ -1107,16 +1248,6 @@ fn holder_of(dir: &Path) -> String {
         .unwrap_or_default()
         .trim()
         .to_string()
-}
-
-/// One idle folder of a repository: not reserved for a gate, when it was last used, its path.
-type Idle = (bool, bool, SystemTime, PathBuf);
-
-/// The order to try idle folders in: unreserved before reserved; within each, those holding the
-/// wanted profile, then most recently used first.
-fn lease_order(mut idle: Vec<(Idle, SlotLock)>) -> Vec<(Idle, SlotLock)> {
-    idle.sort_by(|a, b| b.0.cmp(&a.0));
-    idle
 }
 
 /// Why [`lease_for`] leased nothing.
@@ -1190,34 +1321,21 @@ pub fn lease_for_profile(
         .map(|(from, to)| describe_move(from, to.as_deref()))
         .chain(failed)
         .collect();
-    let (alloc, leased, idle) = loop {
+    let (alloc, leased, found) = loop {
         let alloc = alloc_lock(bases, repo)?;
-        let mut leased = 0;
-        let mut idle = Vec::new();
-        let mut trimming = false;
-        for base in bases {
-            let repo_dir = base.join(repo);
-            for n in slots(&repo_dir) {
-                let dir = repo_dir.join(n.to_string());
-                match probe(&dir) {
-                    Probe::Idle(_) if reserved(&dir, SystemTime::now()) => {}
-                    Probe::Idle(lock) => idle.push((
-                        (
-                            !side(&dir, "gate").exists(),
-                            profile.is_some_and(|p| dir.join(p).is_dir()),
-                            last_used(&dir),
-                            dir,
-                        ),
-                        lock,
-                    )),
-                    Probe::Leased => leased += 1,
-                    Probe::Deleting => {}
-                    Probe::Trimming => trimming = true,
-                }
-            }
+        let mut seen = indexes(bases, repo);
+        // Only at the ceiling is each live folder asked whether its holder is still there.
+        if marked_live(&seen) >= ceiling {
+            reindex(bases, repo);
+            seen = indexes(bases, repo);
         }
-        if !(trimming && idle.is_empty() && leased < ceiling) {
-            break (alloc, leased, idle);
+        let leased = marked_live(&seen);
+        if leased >= ceiling {
+            break (alloc, leased, None);
+        }
+        let (found, trimming) = take_idle(&seen, profile);
+        if found.is_some() || !trimming {
+            break (alloc, leased, found);
         }
         drop(alloc);
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1230,17 +1348,62 @@ pub fn lease_for_profile(
             key: CEILING_ENV,
         });
     }
-    let (dir, mut lock) = match lease_order(idle).into_iter().next() {
-        Some(((_, _, _, dir), lock)) => (dir, lock),
+    let (dir, mut lock) = match found {
+        Some(found) => found,
         None => new_slot(bases, repo)?,
     };
     claim(&mut lock, who);
+    mark_live(&Index::read(dir.parent().unwrap_or(&dir)), &dir);
     notes.extend(record_peak(bases, repo, leased + 1, SystemTime::now()));
     drop(alloc);
-    Ok(Lease {
-        notes,
-        ..take(dir, repo, lock, kind)?
-    })
+    let mut lease = take(dir, repo, lock, kind)?;
+    lease.notes = notes;
+    Ok(lease)
+}
+
+/// Lock the idle folder to lease: one no gate has reserved before one whose reservation expired,
+/// then one holding a `profile` build, then the most recently used. Folders are opened in that
+/// order, only until one is best. Also says whether the pool's service holds one of them.
+fn take_idle(
+    seen: &[(PathBuf, Index)],
+    profile: Option<&str>,
+) -> (Option<(PathBuf, SlotLock)>, bool) {
+    let mut idle: Vec<(u128, bool, PathBuf)> = seen
+        .iter()
+        .flat_map(|(repo_dir, index)| {
+            index
+                .idle
+                .iter()
+                .filter(|(n, _)| index.slots.contains(n))
+                .map(move |(n, at)| (*at, index.gated.contains(n), repo_dir.join(n.to_string())))
+        })
+        .collect();
+    idle.sort_by(|a, b| b.cmp(a));
+    let now = SystemTime::now();
+    let mut trimming = false;
+    let mut best: Option<((bool, bool), PathBuf, SlotLock)> = None;
+    for (_, gated, dir) in idle {
+        if gated && reserved(&dir, now) {
+            continue;
+        }
+        let lock = match probe(&dir) {
+            Probe::Idle(lock) => lock,
+            Probe::Trimming => {
+                trimming = true;
+                continue;
+            }
+            Probe::Leased | Probe::Deleting => continue,
+        };
+        let rank = (!gated, profile.is_some_and(|p| dir.join(p).is_dir()));
+        let unbeatable = rank.0 && (rank.1 || profile.is_none());
+        if best.as_ref().is_none_or(|(of, ..)| rank > *of) {
+            best = Some((rank, dir, lock));
+        }
+        if unbeatable {
+            break;
+        }
+    }
+    (best.map(|(_, dir, lock)| (dir, lock)), trimming)
 }
 
 /// The repositories under `bases` holding at least `ceiling` leased folders: those
@@ -1341,8 +1504,10 @@ pub fn lease_dir_noting(
         }
         if let Some(mut f) = try_lock(dir) {
             claim(&mut f, who);
-            // This one's own lock is held, so the count includes it.
-            let notes = record_peak(bases, repo, leased_count(bases, repo), SystemTime::now());
+            mark_live(&Index::read(dir.parent().unwrap_or(dir)), dir);
+            // Marked first, so the count includes it.
+            let live = marked_live(&indexes(bases, repo));
+            let notes = record_peak(bases, repo, live, SystemTime::now());
             break (f, notes);
         }
         drop(alloc);
@@ -1436,12 +1601,21 @@ fn claim(lock: &mut SlotLock, who: &str) {
 }
 
 fn take(dir: PathBuf, repo: &str, lock: SlotLock, kind: HolderKind) -> std::io::Result<Lease> {
-    std::fs::create_dir_all(&dir)?;
+    match std::fs::create_dir(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
     let _ = std::fs::remove_file(side(&dir, "gate"));
     for profile in TIMED_PROFILES {
         let _ = std::fs::remove_file(dir.join(profile).join(FIRST_BUILD));
     }
-    let trusted = read_record(&dir).and_then(|r| match r.repository == repo {
+    let record = read_record(&dir);
+    let last_built = record
+        .as_ref()
+        .ok()
+        .filter(|r| r.repository == repo)
+        .and_then(|r| r.tree.clone());
+    let trusted = record.and_then(|r| match r.repository == repo {
         true => Ok(()),
         false => Err(format!(
             "{}: names repository {:?}, not {repo:?}",
@@ -1449,10 +1623,6 @@ fn take(dir: PathBuf, repo: &str, lock: SlotLock, kind: HolderKind) -> std::io::
             r.repository
         )),
     });
-    let last_built = read_record(&dir)
-        .ok()
-        .filter(|r| r.repository == repo)
-        .and_then(|r| r.tree);
     let held = holds_anything(&dir);
     let reused = held && trusted.is_ok();
     let unreadable = trusted.err().filter(|_| held);
@@ -1577,6 +1747,7 @@ fn move_flat(bases: &[PathBuf], base: &Path, from: &Path, repo: &str) -> std::io
         return Err(e);
     }
     write_record(&to, &FolderRecord::new(repo, None, None, idle_since));
+    mark_idle(&to, idle_since);
     Ok(to)
 }
 
@@ -1713,10 +1884,14 @@ fn children(p: &Path) -> Vec<PathBuf> {
 }
 
 fn dirs(p: &Path) -> Vec<PathBuf> {
-    children(p)
-        .into_iter()
-        .filter(|c| std::fs::symlink_metadata(c).is_ok_and(|m| m.is_dir()))
-        .collect()
+    std::fs::read_dir(p)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Remove each `<profile>/deps` output whose unit hash no `.fingerprint` directory carries: cargo
@@ -2593,6 +2768,11 @@ mod tests {
         let mut r = read_record(dir).unwrap();
         r.last_used = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
         write_record(dir, &r);
+        if side(dir, "live").exists() {
+            return;
+        }
+        unmark(&Index::read(dir.parent().unwrap()), dir);
+        mark_idle(dir, r.last_used);
     }
 
     fn fill(p: &Path, kib: usize) {
