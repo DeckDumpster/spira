@@ -1,11 +1,17 @@
 //! The runner of `sweep.pool.run`: the one program that measures, trims and evicts the build pool.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use spira_config::build_dir::{self as bd, pool};
 
 use crate::env::Env;
+
+/// A landing round holds the host's build slot, or a release build of one holds a pool folder.
+fn round_building(state_dir: &Path, bases: &[PathBuf]) -> bool {
+    pool::lock_held(&state_dir.join(deciders::gate_worker::HOST_SLOT_FILE))
+        || pool::release_build_running(bases)
+}
 
 pub fn run(env: &Env) -> Result<String, String> {
     let bases = bd::parse_bases(&env.pin(bd::BASE_ENV)?);
@@ -18,8 +24,7 @@ pub fn run(env: &Env) -> Result<String, String> {
     let state_dir = Some(env.pin(deciders::sweep_pool::STATE_DIR_KEY)?)
         .filter(|d| !d.is_empty())
         .map_or_else(|| env.run_dir().join("round-vm"), PathBuf::from);
-    let building = pool::lock_held(&state_dir.join(deciders::gate_worker::HOST_SLOT_FILE))
-        || pool::release_build_running(&bases);
+    let building = || round_building(&state_dir, &bases);
     let registry = spira_config::repos::Registry::from_env(
         std::env::vars().collect(),
         &spira_config::resolve::locate_home_for_process()?,
@@ -32,7 +37,7 @@ pub fn run(env: &Env) -> Result<String, String> {
     let pass = pool::sweep(
         &bases,
         &limits,
-        building,
+        &building,
         SystemTime::now(),
         &pool::statvfs,
         &spira_config::build::size_of,
@@ -54,4 +59,28 @@ pub fn run(env: &Env) -> Result<String, String> {
         .collect();
     said.iter().for_each(|l| eprintln!("sweep.pool: {l}"));
     Ok(said.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(th4v9ks)]
+    #[test]
+    fn a_round_is_building_while_it_holds_the_host_slot_or_a_release_builds_in_the_pool() {
+        let d = testkit::TempDir::new("sweep-pool-round");
+        let state = d.path().join("round-vm");
+        let bases = [d.path().join("base")];
+        assert!(!round_building(&state, &bases));
+        let slot =
+            spira_config::admission::Mutex::lock(&state, deciders::gate_worker::HOST_SLOT_FILE)
+                .unwrap();
+        assert!(round_building(&state, &bases));
+        drop(slot);
+        assert!(!round_building(&state, &bases));
+        let lease = bd::lease_for(&bases, "round", "spira", 1, bd::HolderKind::Queue).unwrap();
+        assert!(round_building(&state, &bases));
+        lease.release();
+        assert!(!round_building(&state, &bases));
+    }
 }
