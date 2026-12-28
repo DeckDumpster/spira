@@ -61,14 +61,19 @@ the environment only: `SPIRA_BATCHER_ROUND_SLOTS` (default `SPIRA_BATCH_MAXPAR` 
 | `<run>/batcher-red-tips/<repo>/<id>` | the tip at which a bead was last attributed a red, then `filed` once the bead was told |
 | `<run>/batcher-left-out/<repo>/<id>` | `<cause-tag> <tip>` for a bead the last cut left out and has announced |
 | `<run>/sim-seeds/<scenario>` | the next seed of that simulated world no round has played |
-| `<run>/sim-base/<repo>` | a worktree of the repository, detached at the base of the round last played, with its own `target/`; the simulator is built there for the second play |
+| `<run>/sim-base/<repo>` | a worktree of the repository, detached at the base of the round last played (or at a commit of a round being attributed), with its own `target/`; the simulator is built there |
 | branches `spira/batcher-attr/<repo>-<round>...` in the repository | temporary refs for rerun trees, removed after the round |
 | lines `QUEUE ROUND-PAUSE` and `QUEUE ROUND-PAUSE-LIFT` in `<run>/landing.log` | who set or lifted a pause, why, and how long it stood |
 
 A local round's seeds play beside its suites: `worker-git`'s corpus and certify effects start `batcher seeds` (`seeds::before_landing`) as a unit of its own for the round's tree, and the certify unit runs `batcher seeds-gate`, which waits for that unit's verdict file by an inotify event under one deadline, then runs `queue round certify` only on `ok`. A green round lands at once; neither an effect nor the landing waits for the seeds. They play the next
 `SPIRA_SIM_SEEDS` seeds of each world in `SPIRA_SIM_SCENARIOS` with the simulator built in the round's tree. A seed that
 fails is played again on the base without the round's members. If the base passes it, the round is red: the certify leg fails,
-naming the scenario, the promise and the seed, and nothing is filed. If the base fails it too, the round goes on and one
+naming the scenario, the promise, the seed and the first run's whole message, and nothing is filed. No pass ran, so the
+attribution (`batcher attribute`) needs no deny list and asks no mender: it plays that run at the round tree's first-parent
+commits (in `<run>/sim-base/<repo>`, bisecting) and returns the member whose merge first fails it, charged under the step
+`sim-seeds`; the rest are certified again. A red it cannot tie to one member (a commit that does not build, the round's
+own commit, any failure of the attribution) ends the round `round-unjudged`, so those members at those tips are not cut
+again on that base. If the base fails it too, the round goes on and one
 job is filed for the scenario and promise (`incident.sh file`, its reference `sim-mistake:<scenario>:<promise>`), so a later
 seed breaking the same promise in the same world is a note on the open job. At most `SPIRA_SIM_FILE_MAX` are filed in a
 round; the rest are named in the round's `sim-round` row, which also lists the seeds played, those left unplayed (the

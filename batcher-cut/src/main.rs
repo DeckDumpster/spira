@@ -606,6 +606,11 @@ impl drive::RoundOps for LiveOps<'_> {
         self.eject_with(member, suites, &fails, true, Some(&lead), None)
     }
 
+    fn eject_seeded(&mut self, member: &Member, why: &str) -> Result<(), String> {
+        let suites = [drive::SEEDS.to_string()];
+        self.eject_with(member, &suites, &[], true, Some(why), None)
+    }
+
     fn package_graph(&self) -> Option<batcher::unitattr::PackageGraph> {
         // EXTERNAL: cargo — the workspace's package graph
         let out = gitport::output(
@@ -2335,7 +2340,14 @@ fn attribute_in(
     let round = now().to_string();
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
     let listed = io::set_branch(&repo, &round_branch, &io::head_of(&wt)?).map(|()| Vec::new());
+    let seeded = o.batch.as_deref().and_then(|batch| {
+        let head = io::head_of(&wt).ok()?;
+        batcher_cut::seeds::seed_red(&batcher_cut::seeds::verdict_file(&env_.run, batch), &head)
+    });
     let mut edge = LiveEdge {
+        // A pass of an earlier head is not the one a seed red follows: none ran.
+        after_pass: o.after_pass.clone().filter(|_| seeded.is_none()),
+        seeded,
         o,
         env_: &env_,
         repo: &repo,
@@ -2357,11 +2369,29 @@ struct LiveEdge<'a> {
     round_branch: String,
     round: String,
     given: Vec<(String, String)>,
+    seeded: Option<batcher_cut::seeds::SeedRed>,
+    after_pass: Option<PathBuf>,
 }
 
 impl<'a> judge::Edge for LiveEdge<'a> {
     type Runner = vm::VmRunner<'a>;
     type Ops = LiveOps<'a>;
+
+    fn seed_red(&self) -> Option<batcher_cut::seeds::SeedRed> {
+        self.seeded.clone()
+    }
+
+    fn culprit(
+        &self,
+        red: &batcher_cut::seeds::SeedRed,
+        members: &[Member],
+    ) -> Result<String, String> {
+        let tips: Vec<(String, String)> = members
+            .iter()
+            .map(|m| (m.id.clone(), m.tip.clone()))
+            .collect();
+        batcher_cut::seeds::culprit(self.env_, self.repo, self.wt, &self.start_sha, red, &tips)
+    }
 
     fn current(&self, batch: &str) -> Result<Vec<String>, String> {
         io::open_rounds(self.env_, self.repo)?
@@ -2395,7 +2425,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         own_commits: vm::RoundCommits,
     ) -> Result<(Self::Runner, Self::Ops), String> {
         let (o, env_, repo) = (self.o, self.env_, self.repo);
-        if let Some(pass) = o
+        if let Some(pass) = self
             .after_pass
             .as_deref()
             .filter(|p| !p.join(vm::ROUND_COMMITS_FILE).is_file())
@@ -2413,9 +2443,9 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         .with_round_commits(own_commits.clone())
         .in_batch(o.batch.as_deref())
         .attribution()
-        .after_pass(o.after_pass.clone())
+        .after_pass(self.after_pass.clone())
         .with_deny_list(deny)?;
-        if let (Some(b), Some(pass)) = (o.batch.as_deref(), o.after_pass.as_deref()) {
+        if let (Some(b), Some(pass)) = (o.batch.as_deref(), self.after_pass.as_deref()) {
             io::round_corpus_ended_red(env_, repo, b);
             if pass.is_dir() {
                 io::keep_attributed_pass(&env_.run, b, pass, Some(&io::rounds_prune(env_, b)));
@@ -2428,7 +2458,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
             start_sha: self.start_sha.clone(),
             round_branch: self.round_branch.clone(),
             evidence: runner.results.display().to_string(),
-            pass: o.after_pass.clone(),
+            pass: self.after_pass.clone(),
             round: self.round.clone(),
             changed,
             own_commits,
@@ -2475,7 +2505,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
                 &env_.run,
                 b,
                 &runner.results,
-                o.after_pass.is_some(),
+                self.after_pass.is_some(),
                 Some(&io::rounds_prune(env_, b)),
             );
         }
