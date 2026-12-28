@@ -64,6 +64,56 @@ pub fn is_planning_write<S: AsRef<str>>(args: &[S]) -> bool {
     }
 }
 
+/// Whether a planning write can change what the GitHub intake reads of an item: its reference,
+/// its labels or whether it has settled.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GithubTouch {
+    /// It names a reference itself.
+    Certain,
+    /// Only if this bead carries a GitHub reference.
+    IfReferenced(String),
+}
+
+pub fn github_touch<S: AsRef<str>>(args: &[S]) -> Option<GithubTouch> {
+    let all: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+    let named = |flags: &[&str]| {
+        all.iter()
+            .any(|a| flags.iter().any(|f| a.split('=').next() == Some(*f)))
+    };
+    let bead = |i: usize| {
+        all.iter()
+            .filter(|a| !a.starts_with('-'))
+            .nth(i)
+            .map(|w| GithubTouch::IfReferenced(w.to_string()))
+    };
+    match *all.first()? {
+        "create" => all
+            .iter()
+            .enumerate()
+            .find_map(|(i, a)| match a.strip_prefix("--external-ref")? {
+                "" => all.get(i + 1).copied(),
+                v => v.strip_prefix('='),
+            })
+            .filter(|r| r.starts_with("github:") || r.starts_with("github-untrusted:"))
+            .map(|_| GithubTouch::Certain),
+        "update" if named(&["--external-ref"]) => Some(GithubTouch::Certain),
+        "update"
+            if named(&[
+                "--add-label",
+                "--remove-label",
+                "--set-labels",
+                "--status",
+                "-s",
+            ]) =>
+        {
+            bead(1)
+        }
+        "label" if matches!(all.get(1).copied(), Some("add" | "remove" | "rm")) => bead(2),
+        "close" | "reopen" | "set-state" | "supersede" | "duplicate" => bead(1),
+        _ => None,
+    }
+}
+
 /// The bead whose claim inputs a planning write changes, and the blockers it newly names: a
 /// dependency added or removed (the dependent), a priority, parent, status or defer change, or
 /// the split label gained or lost.
@@ -145,7 +195,9 @@ pub fn claim_inputs_changed<S: AsRef<str>>(args: &[S], stdout: &str) -> Vec<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{claim_input_change, claim_inputs_changed, is_planning_write};
+    use super::{
+        claim_input_change, claim_inputs_changed, github_touch, is_planning_write, GithubTouch,
+    };
 
     #[test_id(t6fxhj6)]
     #[test]
@@ -202,6 +254,37 @@ mod tests {
             &["show", "sp-a"],
         ] {
             assert!(got(none, "sp-a\n").is_empty(), "{none:?}");
+        }
+    }
+
+    #[test_id(tp6w4zn)]
+    #[test]
+    fn a_write_owes_the_intake_a_wake_only_if_it_can_change_an_items_reference_labels_or_settling()
+    {
+        let of = |id: &str| Some(GithubTouch::IfReferenced(id.into()));
+        let certain = Some(GithubTouch::Certain);
+        for (argv, want) in [
+            (
+                &["create", "t", "--external-ref", "github:o/r#1"][..],
+                &certain,
+            ),
+            (
+                &["create", "t", "--external-ref=github-untrusted:o/r#1"],
+                &certain,
+            ),
+            (&["update", "sp-a", "--external-ref", ""], &certain),
+            (&["update", "sp-a", "--add-label", "l"], &of("sp-a")),
+            (&["label", "remove", "sp-a", "l"], &of("sp-a")),
+            (&["close", "sp-a", "--reason", "r"], &of("sp-a")),
+            (&["reopen", "sp-a"], &of("sp-a")),
+            (&["create", "t"], &None),
+            (&["create", "t", "--external-ref", "basefail:r:s"], &None),
+            (&["update", "sp-a", "--priority", "1"], &None),
+            (&["note", "sp-a", "x"], &None),
+            (&["dep", "add", "sp-a", "sp-b"], &None),
+            (&["label", "list", "sp-a"], &None),
+        ] {
+            assert_eq!(&github_touch(argv), want, "{argv:?}");
         }
     }
 

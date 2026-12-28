@@ -77,6 +77,9 @@ pub const WORK_REQUEST_ASK: &str = "work-request-ask/";
 pub const GATES: &str = "gates/";
 /// The planning watermark: `{seq}`, advanced by `plan stamp` after every planning write.
 pub const PLANNING_WATERMARK: &str = "planning/watermark";
+/// `{seq}`, advanced with the planning watermark when the write can change what the GitHub intake
+/// reads of an item (`spira_store::planning::github_touch`).
+pub const GITHUB_REFS_WATERMARK: &str = "github-refs/watermark";
 /// The finalizer that keeps a lifecycle record until the planning plane has closed its bead.
 pub const PLANNING_CLOSED: &str = "planning-closed";
 /// Each watcher's conditions, under its own name: `conditions/<owner>/<key>`.
