@@ -4,8 +4,7 @@
 
 use crate::env::Env;
 use crate::waiting::{Filter, Waiting};
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use deciders::sentinel_call::*;
@@ -318,8 +317,11 @@ pub struct Observed(std::sync::Mutex<Option<Held>>);
 
 struct Held {
     pinned: BTreeMap<String, String>,
+    run: PathBuf,
     gathered: Gathered,
     waiting: Waiting,
+    /// Watched apart: the pressure band is written often, and only it is read again.
+    band: Option<Waiting>,
     /// The first time the clock alone changes the answer, in epoch milliseconds.
     until_ms: u64,
     moved: bool,
@@ -348,6 +350,14 @@ impl Observed {
         let mut held = self.lock();
         let h = held.as_mut()?;
         h.moved |= units || h.waiting.moved();
+        if h.band.as_mut().is_some_and(Waiting::moved) {
+            // Armed again before the read: the first write may have made its directory.
+            h.band = Some(watch_band(&h.run));
+            match as_decided(&holds::read_band(&h.run)) {
+                Ok(band) => h.gathered.snap.band = Some(band),
+                Err(_) => h.moved = true,
+            }
+        }
         let now = now_ms();
         (!h.moved && h.pinned == *pinned && now < h.until_ms).then(|| h.gathered.at(now))
     }
@@ -361,6 +371,7 @@ fn gather(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
     let (waiting, lease_ends_ms) = arm(&run, &home);
+    let band = arm_band(&run);
     let gathered = gather_fresh(e, pinned)?;
     let until_ms = gathered
         .snap
@@ -373,19 +384,34 @@ fn gather(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String
         .unwrap_or(u64::MAX);
     // An unread exclusion is asked again; a dwarf whose end nothing would report is read again.
     let holds = !waiting.deaf()
+        && !band.as_ref().is_some_and(Waiting::deaf)
         && gathered.express_parts.iter().all(|(_, o)| o.code == 0)
         && (e.unit_changes.is_some() || !gathered.live());
     *e.observed.lock() = holds.then(|| Held {
         pinned: pinned.clone(),
+        run,
         gathered: gathered.clone(),
         waiting,
+        band,
         until_ms,
         moved: false,
     });
     Ok(gathered)
 }
 
-/// Watches everything [`gather_fresh`] reads, and when the first lease that decides a dwarf's
+/// Watches the pressure band, which is read only while a hold stands.
+fn arm_band(run: &Path) -> Option<Waiting> {
+    let none = holds::standing(run).is_ok_and(|h| h.is_empty());
+    (!none).then(|| watch_band(run))
+}
+
+fn watch_band(run: &Path) -> Waiting {
+    let mut w = Waiting::default();
+    w.file(&holds::band_path(run));
+    w
+}
+
+/// Watches everything else [`gather_fresh`] reads, and when the first lease that decides a dwarf's
 /// life runs out. Nothing here lists a build directory or a worktree.
 fn arm(run: &Path, home: &Path) -> (Waiting, Option<u64>) {
     let mut w = Waiting::default();
@@ -406,8 +432,9 @@ fn arm(run: &Path, home: &Path) -> (Waiting, Option<u64>) {
         );
     }
     w.dir(&spira_config::runes::runes_dir(home), Filter::Any);
-    let (renewals, lease_ends_ms) = arm_holders(&mut w, run);
-    w.dir(run, Filter::Run { renewals });
+    // Before the holders are listed, so one that lands meanwhile is heard.
+    w.dir(run, Filter::Run);
+    let lease_ends_ms = arm_holders(&mut w, run);
     for dir in [
         run.join("capacity-pause.d"),
         spira_config::scoped_stop::dir(run),
@@ -417,10 +444,6 @@ fn arm(run: &Path, home: &Path) -> (Waiting, Option<u64>) {
         run.join(crate::exit_record::DIR),
     ] {
         w.dir(&dir, Filter::Any);
-    }
-    // The band is read only while a hold stands, and it is written often.
-    if !holds::standing(run).is_ok_and(|h| h.is_empty()) {
-        w.file(&holds::band_path(run));
     }
     let trees = run.join("worktree");
     w.dir(&trees, Filter::Any);
@@ -448,13 +471,12 @@ fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .filter(|p| p.is_dir())
 }
 
-/// Watches each holder's process or unit. Returns the leases whose renewal decides nothing, and
-/// when the first lease that does decide runs out.
-fn arm_holders(w: &mut Waiting, run: &Path) -> (BTreeSet<OsString>, Option<u64>) {
-    let mut renewals = BTreeSet::new();
+/// Watches each holder's process or unit, and returns when the first lease that decides a dwarf's
+/// life runs out.
+fn arm_holders(w: &mut Waiting, run: &Path) -> Option<u64> {
     let mut ends: Option<u64> = None;
     let Some(names) = hel::reap::holder_names(run) else {
-        return (renewals, ends);
+        return ends;
     };
     let now_s = now_ms() / 1000;
     for name in names.iter() {
@@ -475,7 +497,9 @@ fn arm_holders(w: &mut Waiting, run: &Path) -> (BTreeSet<OsString>, Option<u64>)
             let lease = hel::reap::lease_file(&path);
             // A renewal is written beside the lease and renamed over it.
             for p in [lease.with_extension("lease.tmp"), lease] {
-                renewals.extend(p.file_name().map(OsString::from));
+                if let Some(name) = p.file_name() {
+                    w.ignore(name.to_os_string());
+                }
             }
         } else if let Ok(end) = read(&hel::reap::lease_file(&path)).trim().parse::<u64>() {
             if end > now_s {
@@ -484,7 +508,7 @@ fn arm_holders(w: &mut Waiting, run: &Path) -> (BTreeSet<OsString>, Option<u64>)
             }
         }
     }
-    (renewals, ends)
+    ends
 }
 
 /// Watches the input of each standing refusal, so its mending is heard.

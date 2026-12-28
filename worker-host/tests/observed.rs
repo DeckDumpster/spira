@@ -1,19 +1,19 @@
 // What a pass of `sentinel-call.observe` reads: nothing while nothing moved, and after one change
 // the answer a full read gives.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[macro_use]
 extern crate spira_test_id;
 
 use deciders::sentinel_call as sc;
-use file_watch::{Inotify, WatchMask};
+use file_watch::{Inotify, WatchDescriptor, WatchMask};
 use runtime::ports::VirtualClock;
 use runtime::units::{BusWake, UnitChanges, UnitSpec, Units};
-use spira_config::{admission::RealProcs, build_dir, holds, session};
+use spira_config::{admission::RealProcs, build_dir, holds, session, start_refusal};
 use testkit::lc_store::LcStore;
 use worker_host::{sentinel_call, Env};
 
@@ -22,16 +22,25 @@ const TREES: usize = 40;
 const FOLDERS: usize = 20;
 const REPOS: [&str; 3] = ["one", "two", "three"];
 
-/// A unit manager's signals, said by the test.
+/// A unit manager's signals: the test names the unit that changed.
 #[derive(Default)]
-struct Said(AtomicBool);
+struct Said(Mutex<Option<String>>);
+
+impl Said {
+    fn of(&self, unit: &str) {
+        *self.0.lock().unwrap() = Some(unit.to_string());
+    }
+}
 
 impl UnitChanges for Said {
     fn follow_changes(&self) -> runtime::Result<BusWake> {
         Err(runtime::RuntimeError::new("no bus in a test"))
     }
     fn drain_changes(&self) -> runtime::Result<bool> {
-        Ok(self.0.swap(false, Ordering::SeqCst))
+        self.drain_matching(&|_| true)
+    }
+    fn drain_matching(&self, wanted: &dyn Fn(&str) -> bool) -> runtime::Result<bool> {
+        Ok(self.0.lock().unwrap().take().is_some_and(|u| wanted(&u)))
     }
 }
 
@@ -166,42 +175,70 @@ fn pass(env: &Env, last: Option<&sc::Snapshot>) -> sc::Snapshot {
 }
 
 /// Every open and read of a file or listing under `root`, store aside.
-struct Reads(Inotify);
+struct Reads {
+    inotify: Inotify,
+    dirs: HashMap<WatchDescriptor, PathBuf>,
+}
 
 impl Reads {
     fn of(root: &Path) -> Reads {
         let inotify = Inotify::init().unwrap();
-        let mut dirs = vec![root.to_path_buf()];
-        while let Some(dir) = dirs.pop() {
-            inotify
+        let mut dirs = HashMap::new();
+        let mut left = vec![root.to_path_buf()];
+        while let Some(dir) = left.pop() {
+            let wd = inotify
                 .watches()
                 .add(&dir, WatchMask::OPEN | WatchMask::ACCESS)
                 .unwrap();
-            dirs.extend(
+            left.extend(
                 std::fs::read_dir(&dir)
                     .unwrap()
                     .flatten()
                     .map(|e| e.path())
                     .filter(|p| p.is_dir()),
             );
+            dirs.insert(wd, dir);
         }
         // The walk above listed what it watches.
-        let mut reads = Reads(inotify);
+        let mut reads = Reads { inotify, dirs };
         reads.take();
         reads
     }
 
-    fn take(&mut self) -> usize {
+    fn take(&mut self) -> Vec<PathBuf> {
         let mut buf = [0u8; 65536];
-        let mut n = 0;
-        while let Ok(events) = self.0.read_events(&mut buf) {
-            let seen = events.count();
-            if seen == 0 {
+        let mut read = Vec::new();
+        while let Ok(events) = self.inotify.read_events(&mut buf) {
+            let before = read.len();
+            read.extend(events.map(|e| {
+                let dir = &self.dirs[&e.wd];
+                e.name.map_or_else(|| dir.clone(), |n| dir.join(n))
+            }));
+            if read.len() == before {
                 break;
             }
-            n += seen;
         }
-        n
+        read
+    }
+}
+
+impl World {
+    /// Those of `read` that are inside a worktree or a build folder.
+    fn inside(&self, read: &[PathBuf]) -> Vec<PathBuf> {
+        let trees = self.run.join("worktree");
+        read.iter()
+            .filter(|p| {
+                let tree = p.starts_with(&trees) && **p != trees;
+                let folder = p.strip_prefix(&self.base).is_ok_and(|in_base| {
+                    in_base
+                        .iter()
+                        .nth(1)
+                        .is_some_and(|n| n.to_string_lossy().parse::<u64>().is_ok())
+                });
+                tree || folder
+            })
+            .cloned()
+            .collect()
     }
 }
 
@@ -218,7 +255,10 @@ fn a_pass_with_nothing_changed_reads_nothing_with_a_live_builder_a_hold_and_a_pa
     let mut reads = Reads::of(w.root.path());
     // The first pass makes what the claim reads leave behind; the second sees it.
     let first = pass(&env, None);
-    assert!(reads.take() > 0, "positive control: a full read is seen");
+    assert!(
+        !reads.take().is_empty(),
+        "positive control: a full read is seen"
+    );
     let second = pass(&env, Some(&first));
     reads.take();
     assert_eq!(second.live_dwarves.len(), 1);
@@ -231,25 +271,28 @@ fn a_pass_with_nothing_changed_reads_nothing_with_a_live_builder_a_hold_and_a_pa
     std::fs::rename(&renewed, &lease).unwrap();
     reads.take();
     let third = pass(&env, Some(&second));
-    assert_eq!(reads.take(), 0);
+    assert_eq!(reads.take(), Vec::<PathBuf>::new());
     assert_eq!(third, second);
 }
 
-/// After `change`, the next pass of a program that holds a read answers as one that holds none.
+/// After `change`, the next pass of a program that holds a read answers as one that holds none,
+/// and reads inside no worktree and no build folder.
 fn heard(w: &World, what: &str, env: &Env, change: impl FnOnce()) {
     let first = pass(env, None);
     let held = pass(env, Some(&first));
     let mut reads = Reads::of(w.root.path());
     assert_eq!(pass(env, Some(&held)), held, "{what}: before the change");
-    assert_eq!(
-        reads.take(),
-        0,
-        "{what}: the read is held before the change"
+    let idle = reads.take();
+    assert!(
+        idle.is_empty(),
+        "{what}: held before the change, read {idle:?}"
     );
     change();
     reads.take();
     let next = pass(env, Some(&held));
-    assert!(reads.take() > 0, "{what}: the change is read");
+    let read = reads.take();
+    assert!(!read.is_empty(), "{what}: the change is read");
+    assert_eq!(w.inside(&read), Vec::<PathBuf>::new(), "{what}");
     assert_eq!(next, pass(&w.program(), Some(&held)), "{what}");
     assert_ne!(next, held, "{what}: the change decides something");
 }
@@ -270,26 +313,83 @@ fn a_build_lease_taken_and_returned_is_heard() {
     });
 }
 
+fn put(path: PathBuf, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
 #[test_id(th9wc4n)]
 #[test]
-fn a_hold_and_a_pause_are_heard() {
+fn a_hold_a_pause_and_every_other_record_a_call_turns_on_are_heard() {
     let w = world();
     let env = w.program();
+    let run = &w.run;
     heard(&w, "hold", &env, || {
-        holds::place(&w.run, &holds::Hold::overload("t", "sp-next", 2)).unwrap();
+        holds::place(run, &holds::Hold::overload("t", "sp-next", 2)).unwrap();
+    });
+    heard(&w, "pressure band", &env, || {
+        put(
+            holds::band_path(run),
+            r#"{"cpu":0.1,"io":0.1,"cpu_over":false,"io_over":false,"at":5}"#,
+        );
+    });
+    heard(&w, "pressure band written again", &env, || {
+        put(
+            holds::band_path(run),
+            r#"{"cpu":0.9,"io":0.1,"cpu_over":true,"io_over":false,"at":6}"#,
+        );
     });
     heard(&w, "pause", &env, || {
-        std::fs::write(
-            w.run.join("capacity-pause"),
+        put(
+            run.join("capacity-pause"),
             "9999999999 2286-01-01T00:00:00Z out\n",
+        );
+    });
+    heard(&w, "world halted", &env, || {
+        put(run.join("world.halted"), "")
+    });
+    heard(&w, "queue throttled", &env, || {
+        put(run.join("queue-throttled"), "")
+    });
+    heard(&w, "scoped stop", &env, || {
+        put(
+            spira_config::scoped_stop::dir(run).join("repo-one.json"),
+            r#"{"repo":"one","lanes":["claims"],"owner":"t","reason":"r","until":"later","since":1}"#,
+        );
+    });
+    heard(&w, "stack conflict", &env, || {
+        spira_config::stack_conflict::record(run, "sp-pre", "abc");
+    });
+    heard(&w, "keep marker", &env, || {
+        put(run.join("worktree/sp-tree0/.spira-keep"), "");
+    });
+    heard(&w, "rune file", &env, || {
+        put(
+            w.root.path().join("runes/builder.rune"),
+            "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_BUILDS=1\nRUNE_ELASTIC=1\n",
+        );
+    });
+    let agent = w.root.path().join("agent-bin");
+    heard(&w, "start refusal", &env, || {
+        start_refusal::record(
+            run,
+            &start_refusal::Refusal {
+                kind: start_refusal::Kind::Agent,
+                rune: "builder".into(),
+                input: agent.display().to_string(),
+                text: "no agent".into(),
+            },
         )
         .unwrap();
+    });
+    heard(&w, "refusal mended", &env, || {
+        testkit::write_exe(&agent, "#!/bin/sh\n");
     });
 }
 
 #[test_id(ts5jr7v)]
 #[test]
-fn a_session_started_and_one_that_dies_leaving_its_files_are_heard() {
+fn a_session_or_holder_that_starts_and_one_that_dies_leaving_its_files_are_heard() {
     let w = world();
     let env = w.program();
     let mut other = sleeper();
@@ -300,20 +400,43 @@ fn a_session_started_and_one_that_dies_leaving_its_files_are_heard() {
         other.kill().unwrap();
         other.wait().unwrap();
     });
+    let mut holder = sleeper();
+    heard(&w, "holder start", &env, || {
+        put(w.run.join("hold-sp-tree1.pid"), &holder.id().to_string());
+    });
+    heard(&w, "holder end", &env, || {
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+    });
+    let cgroup = w.root.path().join("cgroup/holder.scope");
+    std::fs::create_dir_all(&cgroup).unwrap();
+    heard(&w, "unit holder", &env, || {
+        put(
+            w.run.join("hold-sp-tree2.unit"),
+            &format!("holder.scope\n{}\n", cgroup.display()),
+        );
+    });
+    heard(&w, "unit holder gone", &env, || {
+        std::fs::remove_dir(&cgroup).unwrap();
+    });
 }
 
 #[test_id(tn2fy6p)]
 #[test]
-fn a_unit_the_manager_says_changed_is_read_again() {
+fn a_dwarf_unit_the_manager_says_changed_is_read_again_and_another_unit_is_not() {
     let w = world();
     let env = w.program();
+    let live = w.units.live_states("*").unwrap();
+    let dwarf = live[0].0.clone();
     heard(&w, "unit end", &env, || {
-        let live = w.units.live_states("*").unwrap();
-        for (name, _) in live {
-            w.units
-                .stop(&runtime::units::UnitHandle::named(&name))
-                .unwrap();
-        }
-        w.said.0.store(true, Ordering::SeqCst);
+        w.units
+            .stop(&runtime::units::UnitHandle::named(&dwarf))
+            .unwrap();
+        w.said.of(&dwarf);
     });
+    let held = pass(&env, None);
+    let mut reads = Reads::of(w.root.path());
+    w.said.of("cron.service");
+    pass(&env, Some(&held));
+    assert_eq!(reads.take(), Vec::<PathBuf>::new());
 }

@@ -6510,6 +6510,31 @@ mod tests {
             }
         }
 
+        #[test_id(tw8nc3q)]
+        #[test]
+        fn a_matching_drain_counts_the_wanted_units_and_every_change_of_the_manager_itself() {
+            let f = Fake::default();
+            let u = f.units();
+            u.follow_changes().unwrap();
+            let said = |name: &str, state: &str| {
+                changed(
+                    &unit_run::dbus::unit_object_path(name),
+                    d(&[("ActiveState", Val::S(state.into()))]),
+                )
+            };
+            let drain = |m: Msg| {
+                f.signal(m);
+                u.drain_matching(&|n| n.starts_with("spira-dwarf-"))
+                    .unwrap()
+            };
+            assert!(drain(said("spira-dwarf-a.service", "active")));
+            assert!(drain(said("spira-dwarf-a.service", "inactive")));
+            assert!(drain(job_removed("spira-dwarf-a.service", "done")));
+            assert!(!drain(said("cron.service", "active")));
+            assert!(!drain(job_removed("cron.service", "done")));
+            assert!(drain(manager_signal("Reloading")));
+        }
+
         #[test_id(tmdw3wm)]
         #[test]
         fn a_change_is_a_service_or_timer_saying_something_new_and_no_unit_is_read() {

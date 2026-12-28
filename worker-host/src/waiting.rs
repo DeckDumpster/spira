@@ -14,11 +14,8 @@ pub enum Filter {
     /// Not hidden: lock files a reader takes and staging directories are dot-named.
     Visible,
     Named(OsString),
-    /// The run directory's holder records, world stops and pause; `renewals` are the leases
-    /// whose writes decide nothing.
-    Run {
-        renewals: BTreeSet<OsString>,
-    },
+    /// The run directory's holder records, world stops and pause.
+    Run,
 }
 
 impl Filter {
@@ -28,13 +25,12 @@ impl Filter {
             Filter::Any => true,
             Filter::Visible => !text.starts_with('.'),
             Filter::Named(n) => n == name,
-            Filter::Run { renewals } => {
+            Filter::Run => {
                 text.starts_with("world.")
                     || text == "capacity-pause"
                     || text == "queue-throttled"
                     || ((text.starts_with("dwarf-") || text.starts_with("hold-"))
-                        && !text.ends_with(".log")
-                        && !renewals.contains(name))
+                        && !text.ends_with(".log"))
             }
         }
     }
@@ -44,6 +40,8 @@ pub struct Waiting {
     inotify: Option<Inotify>,
     wanted: HashMap<WatchDescriptor, Vec<Filter>>,
     processes: Vec<OwnedFd>,
+    /// Names that count nowhere: the leases whose renewal decides nothing.
+    ignored: BTreeSet<OsString>,
     /// Something could not be watched, so nothing can be said to be unmoved.
     deaf: bool,
 }
@@ -56,6 +54,7 @@ impl Default for Waiting {
             inotify,
             wanted: HashMap::new(),
             processes: Vec::new(),
+            ignored: BTreeSet::new(),
         }
     }
 }
@@ -78,6 +77,10 @@ fn mask() -> WatchMask {
 impl Waiting {
     pub fn deaf(&self) -> bool {
         self.deaf
+    }
+
+    pub fn ignore(&mut self, name: OsString) {
+        self.ignored.insert(name);
     }
 
     /// The names `filter` takes in `dir`; while `dir` is absent, its arrival.
@@ -112,7 +115,8 @@ impl Waiting {
         }
     }
 
-    /// The end of process `pid`; one already gone needs no watch.
+    /// The end of process `pid`; one already gone needs no watch. Only Linux can watch one: elsewhere
+    /// no answer over a live holder is held.
     #[cfg(target_os = "linux")]
     pub fn process(&mut self, pid: u32) {
         // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor or -1.
@@ -167,7 +171,8 @@ impl Waiting {
                             .intersects(EventMask::Q_OVERFLOW | EventMask::IGNORED)
                             || match (e.name, self.wanted.get(&e.wd)) {
                                 (Some(name), Some(filters)) => {
-                                    filters.iter().any(|f| f.takes(name))
+                                    !self.ignored.contains(name)
+                                        && filters.iter().any(|f| f.takes(name))
                                 }
                                 _ => true,
                             };
