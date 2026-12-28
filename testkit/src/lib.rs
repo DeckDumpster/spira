@@ -279,12 +279,22 @@ pub fn bash_allows<S: AsRef<str>>(tools: &[S], command: &str) -> bool {
         .any(|pattern| glob(pattern, command))
 }
 
-/// Where the built binary `name` sits relative to a test executable in `<target>/<profile>/deps/`.
+/// Where the built binary `name` sits relative to a test executable in `<profile>/deps/`, or since
+/// cargo 1.100 in `<profile>/build/<package>/<unit>/out/`.
 fn bin_beside(test_exe: &Path, name: &str) -> PathBuf {
-    let profile = test_exe.parent().and_then(Path::parent);
+    let deps = test_exe
+        .parent()
+        .filter(|d| d.file_name() == Some(OsStr::new("deps")))
+        .and_then(Path::parent);
+    let split = || {
+        let mut above = test_exe.ancestors().skip(4);
+        let build = above.next().and_then(Path::file_name);
+        above.next().filter(|_| build == Some(OsStr::new("build")))
+    };
+    let profile = deps.or_else(split);
     let profile = profile.unwrap_or_else(|| {
         panic!(
-            "the test executable {} is not under <target>/<profile>/deps",
+            "the test executable {} is under neither <profile>/deps nor <profile>/build/<package>/<unit>/out",
             test_exe.display()
         )
     });
@@ -482,7 +492,7 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
 
 /// The files cargo's dep-info says `bin` is compiled from, and the indices into `crates` of
 /// those it says nothing about. cargo writes `<bin>.d` beside the binary only when the build
-/// asked for that binary; otherwise rustc's own `deps/<crate>-<hash>.d` holds the binary's
+/// asked for that binary; otherwise rustc's own dep-info in the unit's `out/` holds the binary's
 /// sources, and one more for each library it links.
 fn compiled_inputs(
     root: &Path,
@@ -503,11 +513,11 @@ fn compiled_inputs(
             return (inputs, BTreeSet::new(), by);
         }
     }
-    let deps = DepsDir::read(bin);
+    let units = Units::read(bin);
     let (mut compiled, mut unknown) = (BTreeSet::new(), BTreeSet::new());
     for (i, c) in crates.iter().enumerate() {
-        let own = (i == 0).then(|| deps.of_binary(root, bin, name));
-        let lib = c.lib.as_deref().map(|lib| deps.of_library(root, lib));
+        let own = (i == 0).then(|| units.of_binary(root, bin, name));
+        let lib = c.lib.as_deref().map(|lib| units.of_library(root, lib));
         for inputs in own.into_iter().chain(lib) {
             if !describes(&inputs, i) {
                 unknown.insert(i);
@@ -516,42 +526,48 @@ fn compiled_inputs(
         }
     }
     let by = format!(
-        "the deps/ units beside it, no usable {} ({} compiled inputs)",
+        "the unit dep-info beside it, no usable {} ({} compiled inputs)",
         bin.with_extension("d").display(),
         compiled.len()
     );
     (compiled, unknown, by)
 }
 
-/// `<profile>/deps` beside a binary.
-struct DepsDir {
-    dir: PathBuf,
-    names: Vec<String>,
+/// The dep-info of every unit beside a binary: in `<profile>/deps/`, and in each
+/// `<profile>/build/<package>/<unit>/out/`.
+struct Units {
+    dep_infos: Vec<PathBuf>,
 }
 
-impl DepsDir {
-    fn read(bin: &Path) -> DepsDir {
-        let dir = bin.with_file_name("deps");
-        let names = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
+impl Units {
+    fn read(bin: &Path) -> Units {
+        let entries = |dir: PathBuf| {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+        };
+        let split = entries(bin.with_file_name("build"))
+            .flat_map(entries)
+            .flat_map(|unit| entries(unit.join("out")));
+        let dep_infos = entries(bin.with_file_name("deps"))
+            .chain(split)
+            .filter(|p| p.extension().is_some_and(|x| x == "d"))
             .collect();
-        DepsDir { dir, names }
+        Units { dep_infos }
     }
 
-    /// Each `<krate>-<16 hex>` that has a dep-info file.
-    fn units<'a>(&'a self, krate: &'a str) -> impl Iterator<Item = &'a str> {
-        self.names.iter().filter_map(move |n| {
-            let stem = n.strip_suffix(".d")?;
-            let hash = stem.strip_prefix(krate)?.strip_prefix('-')?;
-            (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(stem)
+    /// Each dep-info of `<krate>` or `<krate>-<16 hex>`, with that stem.
+    fn of_crate<'a>(&'a self, krate: &'a str) -> impl Iterator<Item = (&'a Path, &'a str)> {
+        self.dep_infos.iter().filter_map(move |p| {
+            let stem = p.file_stem()?.to_str()?;
+            let rest = stem.strip_prefix(krate)?;
+            let hashed = rest
+                .strip_prefix('-')
+                .is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+            (rest.is_empty() || hashed).then_some((p.as_path(), stem))
         })
-    }
-
-    fn dep_info(&self, unit: &str) -> String {
-        std::fs::read_to_string(self.dir.join(format!("{unit}.d"))).unwrap_or_default()
     }
 
     /// The unit `bin` is a hard link to: its own sources, whatever else shares its crate name.
@@ -560,10 +576,12 @@ impl DepsDir {
         let uplifted = id(bin);
         let krate = name.replace('-', "_");
         let found = self
-            .units(&krate)
-            .find(|unit| id(&self.dir.join(unit)) == uplifted);
+            .of_crate(&krate)
+            .find(|(path, _)| id(&path.with_extension("")) == uplifted);
         found
-            .map(|unit| dep_info_inputs(root, &self.dep_info(unit)))
+            .map(|(path, _)| {
+                dep_info_inputs(root, &std::fs::read_to_string(path).unwrap_or_default())
+            })
             .unwrap_or_default()
     }
 
@@ -571,8 +589,8 @@ impl DepsDir {
     /// files, and so does a test-mode check, which writes only `.rmeta`.
     fn of_library(&self, root: &Path, lib: &str) -> BTreeSet<PathBuf> {
         let mut inputs = BTreeSet::new();
-        for unit in self.units(lib) {
-            let text = self.dep_info(unit);
+        for (path, unit) in self.of_crate(lib) {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
             let linkable = [format!("lib{unit}.rlib"), format!("lib{unit}.so")];
             let mut targets = text
                 .lines()
@@ -933,7 +951,11 @@ mod tests {
 
     #[test_id(trgk0ku)]
     #[test]
-    fn bin_beside_is_the_profile_directory_above_deps() {
+    fn bin_beside_is_the_profile_directory_in_either_layout() {
+        assert_eq!(
+            bin_beside(Path::new("t/debug/build/p/1a2b/out/x-1a2b"), "a"),
+            PathBuf::from("t/debug/a")
+        );
         assert_eq!(
             bin_beside(Path::new("t/debug/deps/x-1a2b"), "a"),
             PathBuf::from("t/debug/a")
@@ -942,7 +964,7 @@ mod tests {
 
     #[test_id(tzm4xdm)]
     #[test]
-    #[should_panic(expected = "is not under <target>/<profile>/deps")]
+    #[should_panic(expected = "is under neither <profile>/deps")]
     fn bin_beside_refuses_an_exe_with_no_profile_directory() {
         bin_beside(Path::new("x"), "a");
     }
@@ -1001,7 +1023,11 @@ mod tests {
     }
 
     fn built_tool(t: &Path) -> PathBuf {
-        built_beside(&t.join("me"), &t.join("target/debug/deps/x-1"), "tool")
+        built_beside(
+            &t.join("me"),
+            &t.join("target/debug/build/me/1/out/x-1"),
+            "tool",
+        )
     }
 
     fn refusal(t: &Path) -> String {
@@ -1027,7 +1053,7 @@ mod tests {
             "`cargo build -p me --bins`".to_string(),
             "`testenv --tests ".to_string(),
             "member me's, built into the `debug` target dir ".to_string(),
-            "judged by the deps/ units beside it, no usable ".to_string(),
+            "judged by the unit dep-info beside it, no usable ".to_string(),
         ] {
             assert!(why.contains(&needle), "{needle:?} missing from {why}");
         }
@@ -1094,28 +1120,34 @@ mod tests {
     const HARNESS_HASH: &str = "bbbbbbbbbbbbbbbb";
     const CHECK_HASH: &str = "cccccccccccccccc";
 
-    /// [`built_workspace`] laid out as a round leaves its target: `tool` hard-linked into
-    /// `target/unittest/deps`, no `tool.d` beside it, and rustc's dep-info under `deps/` with
+    /// Where one unit of a round's `unittest` profile puts its outputs, in the layout cargo
+    /// wrote before 1.100 (`split` false) or since.
+    fn unit_out(t: &Path, stem: &str, split: bool) -> PathBuf {
+        let (krate, hash) = stem.split_once('-').unwrap();
+        match split {
+            true => t.join(format!("target/unittest/build/{krate}/{hash}/out")),
+            false => t.join("target/unittest/deps"),
+        }
+    }
+
+    /// [`built_workspace`] laid out as a round leaves its target: `tool` hard-linked from its
+    /// unit, no `tool.d` beside it, and rustc's dep-info in each unit with
     /// workspace-relative paths, for the binary, the `dep` library and a test harness of each.
-    fn round_workspace() -> TempDir {
+    fn round_workspace_in(split: bool) -> TempDir {
         let t = built_workspace();
-        let deps = t.join("target/unittest/deps");
-        std::fs::create_dir_all(&deps).unwrap();
         for rel in ["me/src/only_tests.rs", "dep/src/only_tests.rs"] {
             std::fs::write(t.join(rel), "").unwrap();
             age(&t.join(rel), 100);
         }
-        let exe = deps.join(format!("tool-{BIN_HASH}"));
-        std::fs::write(&exe, "").unwrap();
-        age(&exe, 200);
-        std::fs::hard_link(&exe, t.join("target/unittest/tool")).unwrap();
         let info = |stem: String, target: String, inputs: &str| {
-            let d = deps.display();
+            let out = unit_out(&t, &stem, split);
+            std::fs::create_dir_all(&out).unwrap();
+            let d = out.display();
             let phony: String = inputs.split(' ').map(|i| format!("{i}:\n")).collect();
             let text = format!(
                 "{d}/{stem}.d: {inputs}\n\n{d}/{target}: {inputs}\n\n{phony}\n# env-dep:X=a: b\n"
             );
-            std::fs::write(deps.join(format!("{stem}.d")), text).unwrap();
+            std::fs::write(out.join(format!("{stem}.d")), text).unwrap();
         };
         info(
             format!("tool-{BIN_HASH}"),
@@ -1143,11 +1175,23 @@ mod tests {
             format!("libdep-{CHECK_HASH}.rmeta"),
             "dep/src/lib.rs dep/src/only_tests.rs",
         );
+        let exe = unit_out(&t, &format!("tool-{BIN_HASH}"), split).join(format!("tool-{BIN_HASH}"));
+        std::fs::write(&exe, "").unwrap();
+        age(&exe, 200);
+        std::fs::hard_link(&exe, t.join("target/unittest/tool")).unwrap();
         t
     }
 
+    fn round_workspace() -> TempDir {
+        round_workspace_in(true)
+    }
+
     fn round_tool(t: &Path) -> PathBuf {
-        built_beside(&t.join("me"), &t.join("target/unittest/deps/x-1"), "tool")
+        built_beside(
+            &t.join("me"),
+            &t.join("target/unittest/build/me/1/out/x-1"),
+            "tool",
+        )
     }
 
     fn round_refusal(t: &Path) -> String {
@@ -1175,9 +1219,14 @@ mod tests {
 
     #[test_id(tokbjkd)]
     #[test]
-    fn dep_info_under_deps_keeps_a_newer_file_of_the_binary_or_its_library_refused() {
-        for changed in ["me/src/main.rs", "dep/src/lib.rs"] {
-            let t = round_workspace();
+    fn unit_dep_info_keeps_a_newer_file_of_the_binary_or_its_library_refused() {
+        for (split, changed) in [
+            (true, "me/src/main.rs"),
+            (true, "dep/src/lib.rs"),
+            (false, "me/src/main.rs"),
+            (false, "dep/src/lib.rs"),
+        ] {
+            let t = round_workspace_in(split);
             age(&t.join(changed), 300);
             age(&t.join("me/src/only_tests.rs"), 400);
             let why = round_refusal(&t);
@@ -1185,7 +1234,7 @@ mod tests {
             assert!(why.contains(&needle), "{needle:?} missing from {why}");
             assert!(
                 why.contains("built into the `unittest` target dir ")
-                    && why.contains("judged by the deps/ units beside it, no usable ")
+                    && why.contains("judged by the unit dep-info beside it, no usable ")
                     && why.contains("(2 compiled inputs)]"),
                 "{why}"
             );
@@ -1201,7 +1250,8 @@ mod tests {
             (format!("dep-{LIB_HASH}.d"), "dep", "dep/src/only_tests.rs"),
         ] {
             let t = round_workspace();
-            std::fs::remove_file(t.join("target/unittest/deps").join(removed)).unwrap();
+            let stem = removed.trim_end_matches(".d");
+            std::fs::remove_file(unit_out(&t, stem, true).join(&removed)).unwrap();
             age(&t.join(changed), 300);
             let why = round_refusal(&t);
             for needle in [
@@ -1242,7 +1292,11 @@ mod tests {
         std::fs::write(t.join("dep/src/main.rs"), "").unwrap();
         age(&t.join("dep/src/main.rs"), 300);
         let why = std::panic::catch_unwind(|| {
-            built_beside(&t.join("me"), &t.join("target/debug/deps/x-1"), "dep")
+            built_beside(
+                &t.join("me"),
+                &t.join("target/debug/build/me/1/out/x-1"),
+                "dep",
+            )
         })
         .unwrap_err();
         let why = why.downcast_ref::<String>().unwrap();
@@ -1310,7 +1364,11 @@ mod tests {
     fn a_binary_no_member_builds_is_refused_not_passed() {
         let t = built_workspace();
         std::fs::write(t.join("target/debug/stray"), "").unwrap();
-        built_beside(&t.join("me"), &t.join("target/debug/deps/x-1"), "stray");
+        built_beside(
+            &t.join("me"),
+            &t.join("target/debug/build/me/1/out/x-1"),
+            "stray",
+        );
     }
 
     #[test_id(tbi73wh)]
