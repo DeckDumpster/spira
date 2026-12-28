@@ -439,6 +439,8 @@ enum Probe {
     Idle(SlotLock),
     Leased,
     Deleting,
+    /// Held by the pool's service, which hands it back when it has trimmed it.
+    Trimming,
 }
 
 /// Only under the repository's allocation lock, or a probe's own lock reads as a deletion.
@@ -446,6 +448,7 @@ fn probe(dir: &Path) -> Probe {
     match try_lock(dir) {
         Some(lock) => Probe::Idle(lock),
         None if !holder_of(dir).is_empty() => Probe::Leased,
+        None if side(dir, "trim").exists() => Probe::Trimming,
         None => Probe::Deleting,
     }
 }
@@ -1187,29 +1190,38 @@ pub fn lease_for_profile(
         .map(|(from, to)| describe_move(from, to.as_deref()))
         .chain(failed)
         .collect();
-    let alloc = alloc_lock(bases, repo)?;
-    let mut leased = 0;
-    let mut idle = Vec::new();
-    for base in bases {
-        let repo_dir = base.join(repo);
-        for n in slots(&repo_dir) {
-            let dir = repo_dir.join(n.to_string());
-            match probe(&dir) {
-                Probe::Idle(_) if reserved(&dir, SystemTime::now()) => {}
-                Probe::Idle(lock) => idle.push((
-                    (
-                        !side(&dir, "gate").exists(),
-                        profile.is_some_and(|p| dir.join(p).is_dir()),
-                        last_used(&dir),
-                        dir,
-                    ),
-                    lock,
-                )),
-                Probe::Leased => leased += 1,
-                Probe::Deleting => {}
+    let (alloc, leased, idle) = loop {
+        let alloc = alloc_lock(bases, repo)?;
+        let mut leased = 0;
+        let mut idle = Vec::new();
+        let mut trimming = false;
+        for base in bases {
+            let repo_dir = base.join(repo);
+            for n in slots(&repo_dir) {
+                let dir = repo_dir.join(n.to_string());
+                match probe(&dir) {
+                    Probe::Idle(_) if reserved(&dir, SystemTime::now()) => {}
+                    Probe::Idle(lock) => idle.push((
+                        (
+                            !side(&dir, "gate").exists(),
+                            profile.is_some_and(|p| dir.join(p).is_dir()),
+                            last_used(&dir),
+                            dir,
+                        ),
+                        lock,
+                    )),
+                    Probe::Leased => leased += 1,
+                    Probe::Deleting => {}
+                    Probe::Trimming => trimming = true,
+                }
             }
         }
-    }
+        if !(trimming && idle.is_empty() && leased < ceiling) {
+            break (alloc, leased, idle);
+        }
+        drop(alloc);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
     if leased >= ceiling {
         notes.iter().for_each(|n| eprintln!("{n}"));
         return Err(LeaseError::Ceiling {
@@ -1335,7 +1347,8 @@ pub fn lease_dir_noting(
         }
         drop(alloc);
         let now_holder = holder_of(dir);
-        if std::time::Instant::now() >= until || (!now_holder.is_empty() && now_holder != owner) {
+        let late = std::time::Instant::now() >= until && !side(dir, "trim").exists();
+        if late || (!now_holder.is_empty() && now_holder != owner) {
             return Ok(Err(Refused::Held { holder: now_holder }));
         }
         if !named {
@@ -1363,6 +1376,8 @@ fn new_slot(bases: &[PathBuf], repo: &str) -> Result<(PathBuf, SlotLock), LeaseE
     let said: Vec<Option<String>> = bases.iter().map(|b| pool::no_room(b)).collect();
     if !said.is_empty() && said.iter().all(Option::is_some) {
         let why: Vec<String> = said.into_iter().flatten().collect();
+        // Space may have come back with no release to say so.
+        let _ = pool::signal_low_space(bases);
         return Err(LeaseError::NoRoom(why.join("; ")));
     }
     let mut fewest: Vec<(usize, usize)> = bases
@@ -1776,7 +1791,7 @@ fn evict_idle_in(
     budget_bytes: u64,
     size: &dyn Fn(&Path) -> u64,
 ) -> Vec<PathBuf> {
-    evict_budget(bases, budget_bytes, size, &|_| true)
+    evict_budget(bases, budget_bytes, size, &|_| true, &|| false)
         .into_iter()
         .map(|c| c.path)
         .collect()
@@ -1800,27 +1815,16 @@ fn evict_budget(
     budget_bytes: u64,
     size: &dyn Fn(&Path) -> u64,
     eligible: &dyn Fn(&Path) -> bool,
+    stop: &dyn Fn() -> bool,
 ) -> Vec<Candidate> {
-    let mut sized = Vec::new();
-    let mut waiting = 0;
-    for b in bases {
-        let repos = repo_dirs(b);
-        for path in base_slots(b) {
-            sized.push((Kind::Slot, size(&path), path));
-        }
-        let in_repos = repos
-            .iter()
-            .flat_map(|r| dirs(r).into_iter().filter(|d| !is_slot(d)));
-        let reap = b.join(REAP_DIR);
-        for path in dirs(b)
-            .into_iter()
-            .filter(|p| !repos.contains(p) && *p != reap && *p != b.join(pool::RELEASED_DIR))
-            .chain(in_repos)
-        {
-            sized.push((Kind::Stray, size(&path), path));
-        }
-        waiting += stuck(b).iter().map(|c| size(c)).sum::<u64>();
-    }
+    let (slots, strays) = pool::pool_dirs(bases);
+    let sized: Vec<(Kind, u64, PathBuf)> = slots
+        .into_iter()
+        .map(|p| (Kind::Slot, p))
+        .chain(strays.into_iter().map(|p| (Kind::Stray, p)))
+        .map(|(kind, p)| (kind, size(&p), p))
+        .collect();
+    let waiting: u64 = bases.iter().flat_map(|b| stuck(b)).map(|c| size(&c)).sum();
     if sized.iter().map(|(_, bytes, _)| bytes).sum::<u64>() + waiting <= budget_bytes {
         return Vec::new();
     }
@@ -1865,6 +1869,7 @@ fn evict_budget(
         fixed,
         budget_bytes,
         &mut |c| match c.repo() {
+            _ if stop() => false,
             // Under both locks: a folder a session takes meanwhile is skipped.
             Some(repo) => {
                 let Ok(_alloc) = alloc_lock(bases, repo) else {

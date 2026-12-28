@@ -208,6 +208,23 @@ mod tests {
         );
     }
 
+    #[test_id(tc6y2jn)]
+    #[test]
+    fn the_prune_signals_the_build_pool_that_a_disk_is_short() {
+        let d = testkit::TempDir::new("prune-signals-pool");
+        let mut host = Fake::declaring("podman", "");
+        host.config.insert(
+            spira_config::build_dir::BASE_ENV.into(),
+            d.path().display().to_string(),
+        );
+        run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#).unwrap();
+        assert!(d
+            .path()
+            .join(spira_config::build_dir::pool::RELEASED_DIR)
+            .join("low-space")
+            .exists());
+    }
+
     #[test_id(tm9esm0)]
     #[test]
     fn docker_declared_prunes_through_docker_at_its_endpoint_after_target_reap() {
