@@ -412,7 +412,7 @@ fn watch_band(run: &Path) -> Waiting {
 }
 
 /// Watches everything else [`gather_fresh`] reads, and when the first lease that decides a dwarf's
-/// life runs out. Nothing here lists a build directory or a worktree.
+/// life runs out. It lists the folders that hold build directories and worktrees, never inside one.
 fn arm(run: &Path, home: &Path) -> (Waiting, Option<u64>) {
     let mut w = Waiting::default();
     for layer in spira_config::process::spec().unwrap_or_default().split(':') {
