@@ -100,6 +100,8 @@ fn keep_entry(root: &Path, work: &Path, commit: &str, tree: &str) -> Result<(), 
                 .map_err(|e| format!("the round's build could not be linked ({e})"))?;
         }
     }
+    // Whatever the fences built after the script's stamp is of this tree too.
+    fs::write(target.join(warm::RECORD[1]), "").map_err(named)?;
     for f in warm::RECORD {
         if target.join(f).is_file() {
             fs::copy(target.join(f), at.join(f)).map_err(named)?;

@@ -856,7 +856,7 @@ daemon_tests() {
     SPIRA_TEST_DOCKER_HOST="$daemon_host" SPIRA_TEST_DOCKER_BIN="$daemon_bin" test_env "#,
             spira_config::unit_tier_integration!(
                 "\"$HOME/round-nextest.toml\"",
-                "unittest",
+                "dev",
                 "$daemon_scope"
             ),
             r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=fail "$@" 9<&- || rc=$?
@@ -1223,6 +1223,11 @@ mkdir -p "$rdir"
 cargo metadata --format-version 1 --no-deps --offline > "$rdir/workspace-metadata.json" || { rm -f "$rdir/workspace-metadata.json"; echo "round-vm: workspace metadata unread: this round's test.result records carry no input hash" >&2; }
 { git -C ~/round-work ls-tree -r -d HEAD && git -C ~/round-work ls-tree HEAD; } > "$rdir/workspace-trees" || { rm -f "$rdir/workspace-trees"; echo "round-vm: workspace trees unread: this round's test.result records carry no input hash" >&2; }
 phase build
+# The gates' selective clean: its record is what lets a gate take this build. A failed one leaves none.
+if [ -f spira/target-clean.sh ] && ! bash spira/target-clean.sh "$HOME/round-work" >&2; then
+    rm -f target/.unit-tests-built-manifest
+    echo "round-vm: the selective clean failed: this round's build is not handed on" >&2
+fi
 t0=$(date +%s)
 if ! cargo build -j "$(nproc)" -q --profile release --workspace --config profile.release.incremental=false; then
     echo "round-vm: the round's workspace build failed, built $sccache_mode" >&2
@@ -1237,23 +1242,23 @@ echo "round-vm: built the round in $(( $(date +%s) - t0 ))s" >&2
     unit_env_fn!(),
     r#"unit_cargo() {
     unit_env "#,
-    spira_config::unit_tier_build!("unittest", "--workspace"),
+    spira_config::unit_tier_build!("dev", "--workspace"),
     r#" "$@"
 }
 # The wrapper nextest runs around every test is a workspace binary, built into the profile the tests run in.
 unit_wrapper() {
     unit_env "#,
-    spira_config::unit_tier_wrapper_build!("unittest"),
+    spira_config::unit_tier_wrapper_build!("dev"),
     r#"
 }
 # `test --no-run` builds a package's binaries only for its own test targets; other crates' tests launch them too.
 unit_bins() {
-    unit_env build --profile unittest --features integration --config profile.unittest.incremental=false --workspace --bins "$@"
+    unit_env build --profile dev --features integration --config profile.dev.incremental=false --workspace --bins "$@"
 }
 # Cargo rewrites a lost dep-info only on a relink, and testkit cannot judge a binary's age without it.
 drop_unit_binaries_without_dep_info() {
     local f n=0
-    for f in "$HOME/round-work/target/unittest/deps"/*; do
+    for f in "$HOME/round-work/target/debug/deps"/*; do
         [[ -f $f && -x $f && ${f##*/} =~ -[0-9a-f]{16}$ && ! -e $f.d ]] || continue
         rm -f "$f" && n=$((n + 1))
     done
@@ -1264,7 +1269,7 @@ drop_unit_binaries_without_dep_info() {
 # which carries no hash) and the siblings (.d, .rmeta) of every hash so kept; a failed or empty
 # report deletes nothing.
 prune_superseded_unit() {
-    local d="$HOME/round-work/target/unittest/deps" rep="$HOME/round-unit-artifacts.json"
+    local d="$HOME/round-work/target/debug/deps" rep="$HOME/round-unit-artifacts.json"
     local -A keep_hash=() keep_ino=()
     local f ino size path base n=0 bytes=0 named=0
     if ! { unit_cargo --message-format=json && unit_bins --message-format=json; } > "$rep" 2>/dev/null; then
@@ -1305,13 +1310,13 @@ write_unit_nextest_config() {
     printf '%s' "${6:-}" >> "$5"
     printf '"#,
     spira_config::unit_tier_config_integration_printf!(),
-    r#"' unittest "$1" "$2" unittest "$3" "$4" "$3" "$(( $4 * "#,
+    r#"' debug "$1" "$2" debug "$3" "$4" "$3" "$(( $4 * "#,
     spira_config::unit_tier_backstop_factor!(),
     r#" ))" >> "$5"
 }
 unit_nextest() {
     test_env "#,
-    spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
+    spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "dev", "--workspace"),
     r#"
 }
 "#,
@@ -1350,6 +1355,7 @@ unit_build_secs=$(( $(date +%s) - t_ut ))
 unit_total=$(grep -c '^ *Executable ' ~/round-unit-build.log)
 echo "round-vm: built ${unit_total} unit-test binaries in $(( $(date +%s) - t_ut ))s" >&2
 prune_superseded_unit
+[ ! -f spira/target-clean.sh ] || bash spira/target-clean.sh --stamp "$HOME/round-work" >&2
 fi
 # One line per unit-test binary as it finishes, from cargo's own "Running" and "test result:"
 # lines on stdin: UNIT-TEST <binary> ok|FAILED (k/M). The totals are the --no-run listing's.
@@ -1866,7 +1872,7 @@ if [ -n "$only" ]; then
         write_round_nextest_config
         test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
         test_env "#,
-    spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
+    spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "dev", "--workspace"),
     r#" > ~/round-integration-tests.log 2>&1 || rc=$?
         daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || rc=$(daemon_rc "$rc" $?)
         [ "$rc" -ne 75 ] || { phase_failed integration-tests 75; test_daemon_record_held; kill "$sampler_pid" 2>/dev/null; exit 3; }
@@ -1946,7 +1952,7 @@ test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
 integ_cargo() {
     local rc=0
     test_env "#,
-    spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
+    spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "dev", "--workspace"),
     r#" || rc=$?
     daemon_scope=--workspace daemon_tests || rc=$(daemon_rc "$rc" $?)
     return "$rc"
@@ -4439,9 +4445,13 @@ fn run_pass_in(
         f.tree = Some(tree_sha.clone());
         f.marks = Some(progress.lock().unwrap_or_else(|e| e.into_inner()).marks());
     }
+    let round = Round {
+        commit: &commit_sha,
+        tree: &tree_sha,
+    };
     if let Some(ex) = executor {
         let progress = progress.into_inner().unwrap_or_else(|e| e.into_inner());
-        return on_executor(
+        let code = on_executor(
             env,
             args,
             ex,
@@ -4452,6 +4462,8 @@ fn run_pass_in(
             results_dir,
             facts,
         );
+        built_elsewhere(env, args, &round, code, "a round executor");
+        return code;
     }
     let (host_slot, decision) = match place_on_host(env, args, &commit_sha, &progress, &results_dir)
     {
@@ -4601,6 +4613,16 @@ fn run_pass_in(
             }
         };
         crate::host::reclaim(&plan.home);
+        let work = plan.home.join("round-work");
+        let keeps = plan
+            .target_root
+            .as_deref()
+            .filter(|_| args.ci_entry.is_none() && work.join(".git").is_dir());
+        if let Some(root) = keeps {
+            if let Err(e) = gate::handoff::link(root, &work) {
+                eprintln!("round-vm run: the round builds apart from the gates ({e})");
+            }
+        }
         let code = on_vm(
             &henv,
             args,
@@ -4616,6 +4638,12 @@ fn run_pass_in(
             facts,
         );
         crate::host::reclaim(&plan.home);
+        // Under the host slot still: no other pass has touched the build.
+        if let Some(root) = keeps.filter(|_| code == 0 && args.only.is_none()) {
+            if let Err(why) = gate::handoff::keep(root, &work, &commit_sha, &tree_sha) {
+                eprintln!("round-vm run: this round's build is not handed on: {why}");
+            }
+        }
         return code;
     }
     let code = on_vm(
@@ -4632,6 +4660,7 @@ fn run_pass_in(
         &keep,
         facts,
     );
+    built_elsewhere(env, args, &round, code, &format!("a VM ({})", decided.why));
     if keep.load(Ordering::SeqCst) {
         eprintln!("{}", held_vm_line(&vm.handle, &vm.addr));
         if let Err(e) = env.pool.hold(&vm.handle) {
@@ -4974,6 +5003,20 @@ enum HostPlacement {
     Refused {
         why: String,
     },
+}
+
+struct Round<'a> {
+    commit: &'a str,
+    tree: &'a str,
+}
+
+/// Tell the landing of a green harness round why no build of it is here to hand on.
+fn built_elsewhere(env: &RunEnv, args: &RunArgs, round: &Round<'_>, code: i32, place: &str) {
+    let root = env.host_plan.and_then(|p| p.target_root.as_deref());
+    if let Some(root) = root.filter(|_| code == 0 && args.ci_entry.is_none()) {
+        let why = format!("the round of {} ran on {place}", round.commit);
+        gate::handoff::refuse(root, round.tree, &why);
+    }
 }
 
 /// Offers a round to this host. A busy slot is waited for and pressure is only recorded; a
@@ -7732,10 +7775,10 @@ mod tests {
     }
 
     fn long_running_log(end: &str) -> String {
-        format!("     Running tests/it.rs (target/unittest/deps/it-4f09aebfb8c24298)\ntest publish_notice::later_poll has been running for over 60 seconds\n{end}     Running tests/scratch_gate.rs (target/unittest/deps/scratch_gate-4cad7cd61100b222)\n")
+        format!("     Running tests/it.rs (target/debug/deps/it-4f09aebfb8c24298)\ntest publish_notice::later_poll has been running for over 60 seconds\n{end}     Running tests/scratch_gate.rs (target/debug/deps/scratch_gate-4cad7cd61100b222)\n")
     }
 
-    const LONG_HUNG: &str = "round-vm: INTEGRATION-TESTS: HUNG guard=cap\npublish_notice::later_poll\ttarget/unittest/deps/it-4f09aebfb8c24298\n";
+    const LONG_HUNG: &str = "round-vm: INTEGRATION-TESTS: HUNG guard=cap\npublish_notice::later_poll\ttarget/debug/deps/it-4f09aebfb8c24298\n";
 
     #[test_id(tz37ks9)]
     #[test]
@@ -7878,7 +7921,7 @@ mod tests {
         links: &[(&str, &str)],
     ) -> (std::process::Output, Vec<String>) {
         let d = TempDir::new();
-        let deps = d.path().join("round-work/target/unittest/deps");
+        let deps = d.path().join("round-work/target/debug/deps");
         std::fs::create_dir_all(&deps).unwrap();
         for f in files {
             std::fs::write(deps.join(f), "0123456789").unwrap();
@@ -7886,15 +7929,13 @@ mod tests {
         for (from, to) in links {
             std::fs::hard_link(
                 deps.join(from),
-                d.path().join("round-work/target/unittest").join(to),
+                d.path().join("round-work/target/debug").join(to),
             )
             .unwrap();
         }
         let json = listing.replace(
             "{T}",
-            &d.path()
-                .join("round-work/target/unittest")
-                .to_string_lossy(),
+            &d.path().join("round-work/target/debug").to_string_lossy(),
         );
         std::fs::write(d.path().join("stub.json"), json).unwrap();
         let script = format!("set -euo pipefail\nunit_cargo() {{ [ \"$1\" = --message-format=json ] && cat \"$HOME/stub.json\"; }}\nunit_bins() {{ :; }}\n{}\nprune_superseded_unit\n", script_fn("prune_superseded_unit"));
@@ -7968,9 +8009,9 @@ mod tests {
         assert_eq!(left, std::slice::from_ref(&old));
         assert!(String::from_utf8_lossy(&out.stderr).contains("named no files"));
         let d = TempDir::new();
-        std::fs::create_dir_all(d.path().join("round-work/target/unittest/deps")).unwrap();
+        std::fs::create_dir_all(d.path().join("round-work/target/debug/deps")).unwrap();
         std::fs::write(
-            d.path().join("round-work/target/unittest/deps").join(&old),
+            d.path().join("round-work/target/debug/deps").join(&old),
             "x",
         )
         .unwrap();
@@ -7991,7 +8032,7 @@ mod tests {
         );
         assert!(d
             .path()
-            .join("round-work/target/unittest/deps")
+            .join("round-work/target/debug/deps")
             .join(&old)
             .exists());
         assert!(String::from_utf8_lossy(&out.stderr).contains("listing failed"));
@@ -8955,7 +8996,7 @@ mod tests {
         assert!(
             body.contains(&format!(
                 "unit_env {}",
-                spira_config::unit_tier::build_words(Some("unittest"), "--workspace")
+                spira_config::unit_tier::build_words(Some("dev"), "--workspace")
             )),
             "{body}"
         );
@@ -9036,7 +9077,7 @@ mod tests {
         let body = script_fn("unit_nextest");
         let words = spira_config::unit_tier::unit_words(
             "\"$HOME/round-nextest.toml\"",
-            Some("unittest"),
+            Some("dev"),
             "--workspace",
             spira_config::unit_tier::LIB_BINS,
         );
@@ -9044,7 +9085,7 @@ mod tests {
             body.contains(&format!("test_env {words}")),
             "the definition's words: {body}"
         );
-        assert!(body.contains("--cargo-profile unittest --features integration --config profile.unittest.incremental=false --workspace"), "same profile and flags as the compile: {body}");
+        assert!(body.contains("--cargo-profile dev --features integration --config profile.dev.incremental=false --workspace"), "same profile and flags as the compile: {body}");
         let cfg = REMOTE_SCRIPT
             .split("write_unit_nextest_config() {")
             .nth(1)
@@ -9062,7 +9103,7 @@ mod tests {
         assert!(
             integ.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
-                Some("unittest"),
+                Some("dev"),
                 "--workspace"
             )),
             "the integration tier runs under the same deadline: {integ}"
@@ -9759,7 +9800,7 @@ mod tests {
         assert!(
             integ.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
-                Some("unittest"),
+                Some("dev"),
                 "--workspace"
             )),
             "{integ}"
@@ -9781,7 +9822,7 @@ mod tests {
     #[test_id(tzdtf2x)]
     #[test]
     fn a_plain_cargo_test_log_yields_one_fail_line_per_failed_test_naming_its_crate_directory() {
-        let log = "     Running tests/it/main.rs (target/unittest/deps/it-0123456789abcdef)\ntest a::b ... FAILED\n     Running spira-runtime/tests/it/x.rs (target/y)\ntest c ... ok\ntest d::e ... FAILED\n     Running unittests src/lib.rs (t)\ntest z ... FAILED\n";
+        let log = "     Running tests/it/main.rs (target/debug/deps/it-0123456789abcdef)\ntest a::b ... FAILED\n     Running spira-runtime/tests/it/x.rs (target/y)\ntest c ... ok\ntest d::e ... FAILED\n     Running unittests src/lib.rs (t)\ntest z ... FAILED\n";
         let f = REMOTE_SCRIPT.find("cargo_test_reds() {").unwrap();
         let func = &REMOTE_SCRIPT[f..f + REMOTE_SCRIPT[f..].find("\n}\n").unwrap() + 3];
         let d = crate::testutil::TempDir::new();
@@ -10816,7 +10857,7 @@ sleep() {{ :; }}
             .to_string();
         let words = spira_config::unit_tier::integration_words(
             "\"$HOME/round-nextest.toml\"",
-            Some("unittest"),
+            Some("dev"),
             "--workspace",
         )
         .replace("'*'", "*");
@@ -10850,7 +10891,7 @@ sleep() {{ :; }}
         assert!(ok.success());
         assert_eq!(
             std::fs::read_to_string(out).unwrap(),
-            spira_config::unit_tier::nextest_config((7, 3), (11, 4), &deny, "unittest")
+            spira_config::unit_tier::nextest_config((7, 3), (11, 4), &deny, "debug")
         );
     }
 
@@ -10900,12 +10941,7 @@ sleep() {{ :; }}
         let written = std::fs::read_to_string(d.path().join("round-nextest.toml")).unwrap();
         assert_eq!(
             written,
-            spira_config::unit_tier::nextest_config(
-                (7, 3),
-                (11, 4),
-                &Default::default(),
-                "unittest"
-            )
+            spira_config::unit_tier::nextest_config((7, 3), (11, 4), &Default::default(), "debug")
         );
         for key in [
             "spira.integration_test_deadline_secs",
@@ -13574,6 +13610,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
 
     fn host_plan(remote: FakeRemote, load: crate::pressure::HostLoad) -> crate::host::HostPlan {
         crate::host::HostPlan {
+            target_root: None,
             home: PathBuf::from("unused"),
             container: Backend::Podman,
             load: Box::new(move || load),
@@ -14590,11 +14627,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         }
     }
 
-    const KEPT: [&str; 3] = [
-        "round-work/target/unittest",
-        "round-resume",
-        "round-releases",
-    ];
+    const KEPT: [&str; 3] = ["round-work/target/debug", "round-resume", "round-releases"];
 
     fn plant_home(home: &Path) {
         for n in crate::host::RECLAIMED.iter().chain(KEPT.iter()) {

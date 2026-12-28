@@ -28,7 +28,7 @@ The crate builds one program, `gate`, and a library other crates link for its pu
 | `gate test-review <item>...` | Prepare the test code reviewer's pack for each named item, run one session over it under `spira/runes/test-code-reviewer.md` with no tools, and print the pack's path and the verdict: clean, send-backs (file, line, question, evidence) or none. A landed item is reviewed as its landing merge against its first parent; any other as its branch tip against its merge base with the landing ref. The model is `SPIRA_TEST_REVIEW_MODEL`, the cutoff `SPIRA_TEST_REVIEW_CUTOFF_SECS`; a session past the cutoff or answering outside the form gives no verdict. It changes nothing but the pack, written under `$SPIRA_RUN/test-review/`. An item that gets no pack, an argument unsafe as a file or ref name included, is named on stderr with the reason and the others are still reviewed. Exit 0 every item got a pack, 1 one did not or a key is missing, 2 no item given. |
 | `gate status <bead>` | Print the gate's state-machine record as JSON. Exit 0 read, 1 no record, 2 usage. |
 | `gate cancel <bead> [--why <text>]` | Leave a cancel request that the running gate honours at its next check. Exit 0 requested, 1 refused, 2 usage. |
-| `gate [--home <dir>] prebuild [repo]` | Compile the landing ref's commit as a unit gate compiles, over every crate, and hand it on as the pool's landed directory. The landing starts it; run it by hand when that failed. Its clippy build is `gate spawn-tally --tree <dir> --all`. Exit 0 built or already built, 1 it names why. |
+| `gate [--home <dir>] prebuild [repo]` | Make the pool's landed directory hold the landing ref's commit. The landing starts it; run it by hand when that failed. It takes the build a host round kept of that tree and compiles nothing; with none, it says why and compiles the commit as a unit gate compiles, over every crate. Its clippy build is `gate spawn-tally --tree <dir> --all`. Exit 0 built or already built, 1 it names why. |
 
 The harness directory comes from `--home`, else `SPIRA_HOME`, else `$SPIRA_RELEASE/spira`; with none the
 program exits 2. `status` and `cancel` need `SPIRA_RUN`. A judging run with no branch argument prints usage
@@ -125,6 +125,7 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<run>/worktree/.gate.<repo>.<key>` | The gate's worktree (a detached checkout), with `.lock`, `.lock.holder` and a private `.tmp`. `<key>` is the branch name with every character outside letters, digits, `.` and `-` replaced by `-`. |
 | `<gate worktree>/target/tree-tools/<tree id>/` | The `bin` programs built from one tree, with a `TREE` file holding that tree id. |
 | `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`, `spawn-tally`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
+| `<target root>/host-round/` | The host round's `debug` and `spawn-tally` build directories, which its checkout's `target/` links to, and under `built/<tree id>/` up to two green rounds' builds (or why there is none) until a landing takes one. |
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with its `spawn-tally` build and the commit it was built from. |
 | `$CARGO_HOME/spira-spawn-tally/<content hash>/clippy.toml` | The `spawn-tally` fence's clippy config, as clippy reads it. Never rewritten. |
 | `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=<package>:release` or `<package>:tree(<first touched path or unreadable input>)` per `bin` package, comma-separated, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>][,prebuild_wait:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none; `prebuild_wait` is the part of the setup a gate spent waiting for a running `gate prebuild` of a commit its tree holds, left out of `take_on` and present only on a gate that waited), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
@@ -320,12 +321,19 @@ shared one would let one gate's build change a unit another gate reads. `increme
 builder's directory on different filesystems cannot be linked: that gate says so and hands nothing on.
 
 A directory a gate handed on was built before whatever has landed since, so each gate after a landing would
-compile it again. `gate prebuild` runs after each landing instead, and its directory (`landed-*` in the
-repository's pool, with the prebuild's lock and the commit it is building) is cloned by every gate that adopts
-it and displaced only by the next landing's. A gate whose tree holds the commit a running prebuild
-is building waits for it. A builder's directory is passed over when the landed directory holds a commit the
-tree has and the builder's checks did not. The pool's cap bounds the landed directory like the others, and it
-is evicted after them.
+compile it again. The pool instead keeps a `landed-*` directory, with the prebuild's lock and the commit it is
+handing on, which every gate that adopts it clones and only the next landing's displaces. A gate whose tree
+holds the commit a running prebuild has claimed waits for it. A builder's directory is passed over when the
+landed directory holds a commit the tree has and the builder's checks did not. The pool's cap bounds the
+landed directory like the others, and it is evicted after them.
+
+`gate prebuild` fills it after each landing. A round on this host compiles under the gates' own profile (`dev`),
+runs their selective clean, and builds under the target root, so a green round's build is kept by links, with
+the clean's record, under its tree id. The prebuild of a commit with that tree moves it into the pool: the tree
+id and the record are what show it is of the landed bytes. With nothing to take (the round ran on a VM or an
+executor, no record, another filesystem, another `rustc`, or no round built the tree) the prebuild logs that
+reason and compiles. It reads the landing ref under its lock, so landings that queue behind one are one build,
+of the newest.
 
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
 directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to

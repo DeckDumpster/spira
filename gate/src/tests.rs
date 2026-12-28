@@ -3497,7 +3497,7 @@ fn a_prebuild_of_a_tree_its_round_built_hands_that_build_on_and_compiles_nothing
 fn a_prebuild_with_no_round_build_logs_why_it_compiles() {
     let f = Fake::new();
     f.claim.replace(Some(BASE.into()));
-    f.round_build.replace(Err("the round ran on a VM".into()));
+    *f.round_build.borrow_mut() = Err("the round ran on a VM".into());
     crate::engine::prebuild(&f, "h".into(), None);
     let said = f.err.borrow();
     assert!(
