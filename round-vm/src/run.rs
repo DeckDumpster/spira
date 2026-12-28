@@ -857,9 +857,10 @@ daemon_tests() {
             spira_config::unit_tier_integration!(
                 "\"$HOME/round-nextest.toml\"",
                 "unittest",
-                "$daemon_scope"
+                "$daemon_scope",
+                "test(~rootless_docker::)"
             ),
-            r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=fail "$@" 9<&- || rc=$?
+            r#" --features round-vm/docker-rootless --no-tests=fail "$@" 9<&- || rc=$?
     [ "$listed" -eq 0 ] || daemon_clear "$held"
     test_daemon_unlock
     return "$rc"
@@ -1925,7 +1926,7 @@ wait "$unit_pid"; unit_rc=$?
 unit_secs=$(( $(date +%s) - unit_t0 ))
 wait "$stream_pid"
 [ ! -s "$unit_hung" ] || [ "$unit_rc" -ne 0 ] || unit_rc=1
-echo "round-vm: UNIT-TESTS took ${unit_secs}s (--lib --bins, ${unit_lib_total} test binaries)" >&2
+echo "round-vm: UNIT-TESTS took ${unit_secs}s (${unit_lib_total} test binaries)" >&2
 write_unit_timings
 unit_registry_skips ~/round-deny-list ~/round-unit-tests.log
 if [ "$unit_rc" -eq 0 ]; then
@@ -9038,7 +9039,7 @@ mod tests {
             "\"$HOME/round-nextest.toml\"",
             Some("unittest"),
             "--workspace",
-            spira_config::unit_tier::LIB_BINS,
+            None,
         );
         assert!(
             body.contains(&format!("test_env {words}")),
@@ -9063,7 +9064,8 @@ mod tests {
             integ.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
                 Some("unittest"),
-                "--workspace"
+                "--workspace",
+                None
             )),
             "the integration tier runs under the same deadline: {integ}"
         );
@@ -9760,7 +9762,8 @@ mod tests {
             integ.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
                 Some("unittest"),
-                "--workspace"
+                "--workspace",
+                None
             )),
             "{integ}"
         );
@@ -10818,6 +10821,7 @@ sleep() {{ :; }}
             "\"$HOME/round-nextest.toml\"",
             Some("unittest"),
             "--workspace",
+            None,
         )
         .replace("'*'", "*");
         let home = std::env::var("HOME").unwrap();

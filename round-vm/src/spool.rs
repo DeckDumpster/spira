@@ -1056,13 +1056,12 @@ mod tests {
             .nth(1)
             .and_then(|a| a.split("\n}\n").next())
             .expect("unit_nextest");
-        let lib_bins = spira_config::unit_tier::LIB_BINS;
         assert!(
             unit_arm.contains(&spira_config::unit_tier::unit_words(
                 cfg,
                 Some("unittest"),
                 "$scope",
-                lib_bins
+                None
             )),
             "{unit_arm}"
         );
@@ -1071,7 +1070,7 @@ mod tests {
                 cfg,
                 Some("unittest"),
                 "--workspace",
-                lib_bins
+                None
             )),
             "{round_cmd}"
         );
@@ -1349,7 +1348,7 @@ mod tests {
         let (_, _, args) = attr_job("unit", "loom=a::b", 0, "unit-tests.result");
         assert!(
             args.contains("-p loom")
-                && args.contains("--lib --bins")
+                && args.contains("--tests -E 'not kind(test)'")
                 && args.contains("-- --exact a::b"),
             "{args}"
         );
@@ -1372,7 +1371,8 @@ mod tests {
             arm.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
                 Some("unittest"),
-                "$scope"
+                "$scope",
+                None
             )),
             "{arm}"
         );
@@ -1380,7 +1380,8 @@ mod tests {
             round_cmd.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
                 Some("unittest"),
-                "--workspace"
+                "--workspace",
+                None
             )),
             "{round_cmd}"
         );

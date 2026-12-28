@@ -193,7 +193,8 @@ state it died in with a growing `age_s`.
 8. Run. The tools, the fences, the build and the tests run as separate phases. A unit composition builds the
    selected crates' test binaries and then runs two tiers with `cargo nextest`, one process per test, inside
    the test sandbox (`tools/test-sandbox/runner`): the unit tier is the crates' library and binary targets,
-   and the integration tier is their `tests/` targets, which include the simulator's scenarios. Each tier has
+   and the integration tier is their `tests/` targets, which include the simulator's scenarios. The build and
+   both tiers select with `--tests`, so a target marked `test = false` is not linked. Each tier has
    its own per-test deadline. Tests on the deny list are left out. A sandbox that cannot start `cargo nextest`
    is no verdict, never a red.
 9. Attribution. On a red, the gate decides whose it is (see "Whose red it is").
@@ -385,7 +386,7 @@ cores whatever the pool size. No lock descriptor is inherited by the commands a 
 
 A unit trial whose test phase is red, with failing tests named, first runs those tests once more on the same
 tree, before the landing ref is checked out, whatever else is red in the run. The rerun selects every target
-kind the test phase ran (`--lib --bins` and `--test '*'`). This is one discriminating run, not a retry, and
+kind the test phase ran (`--tests`). This is one discriminating run, not a retry, and
 it is charged to the deadline. Each failing test is then one of:
 
 | Result | Meaning | Consequence |

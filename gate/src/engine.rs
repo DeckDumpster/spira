@@ -262,10 +262,7 @@ fn after_gate_steps(out: &str) -> String {
 /// The command that runs the failing tests of a red unit test phase once more; empty for any other red.
 fn red_rerun_command(comp: &Composition, out: &str) -> String {
     let Composition::Unit {
-        crates,
-        targets,
-        read_check,
-        ..
+        crates, read_check, ..
     } = comp
     else {
         return String::new();
@@ -282,13 +279,7 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
         .filter(|t| rerunnable(t))
         .cloned()
         .collect();
-    compose::unit_rerun_command(
-        crates,
-        *targets,
-        &nextest,
-        &parse::cargo_reruns(out),
-        &libtest,
-    )
+    compose::unit_rerun_command(crates, &nextest, &parse::cargo_reruns(out), &libtest)
 }
 
 /// A test name that can be quoted into a rerun's filter.

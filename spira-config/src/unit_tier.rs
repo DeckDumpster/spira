@@ -6,11 +6,14 @@
 
 use spira_otel::testresult::Outcome;
 
-/// The unit tier's filter: the targets whose tests share nothing with another binary.
-pub const LIB_BINS: &str = "--lib --bins";
+/// The unit tier's tests: those of the targets that share nothing with another binary.
+pub const UNIT_KINDS: &str = "not kind(test)";
 
-/// `test --no-run`: compile every test harness the tiers name, once. `--all-targets` because the
-/// tiers' `--lib --bins` also select `test = false` targets, which a bare `cargo test` skips.
+/// The `tests/` targets' tests.
+pub const INTEGRATION_KINDS: &str = "kind(test)";
+
+/// `test --no-run`: compile every test harness the tiers name, once, and the examples. `--tests`
+/// because `--bins` and `--all-targets` also link an empty harness for each `test = false` target.
 #[macro_export]
 macro_rules! unit_tier_build {
     ($profile:literal, $sel:literal) => {
@@ -21,7 +24,7 @@ macro_rules! unit_tier_build {
             $profile,
             ".incremental=false ",
             $sel,
-            " --all-targets"
+            " --tests --examples"
         )
     };
 }
@@ -53,12 +56,13 @@ macro_rules! unit_tier_unit {
             $profile,
             ".incremental=false ",
             $sel,
-            " --lib --bins"
+            " --tests -E 'not kind(test)'"
         )
     };
 }
 
-/// The `tests/` targets, one process per test under the deadline in `$config`.
+/// The `tests/` targets, one process per test under the deadline in `$config`, narrowed to
+/// `$also`. It is one expression: nextest runs the union of two `-E`.
 #[macro_export]
 macro_rules! unit_tier_integration {
     ($config:literal, $profile:literal, $sel:literal) => {
@@ -71,7 +75,22 @@ macro_rules! unit_tier_integration {
             $profile,
             ".incremental=false ",
             $sel,
-            " --test '*'"
+            " --tests -E 'kind(test)'"
+        )
+    };
+    ($config:literal, $profile:literal, $sel:literal, $also:literal) => {
+        concat!(
+            "nextest run --config-file ",
+            $config,
+            " --no-fail-fast --cargo-profile ",
+            $profile,
+            " --features integration --config profile.",
+            $profile,
+            ".incremental=false ",
+            $sel,
+            " --tests -E 'kind(test) & (",
+            $also,
+            ")'"
         )
     };
 }
@@ -125,7 +144,7 @@ fn profile_words(profile: Option<&str>, flag: &str) -> String {
 /// [`unit_tier_build!`], with `profile` of `None` for the default profile.
 pub fn build_words(profile: Option<&str>, selection: &str) -> String {
     format!(
-        "test --no-run {} {selection} --all-targets",
+        "test --no-run {} {selection} --tests --examples",
         profile_words(profile, "--profile")
     )
 }
@@ -146,20 +165,49 @@ pub fn bin_build_words(selection: &str) -> String {
     )
 }
 
-/// [`unit_tier_unit!`], its filter `filter` (a crate with no lib target takes `--bins` alone).
-pub fn unit_words(config: &str, profile: Option<&str>, selection: &str, filter: &str) -> String {
+/// A nextest run over whatever `selection` names, under `config`.
+pub fn nextest_words(config: &str, profile: Option<&str>, selection: &str) -> String {
     format!(
-        "nextest run --config-file {config} --no-fail-fast {} {selection} {filter}",
+        "nextest run --config-file {config} --no-fail-fast {} {selection}",
         profile_words(profile, "--cargo-profile")
     )
 }
 
-/// [`unit_tier_integration!`].
-pub fn integration_words(config: &str, profile: Option<&str>, selection: &str) -> String {
+fn tier_words(
+    config: &str,
+    profile: Option<&str>,
+    selection: &str,
+    kinds: &str,
+    also: Option<&str>,
+) -> String {
+    let filter = match also {
+        Some(also) => format!("{kinds} & ({also})"),
+        None => kinds.to_string(),
+    };
     format!(
-        "nextest run --config-file {config} --no-fail-fast {} {selection} --test '*'",
-        profile_words(profile, "--cargo-profile")
+        "{} --tests -E '{filter}'",
+        nextest_words(config, profile, selection)
     )
+}
+
+/// [`unit_tier_unit!`], narrowed to `also`.
+pub fn unit_words(
+    config: &str,
+    profile: Option<&str>,
+    selection: &str,
+    also: Option<&str>,
+) -> String {
+    tier_words(config, profile, selection, UNIT_KINDS, also)
+}
+
+/// [`unit_tier_integration!`], narrowed to `also`.
+pub fn integration_words(
+    config: &str,
+    profile: Option<&str>,
+    selection: &str,
+    also: Option<&str>,
+) -> String {
+    tier_words(config, profile, selection, INTEGRATION_KINDS, also)
 }
 
 /// The words that rerun one cargo-named failing target (`rerun` is cargo's own `-p <package> <target>`).
@@ -753,20 +801,23 @@ mod tests {
         );
         assert_eq!(
             unit_tier_unit!("C", "u", "--workspace"),
-            unit_words("C", Some("u"), "--workspace", LIB_BINS)
+            unit_words("C", Some("u"), "--workspace", None)
         );
         assert_eq!(
             unit_tier_integration!("C", "u", "--workspace"),
-            integration_words("C", Some("u"), "--workspace")
+            integration_words("C", Some("u"), "--workspace", None)
         );
     }
 
     #[test_id(t8ko1oz)]
     #[test]
     fn the_integration_tier_runs_under_nextest_with_the_configured_config() {
-        let w = integration_words("C", Some("unittest"), "--workspace");
+        let w = integration_words("C", Some("unittest"), "--workspace", None);
         assert!(w.starts_with("nextest run --config-file C "), "{w}");
-        assert!(w.ends_with("--test '*'") && !w.contains("--skip"), "{w}");
+        assert!(
+            w.ends_with("--tests -E 'kind(test)'") && !w.contains("--skip"),
+            "{w}"
+        );
     }
 
     #[test_id(tcgqu2x)]
@@ -913,8 +964,8 @@ mod tests {
     fn the_default_profile_names_no_profile_and_is_one_shot_under_dev() {
         for w in [
             build_words(None, "-p a"),
-            unit_words("C", None, "-p a", LIB_BINS),
-            integration_words("C", None, "-p a"),
+            unit_words("C", None, "-p a", None),
+            integration_words("C", None, "-p a", None),
         ] {
             assert!(
                 !w.contains("--profile") && !w.contains("--cargo-profile"),
@@ -932,8 +983,8 @@ mod tests {
     fn no_word_names_a_thread_count() {
         for w in [
             build_words(None, "-p a"),
-            unit_words("C", None, "-p a", LIB_BINS),
-            integration_words("C", None, "-p a"),
+            unit_words("C", None, "-p a", None),
+            integration_words("C", None, "-p a", None),
         ] {
             assert!(!w.contains("-j") && !w.contains("test-threads"), "{w}");
         }

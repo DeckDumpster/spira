@@ -3763,7 +3763,7 @@ fn a_unit_gate_builds_every_dependent_whatever_a_stale_crate_cap_says_in_both_mo
             assert_eq!(f.run(), PASS, "{}", f.stderr());
             assert!(
                 f.cmds.borrow()[1].ends_with(
-                    "--features integration --config profile.dev.incremental=false -p queue -p spira-config --all-targets"
+                    "--features integration --config profile.dev.incremental=false -p queue -p spira-config --tests --examples"
                 ),
                 "{mode:?} {cap:?}: {:?}",
                 f.cmds.borrow()
@@ -3929,7 +3929,7 @@ fn unit_mode_rust_only_runs_fences_then_the_touched_crates_tests_and_no_suite() 
     // spira-config brings its dependent queue
     assert_eq!(
         cmds[1],
-        "CARGO_BUILD_JOBS=8 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p queue -p spira-config --all-targets"
+        "CARGO_BUILD_JOBS=8 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p queue -p spira-config --tests --examples"
     );
     assert_eq!(
         cmds[2],
@@ -4084,7 +4084,7 @@ fn a_deny_list_reaches_the_nextest_config_the_integration_command_and_the_suites
     let cmds = f.cmds.borrow().clone();
     assert!(
         cmds[2].contains("nextest run --config-file target/gate-unit-nextest.toml")
-            && cmds[2].contains("--test '*'")
+            && cmds[2].contains(" -E 'kind(test)'")
             && !cmds[2].contains("--skip"),
         "{}",
         cmds[2]
@@ -5422,7 +5422,7 @@ fn a_red_in_a_tests_target_is_rerun_there_and_judged() {
     assert_eq!(f.registry_rows.borrow().len(), 1);
     let cmds = rerun_cmds(&f);
     assert!(
-        cmds.len() == 1 && cmds[0].contains(" --test '*' -E 'test(=t::t0aaaaa)'"),
+        cmds.len() == 1 && cmds[0].contains(" --tests -E 'test(=t::t0aaaaa)'"),
         "{cmds:?}"
     );
 }
@@ -5467,7 +5467,7 @@ fn a_judges_rerun_of_a_lib_test_builds_only_that_crates_lib() {
 #[test]
 fn a_judges_rerun_of_a_tests_target_builds_only_that_target() {
     let (gates, judges) = judge_rerun_cmds(INTEGRATION_RED, INTEGRATION_GREEN);
-    assert!(gates.contains(" --test '*'"), "{gates}");
+    assert!(gates.contains(" --tests -E 'test(="), "{gates}");
     for c in judges {
         assert_eq!(c.matches(" -p ").count(), 1, "{c}");
         assert!(
@@ -9342,6 +9342,7 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         test_bins: vec![],
         reads: vec![],
         bins: vec![],
+        tested_bins: vec![],
         test_wrapper: false,
         integration: false,
     };
