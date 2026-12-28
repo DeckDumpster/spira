@@ -4566,13 +4566,21 @@ mod tests {
 
         let d = install(vec![show]);
         assert_eq!(cmd_amend(".", &argv(&["sp-a", "--note", "n"])), 0);
+        let marked = |w: &[(Vec<String>, Option<String>)], how: &str, words: &str| {
+            let text = w[0].1.as_deref().unwrap();
+            assert!(
+                text.starts_with(&format!("--- {how} "))
+                    && text.ends_with(&format!(" by {} ---\n\n{words}", amender())),
+                "{text}"
+            );
+        };
+        let w = writes(&d);
+        assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(
-            writes(&d),
-            vec![(
-                argv(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"]),
-                Some("n".into())
-            )]
+            w[0].0,
+            argv(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"])
         );
+        marked(&w, "added", "n");
 
         let d = install(vec![show]);
         assert_eq!(cmd_amend(".", &argv(&["sp-a", "-p", "1"])), 0);
@@ -4594,21 +4602,21 @@ mod tests {
             cmd_amend(".", &argv(&["sp-a", "--body-file", &body, "--replace"])),
             0
         );
+        let w = writes(&d);
+        assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(
-            writes(&d),
-            vec![(
-                argv(&[
-                    "content",
-                    "update",
-                    "sp-a",
-                    "--body-file",
-                    "-",
-                    "--force-claimed",
-                    "bead.sh amend"
-                ]),
-                Some("the new text".into())
-            )]
+            w[0].0,
+            argv(&[
+                "content",
+                "update",
+                "sp-a",
+                "--body-file",
+                "-",
+                "--force-claimed",
+                "bead.sh amend"
+            ])
         );
+        marked(&w, "replaced", "the new text");
 
         let d = install(vec![show]);
         assert_eq!(cmd_dep_add(&argv(&["sp-a", "sp-b"])), 0);
