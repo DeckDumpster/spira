@@ -1,13 +1,11 @@
 //! The counter and the shape, each shown to name an offender planted for it.
 
-use testkit::scaling::{count, shape, History};
+use testkit::scaling::{count, shape, History, Seeded};
 use testkit::TempDir;
 
 fn host(history: History) -> TempDir {
     let d = TempDir::new("scaling");
-    for n in 0..history.finished_files().min(2_000) {
-        std::fs::write(d.path().join(format!("sp-old{n}.log")), "").unwrap();
-    }
+    history.seed_run(d.path());
     d
 }
 
@@ -40,8 +38,9 @@ fn a_count_sees_each_class_of_call_from_threads_the_work_starts() {
 #[test_id(t3jz6aq)]
 #[test]
 fn a_program_that_reads_one_file_a_bead_has_the_shape() {
+    let hosts = Seeded::new(host);
     let got = shape("per-bead", |history, beads| {
-        let d = host(history);
+        let d = hosts.at(history);
         count(|| {
             for _ in 0..beads {
                 std::fs::metadata(d.path()).unwrap();
@@ -56,8 +55,9 @@ fn a_program_that_reads_one_file_a_bead_has_the_shape() {
 #[test_id(tp65g2j)]
 #[test]
 fn a_program_that_lists_the_history_is_named_as_growing_with_it() {
+    let hosts = Seeded::new(host);
     let got = shape("lister", |history, _| {
-        let d = host(history);
+        let d = hosts.at(history);
         count(|| std::fs::read_dir(d.path()).unwrap().count()).1
     });
     let said = got.unwrap_err();

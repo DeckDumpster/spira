@@ -245,6 +245,16 @@ impl History {
         }
     }
 
+    /// Mail read and put away under `mail_root`.
+    pub fn seed_mail(self, mail_root: &Path) {
+        let archive = mail_root.join("archive").join("cur");
+        std::fs::create_dir_all(&archive).expect("make the mail archive");
+        for n in 0..self.archived_mail() {
+            let text = format!("Message-ID: <old{n}@spira>\nSubject: old\n\nbody\n");
+            std::fs::write(archive.join(format!("old{n}:2,S")), text).expect("seed a mail");
+        }
+    }
+
     /// What finished items leave in `run`.
     pub fn seed_run(self, run: &Path) {
         const KINDS: [&str; 5] = ["log", "task.md", "system.md", "saga", "jsonl"];
@@ -271,6 +281,53 @@ impl History {
     }
 }
 
+/// One host of each history, seeded once however often it is measured.
+pub struct Seeded<T> {
+    small: T,
+    large: T,
+}
+
+impl<T> Seeded<T> {
+    pub fn new(mut seed: impl FnMut(History) -> T) -> Self {
+        Seeded {
+            small: seed(History::Small),
+            large: seed(History::Large),
+        }
+    }
+
+    pub fn at(&self, history: History) -> &T {
+        match history {
+            History::Small => &self.small,
+            History::Large => &self.large,
+        }
+    }
+}
+
+/// Makes `run` hold a live builder on each of exactly `beads` items, `zz-live0` on; this process
+/// stands for each of them.
+pub fn live_builders(run: &Path, beads: usize) -> Vec<String> {
+    let ids: Vec<String> = (0..BEADS[BEADS.len() - 1])
+        .map(|n| format!("zz-live{n}"))
+        .collect();
+    for (n, id) in ids.iter().enumerate() {
+        let pidfile = run.join(format!("dwarf-builder-{id}.pid"));
+        let files = [
+            ("pid", std::process::id().to_string()),
+            ("lease", "99999999999".to_string()),
+            ("name", format!("name{n}")),
+        ];
+        for (extension, text) in files {
+            let file = pidfile.with_extension(extension);
+            if n < beads {
+                std::fs::write(file, text).expect("write a live builder's file");
+            } else {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+    ids[..beads].to_vec()
+}
+
 /// `measure` counts one program's work over `history` with `beads` being worked. `Err` names the
 /// program and each line it breaks: a small constant at none, a constant plus so much a bead, and
 /// the same for any history.
@@ -288,7 +345,9 @@ pub fn shape(
         let l = large.map(|c| of(c).1);
         let table = format!("beads {BEADS:?}: small history {s:?}, large history {l:?}");
         if s[0] > IDLE_MOST {
-            broken.push(format!("{name}: not a small constant at idle; {table}"));
+            broken.push(format!(
+                "{program}: {name}: not a small constant at idle; {table}"
+            ));
         }
         let one = s[1].saturating_sub(s[0]);
         if BEADS
@@ -296,14 +355,16 @@ pub fn shape(
             .zip(s)
             .any(|(&n, got)| got > s[0] + n as u64 * one + SLACK)
         {
-            broken.push(format!("{name}: more than linear in beads; {table}"));
+            broken.push(format!(
+                "{program}: {name}: more than linear in beads; {table}"
+            ));
         }
         if s.iter().zip(l).any(|(&s, l)| l > s + SLACK) {
-            broken.push(format!("{name}: grows with history; {table}"));
+            broken.push(format!("{program}: {name}: grows with history; {table}"));
         }
     }
     if broken.is_empty() {
         return Ok(());
     }
-    Err(format!("{program}: {}", broken.join("\n{program}: ")))
+    Err(broken.join("\n"))
 }

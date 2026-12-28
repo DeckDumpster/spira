@@ -116,9 +116,10 @@ program that parses the snapshot.
    the pane's saved fold state.
 
 The pane's last section, COST, is what the units that ended in the last hour used: processor time and disk
-bytes for Spira's own, sessions, tests and builds, per bead being worked, or as totals when none is.
+bytes for Spira's own, sessions, tests and builds, as total/per bead being worked, or totals alone when none is.
 `unit-run` reads each unit's counters once, as it ends, and publishes the sums retained on `cost/units`.
-A service still running is not in them. No counter gives file or folder operations, so those show `?`.
+A service still running is not in them. The request's live count of file and folder operations is not delivered: no counter a unit ends with gives
+them, so they show `?`.
 
 A reader always knows how old its data is: each file is written only when what it shows changes (a heartbeat
 or a repeated rate-limit reading is written only before the copy on file would mislead), and one

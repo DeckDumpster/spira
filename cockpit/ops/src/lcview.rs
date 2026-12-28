@@ -1050,31 +1050,24 @@ fn seconds(usec: u64) -> String {
 
 /// A group none of whose units is missing a counter; `?` otherwise, never a short sum.
 fn cost_line(group: &str, u: spira_pub::costs::Used, beads: usize) -> String {
-    let read = |unread: u64, f: &dyn Fn() -> String| if unread > 0 { "?".into() } else { f() };
     let each = |n: u64| n / beads.max(1) as u64;
-    let per = |text: String| {
-        if beads == 0 {
-            String::new()
-        } else {
-            format!(" ({text}/bead)")
-        }
+    let shown = |n: u64, text: &dyn Fn(u64) -> String| match beads {
+        0 => text(n),
+        _ => format!("{}/{}", text(n), text(each(n))),
     };
-    let cpu = read(u.cpu_unread, &|| {
-        format!("{}{}", seconds(u.cpu_usec), per(seconds(each(u.cpu_usec))))
-    });
-    let disk = read(u.disk_unread, &|| {
-        format!(
-            "read {}{} written {}{}",
-            size(u.read_bytes),
-            per(size(each(u.read_bytes))),
-            size(u.write_bytes),
-            per(size(each(u.write_bytes)))
-        )
-    });
-    format!(
-        "{group:<8} cpu {cpu} · disk {disk} · file ops ? folder reads ? · {} unit(s)",
-        u.units
-    )
+    let cpu = match u.cpu_unread {
+        0 => shown(u.cpu_usec, &seconds),
+        _ => "?".into(),
+    };
+    let disk = match u.disk_unread {
+        0 => format!(
+            "read {} · write {}",
+            shown(u.read_bytes, &size),
+            shown(u.write_bytes, &size)
+        ),
+        _ => "disk ?".into(),
+    };
+    format!("{group:<8} cpu {cpu} · {disk} · file ops ?")
 }
 
 fn cost_view(s: &Snapshot, beads: usize) -> CostView {
@@ -1087,17 +1080,21 @@ fn cost_view(s: &Snapshot, beads: usize) -> CostView {
     };
     let (stretch, sums) = costs.over(s.now);
     let beside = if beads == 0 {
-        "idle, no bead being worked".to_string()
+        "idle".to_string()
     } else {
-        format!("per bead being worked ({beads})")
+        format!("total/per bead ({beads})")
     };
     let mut lines: Vec<String> = sums
         .iter()
         .map(|(g, u)| cost_line(g.name(), *u, beads))
         .collect();
-    lines.push(
-        "counted as each unit ends: a running service is not in these sums; a session's and a round's tests and builds are in its own"
-            .into(),
+    lines.extend(
+        [
+            "file ops ?: nothing counts file or folder operations",
+            "a running service is not counted until it stops",
+            "a session's and a round's tests and builds are in its own",
+        ]
+        .map(String::from),
     );
     CostView {
         head: format!("{beside} · units ended in the last {}", hm(stretch)),
@@ -4164,19 +4161,11 @@ mod tests {
         );
         s.costs = Some(costs);
         let cost = view(&s).cost;
-        assert!(
-            cost.head.contains("per bead being worked (2)"),
-            "{}",
-            cost.head
-        );
+        assert!(cost.head.contains("total/per bead (2)"), "{}", cost.head);
         let line = |g: &str| cost.lines.iter().find(|l| l.starts_with(g)).unwrap();
+        assert!(line("spira").contains("cpu 4.0s/2.0s"), "{}", line("spira"));
         assert!(
-            line("spira").contains("cpu 4.0s (2.0s/bead)"),
-            "{}",
-            line("spira")
-        );
-        assert!(
-            line("spira").contains("read 2.0M (1.0M/bead)"),
+            line("spira").contains("read 2.0M/1.0M"),
             "{}",
             line("spira")
         );
@@ -4189,9 +4178,14 @@ mod tests {
             idle.head
         );
         assert!(
-            !idle.lines.iter().any(|l| l.contains("/bead")),
+            idle.lines.iter().any(|l| l.contains("cpu 4.0s · ")),
             "{:?}",
             idle.lines
+        );
+        assert!(
+            cost.lines.iter().all(|l| l.chars().count() <= 76),
+            "the pane is 80 columns: {:?}",
+            cost.lines
         );
         s.costs = None;
         assert!(view(&s).cost.head.starts_with('?'));

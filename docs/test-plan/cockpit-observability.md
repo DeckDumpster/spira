@@ -264,7 +264,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | UC-cockpit-observability-50 | `ready.sh` loom grace pass: a loom that refuses the first probe and opens its port later is retried until it answers (pass, not FAIL). A loom that never answers is FAIL, bounded by `SPIRA_LOOM_READY_GRACE` rather than the default. | OBS, CTR | T1 cert (real probe loop, localhost port) |
 | UC-cockpit-observability-54 | The ops pane and Loom's overview list every registered repository with its open items counted once each and its landings in the last day and week, and narrow to one repository, naming it and marking what belongs to none. An unread figure is `?`. | OBS | T1 (pure view and renderers) |
 | UC-cockpit-observability-55 | A program's counted file, folder and program calls are a small constant at idle, at most linear in the beads being worked and flat in history. | OBS | T2 (seccomp counting of the real code) |
-| UC-cockpit-observability-56 | The ops pane and lifecycle page show what ended units used, by group, per bead being worked or as idle totals, with `?` for what was not read. | OBS | T1 (pure view; listener over a real broker) |
+| UC-cockpit-observability-56 | The ops pane shows what ended units used, by group, per bead being worked or as idle totals, with `?` for what was not read. | OBS | T1 (pure view; listener over a real broker) |
 
 ## 3. Coverage map
 

@@ -250,7 +250,7 @@ launcher = { site = "cockpit/ops/src/layout.rs", needle = "lc-view tui" }
 [[use_case]]
 id = "UC-cockpit-observability-52"
 tier = "T1"
-statement = "The ops pane and lifecycle page show the builder sign-ins as one group, collapsible and held under the banner: its header counts those in rotation and out and names the tightest, and a row per sign-in, grouped by kind when there is more than one, says its kind, each live window's use and US Pacific reset time, the 7-day time-to-full and the reading's age, or that it is out, reports no usage, is unread or failed its last read; an unread sign-in list is `?`."
+statement = "The ops pane shows the builder sign-ins as one group, collapsible and held under the banner: its header counts those in rotation and out and names the tightest, and a row per sign-in, grouped by kind when there is more than one, says its kind, each live window's use and US Pacific reset time, the 7-day time-to-full and the reading's age, or that it is out, reports no usage, is unread or failed its last read; an unread sign-in list is `?`."
 
 [[use_case]]
 id = "UC-cockpit-observability-53"
@@ -270,4 +270,4 @@ statement = "A program's file opens, file checks, folder reads and program start
 [[use_case]]
 id = "UC-cockpit-observability-56"
 tier = "T1"
-statement = "The ops pane and lifecycle page show the processor time and disk bytes of the units that ended in the last hour, grouped as Spira's own, sessions, tests and builds, per bead being worked and as totals when none is; a group with an unread counter is `?`, as are file and folder operations."
+statement = "The ops pane shows the processor time and disk bytes of the units that ended in the last hour, grouped as Spira's own, sessions, tests and builds, as total/per bead being worked, or totals alone when none is; a group with an unread counter is `?`, as are file and folder operations."
