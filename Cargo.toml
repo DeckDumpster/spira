@@ -21,6 +21,16 @@ codegen-units = 16
 # symbol names stay so perf samples resolve; debug info stays out
 strip = "debuginfo"
 
+# Read only by a release that predates rounds building under `dev`: remove once none is running.
+[profile.unittest]
+inherits = "release"
+opt-level = 0
+codegen-units = 4
+strip = false
+[profile.unittest.package."*"]
+opt-level = 2
+codegen-units = 16
+
 # Workspace builds share the host with other builders (sp-mgmjhy): 4 LLVM codegen
 # units per crate instead of the default 256, so one rustc does not fan out across every core.
 [profile.dev]
