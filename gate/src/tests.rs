@@ -2994,8 +2994,12 @@ fn a_passing_gate_keeps_its_tree_and_a_red_one_removes_it() {
 #[test]
 fn a_tree_that_cannot_be_checked_out_is_no_verdict_tree_unidentified_and_is_removed() {
     let f = Fake::new();
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
     *f.checkout_err.borrow_mut() = Some("gate: worktree add failed".into());
     assert_eq!(f.run(), NOVERDICT);
+    let explained = f.kept_logs.borrow()[0].1[0].1.clone();
+    assert_eq!(explained, b"gate: worktree add failed");
+    assert!(f.stderr().contains("gate: worktree add failed"));
     assert!(
         f.verdict_line().contains("reason=tree-unidentified"),
         "{}",

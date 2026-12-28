@@ -1800,8 +1800,7 @@ impl<'w, W: World> Trial<'w, W> {
             .rev_parse(&repo, &format!("{rev}^{{commit}}"))
             .unwrap_or_default();
         if let Err(e) = self.gate_at(&repo, &tree, &rev, &want) {
-            w.eprint(&e);
-            return v(NOVERDICT, "tree-unidentified", "");
+            return v(NOVERDICT, "tree-unidentified", e);
         }
         mv!(
             self,

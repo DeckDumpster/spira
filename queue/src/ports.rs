@@ -221,7 +221,8 @@ pub trait Git {
     /// `for-each-ref --format='%(refname:short) %(objectname)' <prefix>*`.
     fn branches(&self, repo: &Path, prefix: &str) -> Vec<(String, String)>;
     fn worktree_prune(&self, repo: &Path);
-    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> bool;
+    /// `Err` is git's own words.
+    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> Result<(), String>;
     fn worktree_remove(&self, repo: &Path, path: &Path);
     /// Puts `wt` at `sha` in place (`reset --hard` + `clean -fd`), adding it only when it has
     /// no `.git`; `Err` is git's own stderr, last lines.
