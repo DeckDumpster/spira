@@ -11,7 +11,7 @@ use watchdog::render::{render, Platform, TimerSpec};
 use watchdog::{publisher, watch, Config, Deps, FileMarkerAge, SocketStatus, TopicPager};
 
 fn units(clock: Arc<dyn Clock>) -> Result<Box<dyn Units>, String> {
-    runtime::units::connect(clock)
+    runtime::units::connect_waiting(clock)
         .map(|u| Box::new(u) as Box<dyn Units>)
         .map_err(|e| e.0)
 }

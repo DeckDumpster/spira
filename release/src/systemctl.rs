@@ -3,8 +3,7 @@
 
 pub use runtime::units::ShownState as UnitState;
 
-/// Hard ceiling on one unit's wait when systemd reports no finite start budget.
-pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+pub use runtime::units::MAX_UNIT_WAIT;
 
 pub use runtime::units::UnitChange;
 
@@ -109,29 +108,6 @@ impl<'a> Watch<'a> {
             active: "inactive".into(),
             ..UnitState::default()
         }))
-    }
-
-    /// [`Watch::state`], asked again while the manager gives no answer, for up to `budget`: a
-    /// read that got no response says nothing of the unit.
-    fn state_answered(
-        &mut self,
-        unit: &str,
-        budget: std::time::Duration,
-    ) -> Result<UnitState, String> {
-        let deadline = (self.now)() + budget;
-        loop {
-            match self.state(unit) {
-                Err(e) if unanswered(&e) && (self.now)() < deadline => {
-                    eprintln!("release: {unit}: {e}; asking again");
-                    match self.events.next(std::time::Duration::from_secs(1)) {
-                        Ok(Some(c)) => self.take(&c),
-                        Ok(None) => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-                got => return got,
-            }
-        }
     }
 
     /// Takes the unit's current invocation, before it is cycled.
@@ -250,7 +226,7 @@ impl<'a> Watch<'a> {
                 };
                 let state = match &broken {
                     Some(e) => Err(format!("the manager's events broke: {e}")),
-                    None => self.state_answered(u, budgets[i]),
+                    None => self.state(u),
                 };
                 Settled {
                     unit: u.clone(),
@@ -411,8 +387,9 @@ pub fn main_pid_exe(shown: &str) -> Option<std::path::PathBuf> {
 
 pub struct RealSystemctl {
     pub program: String,
-    /// The generic per-call deadline, in `timeout` seconds.
-    pub call_secs: String,
+    /// `daemon-reload`'s deadline, in `timeout` seconds. Every other call waits for systemd up
+    /// to [`MAX_UNIT_WAIT`]: a slow answer must not fail an activation.
+    pub reload_secs: String,
 }
 
 impl RealSystemctl {
@@ -422,16 +399,12 @@ impl RealSystemctl {
                 .ok()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "systemctl".into()),
-            call_secs: spira_config::bounded::CALL_TIMEOUT_SECS.into(),
+            reload_secs: spira_config::bounded::CALL_TIMEOUT_SECS.into(),
         }
     }
 
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        self.run_for(args, &self.call_secs)
-    }
-
-    fn run_for(&self, args: &[&str], secs: &str) -> Result<String, String> {
-        self.run_classed(args, secs)
+        self.run_classed(args, &MAX_UNIT_WAIT.as_secs().to_string())
             .map_err(|f| f.said().to_string())
     }
 
@@ -499,20 +472,6 @@ pub fn budget_from_show(text: &str) -> Option<std::time::Duration> {
     Some(restart? + start?)
 }
 
-/// `TimeoutStopUSec` + `TimeoutStartUSec` from `systemctl show` text: what a restart job may
-/// take. None if either is infinite.
-pub fn restart_budget_from_show(text: &str) -> Option<std::time::Duration> {
-    let (mut stop, mut start) = (None, None);
-    for line in text.lines() {
-        match line.split_once('=') {
-            Some(("TimeoutStopUSec", v)) => stop = parse_timespan(v),
-            Some(("TimeoutStartUSec", v)) => start = parse_timespan(v),
-            _ => {}
-        }
-    }
-    Some(stop? + start?)
-}
-
 pub fn parse_show(text: &str) -> UnitState {
     let mut s = UnitState::default();
     for line in text.lines() {
@@ -530,10 +489,10 @@ pub fn parse_show(text: &str) -> UnitState {
 
 impl Systemctl for RealSystemctl {
     fn daemon_reload(&self) -> Result<(), String> {
-        self.run(&["daemon-reload"]).map(|_| ())
+        self.reload().map_err(|f| f.said().to_string())
     }
     fn reload(&self) -> Result<(), ReloadFailure> {
-        self.run_classed(&["daemon-reload"], &self.call_secs)
+        self.run_classed(&["daemon-reload"], &self.reload_secs)
             .map(|_| ())
     }
     fn loaded(&self, units: &[String]) -> Loaded {
@@ -598,24 +557,7 @@ impl Systemctl for RealSystemctl {
         self.run(&["start", "--no-block", unit]).map(|_| ())
     }
     fn restart(&self, unit: &str) -> Result<(), String> {
-        let budget = self
-            .run(&[
-                "show",
-                unit,
-                "-p",
-                "TimeoutStopUSec",
-                "-p",
-                "TimeoutStartUSec",
-            ])
-            .ok()
-            .and_then(|t| restart_budget_from_show(&t))
-            .map(|b| b.min(MAX_UNIT_WAIT));
-        match budget {
-            Some(b) if b.as_secs_f64() > self.call_secs.parse::<f64>().unwrap_or(0.0) => self
-                .run_for(&["restart", unit], &format!("{:.1}", b.as_secs_f64()))
-                .map(|_| ()),
-            _ => self.run(&["restart", unit]).map(|_| ()),
-        }
+        self.run(&["restart", unit]).map(|_| ())
     }
     fn kill(&self, unit: &str) -> Result<(), String> {
         self.run(&["kill", unit]).map(|_| ())
@@ -627,7 +569,8 @@ impl Systemctl for RealSystemctl {
         self.run(&["disable", "--now", unit]).map(|_| ())
     }
     fn is_enabled(&self, unit: &str) -> Result<bool, String> {
-        let out = spira_config::bounded::bounded_for(&self.program, &self.call_secs)
+        let secs = MAX_UNIT_WAIT.as_secs().to_string();
+        let out = spira_config::bounded::bounded_for(&self.program, &secs)
             .args(["--user", "is-enabled", unit])
             .output()
             .map_err(|e| format!("cannot run {}: {e}", self.program))?;

@@ -154,7 +154,7 @@ pub fn reap_landed_branch(
 
 /// The host's unit manager.
 pub fn default_units() -> Result<Box<dyn Units>, String> {
-    let units = runtime::units::connect(Arc::new(runtime::ports::WallClock));
+    let units = runtime::units::connect_waiting(Arc::new(runtime::ports::WallClock));
     units
         .map(|u| Box::new(u) as Box<dyn Units>)
         .map_err(|e| e.0)

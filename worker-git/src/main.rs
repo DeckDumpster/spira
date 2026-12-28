@@ -11,7 +11,8 @@ fn serve() -> Result<(), String> {
     let clock: Arc<dyn runtime::ports::AlarmClock> = Arc::new(worker_git::ProgramClock);
     let units = spira_config::process::cfg(runtime::units::UNITS_KEY)
         .and_then(|v| {
-            runtime::units::from_value_for_start(clock.clone(), Some(&v)).map_err(|e| e.to_string())
+            runtime::units::from_value_for_worker(clock.clone(), Some(&v))
+                .map_err(|e| e.to_string())
         })
         .map(|b| b.units())
         .ok();

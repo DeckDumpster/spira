@@ -502,6 +502,10 @@ pub fn scripted_end(unit: &str, result: &str) -> crate::EventKind {
 
 pub use spira_config::reach::glob_match;
 
+/// The longest one unit is waited on, and so the longest a caller that must have systemd's answer
+/// waits for it.
+pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+
 pub const UNIT_START: &str = "unit.start";
 pub const UNIT_RESTART: &str = "unit.restart";
 pub const UNIT_DETAIL: &str = "unit.detail";
@@ -2583,6 +2587,14 @@ mod systemd {
             SystemdUnits::new(Conn::connect(&path).map_err(fault)?, clock)
         }
 
+        /// [`connect`](Self::connect) for a caller whose work fails on an unread unit: a slow
+        /// answer is waited for up to [`MAX_UNIT_WAIT`](super::MAX_UNIT_WAIT).
+        pub fn connect_waiting(clock: Arc<dyn Clock>) -> Result<Self> {
+            let path = unit_run::dbus::bus_path().map_err(fault)?;
+            let conn = Conn::connect_waiting(&path, super::MAX_UNIT_WAIT).map_err(fault)?;
+            SystemdUnits::new(conn, clock)
+        }
+
         /// The user manager on the session bus at a start: every answer the connection and its
         /// subscriptions wait for is waited for up to [`START_BUS_BUDGET`], not the call deadline.
         pub fn connect_for_start(clock: Arc<dyn Clock>) -> Result<Self> {
@@ -2593,6 +2605,13 @@ mod systemd {
                 START_BUS_BUDGET,
                 unit_run::dbus::CALL_DEADLINE,
             )
+        }
+
+        /// [`connect_for_start`](Self::connect_for_start) for a worker, whose work fails on an
+        /// unread unit: every later call waits as [`connect_waiting`](Self::connect_waiting)'s does.
+        pub fn connect_for_worker(clock: Arc<dyn Clock>) -> Result<Self> {
+            let path = unit_run::dbus::bus_path().map_err(fault)?;
+            Self::connect_for_start_at(&path, clock, START_BUS_BUDGET, super::MAX_UNIT_WAIT)
         }
 
         /// [`connect_for_start`](Self::connect_for_start) over `path` with its deadlines given;
@@ -2914,7 +2933,8 @@ mod systemd {
 
     impl UnitWatch<Conn> {
         pub fn open() -> std::result::Result<Self, String> {
-            Self::over(Conn::connect(&unit_run::dbus::bus_path()?)?)
+            let path = unit_run::dbus::bus_path()?;
+            Self::over(Conn::connect_waiting(&path, super::MAX_UNIT_WAIT)?)
         }
     }
 
@@ -2944,7 +2964,7 @@ mod systemd {
             &mut self,
             read: impl FnOnce(&mut B) -> std::result::Result<T, String>,
         ) -> std::result::Result<T, String> {
-            self.bus.bound(Some(unit_run::dbus::CALL_DEADLINE));
+            self.bus.bound(Some(super::MAX_UNIT_WAIT));
             let got = read(&mut self.bus);
             self.bus.bound(None);
             got
@@ -3593,12 +3613,23 @@ pub fn for_host(
 /// each process holds its own, so a program asking it about another's unit would be told that
 /// nothing runs.
 pub fn session(clock: Arc<dyn AlarmClock>) -> Result<Arc<dyn Units>> {
-    Ok(Arc::new(connect(clock)?))
+    Ok(Arc::new(connect_waiting(clock)?))
 }
 
 /// [`session`] with every face of it.
 pub fn connect(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
     SessionUnits::connect(clock)
+}
+
+/// [`connect`] that waits out a slow manager: see [`SystemdUnits::connect_waiting`].
+#[cfg(target_os = "linux")]
+pub fn connect_waiting(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    SessionUnits::connect_waiting(clock)
+}
+
+#[cfg(target_os = "macos")]
+pub fn connect_waiting(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    connect(clock)
 }
 
 #[cfg(target_os = "linux")]
@@ -3608,6 +3639,16 @@ fn connect_for_start(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
 
 #[cfg(target_os = "macos")]
 fn connect_for_start(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    connect(clock)
+}
+
+#[cfg(target_os = "linux")]
+fn connect_for_worker(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    SessionUnits::connect_for_worker(clock)
+}
+
+#[cfg(target_os = "macos")]
+fn connect_for_worker(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
     connect(clock)
 }
 
@@ -3673,29 +3714,41 @@ pub fn host(systemctl: Option<&str>) -> Arc<dyn Units> {
 
 /// The backend `value` names; see [`UNITS_KEY`]. An unknown value is refused, naming it.
 pub fn from_value(clock: Arc<dyn AlarmClock>, value: Option<&str>) -> Result<Backend> {
-    backend(clock, value, false)
+    backend(clock, value, Opening::Plain)
 }
 
 /// [`from_value`] for the runtime's own start: a `systemd` backend waits for the bus up to
 /// [`START_BUS_BUDGET`].
 pub fn from_value_for_start(clock: Arc<dyn AlarmClock>, value: Option<&str>) -> Result<Backend> {
-    backend(clock, value, true)
+    backend(clock, value, Opening::Start)
 }
 
-fn backend(clock: Arc<dyn AlarmClock>, value: Option<&str>, start: bool) -> Result<Backend> {
+/// [`from_value_for_start`] for an effect worker: see [`SystemdUnits::connect_for_worker`].
+pub fn from_value_for_worker(clock: Arc<dyn AlarmClock>, value: Option<&str>) -> Result<Backend> {
+    backend(clock, value, Opening::Worker)
+}
+
+#[derive(Clone, Copy)]
+enum Opening {
+    Plain,
+    Start,
+    Worker,
+}
+
+fn backend(clock: Arc<dyn AlarmClock>, value: Option<&str>, opening: Opening) -> Result<Backend> {
     match value.map(str::trim).filter(|v| !v.is_empty()) {
         Some("scripted") => Ok(Backend::Scripted(Arc::new(ScriptedUnits::new(clock)))),
         Some("process") => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
         Some("cli") => Ok(Backend::Systemctl(Arc::new(
             crate::systemctl::SystemctlUnits::system(),
         ))),
-        Some(SESSION) => Ok(Backend::Session(Arc::new(if start {
-            connect_for_start(clock)?
-        } else {
-            connect(clock)?
+        Some(SESSION) => Ok(Backend::Session(Arc::new(match opening {
+            Opening::Plain => connect(clock)?,
+            Opening::Start => connect_for_start(clock)?,
+            Opening::Worker => connect_for_worker(clock)?,
         }))),
         #[cfg(target_os = "linux")]
-        None => backend(clock, Some(SESSION), start),
+        None => backend(clock, Some(SESSION), opening),
         #[cfg(not(target_os = "linux"))]
         None => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
         Some(other) => Err(RuntimeError::refused(format!(
@@ -5792,7 +5845,7 @@ mod tests {
                     kind: "oneshot".into(),
                 }))
             );
-            assert_eq!(*f.bounds.lock().unwrap(), [unit_run::dbus::CALL_DEADLINE]);
+            assert_eq!(*f.bounds.lock().unwrap(), [super::super::MAX_UNIT_WAIT]);
             assert_eq!(
                 f.calls()[before..],
                 [

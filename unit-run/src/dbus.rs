@@ -554,6 +554,11 @@ impl Conn {
         Self::connect_with(path, CALL_DEADLINE, None)
     }
 
+    /// [`connect`](Self::connect) with every answer waited for up to `call_deadline`.
+    pub fn connect_waiting(path: &str, call_deadline: Duration) -> Result<Conn, String> {
+        Self::connect_with(path, call_deadline, None)
+    }
+
     /// A connection at start: authentication, `Hello` and every call until [`end_start`](Self::end_start)
     /// wait for the bus's answer up to `budget`, and a call after that waits `call_deadline`.
     pub fn connect_for_start(
