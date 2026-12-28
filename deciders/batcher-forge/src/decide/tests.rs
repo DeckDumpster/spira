@@ -356,8 +356,8 @@ fn an_open_batch_hands_its_settlement_to_the_queue_and_arms_the_merge_queue() {
     assert!(body.contains("\"pr\":7") && body.contains(R), "{body}");
     assert_eq!(request(&d, ARM).key, R);
     let settled = turn(observed(pooled(&["b1"])), &d.carry, &none());
-    assert_ne!(state_of(&settled.carry), State::Settling);
-    assert!(!names(&settled).contains(&SETTLE_WANTED.to_string()));
+    assert_eq!(state_of(&settled.carry), State::Assembling);
+    assert_eq!(names(&settled), [FETCH, ASSEMBLE]);
 }
 
 #[test_id(ti7ll7j)]
