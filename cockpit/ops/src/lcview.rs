@@ -798,6 +798,11 @@ pub struct Snapshot {
     /// Worktrees a reaper refused and nobody is on record for.
     #[serde(default)]
     pub unrecorded_trees: Vec<hel::refused::Unrecorded>,
+    /// What the units that ended lately used; `costs_error` names why it could not be read.
+    #[serde(default)]
+    pub costs: Option<spira_pub::costs::Costs>,
+    #[serde(default)]
+    pub costs_error: Option<String>,
     /// The open duties; `duties_error` names why they could not be read.
     #[serde(default)]
     pub duties: Vec<DutyRow>,
@@ -1029,6 +1034,82 @@ pub struct DutiesView {
     /// The oldest open duty that is overdue.
     pub oldest_overdue: Option<DutyRow>,
     pub error: Option<String>,
+}
+
+/// Processor and disk use of the units that ended lately, per bead now being worked.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CostView {
+    pub head: String,
+    pub lines: Vec<String>,
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.1}G", b as f64 / f64::from(1u32 << 30)),
+        b if b >= 1 << 20 => format!("{:.1}M", b as f64 / f64::from(1u32 << 20)),
+        b => format!("{}K", b.div_ceil(1024)),
+    }
+}
+
+fn seconds(usec: u64) -> String {
+    match usec / 1_000_000 {
+        s if s >= 60 => hm(s as i64),
+        _ => format!("{:.1}s", usec as f64 / 1e6),
+    }
+}
+
+/// A group none of whose units is missing a counter; `?` otherwise, never a short sum.
+fn cost_line(group: &str, u: spira_pub::costs::Used, beads: usize) -> String {
+    let each = |n: u64| n / beads.max(1) as u64;
+    let shown = |n: u64, text: &dyn Fn(u64) -> String| match beads {
+        0 => text(n),
+        _ => format!("{}/{}", text(n), text(each(n))),
+    };
+    let cpu = match u.cpu_unread {
+        0 => shown(u.cpu_usec, &seconds),
+        _ => "?".into(),
+    };
+    let disk = match u.disk_unread {
+        0 => format!(
+            "read {} · write {}",
+            shown(u.read_bytes, &size),
+            shown(u.write_bytes, &size)
+        ),
+        _ => "disk ?".into(),
+    };
+    format!("{group:<8} cpu {cpu} · {disk} · file ops ?")
+}
+
+fn cost_view(s: &Snapshot, beads: usize) -> CostView {
+    let Some(costs) = &s.costs else {
+        let why = s.costs_error.as_deref().unwrap_or("not read");
+        return CostView {
+            head: format!("? {why}"),
+            lines: Vec::new(),
+        };
+    };
+    let (stretch, sums) = costs.over(s.now);
+    let beside = if beads == 0 {
+        "idle".to_string()
+    } else {
+        format!("total/per bead ({beads})")
+    };
+    let mut lines: Vec<String> = sums
+        .iter()
+        .map(|(g, u)| cost_line(g.name(), *u, beads))
+        .collect();
+    lines.extend(
+        [
+            "file ops ?: nothing counts file or folder operations",
+            "a running service is not counted until it stops",
+            "a session's and a round's tests and builds are in its own",
+        ]
+        .map(String::from),
+    );
+    CostView {
+        head: format!("{beside} · units ended in the last {}", hm(stretch)),
+        lines,
+    }
 }
 
 fn duties_view(s: &Snapshot) -> DutiesView {
@@ -1608,6 +1689,8 @@ pub struct View {
     /// Why the asks could not be read; the section then says `?`, never 0.
     #[serde(default)]
     pub decide_error: Option<String>,
+    #[serde(default)]
+    pub cost: CostView,
     /// The open duties the operator is owed; never absent, `?` with `error` when unread.
     #[serde(default)]
     pub duties: DutiesView,
@@ -2922,6 +3005,7 @@ pub fn view(s: &Snapshot) -> View {
         .collect();
     v.decide_error = s.asks_error.clone().filter(|_| !s.not_running);
     v.duties = duties_view(s);
+    v.cost = cost_view(s, v.working);
     v.programs = programs_view(s);
     v.batcher_stuck = s.batcher_stuck.clone().unwrap_or_default();
     let mut nx: Vec<&Row> = pool
@@ -4071,6 +4155,56 @@ mod tests {
             answered.asks.is_empty(),
             "an answered empty list is the truth"
         );
+    }
+
+    // covers: UC-cockpit-observability-56
+    #[test_id(tqdxo1a)]
+    #[test]
+    fn the_cost_section_divides_by_the_beads_worked_and_never_shows_a_short_sum() {
+        use spira_pub::costs::{Costs, Used};
+        let mut s = snap(vec![row("sp-1", "WORKING", 0), row("sp-2", "WORKING", 0)]);
+        s.now = 10_000;
+        let mut costs = Costs::listening_since(0);
+        costs.add(
+            "spira-a.service",
+            9_900,
+            Used::of(Some(4_000_000), Some(2 << 20), Some(0)),
+        );
+        costs.add(
+            "spira-round-1.scope",
+            9_900,
+            Used::of(Some(1_000_000), None, None),
+        );
+        s.costs = Some(costs);
+        let cost = view(&s).cost;
+        assert!(cost.head.contains("total/per bead (2)"), "{}", cost.head);
+        let line = |g: &str| cost.lines.iter().find(|l| l.starts_with(g)).unwrap();
+        assert!(line("spira").contains("cpu 4.0s/2.0s"), "{}", line("spira"));
+        assert!(
+            line("spira").contains("read 2.0M/1.0M"),
+            "{}",
+            line("spira")
+        );
+        assert!(line("builds").contains("disk ?"), "{}", line("builds"));
+        s.rows.clear();
+        let idle = view(&s).cost;
+        assert!(
+            idle.head.starts_with("idle") && idle.head.contains("1h"),
+            "{}",
+            idle.head
+        );
+        assert!(
+            idle.lines.iter().any(|l| l.contains("cpu 4.0s · ")),
+            "{:?}",
+            idle.lines
+        );
+        assert!(
+            cost.lines.iter().all(|l| l.chars().count() <= 76),
+            "the pane is 80 columns: {:?}",
+            cost.lines
+        );
+        s.costs = None;
+        assert!(view(&s).cost.head.starts_with('?'));
     }
 
     #[test_id(tbc9bhd)]

@@ -36,6 +36,8 @@ pub struct Env<'a> {
     pub logs: &'a dyn Fn() -> Result<(Closed24h, Vec<EdgeRow>), String>,
     /// The snapshot retained on `cockpit/snapshot`; `None` when it cannot be read.
     pub snapshot: &'a dyn Fn() -> Option<String>,
+    /// The costs retained on `cost/units`.
+    pub costs: &'a dyn Fn() -> Result<spira_pub::costs::Costs, String>,
 }
 
 /// How long a read of the 24 h counts stands.
@@ -1095,6 +1097,10 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         }
     }
     gather_cockpit_env((env.snapshot)(), &mut s, &mut held.cockpit_env);
+    match (env.costs)() {
+        Ok(c) => s.costs = Some(c),
+        Err(e) => s.costs_error = Some(e),
+    }
     gather_vm_runs(env, &mut s, last.as_ref());
     gather_gate_runs(env, &mut s, &mut held.gate, last.as_ref());
     if let Some(l) = &last {
@@ -1278,6 +1284,10 @@ mod tests {
         Ok("[]".into())
     }
 
+    fn no_costs() -> Result<spira_pub::costs::Costs, String> {
+        Err("no costs".into())
+    }
+
     fn env<'a>(run_dir: &'a Path, lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>) -> Env<'a> {
         Env {
             run_dir,
@@ -1290,6 +1300,7 @@ mod tests {
             config_digest: None,
             logs: &no_logs,
             snapshot: &no_snapshot,
+            costs: &no_costs,
         }
     }
 

@@ -1130,7 +1130,24 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
         Node::new("recent", format!("{B}RECENT{R} {D}last transitions{R}"))
             .kids(ranked(recent, &[(3, R_RECENT_SOME), (0, R_RECENT_ALL)])),
     );
+    out.push(cost_node(v));
     out
+}
+
+/// COST: Spira's own use beside the sessions', tests' and builds'.
+fn cost_node(v: &View) -> Node {
+    let kids = v
+        .cost
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| Node::new(format!("cost/{i}"), l.clone()))
+        .collect();
+    Node::new(
+        "cost",
+        format!("{B}COST{R}{}  {D}{}{R}", no_repo(v), v.cost.head),
+    )
+    .kids(kids)
 }
 
 /// REPOSITORIES: each registered repository's open items and landings; choosing a row narrows the
