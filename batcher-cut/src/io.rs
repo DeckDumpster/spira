@@ -2078,9 +2078,11 @@ pub fn worktree_reset_with(
 }
 
 fn live_round_units(repo: &Repo) -> Result<Vec<String>, String> {
-    let units =
-        runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)?;
-    runtime::units::live_repo_round_units(&*units, &repo.name)
+    runtime::units::asked_again(|| {
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
+            .map_err(|e| e.0)?;
+        runtime::units::live_repo_round_units(&*units, &repo.name)
+    })
 }
 
 fn clear_unregistered(

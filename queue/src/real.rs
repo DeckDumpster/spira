@@ -1437,12 +1437,12 @@ fn suite_run_command(
     c
 }
 
-/// `systemctl --user show -p ActiveState --value`'s word for a unit's facts; empty when they
-/// could not be read, as the command printed nothing then.
+/// `systemctl --user show -p ActiveState --value`'s word for a unit's facts; `unknown` when they
+/// could not be read, which is not yet settled.
 pub fn active_state_of(facts: Option<runtime::units::UnitFacts>) -> String {
     use runtime::units::UnitState::*;
     match facts.map(|f| f.state) {
-        None => "",
+        None => "unknown",
         Some(Active) => "active",
         Some(Activating) => "activating",
         Some(Deactivating) => "deactivating",
@@ -1731,12 +1731,11 @@ impl Scripts for RealScripts {
     ) -> Detached {
         use runtime::units::{UnitHandle, UnitProps, UnitSpec};
         let fail = |why: String| Detached::Ended(cannot_run(why));
-        let units = match runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock)) {
+        let units = match asked_session() {
             Ok(u) => u,
             Err(e) => {
                 return fail(format!(
-                    "cannot reach systemd to start the release in a unit of its own: {}",
-                    e.0
+                    "cannot reach systemd to start the release in a unit of its own: {e}"
                 ))
             }
         };
@@ -1776,10 +1775,12 @@ impl Scripts for RealScripts {
         )
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
-            .map_err(|e| e.0)?;
+        let units = asked_session()?;
         let cgroup = runtime::units::cgroup_of(std::process::id());
-        runtime::units::stop_round_legs(&*units, repo, batch, &|name| cgroup.contains(name))
+        // Stopping a stopped unit does nothing, so the whole stop may be asked again.
+        runtime::units::asked_again(|| {
+            runtime::units::stop_round_legs(&*units, repo, batch, &|name| cgroup.contains(name))
+        })
     }
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {
         runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
@@ -1788,9 +1789,8 @@ impl Scripts for RealScripts {
             .map_or(true, |live| !live.is_empty())
     }
     fn stop_pass_scopes(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
-            .map_err(|e| e.0)?;
-        runtime::units::stop_pass_scopes(&*units, repo, batch)
+        let units = asked_session()?;
+        runtime::units::asked_again(|| runtime::units::stop_pass_scopes(&*units, repo, batch))
     }
     fn unit_active_state(&self, unit: &str) -> String {
         let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock));
@@ -2127,8 +2127,7 @@ impl Scripts for RealScripts {
     }
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
-            .map_err(|e| e.0)?;
+        let units = asked_session()?;
         let spec = prebuild_spec(&exe, repo, head, std::env::vars().collect());
         let props = prebuild_props(log)?;
         units.start_with(&spec, &props).map(drop).map_err(|e| e.0)
@@ -3720,11 +3719,11 @@ impl Env for SysEnv {
         let ambient: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         let instance = spira_config::resolve::resolve_instance(&ambient, &home)?;
         let unit = format!("spira-runtime-{instance}.service");
-        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
-            .map_err(|e| format!("cannot reach systemd to read {unit}: {}", e.0))?;
-        let facts = units
-            .facts(&runtime::units::UnitHandle::named(&unit))
-            .map_err(|e| format!("cannot read {unit}: {}", e.0))?;
+        let units =
+            asked_session().map_err(|e| format!("cannot reach systemd to read {unit}: {e}"))?;
+        let handle = runtime::units::UnitHandle::named(&unit);
+        let facts = runtime::units::asked_again(|| units.facts(&handle).map_err(|e| e.0))
+            .map_err(|e| format!("cannot read {unit}: {e}"))?;
         let pid = facts
             .main_pid
             .ok_or_else(|| format!("{unit} has no running process"))?;
@@ -5541,6 +5540,13 @@ fn cannot_run(why: String) -> RunOut {
         out: String::new(),
         err: why,
     }
+}
+
+/// The host's units, the connection asked for again while the bus is silent.
+fn asked_session() -> Result<std::sync::Arc<dyn runtime::units::Units>, String> {
+    runtime::units::asked_again(|| {
+        runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)
+    })
 }
 
 /// Poll the unit until its own end, collecting it if the manager still holds it. A failed read

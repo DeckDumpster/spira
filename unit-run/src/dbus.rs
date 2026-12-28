@@ -554,6 +554,11 @@ impl Conn {
         Self::connect_with(path, CALL_DEADLINE, None)
     }
 
+    /// [`connect`](Self::connect) with every answer waited for up to `call_deadline`.
+    pub fn connect_waiting(path: &str, call_deadline: Duration) -> Result<Conn, String> {
+        Self::connect_with(path, call_deadline, None)
+    }
+
     /// A connection at start: authentication, `Hello` and every call until [`end_start`](Self::end_start)
     /// wait for the bus's answer up to `budget`, and a call after that waits `call_deadline`.
     pub fn connect_for_start(
@@ -600,6 +605,9 @@ impl Conn {
                 return Err(match start {
                     Some(s) if silent => {
                         Conn::over(sock).with_start(call_deadline, s).waited("auth")
+                    }
+                    None if silent => {
+                        format!("auth: no reply within {}s", call_deadline.as_secs())
                     }
                     _ => format!("auth: {e}"),
                 });
@@ -862,6 +870,19 @@ mod tests {
         assert_eq!(d[0].0, "ActiveState");
         assert_eq!(d[0].1.as_str(), Some("failed"));
         assert_eq!(d[1].1.as_bytes(), Some(vec![0xab, 0xcd]));
+    }
+
+    #[test_id(tw4r8nc)]
+    #[test]
+    fn a_bus_that_never_answers_authentication_is_reported_as_no_reply() {
+        let dir = testkit::TempDir::new("silent-bus");
+        let path = dir.path().join("bus");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let wait = Duration::from_millis(100);
+        let e = Conn::connect_waiting(&path.display().to_string(), wait)
+            .err()
+            .expect("nothing answered");
+        assert!(e.starts_with("auth: no reply within"), "{e}");
     }
 
     #[test_id(th4rhzb)]
