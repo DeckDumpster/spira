@@ -332,7 +332,7 @@ fn the_ops_pane_renders_once_from_a_login_environment_and_names_the_missing_runt
 
 /// Runs `command` under `sh -c` on a pseudo-terminal that is its controlling one, as a tmux
 /// pane does, and returns what it drew once `until` appears or the cap is reached.
-// openpty takes the size as `*mut` on macOS.
+// macOS openpty takes the size as *mut.
 #[allow(clippy::unnecessary_mut_passed)]
 fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     use std::io::Read;
