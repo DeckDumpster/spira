@@ -95,7 +95,13 @@ impl World for Real {
     }
 
     fn append(&self, id: &str, body: &str, note: &str) -> Result<(), String> {
-        bead::door::amend(&self.client, id, bead::door::Change::Append(body), note)
+        bead::door::amend(
+            &self.client,
+            id,
+            bead::door::Change::Append(body),
+            note,
+            "filings-collect",
+        )
     }
 }
 

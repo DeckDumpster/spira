@@ -441,13 +441,14 @@ fn session_hooks() -> Vec<String> {
 // covers: UC-operator-channel-49
 #[test_id(txibqk0)]
 #[test]
-fn the_concierge_session_is_given_only_its_two_bash_hooks_and_the_compaction_notice() {
+fn the_concierge_session_is_given_only_its_bash_hooks_the_compaction_notice_and_the_stop_count() {
     assert_eq!(
         session_hooks(),
         [
             "PostCompact statute-check-hook.sh --compacted",
             "PreToolUse concierge-raw-pr-fence.sh",
-            "PreToolUse statute-check-hook.sh"
+            "PreToolUse statute-check-hook.sh",
+            "Stop statute-check-hook.sh --stop"
         ]
     );
 }

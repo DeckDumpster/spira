@@ -15,6 +15,7 @@ mod lake_jobs;
 mod lake_query;
 mod parity;
 mod rune_seam;
+mod scaling;
 mod session_clock;
 mod session_descendants;
 mod session_tmp_ignored;
