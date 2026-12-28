@@ -257,10 +257,6 @@ mod tests {
         move |k: &str| m.get(k).cloned()
     }
 
-    /// sp-tj8k3: unset must stay unset (no refusal, no override) — only a *given* bad value
-    /// refuses. Zero and a non-numeric value both refuse, by name; a positive value never
-    /// does.
-
     /// A round VM's testenv reads `spira/testlib/complete.toml` as its base layer, so a required
     /// key the fixture leaves empty refuses every round before any suite runs.
     #[test_id(t2ffvl6)]

@@ -89,12 +89,6 @@ pub fn given(jobs: &[Job]) -> Vec<Job> {
 mod tests {
     use super::*;
 
-    /// sp-tj8k3: on 2026-10-01, batch_maxpar removed from production config left `requested`
-    /// None on a 32-core host; the scheduler's own "unset" value resolved to the full
-    /// hardware bound (32), and with two gates plus one testenv run concurrent, each
-    /// claiming the whole box, that put 61 containers and load 90 on one host. Unset must
-    /// resolve to a small, host-derived default — never the hardware ceiling.
-
     fn heavy(n: &str, weight: u32) -> Job {
         Job {
             weight,
