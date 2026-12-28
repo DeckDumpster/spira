@@ -33,6 +33,7 @@ use spira_config::red_tip_record::batch_red_at;
 use spira_config::results_retention::RoundsScope;
 use spira_config::round_ended::ROUND_UNJUDGED;
 use spira_config::round_reads;
+use spira_config::scratch_tree;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
 /// to `Forge`; `queue.local` is `Local`. Carried on `Repo` so a caller never has to re-derive
@@ -2041,6 +2042,14 @@ pub fn worktree_reset_with(
             .args(["worktree", "prune"]),
         "git worktree prune",
     );
+    let mut git = |args: &[&OsStr]| {
+        scratch_tree::answer(crate::gitport::output(
+            Command::new("git").arg("-C").arg(&repo.path).args(args),
+        ))
+    };
+    if scratch_tree::half_made(wt) {
+        scratch_tree::clear_broken(&mut git, wt)?;
+    }
     let cleared = clear_unregistered(repo, wt, live_units)?;
     if let Some(c) = &cleared {
         eprintln!("batcher {}: {c}", repo.name);
@@ -2064,15 +2073,8 @@ pub fn worktree_reset_with(
         if let Some(parent) = wt.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        run(
-            Command::new("git")
-                .arg("-C")
-                .arg(&repo.path)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(wt)
-                .arg(at_sha),
-            "git worktree add",
-        )?;
+        scratch_tree::add(&mut git, &["-q", "--detach"], wt, at_sha)
+            .map_err(|why| format!("git worktree add: {why}"))?;
     }
     Ok(cleared)
 }

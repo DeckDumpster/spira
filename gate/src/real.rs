@@ -7,9 +7,11 @@ use crate::recording::Called;
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
 use spira_config::bounded::Counted as _;
 use spira_config::fact_kind;
+use spira_config::scratch_tree;
 use spira_config::GateMode;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::io::{AsRawFd, OwnedFd};
@@ -1435,21 +1437,23 @@ impl World for Real {
         let _ = fs::write(p, format!("{} {}\n", std::process::id(), pgid));
     }
     fn checkout(&self, repo: &Path, tree: &Path, rev: &str, want: &str) -> Result<(), String> {
-        let add = || {
+        let mut git =
+            |args: &[&OsStr]| scratch_tree::answer(self.git(repo).args(args).counted().output());
+        let cannot = |why: String| {
+            format!(
+                "gate: cannot create a gate worktree at {}: {why}",
+                tree.display()
+            )
+        };
+        if scratch_tree::half_made(tree) {
+            scratch_tree::clear_broken(&mut git, tree).map_err(cannot)?;
+        }
+        let mut add = || {
             self.lib(
                 r#"spira_prune_worktrees "$1" >/dev/null 2>&1"#,
                 &[&repo.to_string_lossy()],
             );
-            self.git(repo)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(tree)
-                .arg(rev)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .counted()
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+            scratch_tree::add(&mut git, &["-q", "--detach"], tree, rev).map_err(cannot)
         };
         let quiet = |c: &mut Command| {
             c.stdout(Stdio::null())
@@ -1460,12 +1464,7 @@ impl World for Real {
                 .unwrap_or(false)
         };
         if !tree.join(".git").exists() {
-            if !add() {
-                return Err(format!(
-                    "gate: cannot create a gate worktree at {}",
-                    tree.display()
-                ));
-            }
+            add()?;
         } else {
             if !quiet(
                 self.git(tree)
@@ -1477,12 +1476,7 @@ impl World for Real {
                         .args(["worktree", "remove", "--force"])
                         .arg(tree),
                 );
-                if !add() {
-                    return Err(format!(
-                        "gate: cannot create a gate worktree at {}",
-                        tree.display()
-                    ));
-                }
+                add()?;
             }
             quiet(self.git(tree).args(["clean", "-xdff", "-e", "target"]));
             let _ = File::open(tree).and_then(|d| d.set_modified(SystemTime::now()));
@@ -2051,6 +2045,38 @@ mod tests {
             w.tree_lock_try(),
             "the reopened file is the one at the path"
         );
+    }
+
+    #[test_id(tk7p3wd)]
+    #[test]
+    fn a_gate_tree_a_killed_worktree_add_left_locked_is_replaced_and_a_refused_one_says_why() {
+        use crate::ports::World;
+        let d = testkit::TempDir::new("gate-real-killed-add");
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let head = testkit::git(&repo, &["rev-parse", "HEAD"]);
+        let head = head.trim();
+        let tree = d.path().join("trees/.gate.r.b");
+        let w = crate::real::Real::new(d.path().to_path_buf());
+
+        for keep_dir in [false, true] {
+            w.checkout(&repo, &tree, head, head).unwrap();
+            let link = std::fs::read_to_string(tree.join(".git")).unwrap();
+            let admin = std::path::PathBuf::from(link.trim().strip_prefix("gitdir: ").unwrap());
+            std::fs::write(admin.join("locked"), "initializing").unwrap();
+            if !keep_dir {
+                std::fs::remove_dir_all(&tree).unwrap();
+            }
+            w.checkout(&repo, &tree, head, head).unwrap();
+            assert!(!admin.join("locked").exists(), "keep_dir {keep_dir}");
+            std::fs::remove_dir_all(&tree).unwrap();
+            testkit::git(&repo, &["worktree", "prune"]);
+        }
+
+        let said = w.checkout(&repo, &tree, "no-such-rev", head).unwrap_err();
+        assert!(said.contains("invalid reference: no-such-rev"), "{said}");
     }
 
     #[test_id(t0db818)]

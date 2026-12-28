@@ -17,6 +17,7 @@ pub(crate) fn hang_guard_secs(cap: u64, preflight_limit: u64) -> u64 {
 const HANG_GUARD_FENCE_CLEANUP_SECS: u64 = 30;
 
 use spira_config::bounded::Counted as _;
+use spira_config::scratch_tree;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
@@ -181,6 +182,15 @@ fn git(repo: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(repo);
     c
+}
+
+fn scratch_git(repo: &Path) -> impl FnMut(&[&OsStr]) -> Result<String, String> + '_ {
+    move |args| {
+        let mut c = git(repo);
+        c.args(args).stdin(Stdio::null());
+        close_inherited_fds(&mut c);
+        scratch_tree::answer(c.counted().output())
+    }
 }
 
 /// The queue's ref writes are the sanctioned ones: they pass the reference-transaction hook's
@@ -557,13 +567,8 @@ impl Git for RealGit {
     fn worktree_prune(&self, repo: &Path) {
         let _ = ok(git(repo).args(["worktree", "prune"]).stderr(Stdio::null()));
     }
-    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> bool {
-        ok(git(repo)
-            .args(["worktree", "add", "-q", "--detach"])
-            .arg(path)
-            .arg(sha)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()))
+    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> Result<(), String> {
+        scratch_tree::add(&mut scratch_git(repo), &["-q", "--detach"], path, sha)
     }
     fn worktree_remove(&self, repo: &Path, path: &Path) {
         let _ = ok(git(repo)
@@ -572,6 +577,9 @@ impl Git for RealGit {
             .stderr(Stdio::null()));
     }
     fn worktree_reset(&self, repo: &Path, wt: &Path, sha: &str) -> Result<(), String> {
+        if scratch_tree::half_made(wt) {
+            scratch_tree::clear_broken(&mut scratch_git(repo), wt)?;
+        }
         if wt.join(".git").exists() {
             git_checked(git(wt).args(["reset", "-q", "--hard", sha]))?;
             let _ = ok(git(wt).args(["clean", "-qfd"]).stderr(Stdio::null()));
@@ -581,12 +589,7 @@ impl Git for RealGit {
         if let Some(p) = wt.parent() {
             let _ = fs::create_dir_all(p);
         }
-        git_checked(
-            git(repo)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(wt)
-                .arg(sha),
-        )
+        self.worktree_add_detached(repo, wt, sha)
     }
     fn merge_no_ff(
         &self,
@@ -634,7 +637,8 @@ impl Git for RealGit {
     ) -> Result<String, Vec<String>> {
         self.worktree_prune(repo);
         self.worktree_remove(repo, scratch);
-        if !self.worktree_add_detached(repo, scratch, tip) {
+        if let Err(why) = self.worktree_add_detached(repo, scratch, tip) {
+            eprintln!("queue: cannot create {}: {why}", scratch.display());
             return Err(Vec::new());
         }
         let done = ok(git(scratch)

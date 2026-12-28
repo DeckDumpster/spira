@@ -22,7 +22,9 @@
 //! bd status witness), and the base through an explicit `base`/`remote` parameter the caller
 //! resolves however it already does.
 
-use spira_config::bounded::Counted as _;
+use spira_config::bounded::{bounded_for, Counted as _};
+use spira_config::scratch_tree;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -596,6 +598,7 @@ pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
     let Some(common) = g.git_common_dir() else {
         return true;
     };
+    clear_session_leftovers(reaplog_path, repo, &common);
 
     let prunable_path = |name: &str| -> Option<PathBuf> {
         let gd =
@@ -644,6 +647,55 @@ pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
     }
     g.worktree_prune();
     true
+}
+
+/// Locked registrations a killed `worktree add` left under a finished session's scratch, which
+/// prune skips. Reads files only until it finds one.
+fn clear_session_leftovers(reaplog_path: &Path, repo: &Path, common: &Path) {
+    let Ok(admins) = std::fs::read_dir(common.join("worktrees")) else {
+        return;
+    };
+    let mut git = |args: &[&OsStr]| {
+        let mut c = bounded_for("git", "0");
+        c.arg("-C").arg(repo).args(args).stdin(Stdio::null());
+        scratch_tree::answer(c.output())
+    };
+    for admin in admins.flatten().map(|e| e.path()) {
+        if !admin.join("locked").exists() {
+            continue;
+        }
+        let Ok(gitdir) = std::fs::read_to_string(admin.join("gitdir")) else {
+            continue;
+        };
+        let Some(tree) = Path::new(gitdir.trim()).parent() else {
+            continue;
+        };
+        if !left_by_finished_session(tree) {
+            continue;
+        }
+        let name = tree.display().to_string();
+        match scratch_tree::clear_broken(&mut git, tree) {
+            Ok(true) => reaplog(
+                reaplog_path,
+                "PRUNED",
+                &name,
+                "cleared what a killed git worktree add left in a finished session",
+            ),
+            Ok(false) => {}
+            Err(why) => reaplog(reaplog_path, "REFUSED", &name, &why),
+        }
+    }
+}
+
+/// Under a `session-tmp-<pid>` that is gone, or whose session is.
+fn left_by_finished_session(tree: &Path) -> bool {
+    tree.ancestors().any(|dir| {
+        dir.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(spira_config::SESSION_TMP_PREFIX))
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .is_some_and(|pid| !dir.is_dir() || !spira_config::proc_table::exists(pid))
+    })
 }
 
 /// The subjects of the commits of `br` whose patch is on no landing ref and no `spira/*`
@@ -2098,6 +2150,28 @@ mod tests {
         )
         .is_ok());
         assert!(!Git(&repo).branch_exists("spira/sp-gone"));
+    }
+
+    #[test_id(tm4x8vn)]
+    #[test]
+    fn pruning_clears_a_killed_add_of_a_finished_session_and_keeps_a_live_ones() {
+        let run = tempdir();
+        let repo = fixture_repo(&run);
+        let live = run.join(format!("session-tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&live).unwrap();
+        let trees = [run.join("session-tmp-4294967294/gone"), live.join("busy")];
+        for tree in &trees {
+            let at = tree.to_str().unwrap();
+            testkit::git(&repo, &["worktree", "add", "-q", "--detach", at, "main"]);
+            let admin = repo.join(".git/worktrees").join(tree.file_name().unwrap());
+            std::fs::write(admin.join("locked"), "initializing").unwrap();
+            std::fs::remove_dir_all(tree).unwrap();
+        }
+
+        assert!(prune_worktrees(&run.join("reap.log"), &repo));
+
+        assert!(!repo.join(".git/worktrees/gone").exists());
+        assert!(repo.join(".git/worktrees/busy").exists());
     }
 
     // covers: UC-landed-audit-reaping-15
