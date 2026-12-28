@@ -40,6 +40,8 @@
 //!                                       from the literal shipped default
 //!   spira-config mark <path> mine|stale the operator's ruling on one: recorded as his, or set
 //!                                       to the shipped value and recorded program
+//!   spira-config outside [--within SECS] <program> [args...]
+//!                                       the door for a change outside Spira made from shell
 //!   spira-config schema                 the JSON Schema spira.toml is validated against
 //!   spira-config rune ...              the runes registry (wave 4.22, sp-r5zd2) — names,
 //!                                       get, roster, task, lane, partitions, for-labels, model
@@ -2176,6 +2178,7 @@ const VERBS: &[(&str, Verb)] = &[
         }
     }),
     ("repo", |args| cmd_repo(&args[1..])),
+    ("outside", |args| cmd_outside(&args[1..])),
     ("retire", |args| cmd_retire(&args[1..])),
     ("set", |args| match split_flags(&args[1..]) {
         Ok((flags, [path, value, file])) => tell_scheduler(
@@ -2255,6 +2258,31 @@ const VERBS: &[(&str, Verb)] = &[
     ("local-pass", |args| cmd_local_pass(&args[1..])),
 ];
 
+/// A change made from shell, through the door (`spira_config::outside`). Exits as the program
+/// did; 124 when it was killed at its limit.
+fn cmd_outside(args: &[String]) -> ExitCode {
+    let (asked, rest) = match args {
+        [flag, secs, rest @ ..] if flag == "--within" => {
+            (spira_config::outside::limit_named(secs), rest)
+        }
+        rest => (spira_config::outside::LIMIT, rest),
+    };
+    let Some((program, args)) = rest.split_first() else {
+        eprintln!("usage: spira-config outside [--within SECS] <program> [args...]");
+        return ExitCode::from(2);
+    };
+    let status = spira_config::outside::change_within(program, asked)
+        .args(args)
+        .status();
+    match status {
+        Ok(s) => ExitCode::from(s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
+        Err(e) => {
+            eprintln!("spira-config outside: {program}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn route(verb: &str) -> Option<fn(&[String]) -> ExitCode> {
     spira_config::verbs::find(VERBS, verb).copied()
 }
@@ -2265,7 +2293,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         None => {
             eprintln!(
                 "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
-                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|deps|repo> ...\n\
+                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|deps|repo|outside> ...\n\
                  \n\
                  \x20 init [--profile home|worker] [--out F] [--answers F] [--<key> VALUE]...\n\
                  \x20 validate [file]\n\
@@ -2280,6 +2308,7 @@ fn dispatch(args: &[String]) -> ExitCode {
                  \x20 mark <dotted.path> mine|stale\n\
                  \x20 link-model-bin <release>\n\
                  \x20 registry-index <home>\n\
+                 \x20 outside [--within SECS] <program> [args...]\n\
                  \x20 schema\n\
                  \x20 rune <names|get|roster|task|lane|partitions|taking|for-labels|model> ...\n\
                  \x20 unit <base> [service|timer]\n\
@@ -2318,6 +2347,19 @@ mod tests {
             format!("{:?}", crate::dispatch(&["no-such-verb".to_string()])),
             format!("{:?}", ExitCode::FAILURE)
         );
+    }
+
+    #[test_id(t4aauaw)]
+    #[test]
+    fn outside_exits_as_the_program_did_and_124_at_the_limit() {
+        let run = |a: &[&str]| {
+            let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            format!("{:?}", crate::cmd_outside(&args))
+        };
+        let exit = |n: u8| format!("{:?}", ExitCode::from(n));
+        assert_eq!(run(&["--within", "0.2", "sleep", "30"]), exit(124));
+        assert_eq!(run(&["false"]), exit(1));
+        assert_eq!(run(&[]), exit(2));
     }
 
     use super::exit_for_told;

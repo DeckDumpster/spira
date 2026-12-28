@@ -327,6 +327,7 @@ impl World for Real {
             .1
     }
     fn stash_push(&self, repo: &Path, tag: &str) -> Result<(), String> {
+        // outside-door: a local stash.
         self.git_checked(repo, &["stash", "push", "-m", tag])
     }
     fn restore_deleted(&self, repo: &Path) -> Result<(), String> {

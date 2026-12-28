@@ -23,6 +23,9 @@ type Forge = Box<
         + Sync,
 >;
 
+/// Under the door's limit, with room for the `Proc` port's grace after its SIGTERM.
+const PUSH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(55);
+
 /// Everything a runner reaches outside itself through, so a test hands it fakes.
 pub struct Env {
     pub run_dir: PathBuf,
@@ -259,5 +262,13 @@ impl Env {
         deadline: std::time::Duration,
     ) -> Result<String, String> {
         crate::queue_step::git_through(&*self.proc, Path::new("git"), dir, args, deadline)
+    }
+
+    /// `git push <args>` in `dir`, through the door (`spira_config::outside`).
+    pub fn push(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
+        let args: Vec<&str> = std::iter::once("push")
+            .chain(args.iter().copied())
+            .collect();
+        spira_config::outside::within(PUSH_DEADLINE, |limit| self.git(dir, &args, limit))
     }
 }

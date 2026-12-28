@@ -381,13 +381,7 @@ pub fn push_branch(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String
         &dir,
         &format!("refs/remotes/{remote}/{branch}"),
         &p.head,
-        || {
-            e.git(
-                &dir,
-                &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)],
-                Duration::from_secs(55),
-            )
-        },
+        || e.push(&dir, &[&remote, &format!("{}:refs/heads/{branch}", p.head)]),
     )?;
     json(&Pub { branch, ..p })
 }
@@ -531,15 +525,13 @@ impl queue::direct::Ground for Direct<'_> {
             &format!("refs/remotes/{remote}/{branch}"),
             &plan.head,
             || {
-                self.e.git(
+                self.e.push(
                     dir,
                     &[
-                        "push",
                         &format!("--force-with-lease=refs/heads/{branch}:{}", plan.expect),
                         remote,
                         &format!("{}:refs/heads/{branch}", plan.head),
                     ],
-                    Duration::from_secs(55),
                 )
             },
         )
@@ -1054,7 +1046,7 @@ fn merge(e: &Env, p: &Pub) -> Result<String, String> {
         return waits("the record moved since it was looked at");
     }
     let dir = root(&e.registry()?, &p.repo)?;
-    moving(e, &p.repo, &dir, &format!("refs/remotes/{remote}/{forge_branch}"), &head, || e.git(&dir, &["push", &remote, &format!("{head}:refs/heads/{forge_branch}")], Duration::from_secs(55))).map_err(|why| format!("publish PR {pr} green but {remote}/{forge_branch} would not fast-forward to {head}: {why}"))?;
+    moving(e, &p.repo, &dir, &format!("refs/remotes/{remote}/{forge_branch}"), &head, || e.push(&dir, &[&remote, &format!("{head}:refs/heads/{forge_branch}")])).map_err(|why| format!("publish PR {pr} green but {remote}/{forge_branch} would not fast-forward to {head}: {why}"))?;
     let closed = e.forge(&dir, "pr-close", &[&pr], None)?;
     for f in ["publish", "publish-red-streak", "publish-fault-retries"] {
         let _ = std::fs::remove_file(qdir.join(f));
