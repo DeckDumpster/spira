@@ -646,7 +646,10 @@ mod tests {
                 let reads = directory_reads(&base, || lease(&base, "c").release());
                 assert!(reads <= 24, "{reads} directory reads");
                 assert_eq!(STATFS_CALLS.load(std::sync::atomic::Ordering::SeqCst), 0);
-                statvfs(&base);
+                // The trapped call fills nothing in, so no arithmetic may follow it.
+                let c = std::ffi::CString::new(base.as_os_str().as_encoded_bytes()).unwrap();
+                // SAFETY: a NUL-terminated path and a zeroed struct we own.
+                unsafe { libc::statvfs(c.as_ptr(), &mut std::mem::zeroed()) };
                 assert_eq!(
                     STATFS_CALLS.load(std::sync::atomic::Ordering::SeqCst),
                     1,
