@@ -27,7 +27,7 @@ use spira_config::nonwork::{self, Kind};
 use spira_config::process::metrics_sink;
 use spira_config::scheduler_link::Limit;
 use spira_otel::metrics::{MetricsSink, Point};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -634,25 +634,9 @@ fn dwarf_static_path(run: &std::path::Path, bead: &str) -> std::path::PathBuf {
     run.join(format!("cockpit-dwarf-{bead}.cache"))
 }
 
-type Stamp = (u64, u64, i64, i64);
-
-/// A cache file's parse and when it was written, held while the file's stamp is unchanged.
-static DWARF_STATIC_HELD: Mutex<BTreeMap<std::path::PathBuf, (Stamp, i64, DwarfStatic)>> =
-    Mutex::new(BTreeMap::new());
-
 fn dwarf_static_load(path: &std::path::Path, now: i64) -> Option<DwarfStatic> {
-    use std::os::unix::fs::MetadataExt;
-    let mut held = DWARF_STATIC_HELD.lock().unwrap_or_else(|p| p.into_inner());
-    held.retain(|p, _| p.exists());
-    let stamp = std::fs::metadata(path)
-        .ok()
-        .map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))?;
-    if let Some((was, at, st)) = held.get(path) {
-        if *was == stamp {
-            return (now - at <= DWARF_STATIC_TTL_S).then(|| st.clone());
-        }
-    }
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
     let at = v.get("at")?.as_i64()?;
     let f = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let st = DwarfStatic {
@@ -663,7 +647,6 @@ fn dwarf_static_load(path: &std::path::Path, now: i64) -> Option<DwarfStatic> {
         partition: f("partition")?,
         rune_model: f("rune_model")?,
     };
-    held.insert(path.to_path_buf(), (stamp, at, st.clone()));
     (now - at <= DWARF_STATIC_TTL_S).then_some(st)
 }
 
@@ -1889,38 +1872,29 @@ mod tests {
 
     #[test_id(toa8q8m)]
     #[test]
-    fn a_dwarf_static_row_is_parsed_once_per_file_stamp_and_dropped_with_its_file() {
-        let t = testkit::TempDir::new("dwarf-static-held");
-        let p = dwarf_static_path(t.path(), "sp-held");
+    fn a_rewritten_dwarf_static_row_is_served_and_a_removed_one_is_not() {
+        let t = testkit::TempDir::new("dwarf-static-rewritten");
+        let p = dwarf_static_path(t.path(), "sp-rewritten");
         let row = |name: &str| {
             serde_json::json!({"at": 1000, "name": name, "pri": "2", "title": "t", "repo": "r", "partition": "p", "rune_model": "m"}).to_string()
         };
         std::fs::write(&p, row("one")).unwrap();
         assert_eq!(dwarf_static_load(&p, 1000).unwrap().name, "one");
-        DWARF_STATIC_HELD
-            .lock()
-            .unwrap()
-            .get_mut(&p)
-            .unwrap()
-            .2
-            .name = "held".into();
-        assert_eq!(
-            dwarf_static_load(&p, 1000).unwrap().name,
-            "held",
-            "an unmoved stamp answers from memory"
-        );
+        let written = std::fs::metadata(&p).unwrap().modified().unwrap();
         std::fs::write(&p, row("two")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
         assert_eq!(
             dwarf_static_load(&p, 1000).unwrap().name,
             "two",
-            "a moved stamp parses the file again"
+            "a rewrite of the same length at the same file time is parsed again"
         );
         std::fs::remove_file(&p).unwrap();
         assert!(dwarf_static_load(&p, 1000).is_none());
-        assert!(
-            !DWARF_STATIC_HELD.lock().unwrap().contains_key(&p),
-            "a row whose file is gone is not kept"
-        );
     }
 
     fn lcmap(rows: &[(&str, &str, &[&str])]) -> HashMap<String, lc::Row> {
