@@ -182,6 +182,8 @@ struct State {
     tools_from: String,
     build_dir: String,
     cold_reason: String,
+    /// Why a gate that prepared a build directory did not build in its builder's.
+    builder_unused: std::cell::RefCell<String>,
     /// What a unit gate's kept build directory compiled anyway, and cargo's reasons.
     rebuilt: crate::rebuilt::Rebuilt,
     /// The tree certificate (cert.rs) a PASS writes: the merged tree judged, the revision
@@ -3622,14 +3624,19 @@ impl<'w, W: World> Trial<'w, W> {
     }
 
     /// Where the bead's builder built at its last submit, when the bead has one and the wait is configured.
-    fn builders_dir(&self, ctx: &Ctx) -> Option<crate::ports::Builder> {
-        let wait = key::digits(ctx.var("SPIRA_GATE_BUILDER_DIR_WAIT_SECS"))?;
+    fn builders_dir(&self, ctx: &Ctx) -> Result<crate::ports::Builder, &'static str> {
+        let wait =
+            key::digits(ctx.var("SPIRA_GATE_BUILDER_DIR_WAIT_SECS")).ok_or("no-wait-configured")?;
         if self.s.bead.is_empty() {
-            return None;
+            return Err("no-bead");
         }
-        let (tip, dir) = self.w.lc_build_dir(&self.s.bead)?;
-        Some(crate::ports::Builder {
+        let (tip, dir) = self
+            .w
+            .lc_build_dir(&self.s.bead)
+            .ok_or("no-build-dir-recorded")?;
+        Ok(crate::ports::Builder {
             bead: self.s.bead.clone(),
+            tested: tip == self.s.branch_tip,
             tip,
             dir,
             wait: std::time::Duration::from_secs(wait),
@@ -3668,8 +3675,10 @@ impl<'w, W: World> Trial<'w, W> {
         let builder = if in_builders_dir {
             self.builders_dir(ctx)
         } else {
-            None
+            Err("not-a-unit-gate")
         };
+        let not_tried = builder.as_ref().err().map(|why| why.to_string());
+        let builder = builder.ok();
         let began = w.now();
         let prepared = w.target_on_tmpfs(
             tree,
@@ -3690,6 +3699,8 @@ impl<'w, W: World> Trial<'w, W> {
             .set(Some(took.saturating_sub(waited.unwrap_or(0))));
         match prepared {
             Ok(out) => {
+                *self.s.builder_unused.borrow_mut() =
+                    not_tried.or(out.builder_unused).unwrap_or_default();
                 w.eprint(&out.line);
                 Ok(out.build_dir)
             }
@@ -4057,7 +4068,12 @@ impl<'w, W: World> Trial<'w, W> {
                     if self.s.build_dir.is_empty() {
                         String::new()
                     } else {
-                        crate::telemetry::build_dir_meter(&self.s.build_dir)
+                        let unused = self.s.builder_unused.borrow();
+                        let why = match unused.as_str() {
+                            "" => String::new(),
+                            why => format!(" builder_unused={why}"),
+                        };
+                        crate::telemetry::build_dir_meter(&self.s.build_dir) + &why
                     },
                     crate::telemetry::GateRun::default()
                         .with_compile(&self.s.compile)

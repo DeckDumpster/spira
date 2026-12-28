@@ -73,6 +73,8 @@ pub struct TargetOutcome {
     pub build_dir: crate::telemetry::BuildDir,
     /// Seconds spent waiting for a running prebuild; the caller leaves them out of `take_on`.
     pub prebuild_wait_secs: Option<u64>,
+    /// Why the builder's directory it was handed is not the one built in.
+    pub builder_unused: Option<String>,
 }
 
 /// The build directory a bead's builder submitted from, which a unit gate builds in when it can lease it.
@@ -80,6 +82,8 @@ pub struct TargetOutcome {
 pub struct Builder {
     pub bead: String,
     pub tip: String,
+    /// `tip` is the branch tip under judgement.
+    pub tested: bool,
     pub dir: PathBuf,
     pub wait: std::time::Duration,
     /// The PATH cargo is found on, for the selective clean.

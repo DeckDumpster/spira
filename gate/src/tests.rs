@@ -1242,6 +1242,7 @@ impl World for Fake {
         };
         let waited = self.prebuild_wait.get();
         Ok(crate::ports::TargetOutcome {
+            builder_unused: (miss != BuilderMiss::None).then(|| miss.word().to_string()),
             line,
             build_dir,
             prebuild_wait_secs: (waited > 0).then_some(waited),
@@ -3969,7 +3970,7 @@ fn unit_mode_rust_only_runs_fences_then_the_touched_crates_tests_and_no_suite() 
         "gate: composition=unit — fences (suites off, no build fence: the build phase is the compile check), then cargo build and test on the host for 2 crates: queue spira-config (touched: spira-config)"
     ));
     assert!(
-        meter(&f).ends_with(" rc=0 pass compose=unit phases=fences:7,build:7,test:7 unit_build_secs=7 unit_run_secs=7 unit_tests=0 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold compile_meter=unreadable tools_written_bytes=unread build_written_bytes=unread tools_dir_growth_bytes=unread build_dir_growth_bytes=unread test_binaries_linked=unread test_binaries_reused=unread test_clock=7s\n"),
+        meter(&f).ends_with(" rc=0 pass compose=unit phases=fences:7,build:7,test:7 unit_build_secs=7 unit_run_secs=7 unit_tests=0 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold builder_unused=no-bead compile_meter=unreadable tools_written_bytes=unread build_written_bytes=unread tools_dir_growth_bytes=unread build_dir_growth_bytes=unread test_binaries_linked=unread test_binaries_reused=unread test_clock=7s\n"),
         "{}",
         meter(&f)
     );
@@ -4771,7 +4772,7 @@ fn a_red_unit_test_on_a_green_base_is_the_branchs() {
     );
     assert_eq!(f.checkouts.borrow()[1], BASE);
     assert!(meter(&f).contains(
-        "compose=unit phases=fences:7,build:7,test:7,test-rerun:7,base-fences:7 unit_build_secs=7 unit_run_secs=7 unit_tests=1 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold compile_meter=unreadable tools_written_bytes=unread build_written_bytes=unread tools_dir_growth_bytes=unread build_dir_growth_bytes=unread test_binaries_linked=unread test_binaries_reused=unread test_clock=14s"
+        "compose=unit phases=fences:7,build:7,test:7,test-rerun:7,base-fences:7 unit_build_secs=7 unit_run_secs=7 unit_tests=1 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold builder_unused=no-bead compile_meter=unreadable tools_written_bytes=unread build_written_bytes=unread tools_dir_growth_bytes=unread build_dir_growth_bytes=unread test_binaries_linked=unread test_binaries_reused=unread test_clock=14s"
     ));
     assert!(
         meter(&f).trim_end().ends_with(" reruns=tests::x:red/unrun"),
@@ -10699,6 +10700,17 @@ fn a_unit_gate_builds_in_the_directory_its_beads_builder_submitted_from() {
     assert_eq!(tsd_row(&f)["cold_reason"], "");
 }
 
+#[test_id(tvuipwx)]
+#[test]
+fn a_builders_directory_is_marked_tested_only_at_the_tip_under_judgement() {
+    for (tip, tested) in [(BR, true), ("abc123", false)] {
+        let f = builder_fake();
+        *f.build_dir_fact.borrow_mut() = Some((tip.into(), PathBuf::from("pool/dir.4")));
+        assert_eq!(f.run(), PASS, "{}", f.stderr());
+        assert_eq!(f.builders.borrow()[0].as_ref().unwrap().tested, tested);
+    }
+}
+
 #[test_id(taqwu5f)]
 #[test]
 fn a_unit_gate_whose_bead_has_no_build_dir_fact_takes_the_warm_or_cold_path() {
@@ -10706,7 +10718,11 @@ fn a_unit_gate_whose_bead_has_no_build_dir_fact_takes_the_warm_or_cold_path() {
     *f.build_dir_fact.borrow_mut() = None;
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!(f.builders.borrow()[0], None);
-    assert!(meter(&f).contains(" build_dir=cold "), "{}", meter(&f));
+    assert!(
+        meter(&f).contains(" build_dir=cold builder_unused=no-build-dir-recorded "),
+        "{}",
+        meter(&f)
+    );
     assert_eq!(tsd_row(&f)["cold_reason"], "none/empty");
 
     let w = builder_fake();
@@ -10774,6 +10790,10 @@ fn a_builders_directory_that_cannot_be_leased_cleaned_or_aged_leaves_the_gate_on
             f.builders.borrow()[0].is_some(),
             "the gate tried the builder's directory first"
         );
+        if builder != BuilderMiss::None {
+            let why = format!(" builder_unused={} ", builder.word());
+            assert!(meter(&f).contains(&why), "{}", meter(&f));
+        }
         assert!(
             meter(&f).contains(&format!(" build_dir={kind} ")),
             "{}",
@@ -10795,6 +10815,11 @@ fn a_gate_with_no_lease_wait_configured_does_not_look_for_the_builders_directory
     f.put_var("SPIRA_GATE_BUILDER_DIR_WAIT_SECS", "");
     assert_eq!(f.run(), PASS);
     assert_eq!(f.builders.borrow()[0], None);
+    assert!(
+        meter(&f).contains(" builder_unused=no-wait-configured "),
+        "{}",
+        meter(&f)
+    );
 }
 
 fn cut_by_the_deadline_saying(out: String) -> String {

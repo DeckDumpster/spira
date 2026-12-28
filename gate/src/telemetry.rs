@@ -347,6 +347,18 @@ pub enum BuildDir {
     },
 }
 
+impl BuilderMiss {
+    pub fn word(self) -> &'static str {
+        match self {
+            BuilderMiss::None => "none",
+            BuilderMiss::Held => "held",
+            BuilderMiss::Taken => "taken",
+            BuilderMiss::Gone => "gone",
+            BuilderMiss::Unusable => "unusable",
+        }
+    }
+}
+
 impl BuildDir {
     /// The row's `build_dir` field.
     pub fn field(&self) -> String {
@@ -362,13 +374,7 @@ impl BuildDir {
         let BuildDir::Cold { builder, pool } = self else {
             return String::new();
         };
-        let b = match builder {
-            BuilderMiss::None => "none",
-            BuilderMiss::Held => "held",
-            BuilderMiss::Taken => "taken",
-            BuilderMiss::Gone => "gone",
-            BuilderMiss::Unusable => "unusable",
-        };
+        let b = builder.word();
         let p = match pool {
             PoolMiss::Shed => "shed",
             PoolMiss::Empty => "empty",

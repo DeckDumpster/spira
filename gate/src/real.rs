@@ -1552,6 +1552,7 @@ impl World for Real {
                 line: format!("gate: no tmpfs for the build (/tmp is not one and SPIRA_GATE_TARGET_ROOT is unset) — {} builds in the tree", tree.display()),
                 build_dir: BuildDir::Cold { builder: BuilderMiss::None, pool: PoolMiss::NoTmpfs },
                 prebuild_wait_secs: None,
+                builder_unused: builder.map(|_| "no-tmpfs".to_string()),
             });
         };
         let trees = tree.parent().unwrap_or(Path::new("/"));
@@ -1564,10 +1565,17 @@ impl World for Real {
             prebuild_wait_secs = Some(waiting.elapsed().as_secs());
             line.push_str(&format!("\ngate: waited for the prebuild of {commit}"));
         }
+        let mut builder_unused = None;
+        // At the tip it tested, the builder's folder holds this branch's own programs.
         let builder = builder.filter(|b| {
-            let Some(commit) = crate::warm::landed_past(&root, repo, tree, &b.tip) else {
+            let past = (!b.tested)
+                .then(|| crate::warm::landed_past(&root, repo, tree, &b.tip))
+                .flatten();
+            let Some(commit) = past else {
                 return true;
             };
+            let short: String = commit.chars().take(12).collect();
+            builder_unused = Some(format!("built-without-{short}"));
             line.push_str(&format!(
                 "\ngate: builder directory {} not used (it was built without {commit}, which the pool holds)",
                 b.dir.display()
@@ -1587,6 +1595,7 @@ impl World for Real {
             tried => {
                 if let (Some(Err((m, why))), Some(b)) = (tried, builder) {
                     miss = m;
+                    builder_unused = Some(m.word().to_string());
                     line.push_str(&format!(
                         "\ngate: builder directory {} not used ({why}) — building as without one",
                         b.dir.display()
@@ -1657,6 +1666,7 @@ impl World for Real {
             line,
             build_dir,
             prebuild_wait_secs,
+            builder_unused,
         })
     }
     fn prebuild_claim(
@@ -2166,6 +2176,7 @@ mod tests {
 
     fn builder(p: &Pool) -> crate::ports::Builder {
         crate::ports::Builder {
+            tested: false,
             bead: "sp-a".into(),
             tip: p.tip.clone(),
             dir: p.slot.clone(),
@@ -2707,6 +2718,40 @@ mod tests {
             );
             assert!(!entry.exists(), "the untrusted entry stays in the pool");
             assert!(!next.join("target/debug/deps").exists());
+        }
+    }
+
+    #[test_id(tg8iivr)]
+    #[test]
+    fn a_builder_behind_the_landed_directory_is_passed_over_unless_it_tested_this_tip() {
+        for (tested, want_builder) in [(false, false), (true, true)] {
+            let (p, mut b) = gated(false);
+            std::fs::write(p.tree.join("f"), "2").unwrap();
+            git_in(&p.tree, &["commit", "-qam", "landed"]);
+            let landed = p.t.path().join("root").join(crate::warm::POOL);
+            let entry = landed.join("r/landed-test");
+            std::fs::create_dir_all(entry.join("debug")).unwrap();
+            let head = git_in(&p.tree, &["rev-parse", "HEAD"]);
+            std::fs::write(entry.join("built-from"), head).unwrap();
+            b.tested = tested;
+            let lim = crate::target::Limits {
+                cap_mib: 1 << 20,
+                shed_free_mib: 0,
+            };
+            let out = p
+                .real
+                .target_on_tmpfs(
+                    &p.tree,
+                    p.t.path().join("root").to_str().unwrap(),
+                    p.t.path().to_str().unwrap(),
+                    &lim,
+                    Some(&b),
+                    builds_for("r"),
+                )
+                .unwrap();
+            assert_eq!(out.build_dir == BuildDir::Builder, want_builder);
+            let unused = out.builder_unused.unwrap_or_default();
+            assert_eq!(unused.starts_with("built-without-"), !want_builder);
         }
     }
 

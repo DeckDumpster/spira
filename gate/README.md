@@ -325,7 +325,7 @@ compile it again. `gate prebuild` runs after each landing instead, and its direc
 repository's pool, with the prebuild's lock and the commit it is building) is cloned by every gate that adopts
 it and displaced only by the next landing's. A gate whose tree holds the commit a running prebuild
 is building waits for it. A builder's directory is passed over when the landed directory holds a commit the
-tree has and the builder's checks did not. The pool's cap bounds the landed directory like the others, and it
+tree has and the builder's checks did not, unless the gate is at the very tip the builder tested. The pool's cap bounds the landed directory like the others, and it
 is evicted after them.
 
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
@@ -333,6 +333,10 @@ directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit g
 `SPIRA_GATE_BUILDER_DIR_WAIT_SECS` for that bead's own session to release its build directory and then builds
 in it; a submitted session's directory is kept from other sessions for its gate. When the directory cannot be
 used the gate says why and builds as it would without one.
+
+A gate that prepared a build directory and did not build in the builder's names the reason in its log line,
+`builder_unused=`: `not-a-unit-gate`, `no-wait-configured`, `no-bead`, `no-build-dir-recorded`, `no-tmpfs`,
+`built-without-<commit>` (passed over for the landed directory), `held`, `taken`, `gone` or `unusable`.
 
 #### Why a kept directory compiled
 
