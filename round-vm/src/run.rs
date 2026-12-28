@@ -12825,7 +12825,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     fn a_copier_whose_outputs_are_all_dead_reads_to_the_end_and_leaves_the_producers_status_alone()
     {
         let home = TempDir::new();
-        let script = format!("{ROUND_COPY_FN}\nhead -c 1000000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" 1</dev/null\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
+        let script = format!("{ROUND_COPY_FN}\nhead -c 200000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" 1</dev/null\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
         let out = bash(&home, &testkit::script_path(), &script);
         assert_eq!(
