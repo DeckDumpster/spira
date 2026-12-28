@@ -12,7 +12,7 @@ extern crate spira_test_id;
 use deciders::sentinel_call as sc;
 use file_watch::{Inotify, WatchDescriptor, WatchMask};
 use runtime::ports::VirtualClock;
-use runtime::units::{BusWake, UnitChanges, UnitSpec, Units};
+use runtime::units::{BusWake, Exit, ScriptedUnits, UnitChanges, UnitSpec, Units};
 use spira_config::{admission::RealProcs, build_dir, holds, session, start_refusal};
 use testkit::lc_store::LcStore;
 use worker_host::{sentinel_call, Env};
@@ -99,6 +99,9 @@ fn world() -> World {
         }
     }
     std::fs::create_dir_all(&runes).unwrap();
+    let release = root.path().join("release");
+    std::fs::create_dir_all(release.join("bin")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("spira-lc"), release.join("bin/spira-lc")).unwrap();
     std::fs::write(
         runes.join("builder.rune"),
         "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_BUILDS=1\n",
@@ -116,10 +119,11 @@ fn world() -> World {
     let env = testkit::env(&[
         (spira_config::process::TOML_ENV, toml.to_str()),
         ("SPIRA_RUNES_DIR", runes.to_str()),
+        (spira_config::RELEASE_ENV, release.to_str()),
     ]);
-    let units = runtime::units::from_value(Arc::new(VirtualClock::new(0)), Some("scripted"))
-        .unwrap()
-        .units();
+    let scripted = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
+    scripted.script(sc::NAME, 600_000, Exit::Code(0));
+    let units: Arc<dyn Units> = Arc::new(scripted);
     units
         .start(&UnitSpec {
             task: sc::NAME.into(),
@@ -288,7 +292,8 @@ fn heard(w: &World, what: &str, env: &Env, change: impl FnOnce()) {
         "{what}: held before the change, read {idle:?}"
     );
     change();
-    reads.take();
+    // Armed again: a change may make a folder.
+    let mut reads = Reads::of(w.root.path());
     let next = pass(env, Some(&held));
     let read = reads.take();
     assert!(!read.is_empty(), "{what}: the change is read");

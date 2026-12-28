@@ -741,9 +741,10 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
 fn marker_ends_ms(run: &Path, now_ms: u64) -> Vec<u64> {
     spira_config::stack_conflict::marked(run)
         .into_iter()
-        .filter_map(|id| spira_config::stack_conflict::age(run, &id))
-        .filter_map(|age| spira_config::stack_conflict::MAX_AGE.checked_sub(age))
-        .map(|left| now_ms + left.as_millis() as u64)
+        .filter_map(|id| spira_config::stack_conflict::ends(run, &id))
+        .filter_map(|end| end.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|end| end.as_millis() as u64)
+        .filter(|end| *end >= now_ms)
         .collect()
 }
 
@@ -763,7 +764,7 @@ fn answered(published: bool, snap: &Snapshot) -> bool {
 }
 
 /// The ready counts, the urgent list and whether express work waits, as spira-claim answers
-/// them. `false` when the pass did not publish readiness: the next tick must try again.
+/// them. `false` when the next tick must read them again.
 fn read_claims(
     pinned: &BTreeMap<String, String>,
     roster: &[String],
@@ -819,9 +820,8 @@ fn read_claims(
         })
     };
     snap.express_ready = express_waiting(express_parts, |args| claim(pinned, args));
-    bulk.code == 0
-        && !bulk.err.contains(sentinel::claim::NOT_PUBLISHED)
-        && !sentinel::claim::readiness_publish_refused()
+    // Not the NOT_PUBLISHED warning: an observe's publish is always refused, so no retry mends it.
+    bulk.code == 0 && !sentinel::claim::readiness_publish_refused()
 }
 
 /// What the claim reads turn on that no store change reports: the roster and its settings, the
