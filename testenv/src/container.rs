@@ -136,8 +136,6 @@ pub trait Host {
     fn pid_live(&self, pid: u32) -> bool;
     fn ppid_of(&self, pid: u32) -> Option<u32>;
     fn sysctl(&self, path: &str) -> Option<String>;
-    // f_bavail is narrower than u64 on macOS.
-    #[allow(clippy::useless_conversion)]
     fn free_disk(&self, p: &Path) -> String;
     fn free_mem(&self) -> String;
     fn owner_dir(&self) -> PathBuf;
@@ -2218,8 +2216,6 @@ impl Host for RealHost {
     fn sysctl(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
     }
-    // f_bavail is narrower than u64 on macOS.
-    #[allow(clippy::useless_conversion)]
     fn free_disk(&self, p: &Path) -> String {
         use std::os::unix::ffi::OsStrExt;
         let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
@@ -2230,6 +2226,7 @@ impl Host for RealHost {
         if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
             return "?".into();
         }
+        #[allow(clippy::useless_conversion)] // f_bavail is u32 on macOS
         human(u64::from(st.f_bavail).saturating_mul(st.f_frsize))
     }
     fn free_mem(&self) -> String {
