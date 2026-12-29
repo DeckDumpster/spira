@@ -925,6 +925,8 @@ fn review_check(env: &Env, repo: &Repo, pool: Vec<PoolRow>) -> (Vec<PoolRow>, Ve
                 armed,
                 refuting: spira_config::test_review_ledger::refutation(&env.run, &r.0)
                     .is_some_and(|f| f.tip == r.1),
+                now: gate::test_review::now_secs(),
+                fx: &gate::test_review::session::Real,
             })
         },
         &mut |r, a| match a {
