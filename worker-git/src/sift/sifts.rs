@@ -603,8 +603,16 @@ pub fn observe_repo(r: &Reads, name: &str, local: bool) -> Result<RepoFacts, Str
     if pool.is_empty() {
         return Ok(f);
     }
+    // An item already passed at its tip is not waiting on the screen, so no failure holds it.
+    let passed: BTreeSet<String> = f
+        .rows
+        .iter()
+        .filter(|row| row.sifted_tip.as_ref() == Some(&row.tip))
+        .map(|row| row.id.clone())
+        .collect();
     let waiting = |why: &str| -> Vec<Fault> {
         pool.iter()
+            .filter(|c| !passed.contains(&c.id))
             .map(|c| Fault {
                 id: c.id.clone(),
                 tip: c.tip.clone(),
@@ -651,6 +659,7 @@ pub fn observe_repo(r: &Reads, name: &str, local: bool) -> Result<RepoFacts, Str
             .as_deref()
             .and_then(|e| e.strip_prefix(INFRA_FAULT));
         match facts.error.as_deref().or(identity) {
+            Some(_) if passed.contains(&c.id) => {}
             Some(why) => f.git.faults.push(Fault {
                 id: c.id.clone(),
                 tip: c.tip.clone(),

@@ -87,7 +87,14 @@ pub fn sift_repo(
     if candidates.is_empty() {
         return Ok(sift::Outcome::default());
     }
+    let sifted = io::sifted_tips(env)?;
     let record = |faults: &[sift::Fault], cleared: &[String]| {
+        let waiting: Vec<sift::Fault> = faults
+            .iter()
+            .filter(|f| sifted.get(&f.id) != Some(&f.tip))
+            .cloned()
+            .collect();
+        let faults = waiting.as_slice();
         ledger.record(&repo.name, faults, cleared, None, &mut |id, text| {
             io::bead_note(env, id, text)
         })
@@ -138,7 +145,7 @@ pub fn sift_repo(
         .unwrap_or_default();
     let mut live = Live {
         env,
-        sifted: io::sifted_tips(env)?,
+        sifted: sifted.clone(),
     };
     let out = sift::screen(
         &probe,

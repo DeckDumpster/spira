@@ -83,5 +83,5 @@ scheduler's task sends the Concierge one message for all items stopped by that f
 
 `src/tests.rs` drives `screen` with in-memory fakes for the three traits and asserts both the outcome and
 the order of effects. The identity parser has unit tests on literal files. One test asserts the fork fence:
-the library starts no process itself. The real git probe is exercised through `batcher-cut`'s tests, not
-here.
+the library starts no process itself. The real git probe is run against a throwaway repository for the commit identity and for
+a failing step.
