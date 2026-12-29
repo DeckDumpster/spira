@@ -1027,7 +1027,7 @@ async fn answer_route(
             // See Other: a reload of the page it lands on posts nothing.
             return Response::builder()
                 .status(StatusCode::SEE_OTHER)
-                .header(header::LOCATION, format!("/beads/{id}"))
+                .header(header::LOCATION, format!("/beads/{id}")) // not a path: route URL
                 .body(axum::body::Body::empty())
                 .expect("a response with a valid status and headers");
         }
