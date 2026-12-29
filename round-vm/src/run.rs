@@ -287,7 +287,7 @@ pub struct BatchJob {
     /// The batch's members, each of whose rows the lint excuses; empty reds a lint.
     pub members: Vec<String>,
     /// Every member carries the `upgrade` label, so a lock-only refresh is deliberate.
-    pub upgrade: bool,
+    pub upgrade_members: Vec<String>,
     /// The container backend the pass starts its containers on: the declared one on this host,
     /// always Podman in a round VM.
     pub container: Backend,
@@ -938,7 +938,7 @@ unset SPIRA_HOME
     r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 export TESTENV_SUITES_AT_ONCE="$maxpar"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}" resume_pass="${34:-}" upgrade_item="${35:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}" resume_pass="${34:-}" upgrade_members="${35:-}"
 probe_fixture=""
 setup_only=""
 [ "$only" != ""#, attr_setup_word!(), r#"" ] || setup_only=1
@@ -1789,7 +1789,7 @@ if [ -n "$lint" ]; then
     t_lint=$(date +%s)
     gated=()
     for member in $members; do gated+=(--gate-bead "$member"); done
-    [ -z "$upgrade_item" ] || gated+=(--upgrade-item)
+    for member in $upgrade_members; do gated+=(--upgrade-member "$member"); done
     rm -f ~/round-lint.findings.jsonl
     if [ "${#gated[@]}" -eq 0 ]; then
         : > ~/round-lint.out
@@ -2329,7 +2329,7 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args.push(job.tailscale.to_string());
     args.push(serde_json::Value::from(job.testenv_security.words()).to_string());
     args.push(job.resume_pass.clone().unwrap_or_default());
-    args.push(if job.upgrade { "1" } else { "" }.to_string());
+    args.push(job.upgrade_members.join(" "));
     args
 }
 
@@ -4878,10 +4878,11 @@ fn lint_members(env: &RunEnv, args: &RunArgs) -> Vec<String> {
         .concat()
 }
 
-/// True when every member of the lint's batches carries the `upgrade` label: a lock bump cannot be attributed to one member, so a mixed batch is judged as any.
-fn lint_upgrade(env: &RunEnv, args: &RunArgs) -> bool {
-    let members = lint_members(env, args);
-    !members.is_empty() && members.iter().all(|m| env.record.is_upgrade_item(m))
+/// The lint's members that carry the `upgrade` label: the lint allows each one the lock bumps its own merge brought.
+fn lint_upgrade_members(env: &RunEnv, args: &RunArgs) -> Vec<String> {
+    let mut members = lint_members(env, args);
+    members.retain(|m| env.record.is_upgrade_item(m));
+    members
 }
 
 /// True when the head's image is one the template does not hold, so the VM must build it:
@@ -5552,7 +5553,7 @@ fn on_vm_run(
         },
         round_batch: args.round_batch.clone().unwrap_or_default(),
         members: lint_members(env, args),
-        upgrade: lint_upgrade(env, args),
+        upgrade_members: lint_upgrade_members(env, args),
         container,
         cancel: Default::default(),
     };
@@ -10193,7 +10194,7 @@ mod tests {
             tailscale: true,
             round_batch: String::new(),
             members: Vec::new(),
-            upgrade: false,
+            upgrade_members: Vec::new(),
             container: Backend::Podman,
             cancel: Default::default(),
         }
@@ -10812,7 +10813,7 @@ sleep() {{ :; }}
             only: "integration-tests".into(),
             round_batch: "batch-sentinel".into(),
             members: vec!["sp-a".into(), "sp-b".into()],
-            upgrade: true,
+            upgrade_members: vec!["sp-a".into()],
             ..sample_job()
         };
         let filter = spira_config::unit_tier::DenyList::parse(deny_list)
@@ -10852,7 +10853,7 @@ sleep() {{ :; }}
                 ("tailscale", "true".into()),
                 ("testenv_fixture_security", BUILTIN_LIST.into()),
                 ("resume_pass", String::new()),
-                ("upgrade_item", "1".into()),
+                ("upgrade_members", "sp-a".into()),
             ],
         );
     }
@@ -11550,7 +11551,7 @@ sleep() {{ :; }}
             tailscale: true,
             round_batch: String::new(),
             members: Vec::new(),
-            upgrade: false,
+            upgrade_members: Vec::new(),
             container: Backend::Podman,
             cancel: Default::default(),
         };
@@ -12431,6 +12432,7 @@ sleep() {{ :; }}
         bodies: Mutex<Vec<(String, String)>>,
         reasons: Mutex<Vec<String>>,
         refuse: bool,
+        upgrade_items: &'static [&'static str],
         /// The suites boundary is refused as late: the pass already has its verdict.
         late: bool,
         refuse_record: bool,
@@ -12492,6 +12494,9 @@ sleep() {{ :; }}
             };
             let readable = !self.unreadable && self.unreadable_batch != Some(batch);
             readable.then(|| (3, members.iter().map(|m| m.to_string()).collect()))
+        }
+        fn is_upgrade_item(&self, id: &str) -> bool {
+            self.upgrade_items.contains(&id)
         }
         fn pass_record(&self, root: &Path, rec: &tsd::pass::PassRecord) -> Result<(), String> {
             if self.refuse_record {
@@ -12595,6 +12600,21 @@ sleep() {{ :; }}
                 "{said}"
             );
         }
+    }
+
+    #[test_id(tol4vfc)]
+    #[test]
+    fn a_mixed_rounds_lint_is_told_only_the_labelled_members_as_upgrades() {
+        let record = FakeRecorder {
+            upgrade_items: &["m2"],
+            ..Default::default()
+        };
+        let (_home, argv, said) = lint_step(record, |a| a);
+        let argv = argv.expect("spira-lint ran");
+        assert!(argv.contains(" --upgrade-member m2 "), "{argv}");
+        assert!(!argv.contains("--upgrade-member m1"), "{argv}");
+        assert!(!argv.contains("--upgrade-item"), "{argv}");
+        assert!(said.contains("lint_rc=0"), "{said}");
     }
 
     #[test_id(tkbqrd5)]

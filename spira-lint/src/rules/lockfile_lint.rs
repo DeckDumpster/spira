@@ -78,6 +78,54 @@ pub fn offenders(
     out
 }
 
+/// The `(name, version)` pairs each upgrade member's round merge added to the lock, from the
+/// merges that touched no Cargo.toml.
+fn refreshed_by_members(tree: &Tree, base: &str) -> Result<BTreeSet<(String, String)>, LintError> {
+    let text = |args: &[&str]| {
+        tree.git(args)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(LintError::Refused)
+    };
+    let range = format!("{base}..HEAD");
+    let merges = text(&[
+        "log",
+        "--first-parent",
+        "--merges",
+        "--format=%H %s",
+        &range,
+    ])?;
+    let mut out = BTreeSet::new();
+    for (sha, subject) in merges.lines().filter_map(|l| l.split_once(' ')) {
+        let member = subject
+            .strip_prefix("spira: land ")
+            .and_then(|s| s.split_whitespace().next());
+        if !member.is_some_and(|id| tree.is_upgrade_member(id)) {
+            continue;
+        }
+        let first = format!("{sha}^1");
+        if !text(&["diff", &first, sha, "--", "*Cargo.toml"])?
+            .trim()
+            .is_empty()
+        {
+            continue;
+        }
+        let versions = |rev: &str| {
+            package_versions(&text(&["show", &format!("{rev}:{LOCK}")])?)
+                .map_err(|e| LintError::Refused(format!("{LOCK} at {rev} does not parse: {e}")))
+        };
+        let before = versions(&first)?;
+        for (name, after) in versions(sha)? {
+            let had = before.get(&name);
+            for v in after {
+                if !had.is_some_and(|h| h.contains(&v)) {
+                    out.insert((name.clone(), v));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 impl Rule for LockfileLint {
     fn name(&self) -> &'static str {
         NAME
@@ -114,9 +162,14 @@ impl Rule for LockfileLint {
             .map_err(LintError::Refused)?;
         let bumps = offenders(&prior, &head, &diff);
         let refresh = tree.is_upgrade_item() && diff.trim().is_empty();
+        let brought = if bumps.is_empty() || refresh || !tree.has_upgrade_members() {
+            BTreeSet::new()
+        } else {
+            refreshed_by_members(tree, &base)?
+        };
         let out: Vec<Finding> = bumps
             .iter()
-            .filter(|_| !refresh)
+            .filter(|(n, _, v)| !refresh && !brought.contains(&(n.clone(), v.clone())))
             .map(|(n, bv, hv)| Finding {
                 rule: NAME,
                 path: LOCK.into(),
@@ -130,7 +183,7 @@ impl Rule for LockfileLint {
         if out.is_empty() {
             self.checked.set(Some((
                 head.values().map(BTreeSet::len).sum(),
-                refresh && !bumps.is_empty(),
+                !bumps.is_empty() && (refresh || !brought.is_empty()),
             )));
         }
         Ok(out)
