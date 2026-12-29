@@ -126,9 +126,10 @@ mod tests {
 
     // Assembled so this source carries no literal spawn of a missing program.
     const PLANT: &str = concat!("spira-no-such", "-prog-xyz");
-    const TREE: [(&str, &str); 6] = [
+    const TREE: [(&str, &str); 7] = [
         ("Cargo.toml", "[workspace]\nmembers = [\"own\"]\n"),
         ("own/Cargo.toml", "[package]\nname = \"ours\"\n"),
+        ("own/src/main.rs", ""),
         ("flake.nix", "{ }\n"),
         ("flake.lock", "{}\n"),
         ("rust-toolchain.toml", "[toolchain]\nchannel = \"9.9.9\"\n"),
