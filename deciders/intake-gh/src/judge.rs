@@ -39,14 +39,6 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
     if snap.halted || snap.targets.is_empty() {
         return (next, acts, refused);
     }
-    if let Some(t) = snap.targets.iter().find(|t| !t.root_ok) {
-        let msg = if t.bead_repo.is_empty() {
-            text::empty_bead_repo(&t.slug)
-        } else {
-            format!("repo:{r} does not resolve to a checkout through $SPIRA_REPO_MAP — every ingested bead would be parked on first claim; add {r} to that map, or set SPIRA_GH_INTAKE_BEAD_REPO to a name that resolves", r = t.bead_repo)
-        };
-        return (next, vec![], Some(refusal(&msg)));
-    }
     let work: Vec<KnownRef> = snap
         .store
         .iter()
@@ -85,6 +77,10 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
             }
             Some(Pages::Error(_)) | None => continue,
         };
+        // Only this target is refused (`standing` says so): the others are judged.
+        if !t.root_ok {
+            continue;
+        }
         let read = snap.was_read(&t.slug);
         if read {
             next.last_ok_hour = Some(snap.now / HOUR_S);
@@ -502,26 +498,24 @@ pub(crate) fn standing(
     if snap.halted {
         return watch.held.clone();
     }
-    let bad_root = snap.targets.iter().find(|t| !t.root_ok);
-    let mut held: Vec<Standing> = refused
+    let mut held: Vec<Standing> = snap
+        .targets
         .iter()
-        .map(|line| match bad_root {
-            Some(t) => {
-                let subject = if t.bead_repo.is_empty() {
-                    &t.slug
-                } else {
-                    &t.bead_repo
-                };
-                watch.kept(&format!("root/{subject}"), subject, || line.to_string())
-            }
-            None => watch.kept("rate-limit", "all", || line.to_string()),
+        .filter(|t| !t.root_ok)
+        .map(|t| {
+            let (subject, why) = if t.bead_repo.is_empty() {
+                (&t.slug, text::empty_bead_repo(&t.slug))
+            } else {
+                (&t.bead_repo, text::unresolved_bead_repo(&t.bead_repo))
+            };
+            watch.kept(&format!("root/{subject}"), subject, || refusal(&why))
         })
         .collect();
-    let fetched = bad_root.is_none()
-        && snap
-            .pages
-            .iter()
-            .any(|(slug, p)| snap.was_read(slug) && matches!(p, Pages::Issues(_)));
+    held.extend(refused.map(|line| watch.kept("rate-limit", "all", || line.to_string())));
+    let fetched = snap
+        .pages
+        .iter()
+        .any(|(slug, p)| snap.was_read(slug) && matches!(p, Pages::Issues(_)));
     if !fetched && !held.iter().any(|h| h.id == "rate-limit") {
         held.extend(watch.find("rate-limit", "all").cloned());
     }

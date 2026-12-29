@@ -586,19 +586,25 @@ impl<'a> Lookups<'a> {
         }
     }
 
-    fn take(&mut self) -> bool {
+    /// Takes one lookup, or says why none is left.
+    fn take(&mut self) -> Result<(), String> {
         let now = (self.clock)();
         let until = *self.until.get_or_insert(now + CLOSED_LOOKUP_SECS);
-        if self.left == 0 || now >= until {
-            return false;
+        if self.left == 0 {
+            return Err(format!("this read's {CLOSED_LOOKUPS} lookups were used"));
+        }
+        if now >= until {
+            return Err(format!(
+                "{CLOSED_LOOKUP_SECS} s had passed since this read's first lookup"
+            ));
         }
         self.left -= 1;
-        true
+        Ok(())
     }
 }
 
 /// What GitHub says of each number in `carried` that `issues` lacks, as far as `lookups` goes,
-/// and why each one asked about is not settled.
+/// and why each other one is not settled.
 fn closed_answers(
     http: &dyn gh_intake::ports::Http,
     api: &str,
@@ -618,16 +624,16 @@ fn closed_answers(
     left.rotate_left(start);
     let (mut out, mut unsettled) = (vec![], vec![]);
     for number in left {
-        if !lookups.take() {
-            break;
-        }
-        let why = match closed_answer(http, api, slug, number) {
-            Ok(Some(closed)) => {
-                out.push(closed);
-                continue;
-            }
-            Ok(None) => "GitHub says it is open, and no page of open issues lists it".into(),
-            Err(e) => e,
+        let why = match lookups.take() {
+            Err(spent) => format!("not asked: {spent}"),
+            Ok(()) => match closed_answer(http, api, slug, number) {
+                Ok(Some(closed)) => {
+                    out.push(closed);
+                    continue;
+                }
+                Ok(None) => "GitHub says it is open, and no page of open issues lists it".into(),
+                Err(e) => e,
+            },
         };
         eprintln!("{NAME}: {slug}#{number} is left for a later tick: {why}");
         unsettled.push(Unsettled {

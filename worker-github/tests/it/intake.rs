@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use decider::{Asked, Decider as _, Effect, Event, Facts, Input, Outcome, Values};
 use deciders::intake_gh as intake;
 use runtime::event::{
     EventKind, ForgeChanged, ForgeKind, StoreChanged, FORGE_STREAM, STORE_STREAM,
@@ -315,6 +316,113 @@ fn a_departed_issue_is_settled_or_the_reason_it_is_not_is_told_by_number() {
     assert_eq!(
         (unsettled.number, unsettled.why.as_str()),
         (955, "issue: HTTP 502")
+    );
+}
+
+/// `org/app` has issue 983 open; every other issue of it was closed by a person with no commit.
+struct AllClosedByPerson;
+
+impl gh_intake::ports::Http for AllClosedByPerson {
+    fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+        let at = "2026-12-24T20:18:43Z";
+        let number = url
+            .split("issues/")
+            .nth(1)
+            .and_then(|r| r.split('/').next());
+        let body = if url.contains("repos/org/app/issues?") {
+            serde_json::json!([{ "number": 983, "title": "t", "body": "b", "labels": [],
+                "author_association": "OWNER", "user": { "login": "a", "type": "User" } }])
+        } else if url.contains("issues?") {
+            serde_json::json!([])
+        } else if url.contains("events") {
+            serde_json::json!([{ "event": "closed", "commit_id": null, "created_at": at }])
+        } else {
+            let number: u64 = number.and_then(|n| n.parse().ok()).expect("an issue's URL");
+            serde_json::json!({ "number": number, "state": "closed", "state_reason": "completed", "closed_at": at })
+        };
+        Ok((200, serde_json::to_vec(&body).unwrap()))
+    }
+}
+
+/// A restart over `carry`: the turns of `intake.gh` and the observes they ask, until the read the
+/// restart owes has been judged. `org/other` is named with no bead repo, so it never resolves.
+fn restarted(mut carry: intake::Carry) -> intake::Carry {
+    let (root, record) = (checkout(), Default::default());
+    let values = Values::of(intake::KEYS.iter().map(|k| {
+        let v = match *k {
+            "SPIRA_GH_INTAKE_REPO" => "org/other",
+            "SPIRA_GH_INTAKE_API" => "https://api.test",
+            _ => "",
+        };
+        (*k, v)
+    }));
+    let config = intake::Decide::configure(&values).unwrap();
+    let facts = Facts::default();
+    let turn = |event: Event, carry: &intake::Carry, now_ms: u64| {
+        intake::Decide::default().decide(&Input {
+            event: &event,
+            now_ms,
+            facts: Ok(&facts),
+            delivered: &[],
+            carried: carry,
+            config: &config,
+        })
+    };
+    for now_ms in [1_000_000, 1_000_001] {
+        let asked = turn(Event::Woke, &carry, now_ms);
+        let [Effect::Probe(probe)] = &asked.effects[..] else {
+            panic!("{:?}", asked.effects)
+        };
+        let more = serde_json::from_str(&probe.input).unwrap();
+        let (_, snap) = ask_observe(&root, &record, &AllClosedByPerson, more);
+        let event = Event::Answered {
+            asked: Asked {
+                name: probe.name.clone(),
+                input: probe.input.clone(),
+            },
+            outcome: Outcome::Succeeded(serde_json::to_string(&snap).unwrap()),
+        };
+        carry = turn(event, &asked.carry, now_ms).carry;
+    }
+    carry
+}
+
+/// `org/app` read before, holding `open`, its page's retries spent.
+fn gave_up_holding(open: Vec<u64>) -> intake::Carry {
+    let spent = intake::Failing {
+        count: 6,
+        ..Default::default()
+    };
+    intake::Carry {
+        seen: [("org/app".into(), vec![]), ("org/other".into(), vec![])].into(),
+        open: [("org/app".into(), open)].into(),
+        failing: [("org/app".into(), spent)].into(),
+        asking: intake::NO_IDS.into(),
+        ..Default::default()
+    }
+}
+
+#[test_id(ty99pmn)]
+#[test]
+fn issues_closed_by_hand_leave_the_carry_on_the_first_read_though_another_target_is_unresolvable() {
+    let carry = restarted(gave_up_holding((954..=962).collect()));
+    assert_eq!(carry.open["org/app"], [983]);
+    assert!(carry.failing.is_empty(), "{:?}", carry.failing);
+}
+
+#[test_id(ta2t6cg)]
+#[test]
+fn a_departed_issue_past_the_lookup_bound_is_recorded_as_not_asked_and_why() {
+    let departed = intake::CLOSED_LOOKUPS as u64 + 1;
+    let carry = restarted(gave_up_holding((1..=departed).collect()));
+    let [(key, failing)] = &carry.failing.iter().collect::<Vec<_>>()[..] else {
+        panic!("{:?}", carry.failing)
+    };
+    assert!(key.starts_with("org/app#"), "{key}");
+    let why = &failing.why;
+    assert!(
+        why.starts_with("not asked: ") && why.contains("30 lookups"),
+        "{why}"
     );
 }
 
