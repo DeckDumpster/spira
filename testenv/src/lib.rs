@@ -17,7 +17,6 @@ pub mod foreign;
 pub mod hand;
 pub mod landed;
 pub mod lint;
-pub mod load;
 pub mod offline;
 pub mod owed;
 pub mod phase;

@@ -45,7 +45,7 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # `repo_root`, whatever — reaches the same logic one
 # subprocess call away. `spira-lint`'s `lib-sh-shims` rule enforces this mechanically: a
 # function here that is not a shim fails the gate unless it is named, with why, in
-# `spira-lint/lib-sh-shims-allow` — today that is `host_cores`; `ready_raw_args`/
+# `spira-lint/lib-sh-shims-allow` — today that is `ready_raw_args`/
 # `ready_count` (and the bare `READY_ARGS` array); `rune_free`; dwarf.sh's own bead-machine
 # seam (`lc_bead_row` through `park_unmapped`, row I's "dwarf half"); `spira_status_seam`/`spira_bead_status`/`spira_db_reachable`, each
 # with a live bash caller a Rust port has not yet replaced; and conf.sh's own locator
@@ -73,17 +73,6 @@ ghq() { timeout "${GH_TIMEOUT:-120}" "${SPIRA_GH:-gh}" "$@"; }
 
 log() { printf '%s spira: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 die() { log "FATAL $*" >&2; exit 1; }
-
-# getconf ignores cgroup quota; nproc returns fewer than physical cores when called from
-# a unit with CPUQuota set.
-host_cores() {
-    local n
-    n="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"
-    { [ -n "$n" ] && [ "$n" -gt 0 ]; } 2>/dev/null && { printf '%s' "$n"; return; }
-    n="$(ls -d /sys/devices/system/cpu/cpu[0-9]* 2>/dev/null | wc -l)"
-    [ "${n:-0}" -gt 0 ] 2>/dev/null && { printf '%s' "$n"; return; }
-    printf '1'
-}
 
 # A command's --json output can carry warnings before the payload, so never pipe it straight
 # into a parser: this strips anything before the first JSON token.

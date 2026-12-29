@@ -1041,6 +1041,8 @@ impl<'w, W: World> Trial<'w, W> {
             // Everything the trial runs is on the gate's admission (sp-f4ig1): its testenv and
             // cargo take no compile or test slot of their own (no hold-and-wait, no deadlock).
             e(spira_config::admission::INHERIT_ENV, "gate"),
+            // The caller's jobs, for build-fence. Not as CARGO_*: sccache hashes those into keys.
+            e("GATE_STEP_JOBS", ctx.var(spira_config::shares::JOBS_ENV)),
             e("HOME", ctx.var("HOME")),
             e("TMPDIR", &tmpdir.to_string_lossy()),
             e("TERM", "dumb"),
@@ -1068,7 +1070,7 @@ impl<'w, W: World> Trial<'w, W> {
         let members = self.members(ctx, tree)?;
         let crates: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
         let test_bins = compose::test_bins_of(&crates, &members);
-        let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
+        let jobs = handed_jobs(ctx)?;
         let env = self.compile_env(ctx, tree, tmpdir);
         let run = |cmd: &str| match w.run_build(tree, &env, timeout, stall, cmd) {
             (0, _) => Ok(()),
@@ -1673,7 +1675,10 @@ impl<'w, W: World> Trial<'w, W> {
             // captured once when lib.sh sourced conf.sh at this process's start — cannot.
             // `admission_wait_line` below takes this same `par`, never re-deriving its
             // own: one source for the pool's size, not two.
-            let par = self.admission_par(&ctx);
+            let par = match self.admission_par(&ctx) {
+                Ok(n) => n,
+                Err(why) => return v(NOVERDICT, "config", why),
+            };
             for slot in 1..=par {
                 if w.admission_try(&dir, slot, &br) {
                     if said.is_some() {
@@ -1808,7 +1813,10 @@ impl<'w, W: World> Trial<'w, W> {
             &format!("{br} merged onto {base}; the merge is checked out in the gate tree")
         );
 
-        self.s.jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
+        self.s.jobs = match handed_jobs(&ctx) {
+            Ok(n) => n,
+            Err(why) => return v(NOVERDICT, "config", format!("gate: {why}")),
+        };
         // A cached PASS keeps its verdict, but --release-bins still needs the judged tree's binaries.
         if let Some(hit) = cached {
             match self.prepare_build_tree(&ctx, &tree, false) {
@@ -1859,7 +1867,7 @@ impl<'w, W: World> Trial<'w, W> {
         ))
         .into();
         w.eprint(&describe(&comp));
-        let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
+        let jobs = self.s.jobs;
 
         let compiling = self.compile_env(&ctx, &tree, &tmpdir);
         let image_record = Path::new(&self.s.run)
@@ -1907,7 +1915,10 @@ impl<'w, W: World> Trial<'w, W> {
                     &image_record.to_string_lossy(),
                 ),
                 e("SPIRA_GATE_ALL", ctx.var_or("SPIRA_GATE_ALL", "0")),
-                e("SPIRA_BATCH_MAXPAR", ctx.var("SPIRA_BATCH_MAXPAR")),
+                e(
+                    spira_config::shares::TESTS_ENV,
+                    ctx.var(spira_config::shares::TESTS_ENV),
+                ),
                 e("SPIRA_VERDICT_REPEAT_CONSIDERED", repeat),
                 e("SPIRA_GATE_BUDGET", ctx.var("SPIRA_GATE_BUDGET")),
                 e(
@@ -2047,7 +2058,7 @@ impl<'w, W: World> Trial<'w, W> {
         let tiers_file = self.s.tiers_file.clone();
         self.s.ran_testenv =
             build_phase.is_some() || compose::gate_string(&comp, &cmd).0.contains("testenv");
-        let mut test_steps: Vec<(String, Option<f64>)> = Vec::new();
+        let mut test_steps: Vec<String> = Vec::new();
         let (rc, out, ph, tiers) = {
             let (run_dir, machine, op_marks) = (
                 Path::new(&self.s.run),
@@ -2069,10 +2080,9 @@ impl<'w, W: World> Trial<'w, W> {
                 }
             };
             self.s.setup_secs = w.now().saturating_sub(self.s.start);
-            let report = !w.otlp_endpoint().trim().is_empty();
             let steps = &mut test_steps;
             let mut tested = |o: &str| {
-                steps.push((o.to_string(), if report { w.load1() } else { None }));
+                steps.push(o.to_string());
             };
             let mut run = |envs: Vec<(String, String)>| {
                 run_composed(
@@ -2132,7 +2142,7 @@ impl<'w, W: World> Trial<'w, W> {
                 gate: &self.s.key,
                 tree: &merged_tree,
             };
-            for (step, load1) in test_steps
+            for step in test_steps
                 .iter()
                 .filter(|_| !w.otlp_endpoint().trim().is_empty())
             {
@@ -2143,7 +2153,6 @@ impl<'w, W: World> Trial<'w, W> {
                     *targets,
                     &judged,
                     step,
-                    *load1,
                     &mut self.s.test_events,
                 );
             }
@@ -3553,20 +3562,15 @@ impl<'w, W: World> Trial<'w, W> {
     }
 
     /// The config document's own `certify_par`, read fresh; else `SPIRA_CERTIFY_PAR` as this
-    /// trial's `Ctx` froze it at start; else derived from the box. Called on every pass of the
-    /// admission wait (sp-q20wb): the live config read is what lets a limit raised in the
-    /// file admit a gate that is already waiting — the frozen `Ctx` value cannot change
-    /// mid-trial, since conf.sh exported it once, before this process's `exec`.
-    fn admission_par(&self, ctx: &Ctx) -> u64 {
+    /// trial's `Ctx` froze it at start. Read on every pass of the admission wait (sp-q20wb): a
+    /// limit raised in the file admits a gate that is already waiting.
+    fn admission_par(&self, ctx: &Ctx) -> Result<u64, String> {
         if let Some(n) = self.w.certify_par_live() {
-            return n.max(1);
+            return Ok(n.max(1));
         }
-        if let Some(n) = key::digits(ctx.var("SPIRA_CERTIFY_PAR")) {
-            return n;
-        }
-        let par = (self.w.nproc_all() / 4).max(1);
-        let par_mem = (self.w.mem_avail_mib() / 400).max(1);
-        par.min(par_mem)
+        key::digits(ctx.var("SPIRA_CERTIFY_PAR")).ok_or_else(|| {
+            "gate: SPIRA_CERTIFY_PAR and certify_par are both missing — no number is worked out from the box".to_string()
+        })
     }
 
     /// Every PASS certifies the merged tree it judged (cert.rs; queue/DESIGN.md §8 D12): the
@@ -5326,4 +5330,10 @@ pub fn definition_answer<W: World>(w: &W, repo: Option<&str>) -> Result<Definiti
 fn replay_exits(bead: &str, base: &str, tip: &str) -> String {
     let bead = if bead.is_empty() { "<bead>" } else { bead };
     format!("gate: judged again when {base} moves (the key carries the merged tree), or once the red is absolved: queue absolve {bead} --by concierge --reason … --evidence … --evidence-tip {tip}\n")
+}
+
+/// The cargo jobs the gate's caller handed it.
+fn handed_jobs(ctx: &Ctx) -> Result<u64, String> {
+    use spira_config::shares::{handed, JOBS_ENV};
+    handed(JOBS_ENV, Some(ctx.var(JOBS_ENV))).map(u64::from)
 }

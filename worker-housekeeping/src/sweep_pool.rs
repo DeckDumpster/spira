@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use spira_config::build_dir::{self as bd, pool};
+use spira_config::shares;
 
 use crate::env::Env;
 
@@ -21,6 +22,11 @@ pub fn run(env: &Env) -> Result<String, String> {
             .parse()
             .map_err(|_| format!("{key} is not a number: {raw:?}"))
     };
+    // Stated before anything that can defer: a session cannot start without it.
+    if let Some(first) = bases.first() {
+        shares::publish(first, &shares::of(&inputs(env)?))
+            .map_err(|e| format!("cannot state the shares under {}: {e}", first.display()))?;
+    }
     let state_dir = Some(env.pin(deciders::sweep_pool::STATE_DIR_KEY)?)
         .filter(|d| !d.is_empty())
         .map_or_else(|| env.run_dir().join("round-vm"), PathBuf::from);
@@ -59,6 +65,40 @@ pub fn run(env: &Env) -> Result<String, String> {
         .collect();
     said.iter().for_each(|l| eprintln!("sweep.pool: {l}"));
     Ok(said.join("\n"))
+}
+
+/// This machine, and what the configuration asks of it: the one reading of cores and memory a
+/// session's numbers come from.
+fn inputs(env: &Env) -> Result<shares::Inputs, String> {
+    fn parsed<T: std::str::FromStr>(env: &Env, key: &str) -> Result<Option<T>, String> {
+        let raw = env.pin(key)?;
+        match raw.trim() {
+            "" => Ok(None),
+            v => v
+                .parse()
+                .map(Some)
+                .map_err(|_| format!("{key} is not a number: {raw:?}")),
+        }
+    }
+    let need = |key: &str| parsed::<u64>(env, key)?.ok_or_else(|| format!("{key} is not set"));
+    let mem_avail_mib = match parsed(env, "SPIRA_BATCH_MEM_AVAIL_MIB")? {
+        Some(n) => n,
+        None => {
+            spira_config::proc_table::memory_available_kib()
+                .ok_or("cannot read the memory available")?
+                / 1024
+        }
+    };
+    Ok(shares::Inputs {
+        cores: std::thread::available_parallelism()
+            .map_err(|e| format!("cannot read the core count: {e}"))?
+            .get() as u32,
+        mem_avail_mib,
+        mem_reserve_mib: need("SPIRA_BATCH_MEM_RESERVE_MIB")?,
+        mem_per_suite_mib: need("SPIRA_BATCH_MEM_PER_SUITE_MIB")?,
+        ceiling: parsed(env, "SPIRA_BATCH_MAXPAR_CEILING")?,
+        requested: parsed(env, "SPIRA_BATCH_MAXPAR")?,
+    })
 }
 
 #[cfg(test)]

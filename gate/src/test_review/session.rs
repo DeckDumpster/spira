@@ -9,6 +9,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 pub const SENDBACKS: &str = "test_review_sendbacks";
+pub const SECONDS: &str = "test_review_seconds";
+pub const DIED: &str = "test_review_died";
+pub const CUT: &str = "test_review_cut";
+pub const OUT_OF_FORM: &str = "test_review_out_of_form";
 
 /// One `test_review_sendbacks` count for each send-back the review made.
 pub fn push_send_backs(sink: &spira_otel::metrics::MetricsSink, rec: &record::Record) {
@@ -22,6 +26,31 @@ pub fn push_send_backs(sink: &spira_otel::metrics::MetricsSink, rec: &record::Re
         }],
         &[("component", "spira-gate")],
     );
+}
+
+/// The counts and the seconds of one ended review, for the gate-tooling panel.
+pub fn push_outcome(sink: &spira_otel::metrics::MetricsSink, rec: &record::Record) {
+    let mut points = Vec::new();
+    if rec.ended_by != Some(record::EndedBy::Died) {
+        points.push(spira_otel::metrics::Point::Seconds {
+            name: SECONDS,
+            value: rec.duration_secs as f64,
+        });
+    }
+    let outside = rec
+        .notes
+        .iter()
+        .any(|n| n.contains(super::verdict::OUTSIDE));
+    for (name, hit) in [
+        (DIED, rec.ended_by == Some(record::EndedBy::Died)),
+        (CUT, rec.ended_by == Some(record::EndedBy::Cut)),
+        (OUT_OF_FORM, rec.verdict == "none" && outside),
+    ] {
+        if hit {
+            points.push(spira_otel::metrics::Point::Count { name, value: 1 });
+        }
+    }
+    sink.push(&points, &[("component", "spira-gate")]);
 }
 
 pub struct Real;
@@ -196,6 +225,36 @@ impl record::Effects for Real {
         }
     }
 
+    fn tell(&self, rec: &record::Record) {
+        let body = format!(
+            "The test review of {} at {} died on each of its {} sessions.\n\nThe item is returned to its builder with \"{}\".\n",
+            rec.bead,
+            rec.tip,
+            rec.sessions,
+            super::admit::NO_VERDICT
+        );
+        let Ok(mut child) = bounded("mail")
+            .args([
+                "send",
+                "concierge",
+                "--from",
+                "Spira Gate <gate@spira>",
+                "--subject",
+                &format!("The test review of {} kept dying", rec.bead),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        if let Some(mut si) = child.stdin.take() {
+            let _ = si.write_all(body.as_bytes());
+        }
+        let _ = child.wait();
+    }
+
     fn emit(&self, rec: &record::Record) {
         crate::publish::send(
             spira_pub::Publisher::new("gate"),
@@ -209,10 +268,10 @@ impl record::Effects for Real {
             )],
         );
         let endpoint = crate::real::collector_endpoint(spira_config::process::cfg);
-        push_send_backs(
-            &spira_otel::metrics::MetricsSink::for_component(Some(endpoint.as_str()), "spira-gate"),
-            rec,
-        );
+        let sink =
+            spira_otel::metrics::MetricsSink::for_component(Some(endpoint.as_str()), "spira-gate");
+        push_send_backs(&sink, rec);
+        push_outcome(&sink, rec);
         let start = std::time::UNIX_EPOCH + Duration::from_secs(rec.started);
         spira_otel::ops::emit(
             &endpoint,

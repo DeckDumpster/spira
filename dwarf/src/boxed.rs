@@ -1402,6 +1402,10 @@ fn inside(
         "GIT_AUTHOR_EMAIL",
         "GIT_COMMITTER_NAME",
         "GIT_COMMITTER_EMAIL",
+        spira_config::shares::JOBS_ENV,
+        "RUST_TEST_THREADS",
+        "NEXTEST_TEST_THREADS",
+        spira_config::shares::TESTS_ENV,
     ]
     .iter()
     .filter_map(|k| Some((k.to_string(), spec.env.get(*k)?.clone())))

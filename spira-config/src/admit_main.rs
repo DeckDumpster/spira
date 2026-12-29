@@ -48,14 +48,22 @@ fn status(args: &[OsString]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let occ: Vec<admission::Occupancy> = Pool::ALL
+    let sizes: Result<Vec<_>, String> = Pool::ALL
         .into_iter()
-        .map(|p| {
-            let size = admission::size_configured(p);
-            match p {
-                Pool::Gate => admission::gate_occupancy(&run, size),
-                _ => admission::occupancy(&run, p, size, &RealProcs),
-            }
+        .map(|p| admission::size_configured(p).map(|n| (p, n)))
+        .collect();
+    let sizes = match sizes {
+        Ok(s) => s,
+        Err(e) => {
+            say(&e);
+            return ExitCode::from(2);
+        }
+    };
+    let occ: Vec<admission::Occupancy> = sizes
+        .into_iter()
+        .map(|(p, size)| match p {
+            Pool::Gate => admission::gate_occupancy(&run, size),
+            _ => admission::occupancy(&run, p, size, &RealProcs),
         })
         .collect();
     let now = admission::now_epoch();

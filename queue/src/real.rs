@@ -920,6 +920,7 @@ fn gate_command(branch: &str, repo: &str, bead: &str, lock_wait: &str) -> Comman
         .arg(repo)
         .env("SPIRA_GATE_BEAD", bead)
         .env("SPIRA_GATE_LOCK_WAIT", lock_wait);
+    spira_config::shares::hand_to(&mut c);
     c
 }
 
@@ -2139,7 +2140,12 @@ impl Scripts for RealScripts {
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let units = asked_session()?;
-        let spec = prebuild_spec(&exe, repo, head, std::env::vars().collect());
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        match spira_config::shares::configured() {
+            Ok(handed) => env.extend(handed),
+            Err(why) => eprintln!("shares: {why}"),
+        }
+        let spec = prebuild_spec(&exe, repo, head, env.into_iter().collect());
         let props = prebuild_props(log)?;
         units.start_with(&spec, &props).map(drop).map_err(|e| e.0)
     }

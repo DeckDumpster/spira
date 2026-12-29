@@ -882,6 +882,42 @@
           "expr": "sum(sum_over_time(test_review_sendbacks_landed[1d])) or vector(0)",
           "legendFormat": "send-backs that landed at the same commit",
           "refId": "F"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "quantile_over_time(0.9, test_review_seconds[1d])",
+          "legendFormat": "review seconds taken, p90",
+          "refId": "G"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum(sum_over_time(test_review_died[1d])) or vector(0)",
+          "legendFormat": "reviews that died",
+          "refId": "H"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum(sum_over_time(test_review_out_of_form[1d])) or vector(0)",
+          "legendFormat": "reviews with an answer outside the form",
+          "refId": "I"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum(sum_over_time(test_review_cut[1d])) or vector(0)",
+          "legendFormat": "reviews cut at their cutoff",
+          "refId": "J"
         }
       ]
     }

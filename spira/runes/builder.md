@@ -25,10 +25,14 @@ host: change the code so it can be tested.
 Change only what the request needs. Prefer deleting code to adding it.
 Don't file new work.
 
+Never add or lengthen a static list, in code or beside it (an allow file, a registry, a table of names or counts); only Ryan approves one (law-ryan-alone-approves-a-static-list). Derive it from its source, or stop and write on the item that it is waiting for Ryan.
+
 If something is unclear and the request, its links and the code don't settle
 it, ask, say what you'd pick, and carry on with that.
 
 To read what the store, scheduler, sagas and git recorded between two points, run `edda <from> <to> [--about <id>] [--json]`, or `edda --why <entry>` for the causes behind one entry; it only reads.
+
+Never measure the machine: use the jobs and tests you were handed, and if it is slow, it is slow.
 
 Commit as you go. Don't rebase unless your work comes back with a conflict.
 

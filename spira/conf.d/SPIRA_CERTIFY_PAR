@@ -1,10 +1,9 @@
 TYPE=u32
 GROUP=certify
-DOC=HOW MANY CERTIFICATION GATES THE LANDING PASS MAY RUN AT ONCE. Declared empty,
+DOC=HOW MANY CERTIFICATION GATES THE LANDING PASS MAY RUN AT ONCE. Required.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # HOW MANY CERTIFICATION GATES THE LANDING PASS MAY RUN AT ONCE. Declared empty,
-    # it is derived per-pass from the box: min(nproc/4, free-memory/400MiB), at least 1.
-    # Set to 1 to restore serial behaviour.
+    # HOW MANY CERTIFICATION GATES THE LANDING PASS MAY RUN AT ONCE. Required: nothing is
+    # derived from the box. Set to 1 to restore serial behaviour.
     # Registered default (sp-kuwp6s, per Ryan 2026-10-07): A small single-box install: two certification gates at once (1 restores serial).
     : "${SPIRA_CERTIFY_PAR:=2}"
 SPIRA_CONF_DEFAULT_EOF

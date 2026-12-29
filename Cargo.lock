@@ -427,6 +427,7 @@ dependencies = [
  "ctx-meter",
  "file-watch",
  "hel",
+ "inotify",
  "jiff 0.2.46",
  "libc",
  "mail",

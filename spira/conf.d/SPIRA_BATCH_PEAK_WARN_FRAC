@@ -1,6 +1,0 @@
-TYPE=string
-GROUP=batch
-DOC=SPIRA_BATCH_PEAK_WARN_FRAC — Percent of MemTotal a batch cgroup peak may reach before testenv warns.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_BATCH_PEAK_WARN_FRAC:=60}"
-SPIRA_CONF_DEFAULT_EOF

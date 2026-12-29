@@ -8,12 +8,11 @@ use crate::cap;
 use crate::cli::{Invocation, RunArgs, SuitesArg};
 use crate::fixture::{Fixtures, Provision, Session, SetupFault, WORKSPACE};
 use crate::foreign;
-use crate::load;
 use crate::phase::{RunEvent, RunLog};
 use crate::prebuilt::{self, Prebuilt};
 use crate::record::{suite_line, Mode, Producer, ResultRecord, Status};
 use crate::runtime::{cancelled, ContainerRuntime, RC_DEADLINE};
-use crate::schedule::{self, Job, MaxparInputs};
+use crate::schedule::{self, Job};
 use crate::selection;
 use crate::settings::Settings;
 use crate::suite::{SuiteHeaders, SuiteState};
@@ -26,6 +25,7 @@ use crate::worktree;
 use spira_config::admission;
 use spira_config::bounded::Counted as _;
 use spira_config::check_policy::CheckPolicy;
+use spira_config::shares;
 use spira_config::SpiraToml;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -352,7 +352,6 @@ pub struct Deps<'a> {
     /// This executable: linked into the worktree as the in-container setup runner (§11.4).
     pub runner_exe: PathBuf,
     /// The host's 1-minute load average, for load admission.
-    pub load1: &'a (dyn Fn() -> Option<f64> + Sync),
     /// How load and slot admission wait between probes.
     pub sleep: &'a (dyn Fn(Duration) + Sync),
 }
@@ -460,7 +459,6 @@ fn publish_share(args: &RunArgs, deps: &Deps) -> i32 {
 fn foreign_cache(s: &Settings, repo: &str, rt: &dyn ContainerRuntime) -> foreign::Cache {
     foreign::Cache::new(&spira_config::foreign_cache::root(&s.run), repo)
         .bounded(foreign::Bound {
-            max_bytes: s.foreign_target_max_gib << 30,
             idle: (s.foreign_target_idle_hours > 0)
                 .then(|| Duration::from_secs(s.foreign_target_idle_hours * 3600)),
         })
@@ -683,6 +681,17 @@ fn run_foreign(
     let pending = std::sync::Mutex::new(Vec::<String>::new());
     let waited_for = std::sync::Mutex::new(None::<String>);
     let owner = session_owner(deps);
+    let jobs = match shares::handed_or(
+        shares::JOBS_ENV,
+        (deps.env)(shares::JOBS_ENV).as_deref(),
+        admission::RUN_CARGO_JOBS as u32,
+    ) {
+        Ok(n) => n as usize,
+        Err(e) => {
+            stderr(&format!("batch: {e}"));
+            return Finish::fault(2, "no-jobs", 0);
+        }
+    };
     let runner = foreign::TierRun {
         cache: &cache,
         rt: deps.rt,
@@ -700,7 +709,7 @@ fn run_foreign(
             }
             pending.lock().unwrap().push(m.to_string())
         },
-        cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        cores: jobs,
         concurrent: if share.is_some() { 1 } else { tiers.len() },
         pids_limit: s.pids_limit,
         deny_list: deny.as_ref().map(|(path, _)| path.as_path()),
@@ -1314,37 +1323,11 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
     }
     let results = std::cell::RefCell::new(None);
     let rec = std::cell::RefCell::new(gate::unitrecord::UnitRecord::default());
-    let load1_start = (deps.load1)();
     let cap = cap::limit(
         deps.settings.suite_cap,
         deps.settings.gate_cap,
         args.deadline,
     );
-    let mut load_wait_s = 0;
-    if args.deadline.is_none() {
-        let say = |l: &str| deps.log(l);
-        match load::admit(
-            deps.settings.load_max_pct,
-            deps.settings.load_wait,
-            util::nproc(),
-            deps.load1,
-            deps.sleep,
-            &cancelled,
-            &mut |l: &str| say(l),
-        ) {
-            load::Admit::Waited(s) => {
-                load_wait_s = s;
-                deps.log(&format!("load-wait: admitted after {s}s"))
-            }
-            load::Admit::GaveUp(s, l) => {
-                load_wait_s = s;
-                deps.log(&format!(
-                    "load-wait: starting after {s}s with load1={l:.2} still over the ceiling"
-                ))
-            }
-            load::Admit::Immediate => {}
-        }
-    }
     let armed = cap::arm(cap);
     let (endpoint, cut_subject) = (deps.settings.otlp_endpoint.clone(), subject.clone());
     armed.on_cut_off(move |reason, timing| {
@@ -1382,8 +1365,6 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
     if let Some(path) = &args.record {
         let mut r = rec.into_inner();
         if r.selection.is_some() {
-            r.load1_start = load1_start;
-            r.load_wait_s = Some(load_wait_s);
             r.rc = Some(fin.rc);
             if let Some(dir) = results.borrow().as_deref() {
                 write_unit_record(dir, &mut r);
@@ -1437,15 +1418,7 @@ fn run_recorded(
     rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>,
 ) -> Finish {
     let s = deps.settings.clone();
-    // sp-tj8k3: a given-but-bad SPIRA_BATCH_MAXPAR (zero, negative, not a number) refuses by
-    // name before any work starts — it is never silently folded into "unset" (the
-    // scheduler's own bounded default) or, worse, read as "unlimited".
-    if let Some(reason) = &s.maxpar_refusal {
-        stderr(&format!("batch: {reason}"));
-        return Finish::fault(2, "maxpar-refused", 0);
-    }
     let t_batch = Instant::now();
-    let load_start = timing::load1();
     // D9: under --deadline the budget is the whole trial's; setup gets its share of it.
     // Cells: an admission-slot wait and the host build move both later, and `excused` keeps
     // their sum — the budget meters neither queueing nor compiling.
@@ -1464,21 +1437,30 @@ fn run_recorded(
     let setup_so_far = || t_batch.elapsed().saturating_sub(excused.get()).as_secs();
     // HOST-WIDE ADMISSION (sp-f4ig1): the container, through teardown, takes a test slot.
     // Waiting never fails; it is said on stderr.
-    let admit = |pool: admission::Pool| -> Option<admission::Guard> {
+    let admit = |pool: admission::Pool| -> Result<admission::Guard, &'static str> {
         // The wait for a slot is queueing, not this run's work: the cap stands still (sp-u56az1).
         let _held = cap::hold();
         let inherit = (deps.env)(admission::INHERIT_ENV);
         let who = lease_label(args, deps);
         // The document's size first, on every pass: a session started before the operator
         // raised a pool keeps the old size in its environment (sp-c9mabt).
-        let size_of = || {
+        let read = || {
             admission::size_in(
                 pool,
                 admission::doc_size_now(pool),
-                (deps.env)(pool.size_env()).as_deref(),
-                admission::Host::read(),
+                (deps.env)(pool.size_env())
+                    .or_else(|| spira_config::process::cfg(pool.size_env()).ok())
+                    .as_deref(),
             )
         };
+        let first = match read() {
+            Ok(n) => n,
+            Err(e) => {
+                stderr(&format!("batch: {e}"));
+                return Err("no-pool-size");
+            }
+        };
+        let size_of = || read().unwrap_or(first);
         let q = admission::Request {
             run: &s.run,
             pool,
@@ -1494,6 +1476,7 @@ fn run_recorded(
             sleep: deps.sleep,
         };
         admission::acquire_unless(&q, &seams, &mut |l: &str| deps.log(l), &cancelled)
+            .ok_or("interrupted")
     };
     // A setup phase cut at its share: say so, and still leave the trial's `__batch__` row
     // (rc 2), so a reader sees the overrun and which phase it was (D11).
@@ -1630,9 +1613,7 @@ fn run_recorded(
     } else {
         let _held = cap::hold();
         let who = lease_label(args, deps);
-        let size = s
-            .max_runs
-            .unwrap_or_else(|| admission::derive(admission::Pool::Run, admission::Host::read()));
+        let size = s.max_runs;
         let out_of_time = || cancelled() || deadline_at.get().is_some_and(|d| Instant::now() >= d);
         let size_of = || size;
         let seams = admission::Seams {
@@ -1732,8 +1713,9 @@ fn run_recorded(
     let has_suite_dir = git(&repo.path, &["cat-file", "-e", &format!("{br}:spira")]).is_ok();
     match entry {
         Some(entry) => {
-            let Some(lease) = admit(admission::Pool::Test) else {
-                return Finish::fault(2, "interrupted", 0);
+            let lease = match admit(admission::Pool::Test) {
+                Ok(l) => l,
+                Err(why) => return Finish::fault(2, why, 0),
             };
             crate::telemetry::note_queue_wait("test", lease.waited);
             if lease.waited > 0 {
@@ -2324,8 +2306,9 @@ fn run_recorded(
             .as_deref()
             .is_some_and(admission::is_gate_token)
     {
-        let Some(l) = admit(admission::Pool::Unit) else {
-            return Finish::fault(2, "interrupted", 0);
+        let l = match admit(admission::Pool::Unit) {
+            Ok(l) => l,
+            Err(why) => return Finish::fault(2, why, 0),
         };
         shift(Duration::from_secs(l.waited));
         crate::telemetry::note_queue_wait("unit", l.waited);
@@ -2427,8 +2410,9 @@ fn run_recorded(
         return fin;
     }
     ph.mark("build");
-    let Some(_test_lease) = admit(admission::Pool::Test) else {
-        return Finish::fault(2, "interrupted", 0);
+    let _test_lease = match admit(admission::Pool::Test) {
+        Ok(l) => l,
+        Err(why) => return Finish::fault(2, why, 0),
     };
     shift(Duration::from_secs(_test_lease.waited));
     crate::telemetry::note_queue_wait("test", _test_lease.waited);
@@ -2806,17 +2790,29 @@ fn run_recorded(
     let setup_secs = setup_so_far();
 
     // ---- schedule ------------------------------------------------------------------
-    let meminfo = util::read(&format!("{}/meminfo", system_paths::PROC));
-    let mx = schedule::maxpar(&MaxparInputs {
-        nproc: util::nproc(),
-        ceiling: s.maxpar_ceiling,
-        mem_avail_mib: s.mem_avail_mib.unwrap_or_else(|| {
-            spira_config::proc_table::memory_available_kib().unwrap_or(0) as i64 / 1024
-        }),
-        mem_reserve_mib: s.mem_reserve_mib,
-        mem_per_suite_mib: s.mem_per_suite_mib,
-        requested: s.maxpar_requested,
-    });
+    // How many suites at once is the caller's to say (`shares`).
+    let maxpar = match args.mode {
+        Mode::Parallel => {
+            // The release in force states this as SPIRA_BATCH_MAXPAR (`shares::handed_or`).
+            let stated = spira_config::process::cfg("SPIRA_BATCH_MAXPAR")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(2);
+            match shares::handed_or(
+                shares::TESTS_ENV,
+                (deps.env)(shares::TESTS_ENV).as_deref(),
+                stated,
+            ) {
+                Ok(n) => n,
+                Err(e) => {
+                    stderr(&format!("batch: {e}"));
+                    return Finish::fault(2, "no-tests-at-once", 0);
+                }
+            }
+        }
+        Mode::Serial => 1,
+    };
     let jobs: Vec<Job> = runnable
         .iter()
         .map(|n| Job {
@@ -2835,21 +2831,12 @@ fn run_recorded(
         Mode::Serial => jobs,
         Mode::Parallel => schedule::given(&jobs),
     };
-    match args.mode {
-        // sp-tj8k3: maxpar is always a positive, bounded count now — "unlimited" is no
-        // longer a value `mx.value` ever carries (0 refuses before this point is reached).
-        Mode::Parallel => deps.log(&format!(
-            "running {} suite(s) in {} (mode: parallel, maxpar: {} [{}-bound: cpu={} ceiling={} hardware={}])",
-            jobs.len(),
-            session.name,
-            mx.value,
-            mx.binding.as_str(),
-            util::nproc(),
-            mx.cpu_ceiling,
-            mx.hardware
-        )),
-        Mode::Serial => deps.log(&format!("running {} suite(s) in {} (mode: serial, nproc: {})", jobs.len(), session.name, util::nproc())),
-    }
+    deps.log(&format!(
+        "running {} suite(s) in {} (mode: {}, maxpar: {maxpar})",
+        jobs.len(),
+        session.name,
+        args.mode.as_str()
+    ));
 
     let host = util::hostname();
     let run_root = s.run.clone();
@@ -2875,8 +2862,6 @@ fn run_recorded(
             phases: None,
             warm: None,
             suites: None,
-            load_start: None,
-            load_end: None,
         };
         // A filtered unit tier's seconds are no sample of the full tier's wall time.
         if !filtered {
@@ -2889,33 +2874,22 @@ fn run_recorded(
             );
         }
     };
-    let psi_threshold = s.psi_threshold;
-    let psi = move || {
-        psi_threshold > 0.0
-            && util::psi_some_avg10(&util::read(&format!(
-                "{}/memory",
-                system_paths::PROC_PRESSURE
-            )))
-            .is_some_and(|v| v > psi_threshold)
-    };
     let out_fn = deps.out;
     let log_hook = move |m: &str| out_fn(&format!("{} spira: batch: {m}", iso_utc(now_epoch())));
     let hooks = Hooks {
         log: &log_hook,
         line: deps.out,
         timing: &timing_hook,
-        psi_high: &psi,
     };
     let cfg = BatchCfg {
         mode: args.mode,
         producer,
         results: results.clone(),
         timeout: (s.suite_timeout > 0).then(|| Duration::from_secs(s.suite_timeout)),
-        maxpar: mx.value,
+        maxpar,
         pids_budget: schedule::pids_budget(),
         exec_fault_threshold: s.exec_fault_threshold,
         quarantined: quarantined.clone(),
-        psi_pause: Duration::from_secs(5),
         liveness_every: Duration::from_secs(5),
         // D9: what is left of the trial's budget, not S from here.
         deadline: deadline_at
@@ -2940,7 +2914,6 @@ fn run_recorded(
             left.as_secs()
         ));
     }
-    let cpu0 = util::cpu_jiffies(&util::read(&format!("{}/stat", system_paths::PROC)));
     let t_suites = Instant::now();
     let outcome = batch::run(&session, &cfg, &hooks, &fixtures, &jobs);
     if let Some((volume, item)) = &unit_clean {
@@ -2951,23 +2924,14 @@ fn run_recorded(
     }
     let suites_wall = t_suites.elapsed().as_secs();
     ph.mark("suites");
-    let cpu1 = util::cpu_jiffies(&util::read(&format!("{}/stat", system_paths::PROC)));
 
     if args.mode == Mode::Parallel {
         if let Some(peak) = session.cgroup_peak_mib() {
-            let per_slot = if mx.value > 0 {
-                peak / mx.value as u64
-            } else {
-                peak
-            };
+            let per_slot = peak / u64::from(maxpar.max(1));
             deps.log(&format!(
-                "cgroup peak {peak}MiB (maxpar {}, ~{per_slot}MiB/slot; budget {}MiB/suite)",
-                mx.value, s.mem_per_suite_mib
+                "cgroup peak {peak}MiB (maxpar {maxpar}, ~{per_slot}MiB/slot; budget {}MiB/suite)",
+                s.mem_per_suite_mib
             ));
-            let total = util::meminfo_kb(&meminfo, "MemTotal").unwrap_or(0) / 1024;
-            if s.peak_warn_frac > 0 && total > 0 && peak > total * s.peak_warn_frac / 100 {
-                deps.log(&format!("WARNING cgroup peak {peak}MiB exceeds {}% of MemTotal ({total}MiB) — SPIRA_BATCH_PEAK_WARN_FRAC or runner allocation needs adjustment", s.peak_warn_frac));
-            }
         }
     }
 
@@ -3067,30 +3031,11 @@ fn run_recorded(
         };
         let _ = timing::append(&s.run, timing::ROUND, &iso_utc(now_epoch()), &host, &row);
     }
-    let cpu_pct = match (cpu0, cpu1) {
-        (Some(a), Some(b)) => util::cpu_busy_pct(a, b)
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "-".into()),
-        _ => "-".into(),
-    };
     write_meta(
         &results,
         "runner.meta",
         &[
-            ("nproc", util::nproc().to_string()),
-            (
-                "memtotal_kb",
-                util::meminfo_kb(&meminfo, "MemTotal")
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".into()),
-            ),
-            (
-                "maxpar",
-                s.maxpar_requested
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| util::nproc().to_string()),
-            ),
-            ("cpu_busy_pct", cpu_pct),
+            ("maxpar", maxpar.to_string()),
             ("suites_wall_s", suites_wall.to_string()),
             ("build_wall_s", build_wall_secs.to_string()),
             ("suite_cap_s", s.suite_cap.to_string()),
@@ -3147,8 +3092,6 @@ fn run_recorded(
             phases: Some(ph.render()),
             warm: Some(warm_word.into()),
             suites: Some(ran as u64),
-            load_start,
-            load_end: timing::load1(),
             ..SuiteTimingRow::new(
                 &s.run_id,
                 br,
@@ -3468,18 +3411,6 @@ pub fn warm_refill(i: usize, deps: &Deps) -> i32 {
         },
         &|m| deps.log(m),
     );
-    // sp-s8v5r: before adding another ~4.5 GB spare to the scratch root, shed whatever
-    // idle warm slots real free space there can no longer afford (never this slot — its
-    // own lock is held above). Reduce the COUNT, never throttle the job.
-    warm::shed(
-        deps.rt,
-        &deps.owner_dir,
-        s.warm_slots,
-        s.warm_shed_free_mib,
-        &s.scratch_root,
-        &worktree::free_mib,
-        &|m| deps.log(m),
-    );
     let tag = deps.rt.testenv(&["tag".into()], Some(end));
     let tag = tag.output.trim().to_string();
     if tag.is_empty() {
@@ -3536,18 +3467,6 @@ pub fn warm_sweep(deps: &Deps) -> i32 {
                 .inspect(n, "{{.State.StartedAt}}")
                 .and_then(|t| parse_started_at(&t))
         },
-        &|m| deps.log(m),
-    );
-    // sp-s8v5r: the scratch root's real free space, not its byte usage, is what paged
-    // "Disk quota exceeded" — reduce the COUNT of warm slots when it runs short, rather
-    // than throttle a trial (law-reduce-the-count-never-throttle-the-job).
-    warm::shed(
-        deps.rt,
-        &deps.owner_dir,
-        s.warm_slots,
-        s.warm_shed_free_mib,
-        &s.scratch_root,
-        &worktree::free_mib,
         &|m| deps.log(m),
     );
     sweep_scratch(deps);
@@ -3987,9 +3906,8 @@ fn build(
             } else {
                 wt.to_path_buf()
             };
-            let free = worktree::free_mib(&probe).map_or("unknown".into(), |m| format!("{m} MiB"));
             stderr(&format!(
-                "batch: the build ran out of space — filesystem {} (path {}), {free} free — harness fault, not the candidate's build failure",
+                "batch: the build ran out of space — filesystem {} (path {}) — harness fault, not the candidate's build failure",
                 worktree::mount_point(&probe).display(),
                 at.display()
             ));

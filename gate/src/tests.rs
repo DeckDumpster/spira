@@ -172,7 +172,6 @@ struct Fake {
     ops: RefCell<Vec<spira_otel::ops::Op>>,
     otlp_endpoint: RefCell<String>,
     ls_tree_inputs: RefCell<String>,
-    load_reads: Cell<u32>,
     repo_build_secs: Cell<Option<u64>>,
     publish_run: Cell<(i32, u64)>,
     repo_build_result: RefCell<Option<(i32, String)>>,
@@ -286,6 +285,8 @@ fn ctx() -> Ctx {
         ("SPIRA_RUN", RUN),
         ("SPIRA_VERDICT_TTL", "86400"),
         ("SPIRA_CERTIFY_PAR", "2"),
+        ("CARGO_BUILD_JOBS", "8"),
+        ("TESTENV_SUITES_AT_ONCE", "3"),
         ("HOME", "fixture-home"),
         ("SPIRA_RELEASE", "rel"),
         // The box's own tool tail (sp-c7b85) — cargo, for the tree builds a gate step runs.
@@ -312,7 +313,6 @@ fn ctx() -> Ctx {
         landref: Some(BASE.into()),
         declared_base: String::new(),
         gate_cmd: "bash spira/fence.sh && run-suites".into(),
-        host_cores: "8".into(),
         land: "push".into(),
     }
 }
@@ -438,7 +438,6 @@ impl Fake {
             marks: RefCell::new(Default::default()),
             otlp_endpoint: RefCell::new(String::new()),
             ls_tree_inputs: RefCell::new(String::new()),
-            load_reads: Cell::new(0),
             ops: RefCell::new(Vec::new()),
             repo_build_secs: Cell::new(None),
             publish_run: Cell::new((0, 0)),
@@ -1132,12 +1131,6 @@ impl World for Fake {
     fn harness_hash(&self) -> Option<String> {
         Some(self.harness.get().into())
     }
-    fn nproc_all(&self) -> u64 {
-        8
-    }
-    fn mem_avail_mib(&self) -> u64 {
-        4000
-    }
     fn certify_par_live(&self) -> Option<u64> {
         let left = self.certify_par_live_after.get();
         if left > 0 {
@@ -1411,10 +1404,6 @@ impl World for Fake {
     fn otlp_endpoint(&self) -> String {
         self.otlp_endpoint.borrow().clone()
     }
-    fn load1(&self) -> Option<f64> {
-        self.load_reads.set(self.load_reads.get() + 1);
-        Some(3.25)
-    }
     fn input_trees(&self, _: &Path, tree: &str) -> Result<String, String> {
         assert_eq!(tree, "mergedtree", "the hashes read the merged tree");
         Ok(self.ls_tree_inputs.borrow().clone())
@@ -1651,6 +1640,7 @@ fn a_step_command_path_holds_the_spira_env_bin_after_the_release_and_before_the_
     let f = Fake::new();
     f.ancestor.set(true);
     assert_eq!(f.run(), PASS);
+    assert_eq!(f.env_of(0, "GATE_STEP_JOBS"), "8");
     let path = f.env_of(0, "PATH");
     let env_bin = spira_config::spira_env_bin("fixture-home");
     let dirs: Vec<&str> = path.split(':').collect();
@@ -12013,7 +12003,7 @@ fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_
             r.attr("duration_ms"),
             Some(&spira_otel::logs::Attr::Int(ms))
         );
-        assert_eq!(r.attr("load1"), Some(&spira_otel::logs::Attr::Float(3.25)));
+        assert_eq!(r.attr("load1"), None);
         assert_eq!(text("input_hash"), hashes[krate]);
         assert_eq!(
             [
@@ -12033,11 +12023,6 @@ fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_
         );
         assert_eq!(text("runner"), crate::telemetry::host());
     }
-    assert_eq!(
-        f.load_reads.get(),
-        1,
-        "the load is read once, when the step ends"
-    );
 }
 
 #[test_id(tv3r03f)]
@@ -12062,17 +12047,12 @@ fn an_empty_otlp_endpoint_sends_nothing_and_leaves_the_verdict_and_meter_as_they
         "{}",
         meter(&off)
     );
-    assert_eq!(off.load_reads.get(), 0);
 }
 
 #[test_id(tkb5ea2)]
 #[test]
 fn a_collector_that_is_down_leaves_the_verdict_a_pass_and_says_what_was_lost() {
-    let down = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let down = "127.0.0.1:0".to_string();
     let f = tested_fake(&down);
     assert_eq!(f.run(), PASS);
     assert!(

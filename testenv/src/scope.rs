@@ -20,17 +20,10 @@ pub fn elapsed() -> Duration {
     STARTED.get_or_init(Instant::now).elapsed()
 }
 
-/// The flat bound a run with no waits behind it gets: its cap, a suite run's load wait, the slot
-/// wait and the grace.
-pub fn initial_bound(
-    suite_cap: u64,
-    gate_cap: u64,
-    load_wait: u64,
-    slot_wait: u64,
-    deadline: Option<u64>,
-) -> u64 {
+/// The flat bound a run with no waits behind it gets: its cap, the slot wait and the grace.
+pub fn initial_bound(suite_cap: u64, gate_cap: u64, slot_wait: u64, deadline: Option<u64>) -> u64 {
     let cap = crate::cap::limit(suite_cap, gate_cap, deadline).secs;
-    cap + if deadline.is_some() { 0 } else { load_wait } + slot_wait + crate::cap::GRACE
+    cap + slot_wait + crate::cap::GRACE
 }
 
 /// The caller's own cgroup limits, carried to the scope, which systemd places elsewhere.
@@ -208,7 +201,7 @@ mod tests {
     use super::*;
 
     fn argv(deadline: Option<u64>, quota: &Quota) -> Vec<String> {
-        let bound = initial_bound(900, 300, 240, 600, deadline);
+        let bound = initial_bound(900, 300, 600, deadline);
         scope_argv(
             4242,
             Path::new("bin/testenv"),
@@ -220,7 +213,7 @@ mod tests {
 
     #[test_id(tksu6j3)]
     #[test]
-    fn a_suite_run_scope_is_bounded_by_cap_load_wait_slot_wait_and_grace() {
+    fn a_suite_run_scope_is_bounded_by_cap_slot_wait_and_grace() {
         let got = argv(None, &Quota::default());
         assert!(got.contains(&"--scope".to_string()));
         assert!(
@@ -228,10 +221,7 @@ mod tests {
             "{got:?}"
         );
         assert!(
-            got.contains(&format!(
-                "--property=RuntimeMaxSec={}s",
-                900 + 240 + 600 + 60
-            )),
+            got.contains(&format!("--property=RuntimeMaxSec={}s", 900 + 600 + 60)),
             "{got:?}"
         );
         assert_eq!(

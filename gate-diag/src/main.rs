@@ -172,7 +172,6 @@ fn send_test_results(root: &std::path::Path, endpoint: &str, at: &Caller) {
         .and_then(|m| gate::testevents::batch_tree(&m))
         .unwrap_or_default();
     let runner = tsd::default_host();
-    let load1 = gate::real::load1();
     let sink =
         spira_otel::logs::LogPush::new(endpoint, "spira-gate-diag", SEND_DEADLINE, cases.len());
     for case in cases {
@@ -185,7 +184,7 @@ fn send_test_results(root: &std::path::Path, endpoint: &str, at: &Caller) {
             outcome: case.outcome,
             duration_ms: case.duration_ms,
             runner: runner.clone(),
-            load1,
+            load1: None,
             source: at.source,
             // Nothing in a trial's environment names its verdict key.
             gate: String::new(),
@@ -440,11 +439,6 @@ mod test_result_tests {
             assert_eq!(
                 ["source", "tree", "input_hash"].map(|k| field(e, k)),
                 ["gate", "abc123", "abc123"]
-            );
-            assert!(
-                matches!(e.attr("load1"), Some(Attr::Float(_))),
-                "{:?}",
-                e.attrs
             );
         }
     }

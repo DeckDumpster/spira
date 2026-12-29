@@ -25,10 +25,6 @@ pub struct UnitRecord {
     #[serde(default)]
     pub test_s: Option<f64>,
     #[serde(default)]
-    pub load1_start: Option<f64>,
-    #[serde(default)]
-    pub load_wait_s: Option<u64>,
-    #[serde(default)]
     pub skipped: Option<u64>,
     #[serde(default)]
     pub failing: Vec<String>,

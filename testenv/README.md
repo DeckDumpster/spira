@@ -85,9 +85,9 @@ prints one line per suite as it completes.
 Registered config keys are read from the config file, not the environment, and a key the file does not
 resolve refuses the run. The main ones: `SPIRA_TESTENV_SCRATCH_ROOT` (required, absolute; also holds each image build's context, log and buildah `TMPDIR`),
 `SPIRA_BATCH_MAXPAR`, `SPIRA_BATCH_MAXPAR_CEILING`, `SPIRA_BATCH_MEM_RESERVE_MIB`,
-`SPIRA_BATCH_MEM_PER_SUITE_MIB`, `SPIRA_BATCH_PSI_THRESHOLD`, `SPIRA_BATCH_ORPHAN_MIN_AGE`,
-`SPIRA_SUITE_TIMEOUT`, `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_MAX_PCT`,
-`SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT`, `SPIRA_TESTENV_RUN_SCOPE`, `SPIRA_TESTENV_MAX_RUNS`,
+`SPIRA_BATCH_MEM_PER_SUITE_MIB`, `SPIRA_BATCH_ORPHAN_MIN_AGE`,
+`SPIRA_SUITE_TIMEOUT`, `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`,
+`SPIRA_TESTENV_SLOT_WAIT`, `SPIRA_TESTENV_RUN_SCOPE`, `SPIRA_TESTENV_MAX_RUNS`,
 `SPIRA_TESTENV_MAX_CONCURRENT`, `SPIRA_TESTENV_QUEUE_TIMEOUT`, `SPIRA_TESTENV_QUEUE_POLL`,
 `SPIRA_TESTENV_TARGET_CAP_MIB`, `SPIRA_TESTENV_UNIT_RUNNER`, `SPIRA_TESTENV_BUILD_HANG_SECS`,
 `SPIRA_TESTENV_PIDS_LIMIT`, `SPIRA_TESTENV_REGISTRY`, `SPIRA_VERDICT_TTL`, `SPIRA_RESULTS_KEEP_DAYS` and
@@ -129,7 +129,7 @@ already, or the run is `VERDICT FAULT rc=2 reason=container-backend` and nothing
 ### The over-cap backstop
 
 With `SPIRA_TESTENV_RUN_SCOPE` on, a run re-execs into its own transient systemd scope (`spira-testenv-<pid>`)
-whose `RuntimeMaxSec` the run keeps equal to its cap: the flat bound (cap, a suite run's load wait, the slot wait
+whose `RuntimeMaxSec` the run keeps equal to its cap: the flat bound (cap, the slot wait
 and a grace) when the scope starts, then cap left plus grace at arming and at the last release of an admission
 or compile hold, and `infinity` while one is held. At the limit systemd stops the whole scope, so the run and
 every descendant die together; no watcher finds the run. The scope carries the caller's own `cpu.max` and
@@ -206,11 +206,8 @@ and nothing else. The build path is stable, so cargo's incremental state survive
 suite with no result is never counted as passed. And the verdict is stated on the last line, never inferred
 by a caller from the absence of failures.
 
-Admission. A run without `--deadline` first waits for the host's load per core to fall under
-`SPIRA_TESTENV_LOAD_MAX_PCT`, for at most `SPIRA_TESTENV_LOAD_WAIT` seconds, and then starts either way.
-Every run then takes a slot in the run pool, sized by `SPIRA_TESTENV_MAX_RUNS` or, when that is empty, by
-the host's cores divided by the cargo jobs one run uses. A run past the ceiling prints
-`testenv: waiting for a CPU slot (<n> running)` and waits; load never refuses it. A run started by a gate
+Admission. Every run takes a slot in the run pool, sized by `SPIRA_TESTENV_MAX_RUNS`. A run past the ceiling prints
+`testenv: waiting for a CPU slot (<n> running)` and waits; it is never refused. A run started by a gate
 under the gate's own slot token takes none. Later the run takes a slot in the unit pool when the unit tier
 is selected, and one in the test pool for the time it holds a container.
 
@@ -309,12 +306,10 @@ A repository other than the harness has no `spira/` directory and declares its t
 `reason=no-test-entry`.
 
 Run. Suites are scheduled up to a parallel width at a time: suites marked `# exclusive:` first and alone,
-then the rest in the order given. The
-width is `SPIRA_BATCH_MAXPAR` when it is positive, clamped to what the host supports, which is the smaller of
-the CPU ceiling and the memory left after the reserve divided by the per-suite allowance. With the key
-unset the width is a quarter of the CPU ceiling, clamped to 2..16, and never the full host. Each suite is
-bounded by `SPIRA_SUITE_TIMEOUT`. Before each launch the scheduler pauses while memory pressure is above
-`SPIRA_BATCH_PSI_THRESHOLD` and checks that the container is still alive. In parallel mode each suite gets
+then the rest in the order given. The caller states how many suites run at once, as `TESTENV_SUITES_AT_ONCE`, and how many cargo
+jobs, as `CARGO_BUILD_JOBS`; testenv reads nothing of the machine to choose either, and refuses by name without
+them. A builder is handed both by the host's `sweep.pool` task. Each suite is
+bounded by `SPIRA_SUITE_TIMEOUT`. Before each launch the scheduler checks that the container is still alive. In parallel mode each suite gets
 a private home and run directory inside the container.
 
 Suite headers the runner understands, read above the suite's first `set -` line, are `# requires:`,
@@ -574,7 +569,7 @@ next run boots cold.
 | `VERDICT FAULT rc=2 reason=usage` | Bad flags, or flags that exclude each other. | Fix the command line. |
 | `reason=harness-missing` | The harness directory with `spira/testenv/Containerfile` cannot be found above the binary. | Set `SPIRA_TESTENV_HARNESS` or run from a release. |
 | `reason=settings-refused` | A registered config key is missing or invalid, for example an unset or relative scratch root. | Fix the key. |
-| `reason=maxpar-refused` | `SPIRA_BATCH_MAXPAR` is zero, negative or not a number. It is never read as unlimited. | Omit the key or set a positive count. |
+| `reason=no-tests-at-once`, `no-jobs` | The caller handed a `TESTENV_SUITES_AT_ONCE` or `CARGO_BUILD_JOBS` that is not a positive number. An absent one is, for now, `SPIRA_BATCH_MAXPAR` (else 2) or 6. | State it; a builder gets it from the scheduler. |
 | `reason=repo`, `base-ref`, `revision` | The repository name is not in the repo map, its landing ref cannot be resolved, or the branch does not resolve. | Fix the name or the repo map. |
 | `reason=merge-conflict`, `base-merge` | The branch does not merge onto its landing ref. Nothing was tested. | Rebase the branch. |
 | `reason=worktree` | No worktree could be prepared. | Read the message; check the scratch root. |
