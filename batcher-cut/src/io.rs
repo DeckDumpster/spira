@@ -1995,14 +1995,21 @@ pub fn fetch_base(repo: &Repo) -> Result<(), String> {
         .split_once('/')
         .map(|(r, _)| r)
         .unwrap_or("origin");
-    run(
+    let o = crate::gitport::output(
         Command::new("git")
             .arg("-C")
             .arg(&repo.path)
             .args(["fetch", "-q", remote]),
-        "git fetch base",
     )
-    .map(|_| ())
+    .map_err(|e| format!("git fetch base: {e}"))?;
+    if !o.status.success() {
+        return Err(format!(
+            "git fetch base exited {}: {}",
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
+    Ok(())
 }
 
 /// Re-fetch and return the base the round is about to be opened on, refusing when `head`

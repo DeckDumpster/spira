@@ -35,6 +35,7 @@ All under `<run>/sift/`.
 |---|---|
 | `verdicts/<id>-<tip>.json` | the verdict for one tip at one base: conflict files, patch id, what it is stacked on |
 | `send-backs/<id>` | how many times the bead has been sent back |
+| `faults.json` | the failed git step on record for each item, with its tries and whether it was told |
 | `events/<id>.json` | the bead's screening events: screened, sent back (with count), capped, mending |
 
 ## How it works
@@ -59,14 +60,19 @@ automatically.
 
 The screen fails open. If the base cannot be read, the whole pool passes unfiltered and the outcome carries
 an error. A single candidate that cannot be judged passes, but is not listed as `sifted`, so the caller can
-tell a pass from a judgement.
+tell a pass from a judgement. A failed git step is also listed in `faults`, with git's words.
+
+Both callers record `faults` in one ledger (`Ledger`). The item gets a note at once, with no red and no
+send-back counted. A second identical failure stops the item: neither caller tries it again, and the
+scheduler's task sends the Concierge one message for all items stopped by that failure. Removing
+`<run>/sift/faults.json` starts them again. A merge conflict is not a failed step.
 
 ## How it fails
 
 | What the outcome shows | Cause | Effect |
 |---|---|---|
-| `errors` with the `infra: ` prefix, everything in `pass` | the base or the repository was unreadable | the cut proceeds unscreened; the next screen retries |
-| an id in `pass` but not `sifted` | that candidate could not be judged | it may join a round on its certificate alone |
+| `faults` | a git step failed: the base, the trial merge, a diff, patch-id or log | noted on the item, tried once more, then stopped until the ledger is removed |
+| an id in `pass` but not `sifted` | that candidate could not be judged | it gets no recorded pass, so no round takes it |
 | an id in `capped` | sent back three times for the same class of finding | a person or the bead's dwarf must act; reported once |
 | an id in `held` | the identity check could not run | it is retried next pass |
 | an unreadable identity file | the repository has no identity terms | the policy check finds nothing |

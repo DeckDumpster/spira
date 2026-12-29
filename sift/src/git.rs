@@ -18,34 +18,45 @@ pub struct GitProbe {
     pub state: Box<dyn Fn(&str) -> Result<String, String>>,
     #[allow(clippy::type_complexity)]
     pub shown: Box<dyn Fn(&str) -> Result<String, String>>,
+    /// Who the trial merge's commit is by: a machine need have no git identity of its own.
+    pub git_name: String,
+    pub git_email: String,
+    /// Set on every git this probe starts.
+    pub git_env: Vec<(String, String)>,
 }
 
-fn git(dir: &Path) -> spira_config::bounded::Bounded {
-    let mut c = spira_config::bounded::bounded("git");
-    c.arg("-C").arg(dir);
-    c
+/// What git said on stderr, whole: its last line is often advice that does not name the fault.
+fn said(what: &str, status: std::process::ExitStatus, stderr: &[u8]) -> String {
+    format!(
+        "{what} exited {}: {}",
+        status.code().unwrap_or(-1),
+        String::from_utf8_lossy(stderr).trim()
+    )
 }
 
 fn out(c: &mut spira_config::bounded::Bounded, what: &str) -> Result<String, String> {
     let o = c.output().map_err(|e| format!("{what}: {e}"))?;
     if !o.status.success() {
-        return Err(format!(
-            "{what} exited {}: {}",
-            o.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&o.stderr)
-                .lines()
-                .last()
-                .unwrap_or("")
-                .trim()
-        ));
+        return Err(said(what, o.status, &o.stderr));
     }
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+impl GitProbe {
+    fn git(&self) -> spira_config::bounded::Bounded {
+        let mut c = spira_config::bounded::bounded("git");
+        c.arg("-C").arg(&self.repo);
+        for (k, v) in &self.git_env {
+            c.env(k, v);
+        }
+        c
+    }
 }
 
 impl Probe for GitProbe {
     fn base(&self) -> Result<String, String> {
         out(
-            git(&self.repo).args([
+            self.git().args([
                 "rev-parse",
                 "--verify",
                 &format!("{}^{{commit}}", self.base_ref),
@@ -56,7 +67,8 @@ impl Probe for GitProbe {
     }
 
     fn merge(&self, tip: &str) -> Result<Merge, String> {
-        let o = git(&self.repo)
+        let o = self
+            .git()
             .args([
                 "-c",
                 &format!("attr.tree={}", self.base_ref),
@@ -83,43 +95,44 @@ impl Probe for GitProbe {
             Some(0) if hex => {
                 let base = self.base()?;
                 let c = out(
-                    git(&self.repo).args([
-                        "commit-tree",
-                        &first,
-                        "-p",
-                        &base,
-                        "-p",
-                        tip,
-                        "-m",
-                        "sift merge",
-                    ]),
+                    self.git()
+                        .env("GIT_AUTHOR_NAME", &self.git_name)
+                        .env("GIT_AUTHOR_EMAIL", &self.git_email)
+                        .env("GIT_COMMITTER_NAME", &self.git_name)
+                        .env("GIT_COMMITTER_EMAIL", &self.git_email)
+                        .args([
+                            "commit-tree",
+                            &first,
+                            "-p",
+                            &base,
+                            "-p",
+                            tip,
+                            "-m",
+                            "sift merge",
+                        ]),
                     "git commit-tree",
                 )?;
                 Ok(Merge::Clean(c.trim().to_string()))
             }
-            code => Err(format!(
-                "git merge-tree exited {code:?}: {}",
-                String::from_utf8_lossy(&o.stderr)
-                    .lines()
-                    .last()
-                    .unwrap_or("")
-                    .trim()
-            )),
+            _ => Err(said("git merge-tree", o.status, &o.stderr)),
         }
     }
 
     fn patch_id(&self, tip: &str) -> Result<String, String> {
-        let diff = git(&self.repo)
+        let diff = self
+            .git()
             .args(["diff", &format!("{}...{tip}", self.base_ref)])
             .output()
             .map_err(|e| format!("git diff: {e}"))?;
         if !diff.status.success() {
-            return Err("git diff failed".into());
+            return Err(said("git diff", diff.status, &diff.stderr));
         }
-        let mut child = git(&self.repo)
+        let mut child = self
+            .git()
             .args(["patch-id", "--stable"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("git patch-id: {e}"))?;
         child
@@ -132,7 +145,7 @@ impl Probe for GitProbe {
             .wait_with_output()
             .map_err(|e| format!("git patch-id: {e}"))?;
         if !o.status.success() {
-            return Err("git patch-id failed".into());
+            return Err(said("git patch-id", o.status, &o.stderr));
         }
         Ok(String::from_utf8_lossy(&o.stdout)
             .split_whitespace()
@@ -143,7 +156,8 @@ impl Probe for GitProbe {
 
     fn stacked_on(&self, id: &str, tip: &str) -> Result<Vec<String>, String> {
         let log = out(
-            git(&self.repo).args(["log", "--format=%s", &format!("{}..{tip}", self.base_ref)]),
+            self.git()
+                .args(["log", "--format=%s", &format!("{}..{tip}", self.base_ref)]),
             "git log",
         )?;
         let mut ids: Vec<String> = log
@@ -169,7 +183,7 @@ impl Probe for GitProbe {
         }
         let pages = crate::identity::load(&self.wiki, &self.identity_projects, &self.registered)?;
         let diff = out(
-            git(&self.repo).args([
+            self.git().args([
                 "diff",
                 "-U0",
                 "--no-color",

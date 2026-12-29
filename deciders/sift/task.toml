@@ -4,7 +4,7 @@ wakes = ["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"]
 reads = ["locks/lifecycle/"]
 effects = [
     "sift.observe",
-    "sift.fetch_base",
+    "sift.fault",
     "sift.send_back",
     "sift.record_pass",
     "store.call",

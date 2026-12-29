@@ -17,7 +17,7 @@ pub const STREAM: &str = "task.sift";
 pub const TICK: &str = "sift.tick";
 pub const STATE: &str = "sift.state";
 pub const OBSERVE: &str = "sift.observe";
-pub const FETCH_BASE: &str = "sift.fetch_base";
+pub const FAULT: &str = "sift.fault";
 pub const NOTE: &str = "sift.note";
 pub const SEND_BACK: &str = "sift.send_back";
 pub const RECORD_PASS: &str = "sift.record_pass";
@@ -35,13 +35,13 @@ pub const HANDOFF: [&str; 2] = [task_names::BATCHER_LOCAL_STREAM, "task.batcher.
 
 /// Each request and its deadline.
 pub const ACTS: &[(&str, u64)] = &[
-    (FETCH_BASE, 60_000),
+    (FAULT, 30_000),
     (NOTE, 10_000),
     (SEND_BACK, 10_000),
     (RECORD_PASS, 10_000),
     (SUPERSEDE, 10_000),
 ];
-pub const EFFECTS: &[&str] = &[OBSERVE, FETCH_BASE, SEND_BACK, RECORD_PASS, decider::STORE_CALL];
+pub const EFFECTS: &[&str] = &[OBSERVE, FAULT, SEND_BACK, RECORD_PASS, decider::STORE_CALL];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_LC_TIMEOUT",
@@ -87,6 +87,29 @@ pub struct Candidate {
     pub error: Option<String>,
 }
 
+/// An item a failed git step kept from being screened, with git's own words.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fault {
+    pub id: String,
+    pub tip: String,
+    pub why: String,
+}
+
+/// What one pass over a repository has for the ledger of failed git steps.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Faults {
+    pub repo: String,
+    pub faults: Vec<Fault>,
+    /// Items with a failure on record that have now been read.
+    pub cleared: Vec<String>,
+    /// Every item of the repository still waiting on a screen.
+    pub live: Vec<String>,
+    /// The ledger has a message still to send, or a record of an item that left.
+    pub owed: bool,
+}
+
 /// One repository's facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -107,6 +130,9 @@ pub struct Repo {
     pub identity_pages: Option<Vec<String>>,
     /// Whether this repo's base was fetched; `false` refuses its pass.
     pub fetched: bool,
+    pub git: Faults,
+    /// The ledger has a failure of this repo on record, so it is looked at again.
+    pub unsettled: bool,
     /// When the observe read this repository (epoch ms).
     pub read_at_ms: u64,
     /// The first end, in epoch seconds, of a timed `wait` hold still running when the rows were read.
@@ -464,9 +490,6 @@ impl Screen<'_> {
     }
 
     fn run(&mut self, pool: &[Cand], open: &[Cand]) {
-        if self.repo.candidates.values().all(|c| c.base.is_empty()) {
-            return;
-        }
         let verdicts: BTreeMap<String, (String, Vec<String>)> = pool
             .iter()
             .filter_map(|c| {
@@ -618,15 +641,15 @@ pub fn screen(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     let mut next = carry.clone();
     let mut acts = vec![];
     for (name, repo) in &snap.repos {
-        let pool = repo.pool();
-        if pool.is_empty() {
-            continue;
-        }
-        if !repo.fetched {
+        let git = &repo.git;
+        if git.owed || !git.faults.is_empty() || !git.cleared.is_empty() {
             acts.push(
-                Act::new(FETCH_BASE, format!("{name}:{}", repo.read_at_ms))
-                    .with_input(name.clone()),
+                Act::new(FAULT, format!("{name}:{}", repo.read_at_ms))
+                    .with_input(serde_json::to_string(git).unwrap_or_default()),
             );
+        }
+        let pool = repo.pool();
+        if pool.is_empty() || !repo.fetched {
             continue;
         }
         let open = repo.open_members();
@@ -859,7 +882,14 @@ impl Decide {
         Decision {
             effects,
             carry: next,
-            next_wake_ms: wait_due(snap, input.now_ms),
+            next_wake_ms: snap
+                .repos
+                .values()
+                .any(|r| r.unsettled)
+                .then_some(input.now_ms + CADENCE_MS)
+                .into_iter()
+                .chain(wait_due(snap, input.now_ms))
+                .min(),
         }
     }
 
@@ -933,7 +963,6 @@ impl Decide {
                     next_wake_ms: crate::batcher_local::work_waits(input.facts).then_some(input.now_ms + CADENCE_MS),
                 };
             }
-            (FETCH_BASE, Answer::Succeeded(_)) => return self.observe(input),
             (RECORD_PASS, Answer::Succeeded(_)) => {
                 if let Some(w) = &write {
                     let body = serde_json::json!({ "id": w.id, "tip": w.tip }).to_string();
