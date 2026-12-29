@@ -47,7 +47,7 @@ pub fn paused(s: &Snapshot, r: &Row) -> Option<String> {
 }
 
 fn said_by(s: &Snapshot, verb: &str, owner: &str, reason: &str) -> String {
-    let you = s.operator.iter().any(|o| o.eq_ignore_ascii_case(owner));
+    let you = !s.operator.is_empty() && s.operator.eq_ignore_ascii_case(owner);
     let who = if you { "you" } else { owner };
     let why: String = reason.trim().chars().take(PAUSE_REASON_CUT).collect();
     format!("{verb} by {who}: {why}")

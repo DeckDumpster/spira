@@ -63,7 +63,7 @@ struct ConfigRead {
     digest: u64,
     release: String,
     ask_label: String,
-    operator: Vec<String>,
+    operator: String,
     trace_mark: String,
     forge_base: String,
     loom_base: Option<String>,
@@ -1019,11 +1019,7 @@ fn read_config(env: &Env) -> ConfigRead {
         digest: env.config_digest.unwrap_or_default(),
         release,
         ask_label: cfg("SPIRA_ASK_LABEL").unwrap_or_default(),
-        operator: ["SPIRA_OPERATOR", "SPIRA_OPERATOR_ACTOR"]
-            .iter()
-            .filter_map(|k| cfg(k).ok())
-            .filter(|n| !n.is_empty())
-            .collect(),
+        operator: cfg("SPIRA_OPERATOR_ACTOR").unwrap_or_default(),
         trace_mark: cfg("SPIRA_TRACE_MARK")
             .ok()
             .filter(|m| !m.is_empty())
@@ -1808,25 +1804,46 @@ mod tests {
             doc.failed
         );
 
-        use spira_config::scoped_stop;
-        scoped_stop::reserve(dir.path(), "sp-seed", "o", "by hand", "", 1).unwrap();
-        scoped_stop::pause_repo(dir.path(), "spira", &["claims".into()], "o", "r", "u", 1).unwrap();
-        std::fs::create_dir_all(dir.path().join("worktree/sp-seed")).unwrap();
-        std::fs::write(
-            dir.path()
-                .join("worktree/sp-seed")
-                .join(hel::terminal::KEEP_MARKER),
-            "",
+        spira_config::scoped_stop::pause_repo(
+            dir.path(),
+            "spira",
+            &["claims".into()],
+            "pat",
+            "moved",
+            "u",
+            1,
         )
         .unwrap();
-        publish_once(&env(dir.path(), &lc), 1_001, &view).unwrap();
+        let tree = dir.path().join("worktree/sp-other");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(hel::terminal::KEEP_MARKER), "").unwrap();
+        let stopped = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list", "--live"] => r#"[{"bead_id":"sp-seed","state":"READY","repo":"spira","claim_view":{"verdict":"stopped","blocker":null,"runes":["builder"]}},{"bead_id":"sp-other","state":"READY","repo":"spira","claim_view":{"verdict":"claimable","blocker":null,"runes":["builder"]}}]"#.into(),
+                _ => "[]".into(),
+            })
+        };
+        let cfg = |key: &str| match key {
+            "SPIRA_OPERATOR_ACTOR" => Ok("pat".to_string()),
+            other => undeclared(other),
+        };
+        let asked = Env {
+            cfg: &cfg,
+            ..env(dir.path(), &stopped)
+        };
+        publish_once(&asked, 1_001, &view).unwrap();
         let (doc, _) = crate::lcview::read_document(&view, 1_001).unwrap();
-        assert_eq!((doc.stops.len(), doc.reservations.len()), (1, 1));
-        assert_eq!(
-            doc.claimable,
-            Some(Vec::new()),
-            "an occupied row has no place"
-        );
+        let shown = crate::lcview::view(&doc);
+        let claim = |id: &str| {
+            shown
+                .machine
+                .iter()
+                .flat_map(|m| &m.beads)
+                .find(|b| b.id == id)
+                .map(|b| b.claim.as_str())
+        };
+        assert_eq!(claim("sp-seed"), Some("stopped by you: moved"));
+        assert_eq!(claim("sp-other"), Some("in use: its worktree is open"));
     }
 
     #[test_id(tnxvcrf)]

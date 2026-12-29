@@ -214,11 +214,10 @@ pub fn apply_claim_views(s: &mut Snapshot) {
             .map(|r| r.id.clone())
             .collect::<Vec<_>>()
     };
-    let (mut claimable_ids, cannot_tell) = (
+    let (claimable_ids, cannot_tell) = (
         of(claimable),
         of(|v| v.verdict == spira_claim::verdicts::Kind::CannotTell),
     );
-    claimable_ids.retain(|id| !s.occupied.contains(id));
     s.claimable = Some(claimable_ids);
     s.cannot_tell = cannot_tell;
 }
@@ -840,9 +839,9 @@ pub struct Snapshot {
     /// The READY and REWORK ids whose worktree is in use.
     #[serde(default)]
     pub occupied: BTreeSet<String>,
-    /// The stop owners that mean the operator reading this.
+    /// The stop owner that means the operator reading this (SPIRA_OPERATOR_ACTOR).
     #[serde(default)]
-    pub operator: Vec<String>,
+    pub operator: String,
     /// The operator's bias and the content its groups are read from; `None` with no bias set.
     #[serde(default)]
     pub bias: Option<crate::biasview::BiasRead>,
@@ -3099,6 +3098,7 @@ pub fn view(s: &Snapshot) -> View {
             return why;
         }
         nx.iter()
+            .filter(|n| !s.occupied.contains(&n.id))
             .position(|n| n.id == r.id)
             .map_or_else(|| "?".into(), |k| format!("#{}", k + 1))
     };
@@ -3886,9 +3886,17 @@ mod tests {
     }
 
     /// One row per way the claim view leaves a row out, and the words the pane has for it.
+    type KeptOut = (
+        &'static str,
+        spira_claim::verdicts::Kind,
+        Option<&'static str>,
+        &'static [&'static str],
+        &'static str,
+    );
+
     fn kept_out_fixture() -> (Snapshot, Vec<(&'static str, &'static str)>) {
         use spira_claim::verdicts::Kind;
-        let cases: [(&str, Kind, Option<&str>, &[&str], &str); 11] = [
+        let cases: [KeptOut; 11] = [
             (
                 "sp-free",
                 Kind::Stopped,
@@ -3942,7 +3950,7 @@ mod tests {
             r.repo = "spira".into();
         }
         claim_views_say(&mut s, &cases.map(|c| (c.0, c.1, c.2, c.3)));
-        s.operator = vec!["Sam".into()];
+        s.operator = "Sam".into();
         s.stops = vec![stop(&["claims"], "sam")];
         s.reservations = vec![Reservation {
             bead: "sp-resv".into(),

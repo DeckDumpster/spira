@@ -85,14 +85,14 @@ fn ends_stopped<'a>(beads: &BTreeMap<&'a str, &'a Value>, mut id: &'a str) -> bo
         let Some(bead) = beads.get(id) else { break };
         match (bead["verdict"].as_str(), bead["blocker"].as_str()) {
             (Some("stopped"), _) => return true,
-            (Some("blocked"), Some(blocker)) => id = blocker,
+            (Some("blocked" | "carried"), Some(blocker)) => id = blocker,
             _ => break,
         }
     }
     false
 }
 
-/// The beads the claim view calls `stopped`, and those `blocked` through a chain ending at one.
+/// The beads the claim view calls `stopped`, and those `blocked` or `carried` through a chain ending at one.
 fn held_by_a_stop(claimable: &str) -> Result<BTreeSet<String>, String> {
     let view: Value = serde_json::from_str(claimable.trim())
         .map_err(|e| format!("claimable: not JSON: {e}"))?;
@@ -344,6 +344,8 @@ mod tests {
         let on_a_chain = r#""verdict":"blocked","blocker":"sp-x""#;
         assert_eq!(shown(&view(stopped, on_a_chain)), None);
         assert_eq!(shown(&view(stopped, r#""verdict":"held""#)), Some(serde_json::json!(["sp-b"])));
+        let carried = r#""verdict":"carried","blocker":"sp-y""#;
+        assert_eq!(shown(&view(stopped, carried)), None);
         for elsewhere in ["sp-unlisted", "sp-b"] {
             let blocked = format!(r#""verdict":"blocked","blocker":"{elsewhere}""#);
             assert_eq!(shown(&view(stopped, &blocked)), Some(serde_json::json!(["sp-b"])), "{elsewhere}");
