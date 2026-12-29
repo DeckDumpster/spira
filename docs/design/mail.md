@@ -158,5 +158,5 @@ Every suite runs through `testenv-batch.sh` and plants its offender before trust
 
 ## Dependencies
 
-`inotify-tools` is declared in the dependency list; `doctor.sh` reports them
+`inotify-tools` is named in [`flake.nix`](../../flake.nix); `doctor` reports it
 missing and never installs.
