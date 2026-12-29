@@ -768,9 +768,9 @@ impl Registry {
 // `gh pr create --base` all at once.
 // ========================================================================================
 
-/// `git -C <repo> remote` — every configured remote, one per line. A command git itself failed
-/// reads as "no remotes"; one that was killed or did not run is an `Err` saying how.
-pub(crate) fn git_remotes_told(repo: &str) -> Result<Vec<String>, String> {
+/// `git -C <repo> remote` — every configured remote, one per line. A command that failed, was
+/// killed or did not run is an `Err` saying how: it is not "no remotes".
+pub fn git_remotes_told(repo: &str) -> Result<Vec<String>, String> {
     if let Some(names) = crate::git_refs::remotes(Path::new(repo)) {
         return Ok(names);
     }
@@ -796,9 +796,6 @@ fn remotes_answer(out: std::io::Result<std::process::Output>) -> Result<Vec<Stri
             .collect());
     }
     let code = out.status.code().or(out.status.signal().map(|n| 128 + n));
-    if crate::bounded::answered(code) {
-        return Ok(Vec::new());
-    }
     Err(format!(
         "git remote: {}",
         exit_words(code, &String::from_utf8_lossy(&out.stderr))
@@ -1044,7 +1041,7 @@ pub fn ref_remote(ref_: &str, repo: Option<&str>) -> Option<String> {
 }
 
 /// [`ref_remote`] against `repo`'s remotes, an `Err` when git could not be asked for them.
-pub(crate) fn ref_remote_told(ref_: &str, repo: &str) -> Result<Option<String>, String> {
+pub fn ref_remote_told(ref_: &str, repo: &str) -> Result<Option<String>, String> {
     let Some((prefix, _)) = ref_.split_once('/') else {
         return Ok(None);
     };

@@ -12,7 +12,7 @@ const BRANCH: &str = "spira/queue/20260929T010203Z";
 pub(super) fn forge_world() -> T {
     let t = T::new(LandMode::Queue);
     t.lc.store.get_or_init(MemDoor::default);
-    t.git.set("origin/main", "b0");
+    t.git.set("refs/remotes/origin/main", "b0");
     t.git.set("h1", "h1");
     *t.git.branches.borrow_mut() = vec![("spira/sp-a".into(), "ta".into())];
     t.lc_row("sp-a", "CERTIFIED", "ta", 1);
@@ -1081,7 +1081,8 @@ fn a_landed_round(broker: &testkit::broker::Broker) -> T {
     let t = an_open_round(broker);
     said(broker, &["refs/heads/spira/queue/stale"]);
     t.git.set("refs/heads/spira/queue/stale", "s1");
-    t.git.ancestor("spira/queue/stale", "origin/main");
+    t.git
+        .ancestor("spira/queue/stale", "refs/remotes/origin/main");
     t.git
         .branches
         .borrow_mut()

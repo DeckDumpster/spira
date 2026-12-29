@@ -5,7 +5,9 @@
 use deciders::{publish as pb, queue_step as qs};
 use testkit::lc_store::LcStore;
 
-use super::{ask, ask_in, World, OTHER_TASK, WORKER};
+use runtime::EffectSpec;
+
+use super::{ask, ask_in, hosted, World, OTHER_TASK, WORKER};
 
 const HOSTED: &[&str] = &[
     qs::OBSERVE,
@@ -295,4 +297,81 @@ fn a_retire_under_a_held_queue_lock_answers_that_it_was_held_and_leaves_the_reco
     drop(held);
     ask_in(&world, true, pb::RETIRE, input).unwrap();
     assert!(!record.exists());
+}
+
+#[test_id(t3qjxsu)]
+#[test]
+fn a_queue_push_moves_the_remote_land_ref_of_a_repo_whose_name_is_not_its_path() {
+    let root = testkit::TempDir::new("git-queue-push");
+    let run = root.mkdir("run");
+    let remote = root.path().join("remote.git");
+    let checkout = root.path().join("checkout");
+    testkit::git(
+        root.path(),
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    testkit::git(
+        root.path(),
+        &["clone", "-q", &remote.to_string_lossy(), "checkout"],
+    );
+    testkit::git(&checkout, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    testkit::git(&checkout, &["push", "-q", "origin", "HEAD:main"]);
+    testkit::git(
+        &checkout,
+        &["commit", "-q", "--allow-empty", "-m", "sealed"],
+    );
+    let head = testkit::git(&checkout, &["rev-parse", "HEAD"]);
+    let map = root.path().join("repos");
+    std::fs::write(
+        &map,
+        format!("planted|{}|queue.forge|origin/main||\n", checkout.display()),
+    )
+    .unwrap();
+    let toml = spira_config::process::fixture_toml(
+        root.path(),
+        &[
+            ("SPIRA_RUN", &run.to_string_lossy()),
+            (
+                "SPIRA_QUEUE_DIR",
+                &root.path().join("queue").to_string_lossy(),
+            ),
+            (
+                "SPIRA_LC_SOCKET",
+                &root.path().join("no-store.sock").to_string_lossy(),
+            ),
+            ("SPIRA_REPO_MAP", &map.to_string_lossy()),
+            ("SPIRA_HOME_REPO", "planted"),
+            (runtime::units::UNITS_KEY, "scripted"),
+            ("SPIRA_METRICS_ENDPOINT", ""),
+        ],
+    );
+    let world = World { root, toml };
+    let input = serde_json::to_string(&qs::Step {
+        repo: "planted".into(),
+        head: head.clone(),
+        ..step(3)
+    })
+    .unwrap();
+    let program = hosted(&world, true);
+    let asked = |name: &str, input: &str| {
+        runtime_host::programs::ask(Some(&program), &EffectSpec::keyed(name, "k", input, 60_000))
+            .unwrap_or_else(|why| panic!("{name}: {why}"))
+    };
+    asked(qs::PUSH, &input);
+    assert_eq!(
+        testkit::git(&remote, &["rev-parse", "refs/heads/main"]),
+        head
+    );
+    assert_eq!(
+        testkit::git(&checkout, &["for-each-ref", "refs/heads/origin/main"]),
+        ""
+    );
+
+    // With such a branch present, the base observed is still the remote's.
+    testkit::git(
+        &checkout,
+        &["update-ref", "refs/heads/origin/main", "HEAD~1"],
+    );
+    let seen: qs::Snapshot = serde_json::from_str(&asked(qs::OBSERVE, "{}")).unwrap();
+    assert_eq!(seen.repos["planted"].base_sha, head);
 }

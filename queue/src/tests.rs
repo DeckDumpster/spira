@@ -161,6 +161,7 @@ impl Git for FGit {
             let refs = self.refs.borrow();
             refs.get(rev)
                 .or_else(|| refs.get(&format!("refs/heads/{rev}")))
+                .or_else(|| refs.get(&format!("refs/remotes/{rev}")))
                 .cloned()
                 .or_else(|| self.commits.borrow().contains(rev).then(|| rev.to_string()))
         };
