@@ -143,17 +143,12 @@ pub fn required_path(key: &str, declared: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
-/// Empty is the registered default: the release in force still declares the key empty, and runs
-/// this tree. Require it once a release declaring a number is in force.
 fn max_runs(raw: &str) -> Result<u64, String> {
-    match raw.trim() {
-        "" => Ok(4),
-        v => v
-            .parse()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| format!("SPIRA_TESTENV_MAX_RUNS={v:?} is not a positive number")),
-    }
+    raw.trim()
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("SPIRA_TESTENV_MAX_RUNS={raw:?} is not a positive number"))
 }
 
 /// Names the round a run belongs to.
@@ -298,6 +293,16 @@ mod tests {
         for v in ["", "  ", "rel/dir"] {
             let e = required_path(crate::worktree::SCRATCH_ROOT_KEY, v).unwrap_err();
             assert!(e.contains("SPIRA_TESTENV_SCRATCH_ROOT"), "{e}");
+        }
+    }
+
+    #[test_id(t88ac1h)]
+    #[test]
+    fn the_run_ceiling_is_a_stated_number_and_an_empty_one_is_refused_by_name() {
+        assert_eq!(max_runs("4"), Ok(4));
+        for v in ["", " ", "0", "many"] {
+            let e = max_runs(v).unwrap_err();
+            assert!(e.contains("SPIRA_TESTENV_MAX_RUNS"), "{v:?}: {e}");
         }
     }
 

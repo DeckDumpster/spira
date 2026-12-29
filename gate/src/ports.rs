@@ -411,10 +411,14 @@ pub trait World {
         _files: &[String],
         _output: &str,
         _inherited: &[String],
+        _full: Option<&str>,
     ) {
     }
-    /// Keeps `files` as one send-back log entry and references it from each bead's facts.
-    fn keep_logs(&self, _beads: &[&str], _files: &[(String, Vec<u8>)]) {}
+    /// Keeps `files` as one send-back log entry, references it from each bead's facts and
+    /// answers its id.
+    fn keep_logs(&self, _beads: &[&str], _files: &[(String, Vec<u8>)]) -> Option<String> {
+        None
+    }
     /// The `eject-failure` digests recorded since `since` (unix seconds), as (bead, digest).
     fn lc_prior_failures(&self, _since: i64) -> Result<Vec<(String, String)>, String> {
         Err("no lifecycle store".into())

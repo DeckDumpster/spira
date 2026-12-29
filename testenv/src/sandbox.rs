@@ -71,6 +71,8 @@ pub struct Profile {
     pub path: String,
     /// `RUST_TEST_THREADS` inside.
     pub test_threads: u64,
+    /// `CARGO_BUILD_JOBS` inside.
+    pub jobs: u32,
     /// The compilation cache every branch's run shares; `None` compiles uncached.
     pub cache: Option<Cache>,
 }
@@ -116,6 +118,7 @@ impl Profile {
         root: &Path,
         home: &Path,
         test_threads: u64,
+        jobs: u32,
     ) -> Profile {
         let under = |rel: &str| home.join(rel);
         let ro = [".rustup", ".cargo/bin", ".local/lib/spira-env"];
@@ -152,6 +155,7 @@ impl Profile {
             rw_under_home: rw.iter().map(|r| under(r)).filter(|p| p.exists()).collect(),
             path,
             test_threads,
+            jobs,
             cache: Cache::under(root, home),
         }
     }
@@ -177,6 +181,7 @@ impl Profile {
             ("CARGO_NET_OFFLINE".into(), "true".into()),
             ("CARGO_TERM_COLOR".into(), "never".into()),
             ("RUST_TEST_THREADS".into(), self.test_threads.to_string()),
+            (spira_config::shares::JOBS_ENV.into(), self.jobs.to_string()),
             // The image's system-level git identity (spira/testenv/Containerfile), at the same
             // lowest priority, so a test's own repo identity still wins (sp-fdsfq1).
             ("GIT_CONFIG_SYSTEM".into(), s(&self.gitconfig())),
@@ -896,6 +901,7 @@ mod tests {
             rw_under_home: vec!["h/u/.cargo/registry".into()],
             path: "h/u/.cargo/bin:/usr/bin".into(),
             test_threads: 4,
+            jobs: 3,
             cache: None,
         }
     }
@@ -1038,6 +1044,10 @@ mod tests {
         ] {
             assert!(set.iter().any(|s| s == k), "{k} not set: {set:?}");
         }
+        assert!(
+            pairs(&a, "--setenv").contains(&("CARGO_BUILD_JOBS".into(), "3".into())),
+            "the script is handed its jobs: {a:?}"
+        );
     }
 
     #[test_id(tqyq5h8)]
@@ -1328,6 +1338,7 @@ mod tests {
             root.path(),
             home.path(),
             4,
+            3,
         );
         assert_eq!(
             p.cache.as_ref().map(|c| c.dir.clone()),
@@ -1355,6 +1366,7 @@ mod tests {
             root.path(),
             home.path(),
             1,
+            3,
         );
         p.cache = Some(Cache {
             dir: root.path().join(CACHE_DIR_NAME),
@@ -1404,6 +1416,7 @@ mod tests {
             root.path(),
             home.path(),
             1,
+            3,
         );
         let out = root.path().join("out");
         let runner = {

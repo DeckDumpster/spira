@@ -40,6 +40,14 @@ pub fn flag(args: &[String], name: &str) -> Option<String> {
         .cloned()
 }
 
+/// The value after each occurrence of `name`, in order.
+pub fn flag_values(args: &[String], name: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == name)
+        .map(|w| w[1].clone())
+        .collect()
+}
+
 /// Rows per page when an admin verb reads the whole lifecycle table.
 pub const PAGE_ROWS: usize = 1_000;
 

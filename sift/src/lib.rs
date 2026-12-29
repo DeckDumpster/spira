@@ -6,6 +6,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod faults;
 mod git;
 pub mod identity;
 pub mod machine;
@@ -13,6 +14,7 @@ mod store;
 
 use std::collections::BTreeMap;
 
+pub use faults::{Fault, Ledger};
 pub use git::GitProbe;
 pub use store::FileStore;
 
@@ -114,6 +116,16 @@ pub struct Outcome {
     pub capped: Vec<String>,
     pub held: Vec<String>,
     pub errors: Vec<String>,
+    /// The candidates a failed git step kept from being screened.
+    pub faults: Vec<Fault>,
+}
+
+fn fault(c: &Candidate, why: &str) -> Fault {
+    Fault {
+        id: c.id.clone(),
+        tip: c.tip.clone(),
+        why: why.to_string(),
+    }
 }
 
 fn verdict(
@@ -158,6 +170,7 @@ pub fn screen(
             out.errors
                 .push(format!("sift: no base ({e}); cutting unfiltered"));
             out.pass = pool.iter().map(|c| c.id.clone()).collect();
+            out.faults = pool.iter().map(|c| fault(c, &e)).collect();
             return out;
         }
     };
@@ -167,10 +180,13 @@ pub fn screen(
             Ok(v) => {
                 verdicts.insert(c.id.clone(), v);
             }
-            Err(e) => out.errors.push(format!(
-                "sift: {} screening failed ({e}); passed unscreened",
-                c.id
-            )),
+            Err(e) => {
+                out.errors.push(format!(
+                    "sift: {} screening failed ({e}); passed unscreened",
+                    c.id
+                ));
+                out.faults.push(fault(c, &e));
+            }
         }
     }
 
@@ -266,6 +282,7 @@ pub fn screen(
             Err(e) if e.starts_with(INFRA_FAULT) => {
                 out.errors.push(format!("sift: {} identity check could not run ({e}); held out of this cut, retried next pass", c.id));
                 out.held.push(c.id.clone());
+                out.faults.push(fault(c, e.trim_start_matches(INFRA_FAULT)));
                 continue;
             }
             Err(e) => findings.push(Finding {

@@ -683,6 +683,54 @@ mod admission_wait {
         );
     }
 
+    #[test_id(tyam2dp)]
+    #[test]
+    fn the_unit_script_is_handed_the_jobs_testenv_was_handed() {
+        let jobs_given = |keys: &[(&str, &str)]| {
+            let seen = Arc::new(std::sync::Mutex::new(None::<String>));
+            let at_exec = seen.clone();
+            let setup = move |rt: &FakeRuntime, _: &Path| {
+                let at_exec = at_exec.clone();
+                rt.on(
+                    |r| {
+                        r.argv
+                            .get(1)
+                            .is_some_and(|a| a.ends_with("spira/unit-tests.sh"))
+                    },
+                    move |req| {
+                        *at_exec.lock().unwrap() =
+                            req.env_value("CARGO_BUILD_JOBS").map(str::to_string);
+                        Default::default()
+                    },
+                );
+            };
+            let flags = ["--suites", "unit-tests.sh"];
+            run_flags_rt(
+                "none",
+                "unit-tests.sh",
+                None,
+                None,
+                &flags,
+                "",
+                keys,
+                &setup,
+                &|| {},
+            );
+            let jobs = seen.lock().unwrap().clone();
+            jobs
+        };
+        assert_eq!(
+            jobs_given(&[("CARGO_BUILD_JOBS", "7")]).as_deref(),
+            Some("7")
+        );
+        let gate = [("CARGO_BUILD_JOBS", ""), ("GATE_STEP_JOBS", "3")];
+        assert_eq!(jobs_given(&gate).as_deref(), Some("3"));
+        // The release in force's round script states none.
+        let none = jobs_given(&[("CARGO_BUILD_JOBS", "")]);
+        let stood_in = spira_config::admission::RUN_CARGO_JOBS.to_string();
+        assert_eq!(none, Some(stood_in));
+    }
+
     #[test_id(txxzj9f)]
     #[test]
     fn a_batch_container_started_in_a_builder_session_is_recorded_for_it_and_forgotten_once_gone() {
@@ -2590,6 +2638,25 @@ mod admission_wait {
             without.seen
         );
         assert_eq!(handed(&without), ["declared"], "{}", without.seen);
+    }
+
+    #[test_id(tl69ngi)]
+    #[test]
+    fn a_foreign_tier_takes_the_jobs_handed_to_a_gate_trial_and_refuses_without_any() {
+        let gate = [("CARGO_BUILD_JOBS", ""), ("GATE_STEP_JOBS", "3")];
+        let run = foreign_run_env("testenv-tier-gate-jobs", "", None, &gate);
+        assert!(
+            run.calls[0]
+                .env
+                .contains(&("CARGO_BUILD_JOBS".into(), "3".into())),
+            "{:?}\n{}",
+            run.calls[0].env,
+            run.seen
+        );
+        let none = [("CARGO_BUILD_JOBS", "")];
+        let run = foreign_run_env("testenv-tier-no-jobs", "", None, &none);
+        assert!(run.calls.is_empty(), "{}", run.seen);
+        assert!(run.seen.contains("reason=no-jobs"), "{}", run.seen);
     }
 
     #[test_id(t9lo8sh)]

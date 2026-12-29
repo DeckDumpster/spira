@@ -1633,6 +1633,12 @@ fn cmd_file(home: &str, args: &[String], _parent_cmdline: &[u8]) -> i32 {
                 bd_args.push(format!("{}={}", bead::PRIORITY_GIVEN_KEY, amender()));
             }
         }
+        if for_rune == SKULD_RUNE {
+            if let Some(who) = filer() {
+                bd_args.push("--metadata-field".into());
+                bd_args.push(format!("{}={who}", bead::FILED_BY_KEY));
+            }
+        }
         if let Some(t) = &flip_test {
             // In the create itself: an item filed for a test is never left without it.
             bd_args.push("--metadata-field".into());
@@ -2238,6 +2244,14 @@ fn claimants_of(home: &str, id: &str) -> bead::claimdesc::Claimants {
         bead::parse_show_row(&shown).ok_or_else(|| format!("{id}'s labels cannot be read"))?;
     let roster = spira_config::process::cfg("SPIRA_RUNES")?;
     bead::claimdesc::claimants(Path::new(&runes_home(home)), &roster, &row.labels)
+}
+
+/// Never `USER`: the Concierge's session and the harness's units run as the operator's login.
+fn filer() -> Option<String> {
+    if env::var(spira_config::CONCIERGE_ENV).is_ok_and(|v| v == "1") {
+        return Some("concierge".into());
+    }
+    env::var("BEADS_ACTOR").ok().filter(|a| !a.is_empty())
 }
 
 fn amender() -> String {
@@ -4305,6 +4319,10 @@ mod tests {
         let create = create_of(&d).expect("a create");
         assert!(
             create.iter().any(|a| a.starts_with("priority_given_by=")),
+            "{create:?}"
+        );
+        assert!(
+            create.iter().any(|a| a == "filed_by=concierge"),
             "{create:?}"
         );
         let d = install(vec![("content create", 0, "sp-new\n")]);

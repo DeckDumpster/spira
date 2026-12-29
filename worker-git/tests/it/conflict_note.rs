@@ -57,6 +57,7 @@ fn a_conflict_note_is_written_and_leaves_other_beads_records_alone() {
         land: &|_, _, _| Err("no queue here".into()),
         rounds: &|_| Ok(vec![]),
         send_ask: &none,
+        holds_image: &|_, _, _, _| Err("no container store here".into()),
     };
 
     worker::note_left_out(&ports, &leg.to_string()).unwrap();

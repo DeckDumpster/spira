@@ -26,7 +26,7 @@ const USAGE: &str = "usage:
   release activate <sha> [--hotfix <reason>] [--repo R] [--landed-ref REF] [--settle SECS] [--read-limit-ms MS] [--warm-wait SECS]
   release rollback [--require-ready] [--repo R] [--settle SECS]   (--require-ready: stand only on a target that comes up and is ready, else restore the starting release and exit 1)
   release prune [--keep N]
-  release status [--json]
+  release status [--json [<sha>...]]
   release activating   (prints `none`, or the running activation's sha and the units it waits on, as JSON)
   release import <tarball>   (a published tarball becomes release <sha>, for verify and activate; current does not move)
   release bind create|update <release> <commit> <tarball> [--repo R]   (record that <release> was packed from <commit>: the tarball's source tree must be exactly that commit's)
@@ -846,15 +846,15 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             }
         }
         "status" => {
-            want(0)?;
             if a.json {
                 let state = cfg.state_dir().map_err(fail)?;
                 println!(
                     "{}",
-                    machine::status_all_json(&state, activate::current(&cfg).as_deref())
+                    machine::status_all_json(&state, activate::current(&cfg).as_deref(), rest)
                         .map_err(fail)?
                 );
             } else {
+                want(0)?;
                 print!("{}", activate::status(&cfg).map_err(fail)?);
             }
         }

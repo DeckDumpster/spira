@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use batcher_cut::io::{self, Env};
 use batcher_cut::{pace, seeds};
@@ -49,7 +50,13 @@ pub struct Ports<'a> {
     pub rounds: &'a dyn Fn(&str) -> Result<Vec<io::OpenRound>, String>,
     /// Files an operator ask through the alarms delivery; the input is an [`bl::Ask`].
     pub send_ask: Said<'a>,
+    /// Whether the store a want is awaited in holds its tag: [`store_holds_image`].
+    pub holds_image: &'a HoldsImage<'a>,
 }
+
+/// Answers within the time given; `Err` is a store that could not say.
+pub type HoldsImage<'a> =
+    dyn Fn(&io::Repo, &str, &bl::ImageWant, Duration) -> Result<bool, String> + Sync + 'a;
 
 /// The seam's environment from the pinned config, as the `batcher` binary builds it.
 pub fn env() -> Result<Env, String> {
@@ -316,6 +323,7 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
         ..Snapshot::default()
     };
     let units = p.units;
+    let mut wanted = Vec::new();
     for name in reg
         .names()
         .into_iter()
@@ -341,23 +349,9 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
             push_oldest_owed(&name, &rc.owing);
         }
         seen.scoped_batches = units.and_then(|u| scoped_batches_in(u, &name, &carried));
-        let backend_fault = std::cell::RefCell::new(None);
-        seen.images_present = carried
-            .repos
-            .get(&name)
-            .map(|rc| {
-                bl::images_held(rc, &|tag, want| match &want.executor {
-                    Some(_) => spira_config::release_env::tool("round-vm")
-                        .is_ok_and(|rv| executor_holds_image(&rv, &name, &repo.path, &want.tip)),
-                    None => host_holds_image(tag).unwrap_or_else(|why| {
-                        backend_fault.borrow_mut().get_or_insert(why);
-                        false
-                    }),
-                })
-            })
-            .unwrap_or_default();
-        if let Some(why) = backend_fault.into_inner() {
-            return Err(why);
+        if let Some(rc) = carried.repos.get(&name) {
+            let want = |(tag, w): (&String, &bl::ImageWant)| (repo.clone(), tag.clone(), w.clone());
+            wanted.extend(rc.images.iter().map(want));
         }
         seen.image_trees = image_trees(&env.run, &name);
         seen.recuts = overrides(&env.run, &name, carried.repos.get(&name));
@@ -368,6 +362,7 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
             .unwrap_or_default();
         snap.repos.insert(name.clone(), seen);
     }
+    read_images(p.holds_image, &wanted, &mut snap.repos);
     snap.registry_landed = registry_landed(&env);
     snap.rows_asked = handed.asked();
     snap.rows_covered = handed.covered();
@@ -407,26 +402,91 @@ fn overrides(run: &Path, repo: &str, rc: Option<&bl::RepoCarry>) -> Vec<pace::Re
     files.recuts()
 }
 
-/// The check round-vm makes of the host store before it places a round there: the declared
-/// backend's, and `Err` when that backend cannot say, which is not an absent image.
-pub fn host_holds_image(tag: &str) -> Result<bool, String> {
-    round_vm::host::image_present(tag)
+/// Every want is asked at once, so the reading waits `IMAGE_CHECK_MS` at most however many
+/// stores are silent.
+fn read_images(
+    holds: &HoldsImage<'_>,
+    wanted: &[(io::Repo, String, bl::ImageWant)],
+    repos: &mut BTreeMap<String, Repo>,
+) {
+    let within = Duration::from_millis(bl::IMAGE_CHECK_MS);
+    let tally = spira_config::bounded::tally();
+    std::thread::scope(|s| {
+        let asked: Vec<_> = wanted
+            .iter()
+            .map(|(repo, tag, want)| {
+                let tally = tally.clone();
+                let ask = move || {
+                    spira_config::bounded::in_tally(tally, || holds(repo, tag, want, within))
+                };
+                (&repo.name, tag, s.spawn(ask))
+            })
+            .collect();
+        for (name, tag, answer) in asked {
+            let Some(seen) = repos.get_mut(name) else {
+                continue;
+            };
+            match answer
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e))
+            {
+                Ok(true) => seen.images_present.push(tag.clone()),
+                Ok(false) => {}
+                Err(why) => {
+                    eprintln!(
+                        "{} {name}: whether image {tag} is present is unknown: {why}",
+                        bl::NAME
+                    );
+                    seen.images_unknown.push(tag.clone());
+                }
+            }
+        }
+    });
 }
 
-/// Whether the round executor `repo` names holds the image `rev` needs, by `round_vm image-check`;
-/// an answer that cannot be read is not a yes.
-pub fn executor_holds_image(round_vm: &str, repo: &str, tree: &std::path::Path, rev: &str) -> bool {
-    // batch-job: the executor's adapter reaches another host, so the check is allowed past the 5 s call bound
-    spira_config::bounded::bounded_for(round_vm, "30s")
+/// Where `want` is awaited: the round executor it names, else the host's store by the check
+/// round-vm makes before it places a round there.
+pub fn store_holds_image(
+    repo: &io::Repo,
+    tag: &str,
+    want: &bl::ImageWant,
+    within: Duration,
+) -> Result<bool, String> {
+    if want.executor.is_some() {
+        let round_vm = spira_config::release_env::tool("round-vm")?;
+        return executor_holds_image(&round_vm, &repo.name, &repo.path, &want.tip, within);
+    }
+    let client = round_vm::host::Client::of(&round_vm::host::declared_backend()?).within(within);
+    round_vm::host::image_present_on(&client, tag)
+}
+
+/// Whether the round executor `repo` names holds the image `rev` needs, by `round_vm image-check`.
+pub fn executor_holds_image(
+    round_vm: &str,
+    repo: &str,
+    tree: &std::path::Path,
+    rev: &str,
+    within: Duration,
+) -> Result<bool, String> {
+    let out = spira_config::bounded::bounded(round_vm)
+        .deadline(within)
         .args(["image-check", "--repo", repo, "--tree"])
         .arg(tree)
         .args(["--rev", rev])
         .output()
-        .is_ok_and(|o| image_check_says_present(o.status.success(), &o.stdout))
+        .map_err(|e| format!("{round_vm} image-check: {e}"))?;
+    image_check_answer(out.status.code(), &out.stdout)
 }
 
-pub fn image_check_says_present(exited_ok: bool, stdout: &[u8]) -> bool {
-    exited_ok && String::from_utf8_lossy(stdout).trim() == "present"
+pub fn image_check_answer(code: Option<i32>, stdout: &[u8]) -> Result<bool, String> {
+    let said = String::from_utf8_lossy(stdout);
+    match (code, said.trim()) {
+        (Some(0), "present") => Ok(true),
+        (Some(0), line) if line.starts_with("absent ") => Ok(false),
+        (code, line) => Err(format!(
+            "image-check gave no answer (exit {code:?}, {line:?})"
+        )),
+    }
 }
 
 /// An unreadable unit is an error, never "not running": its checkout may be in use.

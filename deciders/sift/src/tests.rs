@@ -248,46 +248,14 @@ fn a_quiet_pass_over_an_empty_pool_asks_for_nothing_and_carries_nothing() {
     );
 }
 
-#[test_id(t0vd9ra)]
-#[test]
-fn a_repo_with_an_empty_pool_does_nothing_even_when_its_base_was_not_fetched() {
-    let mut empty = repo(&[]);
-    empty.fetched = false;
-    let d = observed(&snap(empty), &Carry::default());
-    assert!(d.effects.is_empty());
-    assert_eq!(d.carry, Carry::default());
-    let mut unfetched = repo(&[("a", "t1")]);
-    unfetched.fetched = false;
-    assert_eq!(
-        names(&observed(&snap(unfetched), &Carry::default())),
-        [FETCH_BASE]
-    );
-}
-
 #[test_id(tx5hb1n)]
 #[test]
-fn a_repo_whose_base_was_not_fetched_asks_for_the_fetch_and_screens_nothing() {
+fn a_repo_whose_base_was_not_fetched_screens_nothing() {
     let mut unfetched = repo(&[("a", "t1")]);
     unfetched.fetched = false;
     let d = observed(&snap(unfetched), &Carry::default());
-    assert_eq!(asked(&d), [(FETCH_BASE, "repo:5000")]);
-    assert_eq!(input_of(&d, FETCH_BASE), "repo");
+    assert!(d.effects.is_empty());
     assert!(d.carry.beads.is_empty());
-}
-
-#[test_id(tj7cg4s)]
-#[test]
-fn a_fetched_base_wakes_the_decider_to_ask_for_the_observe_again() {
-    let d = turn(
-        answered(FETCH_BASE, "repo", Answer::Succeeded("fetched".into())),
-        &Carry::default(),
-    );
-    assert_eq!(names(&d), [OBSERVE]);
-    let refused = turn(
-        answered(FETCH_BASE, "repo", Answer::Failed("no remote".into())),
-        &Carry::default(),
-    );
-    assert!(refused.effects.is_empty());
 }
 
 #[test_id(tn2yr6u)]
@@ -792,12 +760,23 @@ fn a_target_is_read_as_met_when_a_verdict_names_it_and_a_short_needs_a_follow_on
 
 #[test_id(tr4uk0c)]
 #[test]
-fn a_candidate_whose_trial_merge_or_git_read_failed_passes_unscreened_with_no_request() {
-    let mut failed = repo(&[("a", "t1")]);
-    failed.candidates.get_mut("a").unwrap().error = Some("merge-tree: bad object".into());
-    let d = observed(&snap(beside_z(failed)), &Carry::default());
-    assert_eq!(asked(&d), Z_PASSED, "{:?}", d.effects);
+fn a_failed_git_step_is_asked_to_be_recorded_with_no_pass_and_no_send_back_and_looked_at_again() {
+    let mut failed = conflicting();
+    failed.candidates.get_mut("a").unwrap().error = Some("fatal: bad object".into());
+    failed.unsettled = true;
+    failed.git.repo = "repo".into();
+    failed.git.faults = vec![Fault {
+        id: "a".into(),
+        tip: "t1".into(),
+        why: "fatal: bad object".into(),
+    }];
+    let d = observed(&snap(beside_z(failed.clone())), &Carry::default());
+    assert_eq!(asked(&d), [(FAULT, "repo:5000"), Z_PASSED[0]]);
+    let sent: Faults = serde_json::from_str(input_of(&d, FAULT)).unwrap();
+    assert_eq!(sent, failed.git);
     assert!(!d.carry.beads.contains_key("a"));
+    assert!(d.carry.sent.is_empty() && d.carry.pending.is_empty());
+    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
     let mut unread = repo(&[("a", "t1")]);
     unread.candidates.get_mut("a").unwrap().patch_id = None;
     assert_eq!(
@@ -814,20 +793,6 @@ fn a_branch_that_conflicts_with_the_base_is_passed_for_the_cut_to_resolve_and_no
     assert_eq!(
         asked(&observed(&snap(clash), &Carry::default())),
         [(RECORD_PASS, "a:t1:Sifted")]
-    );
-}
-
-#[test_id(tx9dn2h)]
-#[test]
-fn a_bead_with_no_base_read_for_any_candidate_is_left_unscreened() {
-    let mut baseless = repo(&[("a", "t1")]);
-    baseless.candidates.get_mut("a").unwrap().base = String::new();
-    assert!(observed(&snap(baseless), &Carry::default())
-        .effects
-        .is_empty());
-    assert_eq!(
-        asked(&observed(&snap(repo(&[("a", "t1")])), &Carry::default())).len(),
-        1
     );
 }
 

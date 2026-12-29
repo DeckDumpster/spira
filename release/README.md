@@ -122,18 +122,18 @@ every regular file, `bin/` included, and `<path> -> <target>` for every symlink.
 `verify` reports all failures, not the first. It checks that `MANIFEST` names the sha and matches the tree
 byte for byte, that nothing is writable, that every program a unit template starts exists and is executable,
 that the programs keep their function names (needed for crash reports), and that `model-bin/` is complete.
-Unless `--no-pre-activate` is given it also checks that every runtime-tier external program resolves on the
-release's own `PATH`, and runs the release's `spira/pre-activate.sh` under the release's own environment.
+Unless `--no-pre-activate` is given it also checks that the release's flake builds, and runs the release's
+`spira/pre-activate.sh` under the release's own environment.
 
 The manifest check fails on a listed file that is missing or hashes differently, a symlink that points
 elsewhere, and any file or symlink the manifest does not list. The function-name check reads the symbol table
 of `bin/spira-lc` without running it and requires a symbol under `spira_lc::` and the symbol `sqlite3_step`.
-The dependency check reads files only and starts nothing; a row with a minimum version is judged from the
-program's store directory name. For a release that carries a flake, the rows provided by the pinned tool
-environment are resolved in the environment that flake builds, linked in a scratch directory, so the installed
-environment is not touched by a `verify`. Both the dependency check and `pre-activate.sh` run with
-`SPIRA_RELEASE` and `PATH` set from the release under verification, never inherited from the caller, so the
-programs judged are the release's own.
+The flake is built into a scratch directory, so the installed environment is not touched by a `verify`, and
+`verify` says nothing about it: activation installs the release's environment, and `doctor` reports one that
+is older than the running release's flake. A flake that does not build, or only one of `flake.nix` and
+`flake.lock`, fails; a release with neither pins no environment. `pre-activate.sh` runs with `SPIRA_RELEASE`
+and `PATH` set from the release under verification, never inherited from the caller, so the programs judged
+are the release's own.
 
 A release named by version, not by commit (from `install-tarball`), carries the tarball's MANIFEST. `verify`
 checks only that each program it lists is present and unchanged, says so, and records nothing.
@@ -405,8 +405,11 @@ changed. What it does not do: remove unit files that only the newer release inst
 
 `status` prints `current`, `previous`, a `RUNNING UNLANDED <sha>: <reason>` line while a hotfix stands, and
 an `ALERT` line once the hotfix is older than the threshold. Other programs read those two lines from `status`
-and do not work out the age or the threshold themselves. `status --json` prints `current` and every recorded
-release, newest first, with its state, reason, age and events. A release that was built before it had a state
+and do not work out the age or the threshold themselves. `status --json [<sha>...]` prints `current` and a
+`releases` list, newest first, each with its state, reason, age and events: the recent releases, the
+current one and each `<sha>` asked for. Recent means the newest record, every record within a day of it
+and the newest activated one. Older records move from `release/machine/` to `release/machine-archive/`
+under the run directory on the next move, and are kept there. A release that was built before it had a state
 record is given one on its next move, with the earlier states filled in and each such event saying so.
 
 A `--hotfix` given while another hotfix stands replaces it; the reason must not be empty. The standing hotfix

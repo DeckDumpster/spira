@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
 
-use deciders::sift::{at_live_tips, Cand, Candidate as CandidateFacts, PoolRow, Repo as RepoFacts};
+use deciders::sift::{
+    at_live_tips, Cand, Candidate as CandidateFacts, Fault, PoolRow, Repo as RepoFacts, INFRA_FAULT,
+};
 use serde_json::Value;
 use sift::GitProbe;
 use spira_config::repos::Registry;
@@ -45,7 +47,7 @@ fn run(cmd: &mut impl spira_config::bounded::Runnable, what: &str) -> Result<Str
     let o = cmd.output().map_err(|e| format!("{what}: {e}"))?;
     if !o.status.success() {
         let err = String::from_utf8_lossy(&o.stderr);
-        let err = err.lines().last().unwrap_or("").trim();
+        let err = err.trim();
         return Err(format!(
             "{what} exited {}{}",
             o.status.code().unwrap_or(-1),
@@ -306,6 +308,11 @@ fn bead_event(
     .map(|_| ())
 }
 
+/// Writes `text` on the item.
+pub fn lc_note(lc: &LcClient, id: &str, text: &str) -> Result<(), String> {
+    lc_answer(lc.call_stdin(&["work", id, "note", "-", "--writer", "sift"], text)).map(drop)
+}
+
 /// Keeps `reason` as a send-back log entry of `id`; a failure is said and never stops the send-back.
 pub fn keep_sift_logs(lc: &LcClient, run: &std::path::Path, id: &str, reason: &str) {
     let ask = |a: &[String]| lcq_with(lc, &a.iter().map(String::as_str).collect::<Vec<_>>());
@@ -413,7 +420,9 @@ pub struct Reads<'a> {
     pub reg: &'a Registry,
     pub wiki: &'a str,
     pub identity_projects: &'a str,
-    pub work: PathBuf,
+    pub run: PathBuf,
+    pub git_name: String,
+    pub git_email: String,
     pub refs: &'a spira_pub::refs::RefBus,
     /// The SUBMITTED and CERTIFIED rows the store listed, handed over by the decider.
     pub pool: Vec<Value>,
@@ -493,10 +502,42 @@ pub fn observe_repo(r: &Reads, name: &str, local: bool) -> Result<RepoFacts, Str
         .collect();
     let mut f = RepoFacts {
         rows: rows.iter().filter_map(pool_row_of).collect(),
-        branch_tips: branch_tips(&repo)?,
         wait_ends_s,
         ..RepoFacts::default()
     };
+    let ledger = sift::Ledger::new(&r.run);
+    let own: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| str_of(row, "repo").is_none_or(|n| n == name))
+        .filter_map(|row| str_of(row, "bead_id"))
+        .collect();
+    f.git.repo = name.to_string();
+    f.git.live = own.iter().map(|id| id.to_string()).collect();
+    f.unsettled = ledger.holds(name);
+    f.git.owed = ledger.owes(name, &f.git.live);
+    match branch_tips(&repo) {
+        Ok(tips) => f.branch_tips = tips,
+        Err(why) => {
+            let recorded = f
+                .rows
+                .iter()
+                .map(|p| (p.id.clone(), p.tip.clone()))
+                .collect();
+            f.git.faults = at_live_tips(&f.rows, &recorded)
+                .into_iter()
+                .filter(|id| own.contains(id.as_str()))
+                .filter_map(|id| {
+                    let tip = recorded.get(&id)?.clone();
+                    (!ledger.stopped(&id, &tip)).then(|| Fault {
+                        id,
+                        tip,
+                        why: why.clone(),
+                    })
+                })
+                .collect();
+            return Ok(f);
+        }
+    }
     let ids = at_live_tips(&f.rows, &f.branch_tips);
     if !ids.is_empty() {
         let items = plan_items(&lcq_held_with(
@@ -554,14 +595,36 @@ pub fn observe_repo(r: &Reads, name: &str, local: bool) -> Result<RepoFacts, Str
         .into_iter()
         .map(|c| format!("{}:{}", c.id, c.tip))
         .collect();
-    let pool = f.pool();
+    let pool: Vec<Cand> = f
+        .pool()
+        .into_iter()
+        .filter(|c| !ledger.stopped(&c.id, &c.tip))
+        .collect();
     if pool.is_empty() {
         return Ok(f);
     }
-    f.fetched = fetch_base(r.refs, &repo).is_ok();
-    if !f.fetched {
+    // An item already passed at its tip is not waiting on the screen, so no failure holds it.
+    let passed: BTreeSet<String> = f
+        .rows
+        .iter()
+        .filter(|row| row.sifted_tip.as_ref() == Some(&row.tip))
+        .map(|row| row.id.clone())
+        .collect();
+    let waiting = |why: &str| -> Vec<Fault> {
+        pool.iter()
+            .filter(|c| !passed.contains(&c.id))
+            .map(|c| Fault {
+                id: c.id.clone(),
+                tip: c.tip.clone(),
+                why: why.to_string(),
+            })
+            .collect()
+    };
+    if let Err(why) = fetch_base(r.refs, &repo) {
+        f.git.faults = waiting(&why);
         return Ok(f);
     }
+    f.fetched = true;
     f.identity_pages = Some(identity_pages(r)?);
     let probe = GitProbe {
         repo: repo.path.clone(),
@@ -570,14 +633,41 @@ pub fn observe_repo(r: &Reads, name: &str, local: bool) -> Result<RepoFacts, Str
         wiki: r.wiki.to_string(),
         identity_projects: r.identity_projects.to_string(),
         base_ref: repo.base.clone(),
-        work: r.work.clone(),
+        work: r.run.join("sift"),
         state: Box::new(|_| Err("the probe reads states from the store".into())),
         shown: Box::new(|_| Err("the probe reads items from the store".into())),
+        git_name: r.git_name.clone(),
+        git_email: r.git_email.clone(),
+        git_env: Vec::new(),
     };
-    let base = sift::Probe::base(&probe).unwrap_or_default();
+    let base = match sift::Probe::base(&probe) {
+        Ok(base) => base,
+        Err(why) => {
+            f.git.faults = waiting(&why);
+            f.fetched = false;
+            return Ok(f);
+        }
+    };
     for c in pool.iter().chain(&f.open_members()) {
         f.candidates
             .insert(c.id.clone(), facts_of(&probe, &base, c));
+    }
+    for c in &pool {
+        let facts = &f.candidates[&c.id];
+        let identity = facts
+            .identity_error
+            .as_deref()
+            .and_then(|e| e.strip_prefix(INFRA_FAULT));
+        match facts.error.as_deref().or(identity) {
+            Some(_) if passed.contains(&c.id) => {}
+            Some(why) => f.git.faults.push(Fault {
+                id: c.id.clone(),
+                tip: c.tip.clone(),
+                why: why.to_string(),
+            }),
+            None if ledger.has(&c.id) => f.git.cleared.push(c.id.clone()),
+            None => {}
+        }
     }
     Ok(f)
 }
@@ -620,16 +710,6 @@ fn rows_of_with(lc: &LcClient, ids: &[String]) -> Result<Vec<Value>, String> {
     }
     serde_json::from_str(&lcq_with(lc, &["list", "--ids", &ids.join(",")])?)
         .map_err(|e| format!("spira-lc list --ids: unparsed reply: {e}")) // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
-}
-
-/// Fetches `name`'s base remote: what the screen's pass is refused without.
-pub fn fetch_repo_base(
-    refs: &spira_pub::refs::RefBus,
-    reg: &Registry,
-    name: &str,
-    local: bool,
-) -> Result<(), String> {
-    fetch_base(refs, &find_repo(reg, name, local)?)
 }
 
 #[cfg(test)]

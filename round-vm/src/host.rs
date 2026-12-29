@@ -32,6 +32,7 @@ pub struct Client {
     backend: Backend,
     runner: Option<Runner>,
     fit_secs: String,
+    until: Option<Instant>,
 }
 
 /// Answers a client call from its full argv instead of starting the program.
@@ -63,6 +64,7 @@ impl Client {
             backend: backend.clone(),
             runner: None,
             fit_secs: FIT_TIMEOUT_SECS.into(),
+            until: None,
         }
     }
 
@@ -78,6 +80,14 @@ impl Client {
     pub fn fit_within(self, secs: &str) -> Client {
         Client {
             fit_secs: secs.into(),
+            ..self
+        }
+    }
+
+    /// This client with every call over by `limit` from now, however long each is otherwise given.
+    pub fn within(self, limit: Duration) -> Client {
+        Client {
+            until: Some(Instant::now() + limit),
             ..self
         }
     }
@@ -121,6 +131,10 @@ impl Client {
             }
             None => {
                 let mut c = bounded_for(&self.program, secs);
+                if let Some(until) = self.until {
+                    let left = until.saturating_duration_since(Instant::now());
+                    c.deadline(left.max(Duration::from_millis(1)));
+                }
                 if let Backend::Docker { endpoint } = &self.backend {
                     c.arg("-H").arg(endpoint);
                     for k in CLIENT_ENV {

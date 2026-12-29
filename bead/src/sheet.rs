@@ -8,8 +8,8 @@ Done when:  where the request says it, or the lines you add
 Limits:     where the request says it, the line you add, or none
 Waits for:  item ids or #issue numbers, or none
 Priority:   P0, P1, P2 or P3, then why
-Verdict:    ready, question or no
-Question:   only with question: what to ask, then the answer you would pick
+Verdict:    ready, question, question for the operator, or no
+Question:   only with a question: what to ask, then the answer you would pick
 Why:        only with no: why not
 ";
 
@@ -27,7 +27,9 @@ const FIELDS: [&str; 8] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Ready,
+    /// To the Concierge, unless the item carries the operator's own issue.
     Question,
+    OperatorQuestion,
     No,
 }
 
@@ -80,10 +82,11 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
     let verdict = match want("Verdict")?.as_str() {
         "ready" => Verdict::Ready,
         "question" => Verdict::Question,
+        "question for the operator" => Verdict::OperatorQuestion,
         "no" => Verdict::No,
         other => {
             return Err(format!(
-                "`Verdict:` is ready, question or no, not `{other}`"
+                "`Verdict:` is ready, question, question for the operator or no, not `{other}`"
             ))
         }
     };
@@ -106,7 +109,7 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
             .collect(),
         said: match verdict {
             Verdict::Ready => String::new(),
-            Verdict::Question => want("Question")?,
+            Verdict::Question | Verdict::OperatorQuestion => want("Question")?,
             Verdict::No => want("Why")?,
         },
         verdict,
@@ -140,6 +143,13 @@ mod tests {
             "none. sp-dkxud3 is held, #835 landed",
         );
         assert!(parse(&none).unwrap().waits_for.is_empty());
+        for (said, verdict) in [
+            ("question", Verdict::Question),
+            ("question for the operator", Verdict::OperatorQuestion),
+        ] {
+            let text = READY.replace("Verdict: ready", &format!("Verdict: {said}\nQuestion: q"));
+            assert_eq!(parse(&text).unwrap().verdict, verdict);
+        }
     }
 
     #[test_id(t0csh02)]

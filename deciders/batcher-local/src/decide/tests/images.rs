@@ -110,6 +110,27 @@ fn an_image_build_with_no_result_past_the_wall_is_stopped_and_sent_to_rework() {
     assert_eq!(leg_asked(&past, IMAGE_REWORK).cause, "wall");
 }
 
+#[test_id(t6x95jz)]
+#[test]
+fn an_image_of_unknown_presence_is_neither_held_nor_built_again_nor_failed() {
+    let p = Policy {
+        wall_ms: 1_000,
+        ..Policy::default()
+    };
+    let unknown = || Repo {
+        images_unknown: vec![TAG.into()],
+        ..pooled(&["b1"])
+    };
+    let late = NOW + 1_000 + LEG_GRACE_MS + 1;
+    let built = build_ran(&waiting_on_image().carry, Exit::Code(0), "").carry;
+    let d = observed_at(&p, &built, unknown(), late);
+    assert_eq!(names(&d), [NOTE_LEFT_OUT]);
+    assert!(!rc(&d.carry).images[TAG].failed);
+
+    let unbuilt = observed_at(&p, &waiting_on_image().carry, unknown(), late);
+    assert_eq!(leg_asked(&unbuilt, IMAGE_REWORK).cause, "wall");
+}
+
 const EXECUTOR: &str = "adapter-x";
 
 /// `b1`'s round, its open refused because `EXECUTOR` lacks [`TAG`].

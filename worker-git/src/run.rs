@@ -164,8 +164,16 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sift::OBSERVE, |env, input| {
         sift::observe(&env.sift(), input)
     }),
-    (sift::FETCH_BASE, |env, input| {
-        sift::fetch_base(&env.refs, input)
+    (sift::FAULT, |env, input| {
+        sift::fault(
+            &env.sift(),
+            input,
+            deadline(sift::ACTS, sift::FAULT),
+            &mut |subject, body| {
+                let mail = (env.concierge_mail)()?;
+                sift::tell(&mail, subject, body)
+            },
+        )
     }),
     (sift::SEND_BACK, |env, input| {
         sift::send_back(&env.sift(), input, deadline(sift::ACTS, sift::SEND_BACK))
@@ -1124,7 +1132,7 @@ pub(crate) mod tests {
                     .any(|t| e.starts_with(t))
             })
             .collect();
-        for moved in [sift::FETCH_BASE, landing::FETCH, pb::SETTLE, qs::PUSH] {
+        for moved in [sift::FAULT, landing::FETCH, pb::SETTLE, qs::PUSH] {
             assert!(chain.iter().any(|e| *e == moved), "{moved} is not declared");
         }
         for e in chain {

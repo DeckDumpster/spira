@@ -256,11 +256,13 @@ pub struct RunFacts {
 
 impl RunFacts {
     pub fn read(run_dir: &Path, releases_dir: &Path) -> RunFacts {
+        let current = release::manifest::Manifest::load(&releases_dir.join("current"))
+            .ok()
+            .map(|m| m.commit);
         RunFacts {
-            releases: release::machine::all(&run_dir.join("release")).map_err(|e| e.to_string()),
-            current: release::manifest::Manifest::load(&releases_dir.join("current"))
-                .ok()
-                .map(|m| m.commit),
+            releases: release::machine::all_with(&run_dir.join("release"), current.as_deref())
+                .map_err(|e| e.to_string()),
+            current,
             pace: read_pace(run_dir),
         }
     }

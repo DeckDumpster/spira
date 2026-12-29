@@ -24,7 +24,7 @@ session feedback, and supply the specialised personas that tend the graph itself
 
    A request for a builder is filed for Skuld first. Skuld adds a cover sheet to the same item (expected,
    done when, limits, what it waits for, priority) without rewriting the request, and the item then goes to
-   the builders. Skuld can instead ask a question or retire it.
+   the builders. Skuld can instead ask a question or retire it. A question goes to the Concierge; one that is the operator's, or on an item carrying a GitHub issue, goes to the operator.
 
 2. **Deciding to call.** On each pass the scheduler's call task takes a snapshot of the world and hands it
    to the planner in [`sentinel`](../../sentinel/README.md). The planner refuses the whole pass when the

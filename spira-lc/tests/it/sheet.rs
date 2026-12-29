@@ -384,3 +384,63 @@ fn a_refused_item_stays_skulds_and_has_no_ready_sheet() {
         "opened again, it is Skuld's: {held}"
     );
 }
+
+#[test_id(tsh33t8)]
+#[test]
+fn a_question_goes_to_the_concierge_unless_it_is_the_operators_and_a_reply_lifts_the_hold() {
+    let maildirs = testkit::TempDir::new("sheet-route-mail");
+    let store = world_with(&[
+        (
+            "SPIRA_MAIL_KINDS",
+            &testkit::manifest_dir()
+                .join("../spira/mail/kinds")
+                .display()
+                .to_string(),
+        ),
+        ("SPIRA_MAIL", &maildirs.path().display().to_string()),
+        // The item is in Spira's own repository: that alone sends nothing to the operator.
+        ("SPIRA_HOME_REPO", "demo"),
+    ]);
+    let mail = store.dir().join("release/bin/mail");
+    std::os::unix::fs::symlink(testkit::bin_exe("mail"), mail).unwrap();
+    let delivered = |mailbox: &str| {
+        let new = maildirs.path().join(mailbox).join("new");
+        std::fs::read_dir(new)
+            .into_iter()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect::<String>()
+    };
+    for (n, verdict, to, not_to) in [
+        (1, "question", "concierge", "operator"),
+        (2, "question for the operator", "operator", "concierge"),
+    ] {
+        let out = store.ok(&[
+            "content",
+            "create",
+            &format!("Filed {n}"),
+            "--silent",
+            "-l",
+            "draft,repo:demo",
+            "-d",
+            "A request with no issue.",
+        ]);
+        let id = out.lines().last().expect("an id").trim().to_string();
+        store.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
+        claim(&store, &id, "skuld");
+        let question = format!("Question {n}? I would pick yes.");
+        let asked = READY.replace("#8", "none").replace(
+            "Verdict: ready",
+            &format!("Verdict: {verdict}\nQuestion: {question}"),
+        );
+        let (taken, said) = hand_in(&store, &id, &asked);
+        assert!(taken, "{said}");
+        assert!(delivered(to).contains(&question), "{to}: {said}");
+        assert!(!delivered(not_to).contains(&question), "{not_to}");
+        let holds = |id: &str| row(&store, &["show", id])["bead"]["holds"].to_string();
+        assert!(holds(&id).contains("ask"), "{}", holds(&id));
+        event(&store, &id, json!("Release"));
+        store.ok(&["reply", &id, "answer-1", "h"]);
+        assert!(!holds(&id).contains("ask"), "{}", holds(&id));
+    }
+}

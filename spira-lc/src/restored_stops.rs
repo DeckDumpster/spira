@@ -199,7 +199,7 @@ mod tests {
         sh.tick().unwrap();
 
         let out = d.join("restored.db");
-        let (from, to) = (d.join("off"), out.display().to_string());
+        let (from, to) = (sh.dir().join("sent"), out.display().to_string());
         let (rc, mut said) = crate::restore::admin_restore(&s(&[
             "--from",
             &from.display().to_string(),

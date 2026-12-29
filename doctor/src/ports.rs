@@ -28,9 +28,8 @@ pub trait World {
     /// candidate loop uses this, not `command -v`, for every candidate but the last).
     fn is_executable_file(&self, p: &str) -> bool;
 
-    /// `spira_deps_list release` (lib.sh seam) — every Spira binary deps.toml's `release`
-    /// tier declares.
-    fn deps_list_release(&self) -> Vec<String>;
+    /// Every program the running release's workspace declares; Err says why it cannot be read.
+    fn spira_programs(&self) -> Result<Vec<String>, String>;
 
     /// `release status` -> combined stdout.
     fn release_status(&self) -> String;
@@ -180,8 +179,8 @@ pub trait World {
     fn git_hooks_path(&self, repo: &Path) -> Option<String>;
 
     // ---- spira-env ----
-    /// Programs `deps.toml` marks `provider = "spira-env"`.
-    fn deps_provided_by_spira_env(&self) -> Vec<String>;
+    /// The names of the executables in the installed env's `bin/`.
+    fn spira_env_programs(&self) -> Result<Vec<String>, String>;
     /// The store path `~/.local/lib/spira-env` resolves to; `None` when it is absent.
     fn spira_env_installed(&self) -> Option<String>;
     /// The flake digest the build recorded beside the env; `None` when there is no stamp.
@@ -191,8 +190,6 @@ pub trait World {
     /// `~/.local/bin` symlinks into the releases directory or the tool environment whose target
     /// does not exist; `Err` when the directory could not be read.
     fn dangling_bin_links(&self) -> Result<Vec<spira_config::dangling_links::Dangling>, String>;
-    /// Whether `<env bin>/<name>` exists.
-    fn env_file_exists(&self, name: &str) -> bool;
     /// First line of `<path> --version`; `None` when it could not be run.
     fn tool_version_line(&self, path: &Path) -> Option<String>;
 

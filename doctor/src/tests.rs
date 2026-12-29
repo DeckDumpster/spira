@@ -17,7 +17,7 @@ pub struct Fake {
     pub which: RefCell<BTreeMap<String, PathBuf>>,
     pub dangling: RefCell<Result<Vec<spira_config::dangling_links::Dangling>, String>>,
     pub exec_files: RefCell<Vec<String>>,
-    pub deps_release: RefCell<Vec<String>>,
+    pub programs: RefCell<Vec<String>>,
     pub release_status: RefCell<String>,
     pub config_valid: RefCell<Result<(), String>>,
     pub md_files: RefCell<BTreeMap<PathBuf, Vec<String>>>,
@@ -63,11 +63,10 @@ pub struct Fake {
     pub mounted_disks: RefCell<Result<Vec<String>, String>>,
     pub daemon_bases: RefCell<Vec<String>>,
     pub hooks_path: RefCell<Option<String>>,
-    pub env_provided: RefCell<Vec<String>>,
+    pub env_programs: RefCell<Vec<String>>,
     pub env_installed: RefCell<Option<String>>,
     pub env_recorded: RefCell<Option<String>>,
     pub env_wanted: RefCell<Result<String, String>>,
-    pub env_files: RefCell<Vec<String>>,
     pub tool_versions: RefCell<BTreeMap<PathBuf, String>>,
     pub submission: RefCell<Option<String>>,
     pub funnel: RefCell<Option<(String, String)>>,
@@ -97,7 +96,7 @@ impl Default for Fake {
             which: RefCell::new(BTreeMap::new()),
             dangling: RefCell::new(Ok(Vec::new())),
             exec_files: RefCell::new(Vec::new()),
-            deps_release: RefCell::new(Vec::new()),
+            programs: RefCell::new(Vec::new()),
             release_status: RefCell::new(String::new()),
             config_valid: RefCell::new(Ok(())),
             md_files: RefCell::new(BTreeMap::new()),
@@ -140,11 +139,10 @@ impl Default for Fake {
             mounted_disks: RefCell::new(Err("no fixture".into())),
             daemon_bases: RefCell::new(Vec::new()),
             hooks_path: RefCell::new(None),
-            env_provided: RefCell::new(Vec::new()),
+            env_programs: RefCell::new(Vec::new()),
             env_installed: RefCell::new(None),
             env_recorded: RefCell::new(None),
             env_wanted: RefCell::new(Err(String::new())),
-            env_files: RefCell::new(Vec::new()),
             tool_versions: RefCell::new(BTreeMap::new()),
             submission: RefCell::new(None),
             funnel: RefCell::new(None),
@@ -195,8 +193,8 @@ impl World for Fake {
     fn is_executable_file(&self, p: &str) -> bool {
         self.exec_files.borrow().iter().any(|f| f == p)
     }
-    fn deps_list_release(&self) -> Vec<String> {
-        self.deps_release.borrow().clone()
+    fn spira_programs(&self) -> Result<Vec<String>, String> {
+        Ok(self.programs.borrow().clone())
     }
     fn release_status(&self) -> String {
         self.release_status.borrow().clone()
@@ -373,8 +371,8 @@ impl World for Fake {
     fn on_tmpfs(&self, p: &Path) -> bool {
         self.tmpfs.borrow().iter().any(|t| p.starts_with(t))
     }
-    fn deps_provided_by_spira_env(&self) -> Vec<String> {
-        self.env_provided.borrow().clone()
+    fn spira_env_programs(&self) -> Result<Vec<String>, String> {
+        Ok(self.env_programs.borrow().clone())
     }
     fn spira_env_installed(&self) -> Option<String> {
         self.env_installed.borrow().clone()
@@ -387,9 +385,6 @@ impl World for Fake {
     }
     fn dangling_bin_links(&self) -> Result<Vec<spira_config::dangling_links::Dangling>, String> {
         self.dangling.borrow().clone()
-    }
-    fn env_file_exists(&self, name: &str) -> bool {
-        self.env_files.borrow().iter().any(|f| f == name)
     }
     fn tool_version_line(&self, path: &Path) -> Option<String> {
         self.tool_versions.borrow().get(path).cloned()
@@ -455,11 +450,11 @@ fn levels(lines: &[Line]) -> Vec<Level> {
 fn release_tools_all_resolve() {
     let f = Fake::default();
     // world.sh is the `world` binary now (sp-6onps) and mail.sh is the `mail` binary now
-    // (sp-ooh1k) -- both come through deps_list_release, not a hand-added suffix; gate
-    // comes through deps_list_release too, per the existing fixture below.
-    f.deps_release.borrow_mut().push("gate".into());
-    f.deps_release.borrow_mut().push("world".into());
-    f.deps_release.borrow_mut().push("mail".into());
+    // (sp-ooh1k) -- both come through spira_programs, not a hand-added suffix; gate
+    // comes through spira_programs too, per the existing fixture below.
+    f.programs.borrow_mut().push("gate".into());
+    f.programs.borrow_mut().push("world".into());
+    f.programs.borrow_mut().push("mail".into());
     f.which
         .borrow_mut()
         .insert("gate".into(), "bin/gate".into());
@@ -476,33 +471,13 @@ fn release_tools_all_resolve() {
     assert_eq!(levels(&out), vec![Level::Ok]);
 }
 
-/// world.sh and mail.sh are NOT hand-added suffixes any more (sp-6onps, sp-ooh1k) -- a box
-/// whose deps.toml release tier forgets to name `world` or `mail` must FAIL on it missing,
-/// never silently pass because an old hand-written "*.sh" entry papered over it.
-#[test_id(tip6clg)]
-#[test]
-fn release_tools_world_and_mail_binaries_come_through_deps_list_not_a_hand_added_suffix() {
-    let f = Fake::default();
-    f.which
-        .borrow_mut()
-        .insert("gate.sh".into(), "bin/gate.sh".into());
-    // deps_release is empty -- "world" and "mail" are deliberately absent from it, and
-    // nothing else in check_release_tools should supply either.
-    let out = check_release_tools(&f);
-    assert_eq!(
-        levels(&out),
-        vec![Level::Ok],
-        "empty deps_release + gate.sh resolved must be clean"
-    );
-    assert!(!out.iter().any(|l| l.msg.contains("world")), "{:?}", out);
-    assert!(!out.iter().any(|l| l.msg.contains("mail")), "{:?}", out);
-}
-
 #[test_id(tjcxhjl)]
 #[test]
 fn release_tools_missing_fails() {
+    let empty = check_release_tools(&Fake::default());
+    assert_eq!(levels(&empty), vec![Level::Fail], "{empty:?}");
     let f = Fake::default();
-    f.deps_release.borrow_mut().push("gate".into());
+    f.programs.borrow_mut().push("gate".into());
     let out = check_release_tools(&f);
     assert_eq!(out[0].level, Level::Fail);
     assert!(out[0].msg.contains("gate"));
@@ -2696,8 +2671,7 @@ const DIGEST_B: &str = "bbbbbbbbbbbb2222bbbbbbbbbbbb2222";
 fn env_fixture(recorded: &str, wanted: &str, bd: &str) -> Fake {
     let f = Fake::default();
     f.set("HOME", "h");
-    *f.env_provided.borrow_mut() = vec!["bd".into()];
-    *f.env_files.borrow_mut() = vec!["bd".into()];
+    *f.env_programs.borrow_mut() = vec!["bd".into()];
     *f.env_installed.borrow_mut() = Some(STORE_A.into());
     *f.env_recorded.borrow_mut() = Some(recorded.into());
     *f.env_wanted.borrow_mut() = Ok(wanted.into());
@@ -2764,6 +2738,10 @@ fn spira_env_flags_a_stray_binary_ahead_of_the_env() {
     let out = check_spira_env(&f);
     assert_eq!(levels(&out), vec![Level::Ok, Level::Warn]);
     assert!(out[1].msg.contains("h/.local/bin/bd"), "{:?}", out[1].msg);
+    f.env_programs.borrow_mut().clear();
+    let unlisted = check_spira_env(&f);
+    assert_eq!(levels(&unlisted), vec![Level::Ok, Level::Warn]);
+    assert!(unlisted[1].msg.contains("cannot tell"), "{unlisted:?}");
 }
 
 fn dangling(link: &str, target: &str) -> spira_config::dangling_links::Dangling {
@@ -2843,29 +2821,7 @@ fn spira_env_warns_once_when_not_installed() {
     let f = env_fixture(DIGEST_A, DIGEST_A, "h/.local/lib/spira-env/bin/bd");
     *f.env_installed.borrow_mut() = None;
     *f.env_recorded.borrow_mut() = None;
-    f.env_files.borrow_mut().clear();
     assert_eq!(levels(&check_spira_env(&f)), vec![Level::Warn]);
-}
-
-#[test_id(tfjp06t)]
-#[test]
-fn spira_env_names_a_provided_tool_missing_from_the_env() {
-    let f = env_fixture(DIGEST_A, DIGEST_A, "h/.local/lib/spira-env/bin/bd");
-    f.env_provided.borrow_mut().push("clang".into());
-    let out = check_spira_env(&f);
-    let missing: Vec<_> = out
-        .iter()
-        .filter(|l| l.msg.contains("does not exist"))
-        .collect();
-    assert_eq!(missing.len(), 1, "{out:?}");
-    assert!(
-        missing[0].level == Level::Warn && missing[0].msg.contains("clang"),
-        "{out:?}"
-    );
-    assert!(
-        missing[0].msg.contains("h/.local/lib/spira-env/bin/clang"),
-        "{out:?}"
-    );
 }
 
 #[test_id(tu6hqzz)]
@@ -2900,28 +2856,78 @@ fn the_real_world_scans_home_bin_against_the_releases_directory_and_the_env() {
     assert!(crate::real::dangling_in(&home, &releases).is_err());
 }
 
-#[test_id(tw4uwm2)]
+/// A release tree with no `spira/deps.toml`: the answers come from its manifests, the installed
+/// env's `bin/` and the flake.
+#[test_id(t2ipm8y)]
 #[test]
-fn a_host_copy_of_a_pinned_tool_ahead_of_spira_env_is_flagged_from_the_shipped_manifest() {
-    let manifest =
-        spira_config::deps::load(&spira_config::process::fixture_home().join("deps.toml"));
-    let provided = spira_config::deps::provided_by(&manifest, "spira-env");
-    for tool in ["jq", "duckdb", "gh", "zstd", "openssl"] {
-        let f = env_fixture(DIGEST_A, DIGEST_A, "h/.local/lib/spira-env/bin/bd");
-        *f.env_provided.borrow_mut() = provided.clone();
-        *f.env_files.borrow_mut() = provided.clone();
-        f.which.borrow_mut().clear();
-        f.which
-            .borrow_mut()
-            .insert(tool.into(), PathBuf::from(format!("usr/bin/{tool}")));
-        let out = check_spira_env(&f);
-        let flagged = format!("{tool} resolves to usr/bin/{tool}, outside spira-env");
-        assert!(
-            out.iter()
-                .any(|l| l.level == Level::Warn && l.msg == flagged),
-            "{tool}: {out:?}"
-        );
+fn a_release_with_no_dependency_list_names_a_missing_program_and_a_shadowed_tool() {
+    let t = testkit::TempDir::new("doctor-no-list");
+    let (home, release, host) = (t.join("home"), t.join("release"), t.join("host"));
+    std::fs::create_dir_all(release.join("spira")).unwrap();
+    std::fs::write(
+        release.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"a\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(release.join("a")).unwrap();
+    std::fs::write(
+        release.join("a/Cargo.toml"),
+        "[package]\nname = \"a\"\n[[bin]]\nname = \"here\"\n[[bin]]\nname = \"never-listed\"\n",
+    )
+    .unwrap();
+    let env_bin = PathBuf::from(spira_config::spira_env_bin(&home.display().to_string()));
+    std::fs::create_dir_all(&env_bin).unwrap();
+    std::fs::create_dir_all(&host).unwrap();
+    testkit::write_exe(release.join("spira/here"), "#!/bin/sh\n");
+    testkit::write_exe(release.join("spira/gate.sh"), "#!/bin/sh\n");
+    testkit::write_exe(env_bin.join("tool"), "#!/bin/sh\n");
+    testkit::write_exe(host.join("tool"), "#!/bin/sh\necho tool 1.0\n");
+    let path = [&host, &release.join("spira"), &env_bin]
+        .map(|d| d.display().to_string())
+        .join(":");
+    let env = [
+        ("HOME".to_string(), home.display().to_string()),
+        ("PATH".to_string(), path),
+    ]
+    .into();
+    let real = crate::real::Real {
+        home: release.join("spira"),
+        env,
+        lc: String::new(),
+        child_env: Vec::new(),
+    };
+
+    let tools = check_release_tools(&real);
+    assert_eq!(levels(&tools), vec![Level::Fail], "{tools:?}");
+    assert_eq!(tools[0].msg, "not on PATH: never-listed");
+
+    assert_eq!(real.spira_env_programs(), Ok(vec!["tool".to_string()]));
+    for flake in ["flake.nix", "flake.lock"] {
+        std::fs::write(release.join(flake), flake).unwrap();
     }
+    std::fs::write(
+        home.join(spira_config::SPIRA_ENV_SOURCE_REL),
+        "an-older-flake\n",
+    )
+    .unwrap();
+    let said: Vec<String> = check_spira_env(&real).into_iter().map(|l| l.msg).collect();
+    assert_eq!(
+        said,
+        [
+            "spira-env has drifted from this release's flake".to_string(),
+            format!(
+                "tool resolves to {}, outside spira-env",
+                host.join("tool").display()
+            ),
+        ]
+    );
+
+    std::fs::remove_dir_all(&env_bin).unwrap();
+    assert!(real.spira_env_programs().is_err());
+    std::fs::remove_file(release.join("Cargo.toml")).unwrap();
+    let unread = check_release_tools(&real);
+    assert_eq!(levels(&unread), vec![Level::Fail], "{unread:?}");
+    assert!(unread[0].msg.contains("cannot tell"), "{unread:?}");
 }
 
 #[test_id(tjmsxum)]
@@ -2951,7 +2957,6 @@ fn the_real_world_reads_the_stamp_the_releases_digest_and_the_env_bin() {
     .unwrap();
     assert_eq!(real.spira_env_recorded(), Some(digest.clone()));
     assert_eq!(real.spira_env_wanted(), Ok(digest));
-    assert!(real.env_file_exists("bd") && !real.env_file_exists("clang"));
 }
 
 // ============================================================================ mail submission

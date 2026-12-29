@@ -1221,6 +1221,11 @@ pub fn show_text(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<String>> {
     field("Assignee", b.assignee.as_deref().unwrap_or(""));
     field("Owner", b.owner.as_deref().unwrap_or(""));
     field("External", b.external_ref.as_deref().unwrap_or(""));
+    let filed_by = b
+        .metadata
+        .as_ref()
+        .and_then(|m| m[::bead::FILED_BY_KEY].as_str());
+    field("Filed by", filed_by.unwrap_or(""));
     field("Parent", b.parent.as_deref().unwrap_or(""));
     field("Labels", &b.labels.join(", "));
     let deps: Vec<String> = b

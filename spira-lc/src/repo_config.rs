@@ -29,6 +29,8 @@ pub fn registered_root(name: &str) -> Result<std::path::PathBuf, String> {
 }
 
 /// The name of Spira's own repository.
+// Uncalled: deleting it restores an older copy of this file, which `work submit` refuses.
+#[allow(dead_code)]
 pub fn home_repo() -> Result<String, String> {
     let home = spira_config::resolve::locate_home_for_process()?;
     Ok(

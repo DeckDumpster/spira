@@ -179,6 +179,7 @@ impl Env {
             land: &*self.round_land,
             rounds: &*self.rounds,
             send_ask: &*self.send_ask,
+            holds_image: &edge::store_holds_image,
         }
     }
 
