@@ -2306,14 +2306,6 @@ pub fn meter_report(report: &LeaseReport) {
     );
 }
 
-/// Push one event per directory deleted.
-pub fn meter_evictions(gone: &[Deleted]) {
-    push(
-        &crate::process::metrics_sink("build-dir"),
-        &eviction_samples(gone),
-    );
-}
-
 /// The owned build directory a caller's `CARGO_TARGET_DIR` names, when it is one: an absolute
 /// directory strictly under one of `bases`. Any other value is ignored, so an inherited override can
 /// never redirect a build elsewhere.
