@@ -105,63 +105,22 @@ impl Pool {
     }
 }
 
-/// What the box has, for the derived sizes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Host {
-    pub cores: u64,
-    pub mem_avail_mib: u64,
-}
-
-impl Host {
-    pub fn read() -> Host {
-        let cores = std::thread::available_parallelism()
-            .map(|n| n.get() as u64)
-            .unwrap_or(4);
-        let mem_avail_mib =
-            crate::proc_table::memory_available_kib().map_or(1600, |kib| kib / 1024);
-        Host {
-            cores,
-            mem_avail_mib,
-        }
-    }
-}
-
-/// The derived size of a pool (DESIGN-admission.md §5): from the measured cost of one job of
-/// that phase. Never below 1.
-pub fn derive(pool: Pool, h: Host) -> u64 {
+/// The pool's size: a constant for the cold and unit pools, else the key when it is a positive
+/// integer. Nothing is derived from the box: a missing size is an error naming its key.
+pub fn size(pool: Pool, var: Option<&str>) -> Result<u64, String> {
     if pool == Pool::Cold || pool == Pool::Unit {
-        return COLD_PAR;
+        return Ok(COLD_PAR);
     }
-    if pool == Pool::Run {
-        return (h.cores / RUN_CARGO_JOBS).max(1);
-    }
-    let (per_core, per_mib) = match pool {
-        // One testenv trial: eight private dolt sql-servers, fsync IO and a tmpfs slot; few
-        // cores. 8 cores and 8 GiB a slot.
-        Pool::Test => (8, 8192),
-        // The gate's own formula (gate/DESIGN.md), unchanged.
-        Pool::Gate => (4, 400),
-        Pool::Cold | Pool::Unit | Pool::Run => unreachable!("answered above"),
-    };
-    (h.cores / per_core).min(h.mem_avail_mib / per_mib).max(1)
-}
-
-/// The pool's size: the key when it is a positive integer, else derived from the box.
-pub fn size(pool: Pool, var: Option<&str>, h: Host) -> u64 {
     var.map(str::trim)
         .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|n| *n > 0)
-        .unwrap_or_else(|| derive(pool, h))
-}
-
-/// [`size`] from this process's environment and box.
-pub fn size_from_env(pool: Pool) -> u64 {
-    size(
-        pool,
-        std::env::var(pool.size_env()).ok().as_deref(),
-        Host::read(),
-    )
+        .ok_or_else(|| {
+            format!(
+                "{} was not handed over (got {var:?}): set it in the config document",
+                pool.size_env()
+            )
+        })
 }
 
 /// The size the config document sets for `pool`, when it sets one.
@@ -170,20 +129,20 @@ pub fn doc_size(pool: Pool, doc: &crate::SpiraToml) -> Option<u64> {
     crate::said(match pool {
         Pool::Test => s.get_u32("SPIRA_TEST_PAR"),
         Pool::Gate => s.get_u32("SPIRA_CERTIFY_PAR"),
-        Pool::Cold | Pool::Unit | Pool::Run => Ok(None),
+        Pool::Run => s.get_u32("SPIRA_TESTENV_MAX_RUNS"),
+        Pool::Cold | Pool::Unit => Ok(None),
     })
     .map(u64::from)
     .filter(|n| *n > 0)
 }
 
 /// The pool's size as the pools read it: the config document first (the gate re-reads it live),
-/// then this process's environment, then derived from the box.
-pub fn size_configured(pool: Pool) -> u64 {
+/// then this process's environment.
+pub fn size_configured(pool: Pool) -> Result<u64, String> {
     size_in(
         pool,
         doc_size_now(pool),
         std::env::var(pool.size_env()).ok().as_deref(),
-        Host::read(),
     )
 }
 
@@ -195,11 +154,13 @@ pub fn doc_size_now(pool: Pool) -> Option<u64> {
 }
 
 /// The order every reader of a pool's size shares: the size the config document holds now,
-/// then the environment's, then the one derived from the box. A waiter sized from its
-/// environment alone kept the size its session started with, so a size the operator raised
-/// reached nothing already running (sp-p58bfi).
-pub fn size_in(pool: Pool, doc: Option<u64>, env: Option<&str>, h: Host) -> u64 {
-    doc.filter(|n| *n > 0).unwrap_or_else(|| size(pool, env, h))
+/// then the environment's. A waiter sized from its environment alone kept the size its session
+/// started with, so a size the operator raised reached nothing already running (sp-p58bfi).
+pub fn size_in(pool: Pool, doc: Option<u64>, env: Option<&str>) -> Result<u64, String> {
+    match doc.filter(|n| *n > 0) {
+        Some(n) => Ok(n),
+        None => size(pool, env),
+    }
 }
 
 /// Who holds (or waits for) a slot: a process, identified across pid reuse by its starttime.

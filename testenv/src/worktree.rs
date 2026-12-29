@@ -25,12 +25,6 @@ pub fn scratch_root_declared() -> Result<PathBuf, String> {
     scratch_root(&spira_config::process::cfg(SCRATCH_ROOT_KEY)?)
 }
 
-/// Space this user can still write under `p`: statvfs free or quota headroom, whichever is
-/// smaller. `pub(crate)` so [`crate::warm::shed`] and the runner probe the filesystem a build filled.
-pub(crate) fn free_mib(p: &Path) -> Option<u64> {
-    spira_config::room::avail_mib(p)
-}
-
 /// The mount point holding `p`: the longest `/proc/self/mountinfo` mount that prefixes it.
 pub(crate) fn mount_point(p: &Path) -> PathBuf {
     let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());

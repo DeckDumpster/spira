@@ -1,0 +1,1 @@
+removed = ["spira.batch_psi_threshold", "spira.testenv_load_max_pct", "spira.testenv_load_wait", "spira.batch_peak_warn_frac"]

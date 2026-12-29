@@ -204,6 +204,25 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         gone.iter().map(|(_, b)| b).sum::<u64>() / (1024 * 1024)
     );
 
+    if !dry {
+        let max_gib =
+            match spira_config::process::cfg_parse::<u64>("SPIRA_TESTENV_FOREIGN_TARGET_MAX_GIB") {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = writeln!(err, "target-reap: {e}");
+                    return 2;
+                }
+            };
+        for (target, bytes) in crate::foreign::enforce_cutoffs(&foreign_root, max_gib << 30) {
+            let _ = writeln!(
+                out,
+                "target-reap: removed {} ({} MiB), over the {max_gib} GiB cutoff",
+                target.display(),
+                bytes / (1024 * 1024)
+            );
+        }
+    }
+
     if a.if_below_floor {
         match free() {
             Some(f) if f >= floor_bytes => return 0,

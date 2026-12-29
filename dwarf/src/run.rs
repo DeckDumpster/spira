@@ -3135,7 +3135,7 @@ impl<'a> Run<'a> {
         })
     }
 
-    pub(crate) fn session(&mut self, work: &Path) -> Result<(), Abort> {
+    pub fn session(&mut self, work: &Path) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let logf = self.s.logf.clone().expect("armed");
         self.log(&format!(
@@ -3222,7 +3222,13 @@ impl<'a> Run<'a> {
         }
         if self.rune.builds {
             self.lease_build_dir(work)?;
-            for (k, v) in spira_config::build::session_env() {
+            let bases = spira_config::build_dir::parse_bases(
+                &self.conf.s(spira_config::build_dir::BASE_ENV),
+            );
+            for (k, v) in spira_config::shares::published(&bases)
+                .map_err(Abort::Harness)?
+                .env()
+            {
                 env.set(&k, &v);
             }
         } else {
@@ -3575,8 +3581,7 @@ impl<'a> Run<'a> {
     /// Lease this session's owned build directory and point every build at it (sp-ke0uk8):
     /// `CARGO_TARGET_DIR` in the session's environment, which the agent's cargo, `testenv`'s
     /// unit run and `work checks` all resolve. Never waits: a lease takes an idle directory or
-    /// makes a new one. Then idle directories over the disk budget or of an unregistered
-    /// repository are deleted.
+    /// makes a new one. It measures nothing and deletes nothing: the pool is its service's.
     pub(crate) fn lease_build_dir(&mut self, work: &Path) -> Result<(), Abort> {
         use spira_config::build_dir as bd;
         let f = self.f().to_string();
@@ -3599,7 +3604,9 @@ impl<'a> Run<'a> {
                     self.conf.s(bd::BASE_ENV)
                 );
                 match e {
-                    bd::LeaseError::Ceiling { .. } => Abort::LeaseRefused(why),
+                    bd::LeaseError::Ceiling { .. } | bd::LeaseError::NoRoom(_) => {
+                        Abort::LeaseRefused(why)
+                    }
                     bd::LeaseError::BadRepository(_) | bd::LeaseError::Io(_) => Abort::Harness(why),
                 }
             })?;
@@ -3643,16 +3650,6 @@ impl<'a> Run<'a> {
                     ));
                 }
             }
-            let budget = (self.conf.i(bd::BUDGET_ENV).max(0) as u64).saturating_mul(1 << 30);
-            let registry =
-                spira_config::repos::Registry::from_env(self.conf.v.clone(), self.home());
-            let (deleted, refused) = bd::evict_at_lease(&bases, budget, &registry);
-            if let Some(why) = refused {
-                self.log(&format!("{f}: {why}"));
-            }
-            self.log_deleted(&deleted);
-            bd::reap_in_background(&bases);
-            bd::meter(&bases, &dir, budget);
             self.s.build_dir = Some(lease);
         }
         if let Some(l) = &self.s.build_dir {
@@ -3711,38 +3708,22 @@ impl<'a> Run<'a> {
         }
         let dir = lease.dir().to_path_buf();
         let report = lease.report(&self.s.bead);
-        let (released, reserved) = if self.s.submitted_at.is_some() {
+        let reserved = if self.s.submitted_at.is_some() {
             lease.release_reserved(&self.s.bead)
         } else {
-            (lease.release(), Ok(()))
+            lease.release();
+            Ok(())
         };
         if let Err(e) = reserved {
             self.log(&format!("{}: could not reserve build directory {d} for {}'s gate: cannot write {d}.gate: {e} — any session may lease it", self.f(), self.s.bead, d = dir.display()));
         }
         self.log(&format!(
-            "{}: released build directory {}: {}",
+            "{}: released build directory {}",
             self.f(),
-            dir.display(),
-            released.trimmed
+            dir.display()
         ));
         self.log(&format!("{}: {report}", self.f()));
-        self.log_deleted(&released.deleted);
-        use spira_config::build_dir as pool;
-        pool::meter_report(&report);
-        let bases = pool::parse_bases(&self.conf.s(pool::BASE_ENV));
-        pool::reap_in_background(&bases);
-        pool::meter(
-            &bases,
-            &dir,
-            (self.conf.i(pool::BUDGET_ENV).max(0) as u64).saturating_mul(1 << 30),
-        );
-    }
-
-    fn log_deleted(&self, deleted: &[spira_config::build_dir::Deleted]) {
-        for gone in deleted {
-            self.log(&format!("{}: {gone}", self.f()));
-        }
-        spira_config::build_dir::meter_evictions(deleted);
+        spira_config::build_dir::meter_report(&report);
     }
 
     /// The session-id arguments for this launch. A checkpoint left by a world stop is

@@ -102,7 +102,6 @@ pub fn hold<W: World>(
     targets: Targets,
     at: &Judged,
     out: &str,
-    load1: Option<f64>,
     held: &mut Vec<Held>,
 ) {
     let tests = by_tier(out, targets);
@@ -128,7 +127,7 @@ pub fn hold<W: World>(
             duration_ms: (t.secs * 1000.0).round() as u64,
             name: t.name,
             runner: runner.clone(),
-            load1,
+            load1: None,
             source: "gate",
             gate: at.gate.to_string(),
             bead: at.bead.to_string(),

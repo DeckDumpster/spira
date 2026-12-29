@@ -41,6 +41,11 @@ pub(crate) fn complete_vars() -> BTreeMap<String, String> {
         .collect()
 }
 
+pub(crate) fn publish_shares(base: &std::path::Path) {
+    spira_config::shares::publish(base, &spira_config::shares::Shares { jobs: 6, tests: 3 })
+        .unwrap();
+}
+
 /// `Run::verdict` end to end over fakes: which directory the dirty guard reads, and whether a
 /// dirty tree reaches `bead_reopen`/`requeue`. No process, no repository.
 pub(crate) mod verdict_run {
@@ -2486,7 +2491,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(t5i8uy8)]
     #[test]
-    fn a_runs_release_deletes_its_repositorys_surplus_folder_and_logs_why() {
+    fn a_runs_release_deletes_nothing_and_leaves_the_folder_marked_for_the_pools_service() {
         let work = testkit::TempDir::new("dwarf-surplus");
         let base = work.path().join("builds");
         let bases = std::slice::from_ref(&base);
@@ -2528,100 +2533,17 @@ pub(crate) mod verdict_run {
                 r.release_build_dir();
             },
         );
-        let lines = sink.0.lock().unwrap();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("evicted idle build directory")
-                    && l.contains("(back to repo:spira's 1 folders)")),
-            "{lines:?}"
-        );
         assert_eq!(
             ["spira/1", "spira/2"]
                 .iter()
                 .filter(|d| base.join(d).exists())
                 .count(),
-            1
+            2
         );
-    }
-
-    /// The log of a run's lease beside `removed`'s idle folder, under a registry mapping `mapped`.
-    // `lease_build_dir` starts the clean script, here absent: bash fails at once and the folder is emptied.
-    fn lease_log_beside_a_removed_repository(mapped: &str) -> (testkit::TempDir, Vec<String>) {
-        let work = testkit::TempDir::new("dwarf-unregistered");
-        let base = work.path().join("builds");
-        std::fs::create_dir_all(base.join("removed/1")).unwrap();
-        std::fs::write(base.join("removed/1.lock"), "").unwrap();
-        let map = spira_config::process::fixture_repo_map(work.path(), &[mapped]);
-        let toml = spira_config::process::fixture_toml(
-            work.path(),
-            &[
-                ("SPIRA_REPO_MAP", map.to_str().unwrap()),
-                ("SPIRA_HOME_REPO", "spira"),
-            ],
+        assert_eq!(
+            std::fs::read_dir(base.join(".released")).unwrap().count(),
+            2
         );
-        let mut vars = crate::tests::complete_vars();
-        vars.insert("SPIRA_TOML".into(), toml.display().to_string());
-        vars.insert("SPIRA_DWARF_BUILD_BASE".into(), base.display().to_string());
-        vars.insert("SPIRA_DWARF_BUILD_BUDGET_GIB".into(), "60".into());
-        let sink = Mute::default();
-        let _env = testkit::env(&[(
-            spira_config::process::TOML_ENV,
-            Some(toml.to_str().unwrap()),
-        )]);
-        // Read fresh: the process pins its first config, which is another test's.
-        spira_config::process::with_fresh(|| {
-            with_run_sink(
-                vars,
-                &NoBd,
-                Dirty(vec![]),
-                &Lc,
-                &|| 0,
-                &Seams(Default::default()),
-                &sink,
-                "",
-                |r| {
-                    r.s.bead = "sp-u".into();
-                    r.s.repo_name = "spira".into();
-                    r.lease_build_dir(work.path())
-                        .map_err(|a| format!("{a:?}"))
-                        .unwrap();
-                },
-            )
-        })
-        .unwrap();
-        let lines = sink.0.lock().unwrap().clone();
-        (work, lines)
-    }
-
-    #[test_id(tv3k2ut)]
-    #[test]
-    fn a_runs_lease_deletes_an_unregistered_repositorys_idle_folder_and_logs_why() {
-        let (work, lines) = lease_log_beside_a_removed_repository("spira");
-        let base = work.path().join("builds");
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("(repo:removed is no longer registered)")),
-            "{lines:?}"
-        );
-        assert!(
-            !base.join("removed").exists() && base.join("spira/1").is_dir(),
-            "{lines:?}"
-        );
-    }
-
-    #[test_id(tmz08a2)]
-    #[test]
-    fn a_runs_lease_logs_why_it_cannot_check_the_registry_and_deletes_nothing() {
-        let (work, lines) = lease_log_beside_a_removed_repository("another");
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("does not name the home repository \"spira\"")),
-            "{lines:?}"
-        );
-        assert!(work.path().join("builds/removed/1").is_dir(), "{lines:?}");
     }
 
     /// A session of the shipped mender rune beside one idle warm folder of its repository, with
@@ -2657,6 +2579,7 @@ pub(crate) mod verdict_run {
         vars.insert("SPIRA_REPO".into(), "shared".into());
         vars.insert("SPIRA_RUN".into(), "run/spira".into());
         vars.insert("SPIRA_DWARF_BUILD_BASE".into(), base.display().to_string());
+        crate::tests::publish_shares(&base);
         vars.insert("SPIRA_DWARF_BUILD_BUDGET_GIB".into(), "60".into());
         let _env = testkit::env(&[(
             spira_config::process::TOML_ENV,
@@ -2758,7 +2681,16 @@ pub(crate) mod verdict_run {
                     r.rune.name = "mender".into();
                 }
                 r.rune.env = declared.iter().map(|k| k.to_string()).collect();
+                r.conf.v.insert(
+                    spira_config::build_dir::BASE_ENV.into(),
+                    w.join("builds").display().to_string(),
+                );
                 if builds {
+                    spira_config::shares::publish(
+                        &w.join("builds"),
+                        &spira_config::shares::Shares { jobs: 6, tests: 3 },
+                    )
+                    .unwrap();
                     r.s.build_dir = Some(
                         spira_config::build_dir::lease_for(
                             &[w.join("builds")],
@@ -2819,6 +2751,10 @@ pub(crate) mod verdict_run {
         let env = session_env_of(true);
         assert_eq!(env.get("CARGO_BUILD_JOBS").map(String::as_str), Some("6"));
         assert_eq!(env.get("RUST_TEST_THREADS").map(String::as_str), Some("4"));
+        assert_eq!(
+            env.get("TESTENV_SUITES_AT_ONCE").map(String::as_str),
+            Some("3")
+        );
         let build = env.get("CARGO_TARGET_DIR").expect("a leased directory");
         let bases = env.get("SCCACHE_BASEDIRS").expect("base folders");
         assert!(
@@ -4388,6 +4324,7 @@ pub(crate) mod verdict_run {
                 r.rune.builds = true;
                 r.rune.reactive = true;
                 r.s.repo_name = "spira".into();
+                crate::tests::publish_shares(&root.join("build"));
                 r.conf.v.insert(
                     spira_config::build_dir::BASE_ENV.into(),
                     root.join("build").display().to_string(),
@@ -6312,6 +6249,7 @@ pub(crate) mod verdict_run {
         vars.insert("SPIRA_TOML".into(), toml.display().to_string());
         vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
         vars.insert("SPIRA_DWARF_BUILD_BASE".into(), base.display().to_string());
+        crate::tests::publish_shares(&base);
         vars.insert("SPIRA_RAPID_RECUR_THRESHOLD".into(), "3".into());
         let ledger = dir.path().join("dwarf-ledger.log");
         std::fs::write(&ledger, prior).unwrap();
