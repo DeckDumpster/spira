@@ -637,6 +637,14 @@ pub fn start_refusal(rune: &str, r: &Recheck) -> Option<String> {
     (!r.runes.contains_key(rune)).then(|| format!("{UNIT_START} {rune}: no rune in the runes"))
 }
 
+/// A rune whose start did not happen is uncalled, whatever the plan meant.
+fn leave_uncalled(carry: &mut Carry, rune: &str, why: String) {
+    carry
+        .uncalled
+        .get_or_insert_with(BTreeMap::new)
+        .insert(rune.to_string(), why);
+}
+
 /// What a `preempt` asks the runner to stop, and its log line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preempt {
@@ -936,9 +944,10 @@ impl Decide {
                     unit,
                     rune: start.rune.clone(),
                     ok: false,
-                    detail: Some(why),
+                    detail: Some(why.clone()),
                     at_ms: now_ms,
                 });
+                leave_uncalled(&mut turn.carry, &start.rune, why);
                 turn.metric(&start.rune, false);
                 continue;
             }
@@ -972,6 +981,13 @@ impl Decide {
             turn.step_leg(unit, trigger);
         }
         let ok = trigger == LegTrigger::StartOk;
+        if let Some(why) = &detail {
+            leave_uncalled(
+                &mut turn.carry,
+                &start.rune,
+                format!("{UNIT_START} {} failed: {why}", start.rune),
+            );
+        }
         turn.carry.last_start = Some(LastStart {
             unit: unit.unwrap_or_default(),
             rune: start.rune.clone(),

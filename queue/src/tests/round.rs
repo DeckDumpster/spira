@@ -4983,6 +4983,14 @@ fn a_round_recipe_red_ejects_nobody_whoever_changed_the_recipe() {
                 red.ends_with("preflight"),
                 "an absent image is no mender's to mend; {red} {movers:?}: {calls:?}"
             );
+            let settled = said(&t, "that no mend can fix; no mender is called for it")
+                && said(&t, r#"{"Unsure""#);
+            assert_eq!(
+                settled,
+                !mender,
+                "{red} {movers:?}: {:?}",
+                t.lc.calls.borrow()
+            );
         }
     }
 }
@@ -11584,6 +11592,10 @@ fn preflight_red_round(recipe: &[&str]) -> (T, String) {
     (t, batch)
 }
 
+fn said(t: &T, text: &str) -> bool {
+    t.lc.calls.borrow().iter().any(|c| c.contains(text))
+}
+
 const IMAGE_OUT: &str = "round-vm: IMAGE-ABSENT: localhost/spira-testenv:abc is not on this VM\n";
 
 /// A two-member round whose pass ends red on the image phase, `movers` naming the members whose
@@ -11767,6 +11779,12 @@ fn a_refused_mender_filing_mails_the_doors_text_once() {
         .filter(|(s, _)| s == "filing refused")
         .cloned()
         .collect();
+    assert!(
+        said(&t, "could not be filed: bead: refusing: contradicts law-x")
+            && !said(&t, r#"{"Unsure""#),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
     assert_eq!(mails.len(), 1, "{:?}", t.lib.mails.borrow());
     assert!(
         mails[0].1.contains("mend test-z.sh red in pass")

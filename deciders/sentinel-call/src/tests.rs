@@ -416,6 +416,7 @@ fn a_start_that_failed_ends_its_leg_and_is_recorded_with_its_detail_and_counted_
     assert!(d.carry.in_flight.is_empty() && d.carry.legs.is_empty());
     let last = d.carry.last_start.clone().unwrap();
     assert_eq!((last.ok, last.detail.as_deref()), (false, Some("no slot")));
+    assert!(d.carry.uncalled.as_ref().unwrap()["builder"].ends_with("failed: no slot"));
     assert!(requests(&d, METRIC)[0].input.contains("failed"));
     assert_eq!(d.next_wake_ms, None);
 }
@@ -1019,6 +1020,7 @@ fn a_start_the_recheck_refuses_is_not_asked_for_and_is_recorded_and_counted_fail
             (last.ok, last.detail),
             (false, Some(format!("{UNIT_START} builder: {why}")))
         );
+        assert_eq!(d.carry.uncalled.as_ref().unwrap()["builder"], format!("{UNIT_START} builder: {why}"));
         assert!(requests(&d, METRIC)[0].input.contains("failed"));
         assert_eq!(d.next_wake_ms, None);
     }
