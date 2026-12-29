@@ -3775,6 +3775,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spira-config",
+ "spira-ctrl",
  "spira-otel",
  "spira-pub",
  "spira-store",
