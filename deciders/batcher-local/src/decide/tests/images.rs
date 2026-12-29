@@ -188,3 +188,69 @@ fn an_executor_that_has_not_yet_the_image_past_the_wall_is_not_a_failed_build() 
     assert_eq!(names(&past), [NOTE_LEFT_OUT]);
     assert!(!rc(&past.carry).images[TAG].failed);
 }
+
+/// `b1` and `b2`'s round, its open refused for want of the one image their changes make together.
+fn waiting_on_joint_image() -> Decision<Kept> {
+    let refused = Opened {
+        refused: ["b1", "b2"]
+            .map(|id| (id.into(), IMAGE_ABSENT.into(), "no image".into()))
+            .into(),
+        images: ["b1", "b2"]
+            .map(|id| (id.to_string(), TAG.to_string()))
+            .into(),
+        built: [(
+            TAG.to_string(),
+            ImageOf {
+                rev: "merged".into(),
+                of: vec!["b1".into(), "b2".into()],
+            },
+        )]
+        .into(),
+        ..Opened::default()
+    };
+    reply(&round_assembled(&["b1", "b2"]), ROUND_OPEN, ok(&refused))
+}
+
+#[test_id(t1qg7vk)]
+#[test]
+fn a_joint_image_is_built_from_the_merged_commit_and_its_failure_sends_nobody_back() {
+    let d = waiting_on_joint_image();
+    assert_eq!(leg_asked(&d, IMAGE_BUILD).head, "merged");
+
+    let failed = build_ran(&d.carry, Exit::Code(1), "step 3 failed");
+    assert_eq!(names(&failed), [IMAGE_CLEAN]);
+    assert!(rc(&failed.carry).images.is_empty());
+
+    let first = observed(&failed.carry, pooled(&["b1", "b2"]));
+    assert_eq!(leg_asked(&first, ASSEMBLE).members, members(&["b1"]));
+    assert!(leg_asked(&first, NOTE_LEFT_OUT).why.contains("b2"));
+
+    let next = observed(&failed.carry, pooled(&["b2"]));
+    assert_eq!(leg_asked(&next, ASSEMBLE).members, members(&["b2"]));
+    assert!(rc(&next.carry).image_turn.is_empty());
+}
+
+#[test_id(t4mzp2e)]
+#[test]
+fn a_merged_image_of_one_member_that_fails_sends_that_member_back_at_its_own_tip() {
+    let refused = Opened {
+        refused: vec![("b1".into(), IMAGE_ABSENT.into(), "no image".into())],
+        images: [("b1".to_string(), TAG.to_string())].into(),
+        built: [(
+            TAG.to_string(),
+            ImageOf {
+                rev: "merged".into(),
+                of: vec!["b1".into()],
+            },
+        )]
+        .into(),
+        ..Opened::default()
+    };
+    let waiting = reply(&round_assembled(&["b1"]), ROUND_OPEN, ok(&refused));
+    let failed = build_ran(&waiting.carry, Exit::Code(1), "step 3 failed");
+    let rework = leg_asked(&failed, IMAGE_REWORK);
+    assert_eq!(
+        (rework.members, rework.head.as_str()),
+        (members(&["b1"]), "merged")
+    );
+}

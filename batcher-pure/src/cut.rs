@@ -88,6 +88,10 @@ pub enum Cause {
         /// Some of the members ahead are of an open round below this one.
         stacked: bool,
     },
+    /// The testenv image of it and `first` together did not build; `first` is tried alone first.
+    ImageTurn {
+        first: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -123,6 +127,7 @@ impl LeftOut {
             Cause::Partner { .. } => "conflict-partner".into(),
             Cause::KeptSuspect { .. } => "kept-suspect".into(),
             Cause::Conflicted { .. } => "merge-conflict".into(),
+            Cause::ImageTurn { .. } => "image-turn".into(),
         }
     }
 
@@ -180,6 +185,10 @@ impl LeftOut {
             Cause::NoContentRow => (
                 "the content store returned no row for it".into(),
                 "a readable content row for the bead readmits it".into(),
+            ),
+            Cause::ImageTurn { first } => (
+                format!("the testenv image of it and {first} together did not build, so {first} is tried alone first"),
+                format!("{first} landing or going back readmits it, and its image is asked for against the new base"),
             ),
             Cause::Refused { kind } => (
                 format!("queue round open refused it ({kind}) at this tip and base"),

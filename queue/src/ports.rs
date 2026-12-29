@@ -169,6 +169,8 @@ pub trait Git {
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> bool;
     /// `merge-base <a> <b>`; None when they share no history.
     fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Option<String>;
+    /// The tree of `tip` merged onto `base` in memory; None when they do not merge cleanly.
+    fn merged_tree(&self, repo: &Path, base: &str, tip: &str) -> Option<String>;
     /// Merging `tip` onto `base` in memory: None when it merges cleanly, else the conflicting paths.
     fn base_conflict_paths(&self, repo: &Path, base: &str, tip: &str) -> Option<Vec<String>>;
     /// A commit on `onto` that undoes `parent..commit`, made with no worktree: the tree of

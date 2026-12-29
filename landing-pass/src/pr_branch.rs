@@ -542,6 +542,9 @@ mod tests {
         fn log_grep(&self, _: &Path, _: &str, _: &[String]) -> Option<String> {
             None
         }
+        fn merged_tree(&self, _: &Path, _: &str, _: &str) -> Option<String> {
+            None
+        }
         fn merge_base(&self, _: &Path, _: &str, _: &str) -> Option<String> {
             None
         }
@@ -1280,6 +1283,9 @@ mod tests {
             }
             fn log_grep(&self, r: &Path, g: &str, refs: &[String]) -> Option<String> {
                 self.0.log_grep(r, g, refs)
+            }
+            fn merged_tree(&self, r: &Path, a: &str, b: &str) -> Option<String> {
+                self.0.merged_tree(r, a, b)
             }
             fn merge_base(&self, r: &Path, a: &str, b: &str) -> Option<String> {
                 self.0.merge_base(r, a, b)

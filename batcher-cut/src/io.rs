@@ -4527,13 +4527,17 @@ pub fn round_open(env: &Env, repo: &Repo, wt: &Path, members: &[Member]) -> Resu
 }
 
 /// One member a refused `queue round open` named as not admitted, from its typed stdout record
-/// (`refused=<id> kind=<kind> [image=<tag>] [executor=<adapter>] why=<line>`, `queue::ops::round::refused_record`).
+/// (`refused=<id> kind=<kind> [image=<tag> rev=<sha> of=<ids>] [executor=<adapter>] why=<line>`, `queue::ops::round::refused_record`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub id: String,
     pub kind: String,
     /// The testenv tag an `image-absent` refusal needs.
     pub image: Option<String>,
+    /// The commit that image is built from.
+    pub rev: Option<String>,
+    /// The unlanded members whose changes make that image up.
+    pub of: Vec<String>,
     /// The round executor that lacks that image, when the repository names one.
     pub executor: Option<String>,
     pub why: String,
@@ -4549,11 +4553,21 @@ pub fn parse_refused(out: &str) -> Vec<Refused> {
             let (kind, executor) = kind
                 .split_once(" executor=")
                 .map_or((kind, None), |(k, ex)| (k, Some(ex.trim().to_string())));
+            let (kind, of) = kind
+                .split_once(" of=")
+                .map_or((kind, Vec::new()), |(k, ids)| {
+                    (k, ids.trim().split(',').map(str::to_string).collect())
+                });
+            let (kind, rev) = kind
+                .split_once(" rev=")
+                .map_or((kind, None), |(k, sha)| (k, Some(sha.trim().to_string())));
             let (kind, image) = kind
                 .split_once(" image=")
                 .map_or((kind, None), |(k, tag)| (k, Some(tag.trim().to_string())));
             Some(Refused {
                 image,
+                rev,
+                of,
                 executor,
                 id: id.trim().to_string(),
                 kind: kind.trim().to_string(),
@@ -7036,7 +7050,7 @@ mod refused_record_tests {
     #[test_id(tzmz4t6)]
     #[test]
     fn a_refusal_record_carries_the_image_and_the_executor_that_lacks_it() {
-        let out = "refused=sp-a kind=image-absent image=tagz executor=adapter-x why=sp-a: needs it\nrefused=sp-b kind=image-absent image=tagy why=sp-b: needs it\n";
+        let out = "refused=sp-a kind=image-absent image=tagz rev=c0de of=sp-a,sp-b executor=adapter-x why=sp-a: needs it\nrefused=sp-b kind=image-absent image=tagy why=sp-b: needs it\n";
         let got = parse_refused(out);
         assert_eq!(
             got.iter()
@@ -7048,6 +7062,8 @@ mod refused_record_tests {
             ]
         );
         assert_eq!(got[0].kind, "image-absent");
+        assert_eq!(got[0].rev.as_deref(), Some("c0de"));
+        assert_eq!(got[0].of, ["sp-a", "sp-b"]);
     }
 }
 

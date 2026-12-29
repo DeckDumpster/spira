@@ -80,6 +80,8 @@ pub trait Git {
     fn log_grep(&self, repo: &Path, grep: &str, refs: &[String]) -> Option<String>;
     /// `git merge-base <a> <b>`; None when there is no common ancestor (or git fails).
     fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Option<String>;
+    /// The tree of `tip` merged onto `base` in memory; None when they do not merge cleanly.
+    fn merged_tree(&self, repo: &Path, base: &str, tip: &str) -> Option<String>;
     /// `git diff --name-only <from> <to>`; None when git cannot tell.
     fn changed_paths(&self, repo: &Path, from: &str, to: &str) -> Option<Vec<String>>;
     /// `git log --format=%s <range> [-- <paths…>]`.

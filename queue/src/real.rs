@@ -285,6 +285,23 @@ impl Git for RealGit {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     }
+    fn merged_tree(&self, repo: &Path, base: &str, tip: &str) -> Option<String> {
+        stdout_of(
+            git(repo)
+                .args([
+                    "-c",
+                    &format!("attr.tree={base}"),
+                    "merge-tree",
+                    "--write-tree",
+                    "--no-messages",
+                    base,
+                    tip,
+                ])
+                .stderr(Stdio::null()),
+        )
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    }
     fn base_conflict_paths(&self, repo: &Path, base: &str, tip: &str) -> Option<Vec<String>> {
         let o = git(repo)
             .args([

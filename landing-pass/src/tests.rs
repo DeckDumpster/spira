@@ -69,6 +69,8 @@ impl Beads for FakeBeads {
 
 #[derive(Default)]
 struct FakeGit {
+    /// `merged_tree` by tip; a tip not listed does not merge.
+    merged_trees: RefCell<HashMap<String, String>>,
     /// Files every revision holds, by path.
     files: RefCell<HashMap<String, String>>,
     conflicting: RefCell<HashSet<String>>,
@@ -212,6 +214,9 @@ impl Git for FakeGit {
     }
     fn log_grep(&self, _: &Path, g: &str, _: &[String]) -> Option<String> {
         self.grep.borrow().get(g).cloned()
+    }
+    fn merged_tree(&self, _: &Path, _: &str, tip: &str) -> Option<String> {
+        self.merged_trees.borrow().get(tip).cloned()
     }
     fn merge_base(&self, _: &Path, _: &str, _: &str) -> Option<String> {
         self.fork.borrow().clone()
@@ -2466,6 +2471,9 @@ fn a_branch_gone_mid_pass_is_never_evidence_of_unlanded_work() {
         fn log_grep(&self, r: &Path, g: &str, refs: &[String]) -> Option<String> {
             self.0.log_grep(r, g, refs)
         }
+        fn merged_tree(&self, r: &Path, a: &str, b: &str) -> Option<String> {
+            self.0.merged_tree(r, a, b)
+        }
         fn merge_base(&self, r: &Path, a: &str, b: &str) -> Option<String> {
             self.0.merge_base(r, a, b)
         }
@@ -4141,7 +4149,12 @@ fn a_local_tip_changing_a_tag_input_whose_image_is_absent_is_left_submitted_and_
         ImageCheck::Absent("tagz".into()),
         &["flake.lock"],
     );
+    h.git
+        .merged_trees
+        .borrow_mut()
+        .insert("t1".into(), "mt1".into());
     h.run();
+    assert_eq!(*h.tools.image_checks.borrow(), vec!["mt1".to_string()]);
     assert!(
         h.lc.certified.borrow().is_empty(),
         "{:?}",

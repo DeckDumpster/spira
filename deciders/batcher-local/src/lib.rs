@@ -885,6 +885,10 @@ pub struct RepoCarry {
     /// The testenv images refused members wait on, by tag: each is built once.
     #[serde(default)]
     pub images: BTreeMap<String, ImageWant>,
+    /// Members of an image that failed to build together, in rank order: only the first is cut
+    /// until it has landed or gone back.
+    #[serde(default)]
+    pub image_turn: Vec<String>,
     /// The base the round was re-certified on after a base-moved land refusal: at most once per
     /// base change.
     #[serde(default)]
@@ -1082,9 +1086,12 @@ pub struct NoOutcome {
 /// One testenv image refused members need.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageWant {
-    /// The member tip the image is built from.
+    /// The commit the image is built from.
     pub tip: String,
     pub members: Vec<String>,
+    /// The members whose changes make the image up: a failure of more than one charges nobody.
+    #[serde(default)]
+    pub of: Vec<String>,
     /// The key of the build's unit while no result of it has come.
     pub unit: Option<String>,
     pub failed: bool,
@@ -1473,6 +1480,16 @@ pub struct Opened {
     /// The round executor that lacks each image-absent member's image, by member id.
     #[serde(default)]
     pub executors: BTreeMap<String, String>,
+    /// What each refused tag is built from, by tag.
+    #[serde(default)]
+    pub built: BTreeMap<String, ImageOf>,
+}
+
+/// The commit an image is built from and the unlanded members whose changes make it up.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageOf {
+    pub rev: String,
+    pub of: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3143,7 +3160,7 @@ impl Machine<'_> {
                 })
                 .collect()
         };
-        let (repo, refused, refused_out) = self.without_refused(repo);
+        let (repo, refused, refused_out) = self.without_refused(repo, &held);
         let repo = Repo {
             pool: repo
                 .pool
@@ -3773,14 +3790,22 @@ impl Machine<'_> {
 
     /// `id`, refused for want of `tag` at `tip` on `executor`, waits for the executor to hold it;
     /// no build starts here for an image this host's store is not asked for.
-    pub fn await_executor_image(&mut self, tag: &str, id: &str, tip: &str, executor: &str) {
+    pub fn await_executor_image(
+        &mut self,
+        tag: &str,
+        id: &str,
+        tip: &str,
+        image: ImageOf,
+        executor: &str,
+    ) {
         if self.join_image_want(tag, id, tip) {
             return;
         }
         self.rc.images.insert(
             tag.to_string(),
             ImageWant {
-                tip: tip.to_string(),
+                tip: image.rev,
+                of: image.of,
                 members: vec![id.to_string()],
                 unit: None,
                 failed: false,
@@ -3792,12 +3817,13 @@ impl Machine<'_> {
     }
 
     /// `id`, refused for want of `tag` at `tip`, joins that tag's want; only a new want builds.
-    pub fn want_image(&mut self, tag: &str, id: &str, tip: &str) {
+    pub fn want_image(&mut self, tag: &str, id: &str, tip: &str, image: ImageOf) {
         if self.join_image_want(tag, id, tip) {
             return;
         }
         let want = ImageWant {
-            tip: tip.to_string(),
+            tip: image.rev,
+            of: image.of,
             members: vec![id.to_string()],
             unit: Some(image_unit_key(self.repo, tag)),
             failed: false,
@@ -3815,13 +3841,20 @@ impl Machine<'_> {
         let Some(want) = self.rc.images.get_mut(tag) else {
             return;
         };
+        if want.of.len() > 1 {
+            self.take_image_turns(tag, how);
+            return;
+        }
         want.unit = None;
         want.failed = true;
         let members: Vec<(String, String)> = want
             .members
             .iter()
-            .filter(|id| want.tips.get(*id) == Some(&want.tip))
-            .map(|id| (id.clone(), want.tip.clone()))
+            .filter(|id| match want.of.first() {
+                Some(of) => *id == of,
+                None => want.tips.get(*id) == Some(&want.tip),
+            })
+            .filter_map(|id| Some((id.clone(), want.tips.get(id)?.clone())))
             .collect();
         if !members.is_empty() {
             self.acts.push(
@@ -3839,6 +3872,23 @@ impl Machine<'_> {
             );
         }
         eprintln!("{NAME} {}: testenv image build for localhost/spira-testenv:{tag} failed ({how}); {} stay(s) out of the cut — build it by hand from a checkout of {} with `{}`", self.repo, want.members.join(", "), want.tip, round_codes::HAND_BUILD);
+    }
+
+    /// The image of several members did not build: nobody goes back, the want is forgotten and
+    /// its members are asked for one at a time, in the order they were ranked.
+    fn take_image_turns(&mut self, tag: &str, how: &str) {
+        let Some(want) = self.rc.images.remove(tag) else {
+            return;
+        };
+        self.rc.refused.retain(|id, (_, _, kind)| {
+            kind != IMAGE_ABSENT || !(want.members.contains(id) || want.of.contains(id))
+        });
+        for id in &want.of {
+            if !self.rc.image_turn.contains(id) {
+                self.rc.image_turn.push(id.clone());
+            }
+        }
+        eprintln!("{NAME} {}: testenv image build for localhost/spira-testenv:{tag} of {} together failed ({how}); nobody goes back, and they are tried one at a time", self.repo, want.of.join(", "));
     }
 
     /// A build with no result past the wall is stopped and failed, and so is a green one whose
@@ -3889,13 +3939,31 @@ impl Machine<'_> {
 
     /// `repo` without the members `queue round open` refused at their current tip and base, and
     /// a line naming each; a refusal whose tip or base has moved since is forgotten.
-    pub fn without_refused(&mut self, repo: &Repo) -> (Repo, Vec<String>, Vec<cut::LeftOut>) {
+    pub fn without_refused(
+        &mut self,
+        repo: &Repo,
+        in_rounds: &[&str],
+    ) -> (Repo, Vec<String>, Vec<cut::LeftOut>) {
         self.rc.refused.retain(|id, (tip, base, _)| {
             repo.pool.iter().any(|m| &m.id == id && &m.tip == tip) && base == &repo.base_sha
         });
         self.readmit_imaged(repo);
+        self.rc.image_turn.retain(|id| {
+            in_rounds.contains(&id.as_str()) || repo.pool.iter().any(|m| &m.id == id)
+        });
+        if self.rc.image_turn.len() < 2 {
+            self.rc.image_turn.clear();
+        }
         let refused = &self.rc.refused;
-        let why = repo
+        let turn = &self.rc.image_turn;
+        let waits = |id: &String| turn.iter().skip(1).any(|w| w == id);
+        let waiting: Vec<(&Member, &String)> = repo
+            .pool
+            .iter()
+            .filter(|m| waits(&m.id) && !refused.contains_key(&m.id))
+            .filter_map(|m| Some((m, turn.first()?)))
+            .collect();
+        let why: Vec<String> = repo
             .pool
             .iter()
             .filter_map(|m| {
@@ -3906,6 +3974,9 @@ impl Machine<'_> {
                     )
                 })
             })
+            .chain(waiting.iter().map(|(m, first)| {
+                format!("{}: waiting for {first} to be tried alone on its image", m.id)
+            }))
             .collect();
         let left = repo
             .pool
@@ -3917,11 +3988,18 @@ impl Machine<'_> {
                     cause: cut::Cause::Refused { kind: kind.clone() },
                 })
             })
+            .chain(waiting.iter().map(|(m, first)| cut::LeftOut {
+                id: m.id.clone(),
+                tip: m.tip.clone(),
+                cause: cut::Cause::ImageTurn {
+                    first: (*first).clone(),
+                },
+            }))
             .collect();
         let pool = repo
             .pool
             .iter()
-            .filter(|m| !refused.contains_key(&m.id))
+            .filter(|m| !refused.contains_key(&m.id) && !waits(&m.id))
             .cloned()
             .collect();
         (
@@ -4401,9 +4479,13 @@ impl Machine<'_> {
                 .refused
                 .insert(id.clone(), (tip.clone(), landing.clone(), kind.clone()));
             if let Some(tag) = opened.images.get(id).filter(|_| kind == IMAGE_ABSENT) {
+                let image = opened.built.get(tag).cloned().unwrap_or_else(|| ImageOf {
+                    rev: tip.clone(),
+                    of: vec![id.clone()],
+                });
                 match opened.executors.get(id) {
-                    Some(executor) => self.await_executor_image(tag, id, &tip, executor),
-                    None => self.want_image(tag, id, &tip),
+                    Some(executor) => self.await_executor_image(tag, id, &tip, image, executor),
+                    None => self.want_image(tag, id, &tip, image),
                 }
             }
         }
