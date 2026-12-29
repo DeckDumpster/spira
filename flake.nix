@@ -11,8 +11,8 @@
   # systemd's own tools (they must match the running systemd), the rustup toolchain
   # rust-toolchain.toml pins, nix itself (it builds this env), podman and bwrap (only binaries an
   # AppArmor profile names may create user namespaces, and a /nix/store copy has no profile), and
-  # /bin/bash and /usr/bin/env (reached by absolute path), and a static busybox (round-vm builds
-  # throwaway container images from the host's own).
+  # /bin/bash and /usr/bin/env (reached by absolute path), and a static busybox (round-vm's
+  # rootless-Docker probe and tests make throwaway container images of the host's own).
   description = "spira-env: pinned third-party tools for the Spira harness";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

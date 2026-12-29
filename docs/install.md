@@ -40,7 +40,8 @@ else.
   `podman`: the stack's units run it, and `doctor` fails without it. With `docker`, they run the Docker client
   instead (below).
 - For development, `bwrap` and `podman`.
-- To run `round-vm`'s real-daemon tests, a static `busybox`: the container they run is made of the host's own.
+- A static `busybox` in the round VM, for a repository that declares `docker-rootless`, and for `round-vm`'s real-daemon
+  tests: each makes a throwaway container image of the host's own.
 
 Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
 `/nix/store` copy of `bwrap` or `podman` has no profile.

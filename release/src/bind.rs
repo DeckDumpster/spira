@@ -145,7 +145,7 @@ pub struct Ports<'a> {
 
 fn instead(release: &str) -> String {
     format!(
-        "run `release bind` with the commit of the harness repository that holds exactly the source of {release}'s tarball; nothing was recorded"
+        "run `release bind` with the commit of the harness repository that holds exactly the source of {release}'s tarball, or, for a tarball an older release program packed, with the `release` program it carries; nothing was recorded"
     )
 }
 

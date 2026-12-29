@@ -480,6 +480,9 @@ BD = {"bd", "bd-embedded", "bdq"}
 PREFIX = {"sudo", "env", "timeout", "nohup", "nice", "command", "exec", "time", "xargs"}
 ARGFLAGS = {"-u", "-g", "-U", "-C", "-n", "-s", "-k"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+SHELLS = ("bash", "sh", "zsh", "dash", "ksh")
+# The command reading a heredoc is a shell, so its body runs.
+FEEDS_SHELL = re.compile(r"(^|[\s;&|(/])(%s)(\s+-\S+)*\s*$" % "|".join(SHELLS))
 def strip_heredocs(text):
     out, end, keep = [], None, False
     for line in text.replace("\\\n", " ").split("\n"):
@@ -493,7 +496,7 @@ def strip_heredocs(text):
         m = re.search(r"<<-?\s*[\"\x27]?([A-Za-z0-9_]+)[\"\x27]?", line)
         if m:
             end = m.group(1)
-            keep = re.search(r"\b(bash|sh|zsh|dash|ksh)\b", line[:m.start()]) is not None
+            keep = FEEDS_SHELL.search(line[:m.start()]) is not None
     return " ; ".join(out)
 def segments(text):
     text = text.replace("`", " ; ").replace("$(", " ; ")
@@ -515,13 +518,49 @@ def segments(text):
     return segs
 # `world`, `world status` and its usage only read; a redirection is not an argument.
 def reads_only(args):
-    words = []
-    for k, w in enumerate(args):
-        if set(w) <= set("<>&") or (w.isdigit() and k + 1 < len(args) and args[k + 1][:1] in "<>"):
-            break
-        words.append(w)
+    words, k = [], 0
+    while k < len(args):
+        w = args[k]
+        if set(w) <= set("<>&"):
+            k += 2
+            continue
+        if not (w.isdigit() and k + 1 < len(args) and args[k + 1][:1] in ("<", ">")):
+            words.append(w)
+        k += 1
     return not words or words[0] in ("status", "--help", "-h")
+# The shell runs a substitution inside double quotes; the lexer reads it as part of one word.
+def quoted_substitutions(text):
+    found, quoted, i = [], False, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "\"":
+            quoted = not quoted
+        elif c == "\x27" and not quoted:
+            end = text.find(c, i + 1)
+            i = len(text) if end < 0 else end
+        elif quoted and c == "`":
+            end = text.find(c, i + 1)
+            end = len(text) if end < 0 else end
+            found.append(text[i + 1:end])
+            i = end
+        elif quoted and text.startswith("$(", i):
+            level, j = 1, i + 2
+            while j < len(text) and level:
+                level += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            found.append(text[i + 2:j - 1 if not level else j])
+            i = j - 1
+        i += 1
+    return found
 def hit(text, depth=0):
+    if depth < 3:
+        for inner in quoted_substitutions(text):
+            found = hit(inner, depth + 1)
+            if found:
+                return found
     for toks in segments(text):
         i = 0
         while i < len(toks):
@@ -545,7 +584,7 @@ def hit(text, depth=0):
         if name == "slay" or (name == "world" and not reads_only(rest)):
             return name
         flag = [k for k, w in enumerate(rest) if re.match(r"^-[a-z]*c$", w)]
-        if name in ("bash", "sh", "zsh", "dash", "ksh") and flag and depth < 3:
+        if name in SHELLS and flag and depth < 3:
             j = flag[0]
             found = hit(strip_heredocs(rest[j + 1]), depth + 1) if j + 1 < len(rest) else ""
             if found:

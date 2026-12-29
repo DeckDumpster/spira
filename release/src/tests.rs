@@ -12280,6 +12280,7 @@ fn refused_bind(git: &FakeGit, tarball: &dyn Unpack) -> String {
         "{why}"
     );
     assert!(why.contains("release bind"), "names its exit: {why}");
+    assert!(why.contains("the `release` program it carries"), "{why}");
     why
 }
 
@@ -12323,6 +12324,14 @@ fn a_binding_is_refused_naming_the_path_when_the_commit_differs_from_the_tarball
                 std::os::unix::fs::symlink("elsewhere", r.join("AGENTS.md")).unwrap();
             }),
             "AGENTS.md: symlink target differs",
+        ),
+        (
+            "a link only an older packer added",
+            bound_git(),
+            packed(|r| {
+                std::os::unix::fs::symlink("../bin/tool", r.join("spira/tool.sh")).unwrap();
+            }),
+            "spira/tool.sh: added",
         ),
         (
             "a generated config file with other content",
