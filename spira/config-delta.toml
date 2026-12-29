@@ -335,6 +335,7 @@ lc_retry_backoff_ms = 50
 lc_retry_backoff_max_ms = 1000
 lc_retry_budget_ms = 30000
 gate_judge_deadline_secs = 600
+gate_judge_model = "claude-opus-5-5"
 hold_diagnosis_deadline_secs = 900
 hold_diagnosis_fallback = true
 disk_paths = "/"
@@ -361,6 +362,7 @@ runtime_hel_reap_terminal_secs = 1200
 runtime_sweep_tsd_secs = 15600
 gate_io_some_avg10_max = "20"
 test_review_armed = false
+test_review_model = "claude-opus-5-5"
 test_review_cutoff_secs = 90
 heimdall_sight_secs = 120
 heimdall_broker_secs = 120
@@ -431,3 +433,8 @@ lc_backup_max_age = 50400
 lc_backup_db = "spira"
 mail_readers = "concierge="
 runtime_intake_gh_secs = 60
+
+[persona]
+
+[persona.root-cause]
+model = "claude-opus-5-5"
