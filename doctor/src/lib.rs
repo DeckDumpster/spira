@@ -334,11 +334,17 @@ fn conf_display(w: &dyn World) -> String {
 // ============================================================================ release tools
 
 pub fn check_release_tools(w: &dyn World) -> Vec<Line> {
-    // world.sh is the `world` binary now (sp-6onps) and mail.sh is the `mail` binary now
-    // (sp-ooh1k); deps.toml's release tier already names both (alongside ctrl/dwarves/
-    // slay) -- deps_list_release() covers all of them without a hand-written suffix
-    // entry. gate.sh is still bash and stays listed by hand.
-    let mut tools = w.deps_list_release();
+    let mut tools = match w.spira_programs() {
+        Ok(t) if !t.is_empty() => t,
+        read => {
+            return vec![fail(
+                "cannot tell which Spira programs this release should have",
+                read.err()
+                    .unwrap_or_else(|| "its workspace declares no program".to_string()),
+            )]
+        }
+    };
+    // A script, so no manifest declares it.
     tools.push("gate.sh".to_string());
     let mut missing = String::new();
     for t in &tools {
@@ -903,7 +909,7 @@ pub fn check_duckdb(w: &dyn World) -> Vec<Line> {
     } else {
         vec![fail(
             "duckdb is not on PATH",
-            "tsd-query.sh refuses every query until this is installed. See deps.toml's duckdb entry.",
+            "tsd-query.sh refuses every query until this is installed. spira-env carries it: re-run install.",
         )]
     }
 }
@@ -990,7 +996,7 @@ pub fn check_host_cargo_config(w: &dyn World) -> Vec<Line> {
 
 // ============================================================================ compilation cache
 
-/// sp-xjnzl: `sccache` present (see deps.toml) is not the same question as `sccache` built
+/// sp-xjnzl: `sccache` present is not the same question as `sccache` built
 /// with the backend the host and every round-vm now share — a binary installed with
 /// `cargo install sccache --locked` alone (no `--features webdav`) runs and passes every
 /// ordinary cache check, and silently never speaks WebDAV. The install command that is
@@ -1000,10 +1006,8 @@ const SCCACHE_INSTALL: &str =
     "cargo install sccache --locked --no-default-features --features webdav";
 
 pub fn check_sccache(w: &dyn World) -> Vec<Line> {
-    // Same gate as check_operator_channel: sccache is deps.toml's "operator" tier, not
-    // "runtime" — a fixture container (SPIRA_OPERATED=0) is deliberately without it
-    // (deps.toml's own waiver: "the fixture sets SPIRA_BUILD_CACHE=off ... on purpose
-    // instead of being refused"), so absence there is a WARN, not a FAIL. A real,
+    // Same gate as check_operator_channel: a fixture container (SPIRA_OPERATED=0) is
+    // deliberately without sccache, so absence there is a WARN, not a FAIL. A real,
     // operated box gets FAIL — the same box check_sccache was written for.
     let operated = w.env("SPIRA_OPERATED").map(|v| v != "0").unwrap_or(true);
     let make = |msg: String, detail: String| -> Line {
@@ -1016,7 +1020,7 @@ pub fn check_sccache(w: &dyn World) -> Vec<Line> {
     let Some(bin) = w.which("sccache") else {
         return vec![make(
             "sccache is not on PATH".into(),
-            format!("every build refuses rather than compile every dependency cold (sp-z61hj). See deps.toml's sccache entry. Install: {SCCACHE_INSTALL}"),
+            format!("every build refuses rather than compile every dependency cold (sp-z61hj). Install: {SCCACHE_INSTALL}"),
         )];
     };
     let Some(help) = w.sccache_help() else {
@@ -1490,7 +1494,7 @@ pub fn check_dovecot_dropin(w: &dyn World) -> Vec<Line> {
     )]
 }
 
-/// The agent client is optional (deps.toml), so a host without one is a choice, not a fault.
+/// The agent client is optional, so a host without one is a choice, not a fault.
 fn no_agent_client(w: &dyn World) -> bool {
     w.which("claude").is_none()
 }
@@ -1970,9 +1974,8 @@ pub fn check_dangling_bin_links(w: &dyn World) -> Vec<Line> {
 }
 
 /// Reports, never builds (`law-detect-drift-never-install`): the flake digest stamped beside the
-/// installed spira-env against this release's, and any tool `deps.toml` marks as provided by it
-/// that the env lacks, that resolves from outside it, or that carries a `dev:` commit-stamped
-/// version. Runs no `nix`: an evaluation outlasts every call deadline.
+/// installed spira-env against this release's, and any program in that env whose name resolves to
+/// a copy outside it, with that copy's `dev:` commit-stamped version. Runs no `nix`: an evaluation outlasts every call deadline.
 pub fn check_spira_env(w: &dyn World) -> Vec<Line> {
     let mut out = Vec::new();
     let installed = w.spira_env_installed();
@@ -1993,24 +1996,33 @@ pub fn check_spira_env(w: &dyn World) -> Vec<Line> {
             },
         }),
     }
+    // With no env at all, the one "not installed" line says it for every program.
+    if installed.is_none() {
+        return out;
+    }
     let env_bin = spira_config::spira_env_bin(&w.env("HOME").unwrap_or_default());
-    for name in w.deps_provided_by_spira_env() {
-        // With no env at all, the one "not installed" line says it for every tool.
-        if installed.is_some() && !w.env_file_exists(&name) {
+    let programs = match w.spira_env_programs() {
+        Ok(p) if !p.is_empty() => p,
+        read => {
             out.push(warn(
-                format!("{name} is provided by spira-env but {env_bin}/{name} does not exist: the env is older than this release's flake"),
-                "",
+                "cannot tell which of spira-env's programs are shadowed on PATH",
+                read.err()
+                    .unwrap_or_else(|| format!("{env_bin} holds no program")),
             ));
+            return out;
         }
+    };
+    for name in programs {
         let Some(found) = w.which(&name) else {
             continue;
         };
-        if !found.starts_with(&env_bin) {
-            out.push(warn(
-                format!("{name} resolves to {}, outside spira-env", found.display()),
-                format!("spira-env's {env_bin}/{name} is shadowed on PATH; remove the stray binary or put {env_bin} first."),
-            ));
+        if found.starts_with(&env_bin) {
+            continue;
         }
+        out.push(warn(
+            format!("{name} resolves to {}, outside spira-env", found.display()),
+            format!("spira-env's {env_bin}/{name} is shadowed on PATH; remove the stray binary or put {env_bin} first."),
+        ));
         if w.tool_version_line(&found)
             .is_some_and(|v| v.contains("dev:"))
         {
