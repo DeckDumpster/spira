@@ -29,8 +29,12 @@ impl TempDir {
     /// share a `/tmp` (containers each have their own pids) never share a directory or delete
     /// each other's on drop.
     pub fn new(tag: &str) -> TempDir {
+        TempDir::new_in(&std::env::temp_dir(), tag)
+    }
+
+    /// [`TempDir::new`] under `root`, for a test that needs a particular filesystem.
+    pub fn new_in(root: &Path, tag: &str) -> TempDir {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir();
         loop {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
