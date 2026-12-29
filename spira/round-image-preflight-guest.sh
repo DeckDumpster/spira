@@ -7,7 +7,8 @@
 #
 # Only what a container cannot do is replaced: systemd units, the nix daemon install, testenv's
 # nested image build, the prune of that nested store and the root trim. Every cargo and rustup
-# step runs for real.
+# step runs for real. The one install the image already carries ($SPIRA_PREFLIGHT_INSTALLED) is
+# not run again.
 
 # covers: spira/round-image-preflight.sh spira/round-image-preflight-guest.sh
 set -euo pipefail
@@ -52,6 +53,15 @@ exec /usr/bin/podman "$@"
 SHIM
 # No daemon runs here, so the recipe's check of the one it started is answered for it.
 printf '#!/bin/sh\necho "[\\"name=rootless\\"]"\n' > /usr/local/bin/docker
+if [ -n "${SPIRA_PREFLIGHT_INSTALLED:-}" ]; then
+    cat > /usr/local/bin/apt-get <<'APT'
+#!/bin/sh
+set -f
+[ "apt-get $*" != "$(echo $SPIRA_PREFLIGHT_INSTALLED)" ] || { echo "preflight: these packages are in the cached image"; exit 0; }
+exec "${SPIRA_PREFLIGHT_APT:-/usr/bin/apt-get}" "$@"
+APT
+    chmod +x /usr/local/bin/apt-get
+fi
 mkdir -p /etc/systemd/user
 chmod +x /usr/local/bin/systemctl /usr/local/bin/fstrim /usr/local/bin/podman /usr/local/bin/docker
 
@@ -72,11 +82,6 @@ chmod +x "$nix_bin/nix"
 cd /root/tree
 # The container image's own apt hook deletes downloaded .debs mid-install; the real build has none.
 rm -f /etc/apt/apt.conf.d/docker-clean
-if [ -f /install.sh ]; then
-    echo install > /phase
-    bash /install.sh
-    echo setup > /phase
-fi
 bash -x round-vm/ami-setup.sh /root/tree "$toolchain" /root/.cargo
 
 # Names the recipe's cargo commands pass to -p must each resolve to exactly one package.

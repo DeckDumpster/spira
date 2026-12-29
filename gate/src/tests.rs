@@ -188,6 +188,8 @@ struct Fake {
     build_script: Cell<Option<(u64, u64, u64)>>,
     /// (seconds compiling, seconds of checks) the gate command takes.
     step_compile: Cell<Option<(u64, u64)>>,
+    /// Seconds of `step_compile`'s command that a step spends under its own limit.
+    step_own: Cell<u64>,
     // ---- per-suite base judgement (sp-hh5h0)
     /// What `<landing ref>^{commit}` resolves to on each successive read; the last repeats.
     /// Empty: the ref is its own commit (the name).
@@ -453,6 +455,7 @@ impl Fake {
             kept_outs: RefCell::new(Vec::new()),
             build_script: Cell::new(None),
             step_compile: Cell::new(None),
+            step_own: Cell::new(0),
             landref_tips: RefCell::new(Vec::new()),
             base_lacks: RefCell::new(HashSet::new()),
             covered_runs: RefCell::new(HashMap::new()),
@@ -516,12 +519,24 @@ impl Fake {
         let (compile, checks) = self.step_compile.get().unwrap_or_default();
         let limit = timeout.parse::<u64>().unwrap_or(u64::MAX);
         let over = deadline.map_or(u64::MAX, |d| compile + d);
+        let own = self.step_own.get();
+        let over = over.saturating_add(own);
         let cut = limit.min(over);
-        self.phase_secs.set((compile + checks).min(cut));
+        self.phase_secs.set((compile + own + checks).min(cut));
         let (rc, out) = self.plain_run(tree, env, timeout, cmd);
-        let rc = if compile + checks > cut { 124 } else { rc };
+        let rc = if compile + own + checks > cut {
+            124
+        } else {
+            rc
+        };
         let mark = deadline.map_or(String::new(), |_| {
-            format!("\n{}{}", crate::stall::COMPILE_MARK, compile.min(cut))
+            format!(
+                "\n{}{}\n{}{}",
+                crate::stall::COMPILE_MARK,
+                compile.min(cut),
+                crate::stall::OWN_MARK,
+                own.min(cut)
+            )
         });
         (rc, format!("{out}{mark}"))
     }
@@ -4674,6 +4689,30 @@ fn checks_past_the_budget_beside_a_compile_are_a_phase_cap_that_names_the_step()
         msg.contains("ended in step `clippy`; time in each step: fences=20s, clippy=640s"),
         "{msg}"
     );
+}
+
+#[test_id(tzmd70t)]
+#[test]
+fn a_step_under_its_own_limit_past_both_gate_clocks_still_ends_in_its_own_verdict() {
+    for rc in [0, 1] {
+        let f = compiling_gate(0, 100);
+        f.step_own.set(1000);
+        if rc != 0 {
+            f.results
+                .borrow_mut()
+                .insert(MERGE_SHA.into(), (rc, "the step's red\n".into()));
+        }
+        let got = f.run();
+        assert_eq!(
+            got,
+            if rc == 0 { PASS } else { FAIL },
+            "{}",
+            f.verdict_line()
+        );
+        let row = meter(&f);
+        assert!(row.contains("gate-own:1000,gate:100"), "{row}");
+        assert!(row.contains("test_clock=100s"), "{row}");
+    }
 }
 
 #[test_id(tz3m6vb)]
