@@ -4698,7 +4698,7 @@ fn a_step_under_its_own_limit_past_both_gate_clocks_still_ends_in_its_own_verdic
         let f = compiling_gate(0, 100);
         f.step_own.set(1000);
         if rc != 0 {
-            f.results
+            f.runs
                 .borrow_mut()
                 .insert(MERGE_SHA.into(), (rc, "the step's red\n".into()));
         }
