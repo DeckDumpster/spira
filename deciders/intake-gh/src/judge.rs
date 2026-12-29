@@ -549,7 +549,7 @@ pub(crate) fn given_up(watch: &Watching, failing: &BTreeMap<String, Failing>) ->
         .map(|(key, f)| {
             let subject = Some(f.bead_repo.as_str()).filter(|r| !r.is_empty()).unwrap_or("all");
             watch.kept(&format!("{UNREAD}{key}"), subject, || {
-                keeping_the_end(refusal(&format!("the read of {key} has failed since {} (epoch seconds) and no retry is due until a delivery — {}", f.since, f.why)))
+                keeping_the_end(refusal(&format!("the read of {key} has failed since {} (epoch seconds) and no retry is due until a delivery, a look or a restart — {}", f.since, f.why)))
             })
         })
         .collect()
