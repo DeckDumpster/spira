@@ -398,18 +398,10 @@ export COCKPIT_CLIENT_IDLE_SECS \
 # told the operator nothing: not which program, not what it is for, not where to get it.
 #
 # `spira_require` is cheap enough to call at the top of anything.
+# SPIRA_TOML_FILE is passed on this one call's environment, not exported.
 # --------------------------------------------------------------------------------------
 spira_require() {        # spira_require <bin> [<bin>...] -> 0, or 1 having named each one
-    local _bin _missing=0
-    for _bin in "$@"; do
-        command -v "$_bin" >/dev/null 2>&1 && continue
-        printf 'spira: required program not found on PATH: %s\n' "$_bin" >&2
-        _missing=1
-    done
-    [ "$_missing" = 0 ] && return 0
-    printf 'spira: PATH is %s\n' "$PATH" >&2
-    printf 'spira: if it is installed elsewhere, set SPIRA_PATH in %s\n' "${SPIRA_TOML_FILE:-\$SPIRA_TOML}" >&2
-    return 1
+    SPIRA_TOML_FILE="$SPIRA_TOML_FILE" spira-config require "$@"
 }
 
 # spira_unit <base> [service|timer] -> the unit name for this installation.

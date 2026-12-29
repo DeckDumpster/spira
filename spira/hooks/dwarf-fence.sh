@@ -527,7 +527,7 @@ def hit(text, depth=0):
         while i < len(toks):
             t = toks[i]
             if t.startswith("BEADS_DIR=") or (t in ("export", "declare", "typeset", "local", "readonly") and any(w.startswith("BEADS_DIR") for w in toks[i + 1:])):
-                return "bd"
+                return "store"
             if ASSIGN.match(t) or t in ("do", "then", "{", "!", "if", "while", "until", "else", "elif"):
                 i += 1; continue
             if t.split("/")[-1] in PREFIX:
@@ -541,7 +541,7 @@ def hit(text, depth=0):
             continue
         name, rest = toks[i].split("/")[-1], toks[i + 1:]
         if name in BD:
-            return "bd"
+            return "store"
         if name == "slay" or (name == "world" and not reads_only(rest)):
             return name
         flag = [k for k, w in enumerate(rest) if re.match(r"^-[a-z]*c$", w)]
@@ -564,7 +564,7 @@ def hit(text, depth=0):
 print(hit(strip_heredocs(sys.stdin.read())))
 ' )"
     case "$_runs" in
-        bd) reason="dwarves may not run bd/bdq directly (law-only-spira-lc-talks-to-the-stores): file with work file \"<title>\" --for builder --repo <name> --body-file -, note with work note-on <id> -, find with work search \"<q>\"; SPIRA_DWARF_OVERRIDE=1 for incidents" ;;
+        store) reason="dwarves may not run bd/bdq directly (law-only-spira-lc-talks-to-the-stores): file with work file \"<title>\" --for builder --repo <name> --body-file -, note with work note-on <id> -, find with work search \"<q>\"; SPIRA_DWARF_OVERRIDE=1 for incidents" ;;
         slay|world) reason="dwarves may not call $_runs (law-dwarves-never-operate-the-queue): world status is the one read; ask the Concierge with work blocked --to concierge; SPIRA_DWARF_OVERRIDE=1 for incidents" ;;
     esac
 fi

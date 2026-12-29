@@ -1,5 +1,5 @@
 const DISPATCHED: &str = "\
-    env-bootstrap export get init link-model-bin local-pass mark registry-index repo \
+    env-bootstrap export get init link-model-bin local-pass mark registry-index repo require \
     resolve retire rune schema set unit unmarked unset validate \
     writer";
 

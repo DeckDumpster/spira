@@ -42,6 +42,7 @@
 //!                                       to the shipped value and recorded program
 //!   spira-config outside [--within SECS] <program> [args...]
 //!                                       the door for a change outside Spira made from shell
+//!   spira-config require <bin>...       `spira_require`: exit 1 naming each bin not on PATH
 //!   spira-config schema                 the JSON Schema spira.toml is validated against
 //!   spira-config rune ...              the runes registry (wave 4.22, sp-r5zd2) — names,
 //!                                       get, roster, task, lane, partitions, for-labels, model
@@ -612,6 +613,26 @@ fn cmd_unit(args: &[String]) -> ExitCode {
         spira_config::unit::resolve_unit(base, kind, &instance, &systemctl)
     );
     ExitCode::SUCCESS
+}
+
+fn cmd_require(bins: &[String]) -> ExitCode {
+    if bins.is_empty() {
+        eprintln!("usage: spira-config require <bin>...");
+        return ExitCode::FAILURE;
+    }
+    let bins: Vec<&str> = bins.iter().map(String::as_str).collect();
+    let path = env::var("PATH").unwrap_or_default();
+    let conf_file = env::var("SPIRA_TOML_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "$SPIRA_TOML".to_string());
+    match spira_config::deps::require(&bins, &path, &conf_file) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprint!("{msg}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The repo registry in force for THIS process (sp-37rmg, "wave 4.11"; `Registry::from_env`
@@ -2133,6 +2154,7 @@ const VERBS: &[(&str, Verb)] = &[
     ("schema", |_| cmd_schema()),
     ("rune", |args| cmd_rune(&args[1..])),
     ("unit", |args| cmd_unit(&args[1..])),
+    ("require", |args| cmd_require(&args[1..])),
     ("local-pass", |args| cmd_local_pass(&args[1..])),
 ];
 
@@ -2171,7 +2193,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         None => {
             eprintln!(
                 "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
-                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|repo|outside> ...\n\
+                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|require|repo|outside> ...\n\
                  \n\
                  \x20 init [--out F] [--answers F] [--<key> VALUE]...\n\
                  \x20 validate [file]\n\
@@ -2190,6 +2212,7 @@ fn dispatch(args: &[String]) -> ExitCode {
                  \x20 schema\n\
                  \x20 rune <names|get|roster|task|lane|partitions|taking|for-labels|model> ...\n\
                  \x20 unit <base> [service|timer]\n\
+                 \x20 require <bin>...\n\
                  \x20 repo <field|names|all|home-repo|root|land|land-queued|gate|format|base|\n\
                  \x20      name-at|same|containment-check> ..."
             );

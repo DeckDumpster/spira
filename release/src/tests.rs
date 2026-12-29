@@ -11331,12 +11331,10 @@ fn an_imported_tarball_is_a_read_only_cut_release_of_its_commit_and_nothing_else
     assert_eq!(got.sha, A);
     let dir = w.cfg.releases.join(A);
     assert!(fsutil::writable_paths(&dir).unwrap().is_empty());
-    for name in ["tool"] {
-        assert_eq!(
-            fs::read_to_string(dir.join("bin").join(name)).unwrap(),
-            "#!/bin/sh\n# published\n"
-        );
-    }
+    assert_eq!(
+        fs::read_to_string(dir.join("bin/tool")).unwrap(),
+        "#!/bin/sh\n# published\n"
+    );
     assert_eq!(fs::read(dir.join("bin/spira-lc")).unwrap(), lc_image());
     let m = Manifest::load(&dir).unwrap();
     assert_eq!(m.check(&dir).unwrap(), Vec::<String>::new());

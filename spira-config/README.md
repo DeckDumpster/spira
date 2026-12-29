@@ -39,6 +39,7 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `schema` | Prints a JSON Schema of the document. |
 | `rune names\|get\|roster\|task\|reactive\|partitions\|taking\|for-labels\|model` | Questions about personas (`[persona.*]`) and their runes. |
 | `unit <base> [service\|timer]` | Prints the installed unit name systemd actually has loaded, or `?`. |
+| `require <bin>...` | Exit 1 naming each program not on `PATH`. |
 | `repo <sub>` | The repository registry; see the table below. |
 | `retire <spira.key> --bead <id> [--tree <repo>]` | Applies the source changes that retiring a key requires. |
 | `link-model-bin <release>` | Create the short directory of programs a dwarf's model may call. |
