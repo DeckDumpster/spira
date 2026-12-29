@@ -55,6 +55,7 @@
       linuxOnly = with pkgs; [
         hostname-debian   # hostname
         inotify-tools
+        psmisc              # fuser, naming who holds a git index lock
         mold                # the linker for workspace builds (sp-mgmjhy)
         elfutils            # eu-stack, the userspace backtrace spira-config's stall-capture wrapper takes of a test killed at its slow timeout
       ];

@@ -109,7 +109,7 @@ mod tests {
             .map(|f| f.iter().map(|f| f.to_string()).collect())
     }
 
-    /// The findings over a tree that ships `work read`, `world start` as `world.sh` and
+    /// The findings over a tree that ships `work read`, `world start` and
     /// `bead.sh file`, with `extra` added.
     fn found(extra: &[(&str, &str)]) -> Vec<String> {
         let mut files = vec![
@@ -123,10 +123,6 @@ mod tests {
             ("work/src/main.rs", "fn main() { \"read\"; }\n"),
             ("world/Cargo.toml", "[package]\nname = \"world\"\n"),
             ("world/src/main.rs", "fn main() { \"start\"; }\n"),
-            (
-                "spira/deps.toml",
-                "[[compat]]\nname = \"world\"\nalias = \"world.sh\"\n",
-            ),
             ("spira/bead.sh", "case $1 in\n  file) ;;\nesac\n"),
         ];
         for (path, text) in extra {
@@ -176,13 +172,10 @@ mod tests {
             assert_eq!(published(literal), at(2, "work nosuch"), "{literal}");
         }
         assert_eq!(
-            published("\"(world.sh nosuch to lift)\""),
-            at(2, "world.sh nosuch")
+            published("\"(world nosuch to lift)\""),
+            at(2, "world nosuch")
         );
-        assert_eq!(
-            published("\"drafts: work read {id} (world.sh start)\""),
-            CLEAN
-        );
+        assert_eq!(published("\"drafts: work read {id} (world start)\""), CLEAN);
     }
 
     #[test_id(te9sjz6)]

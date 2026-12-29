@@ -3553,6 +3553,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "source-reads",
  "spira-config",
  "spira-otel",

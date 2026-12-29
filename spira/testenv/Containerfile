@@ -34,14 +34,12 @@ RUN set -e; roots=/out/root/nix/var/nix/gcroots; mkdir -p "$roots"; \
     nix --extra-experimental-features nix-command copy --no-check-sigs --to /out/root \
         $(readlink "$roots"/*)
 
-# ── Stage 3: runtime image ────────────────────────────────────────────────────
-FROM docker.io/library/ubuntu:24.04
+# ── Stage 3: the system's own programs ────────────────────────────────────────
+# spira-lint builds this stage alone to see what the image supplies beside the flake's tools.
+FROM docker.io/library/ubuntu:24.04 AS system
 ARG RUST_VERSION
 
 ENV DEBIAN_FRONTEND=noninteractive
-# Set by the builder from --platform.
-ARG TARGETARCH
-
 # ── Rust toolchain from the builder stage ──────────────────────────────────
 # /usr/local/cargo: rustup bin shims (cargo, rustc, rustup, …).
 # /usr/local/rustup: compiler toolchains; RUSTUP_HOME points here so every
@@ -61,6 +59,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 # curl+ca-certificates: the system's trust store and fetcher.
 # iproute2: `ip -br addr`, which round-vm's mirror daemon reads to check its listen address.
 # locales: locale-gen; suites need a UTF-8 locale for string operations.
+# openssh-client: ssh, which round-lima (run on a Mac, with macOS's own) reaches its VM by.
 # aerc: test-mail-deliver.sh and related suites use it as a stub target.
 # bubblewrap: cargo's target runner (tools/test-sandbox/runner) runs every test binary under
 #   bwrap and refuses to run one without it.
@@ -87,6 +86,7 @@ RUN apt-get update -q && \
         slirp4netns \
         iptables \
         libcap2-bin \
+        openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
 # ── Locale — suites need a UTF-8 locale for string operations ─────────────
@@ -95,6 +95,12 @@ RUN apt-get update -q && \
 RUN locale-gen en_US.UTF-8
 ENV LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
+
+# ── Stage 4: runtime image ────────────────────────────────────────────────────
+FROM system
+ARG RUST_VERSION
+# Set by the builder from --platform.
+ARG TARGETARCH
 
 # ── The flake's tools ──────────────────────────────────────────────────────
 # Before the first RUN that calls one. The store arrives with its database and belongs to

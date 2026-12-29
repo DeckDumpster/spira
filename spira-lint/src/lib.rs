@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 pub mod allowance;
 pub mod args;
+mod deps_sources;
 pub mod git;
 pub mod lex;
 pub mod published;

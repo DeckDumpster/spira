@@ -8,7 +8,6 @@ use crate::tool_refs::follow_shim;
 use crate::{LintError, Tree};
 
 const ROOT: &str = "Cargo.toml";
-const DEPS: &str = "spira/deps.toml";
 const MAIN: &str = "src/main.rs";
 
 fn table(path: &str, text: &str) -> Result<toml::Table, LintError> {
@@ -21,8 +20,8 @@ fn bins_of(path: &str, manifest: &str, has_main: bool) -> Result<Vec<String>, Li
         .map_err(|e| LintError::Refused(format!("{path} {e}")))
 }
 
-/// Every shipped name and compat alias, with the member directory whose source implements it.
-fn shipped(tree: &Tree) -> Result<BTreeMap<String, String>, LintError> {
+/// Every shipped name, with the member directory whose source implements it.
+pub(crate) fn shipped(tree: &Tree) -> Result<BTreeMap<String, String>, LintError> {
     let text = |p: &str| {
         tree.text_of(p)
             .ok_or_else(|| LintError::Refused(format!("{p}: not in the walk")))
@@ -37,15 +36,6 @@ fn shipped(tree: &Tree) -> Result<BTreeMap<String, String>, LintError> {
         let has_main = tree.text_of(&format!("{dir}/{MAIN}")).is_some();
         for bin in bins_of(&manifest, &text(&manifest)?, has_main)? {
             out.insert(bin, dir.clone());
-        }
-    }
-    if let Some(deps) = tree.text_of(DEPS) {
-        let manifest = spira_config::deps::parse(&deps)
-            .map_err(|e| LintError::Refused(format!("{DEPS}: {e}")))?;
-        for c in manifest.compat {
-            if let Some(dir) = out.get(&c.name).cloned() {
-                out.insert(c.alias, dir);
-            }
         }
     }
     Ok(out)
@@ -158,7 +148,7 @@ impl<'t> Shipped<'t> {
         })
     }
 
-    /// Every shipped bin and compat alias.
+    /// Every shipped bin.
     pub fn names(&self) -> BTreeSet<String> {
         self.bins.keys().cloned().collect()
     }

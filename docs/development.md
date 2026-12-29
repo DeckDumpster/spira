@@ -401,7 +401,7 @@ Each convention below is checked by a lint rule, a clippy setting or a test, and
 | Deterministic output | A hash map is sorted before it is printed, written or joined. | `hash-iter-output` |
 | No new shell | New fences are lint rules and new tests are Rust tests. | `fence-scripts`, `lib-sh-shims` |
 | Every program reports | A crate that builds a binary depends on `spira-otel` and reports its run. | `otel-binaries` |
-| External programs are declared | Anything the harness invokes is listed in `spira/deps.toml`. Nothing is installed by downloading and running a script. | `deps-lint`, `no-download-install` |
+| Every program started is really there | A program the harness starts is in the release, in `spira-env` or in the test image. Nothing is installed by downloading and running a script. | `deps-lint`, `no-download-install` |
 | Mechanism, not inventory | The repository is cloned by people whose machines are not the author's, so tracked files, comments included, name no repository, host, person, account or date of one installation. `spira/inventory-deny` adds tokens to refuse and ships empty. | `inventory` |
 | One language runtime | A repository that declares `runtime` in `.spira/testenv.toml` holds source and test files for that runtime only. | `one-runtime` |
 | No scratch files | Notes and scratch files do not sit at the repository root. | `scratch-fence` |
