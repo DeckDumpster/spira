@@ -1,22 +1,21 @@
 //! What is said on a question after it is put, and asking back without answering it.
 //!
-//! Every reply in a question's thread is copied into `<mail_root>/thread/cur`, which no reader
+//! Every reply in a question's thread is copied into `<mail_root>/thread/<ask>/`, which no reader
 //! owns: a teardown or a tidy of the box it was delivered to takes nothing from the thread.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::maildir;
 use crate::message;
-use crate::sendmail::{find_message_by_id, from_localpart, reply_mailbox, sendmail_to};
+use crate::sendmail::{find_message_by_id, from_localpart, sendmail_to};
 
 pub const MAILBOX: &str = "thread";
-/// The operator's question back. It answers nothing.
+/// The operator's question back.
 pub const ASK_BACK: &str = "ask-back";
-/// An agent's reply on a question that was asked back on. It answers nothing.
-pub const SAID: &str = "said";
+/// The header a reply carries when no pass may apply it to the store.
+const NO_ANSWER: &str = "X-Spira-Answers: no\n";
 /// Ends an ask-back's words; what follows tells its reader how to reply.
 const SIGNATURE: &str = "\n-- \n";
 /// The actor `reply` answers under.
@@ -30,12 +29,9 @@ fn bare(id: &str) -> &str {
     id.trim().trim_matches(['<', '>'])
 }
 
-/// A reply no pass applies to the store.
+/// A reply no pass applies to the store: a revision copy, or one that says it answers nothing.
 pub fn answers_nothing(text: &str) -> bool {
-    matches!(
-        head(text, "x-spira-kind").as_str(),
-        "revision" | ASK_BACK | SAID
-    )
+    crate::reconcile::is_revision(text) || head(text, "x-spira-answers") == "no"
 }
 
 /// The words of a message, without an ask-back's instructions.
@@ -49,94 +45,101 @@ pub fn words(text: &str) -> String {
     }
 }
 
-fn copy_of(mail_root: &Path, msgid: &str) -> Option<PathBuf> {
-    maildir::find_named(&mail_root.join(MAILBOX), "cur", &maildir::name_of_id(msgid))
+/// `ask`'s thread directory; `None` for an id that would not name one.
+fn dir_of(mail_root: &Path, ask: &str) -> Option<PathBuf> {
+    let plain = !ask.is_empty() && !ask.starts_with('.') && !ask.contains('/');
+    plain.then(|| mail_root.join(MAILBOX).join(ask))
 }
 
-/// One message of one question's thread.
+/// One message of a question's thread.
 pub struct Message {
-    pub ask: String,
     pub text: String,
-    at: SystemTime,
+    pub at: SystemTime,
 }
 
-/// Every thread message, oldest first.
-pub fn messages(mail_root: &Path) -> Vec<Message> {
-    let mut out: Vec<Message> = maildir::sorted_entries(&mail_root.join(MAILBOX).join("cur"))
+impl Message {
+    fn is_ask_back(&self) -> bool {
+        head(&self.text, "x-spira-kind") == ASK_BACK
+    }
+}
+
+/// `ask`'s thread, oldest first.
+pub fn messages(mail_root: &Path, ask: &str) -> Vec<Message> {
+    let Some(dir) = dir_of(mail_root, ask) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Message> = maildir::sorted_entries(&dir)
         .iter()
         .filter_map(|f| {
             let text = maildir::read_text(f).ok()?;
             let at = fs::metadata(f).and_then(|m| m.modified()).ok()?;
-            Some(Message {
-                ask: head(&text, "x-spira-thread"),
-                text,
-                at,
-            })
+            Some(Message { text, at })
         })
         .collect();
     out.sort_by_key(|m| m.at);
     out
 }
 
-/// The asks whose last word is the operator's question back: the ask waits on the other side.
-pub fn asked_back(mail_root: &Path) -> BTreeSet<String> {
-    let mut last: BTreeMap<String, bool> = BTreeMap::new();
-    for m in messages(mail_root) {
-        last.insert(m.ask, head(&m.text, "x-spira-kind") == ASK_BACK);
-    }
-    last.into_iter()
-        .filter_map(|(ask, back)| back.then_some(ask))
-        .collect()
+/// Whether the last word on `ask` is the operator's question back: it waits on the other side.
+pub fn asked_back(mail_root: &Path, ask: &str) -> bool {
+    messages(mail_root, ask)
+        .last()
+        .is_some_and(Message::is_ask_back)
 }
 
 /// The ask whose thread a reply to `original` belongs to.
-pub(crate) fn of(mail_root: &Path, original: &str, in_reply_to: &str) -> Option<String> {
+pub(crate) fn of(original: &str) -> Option<String> {
     let question = matches!(
         head(original, "x-spira-kind").as_str(),
         "question" | "decision"
     );
-    let ask = match question {
-        true => head(original, "x-spira-bead"),
-        false => head(
-            &maildir::read_text(&copy_of(mail_root, in_reply_to)?).ok()?,
-            "x-spira-thread",
-        ),
-    };
+    let ask = head(
+        original,
+        if question {
+            "x-spira-bead"
+        } else {
+            "x-spira-thread"
+        },
+    );
     (!ask.is_empty()).then_some(ask)
 }
 
-fn asked_marker(mail_root: &Path, ask: &str) -> PathBuf {
-    mail_root
-        .join(MAILBOX)
-        .join("asked")
-        .join(maildir::name_of_id(ask))
-}
-
-/// `raw` marked as answering nothing, when it is an agent speaking on a question that was asked
-/// back on. The operator's own reply to the question is still his answer.
+/// `raw` as it is delivered into `ask`'s thread. An agent speaking on a question that was asked
+/// back on answers nothing; the operator's own reply to the question is still his answer.
 pub(crate) fn marked(
     mail_root: &Path,
     home: &Path,
     ask: &str,
     original: &str,
     raw: &str,
-) -> Option<String> {
-    if answers_nothing(raw) {
-        return None;
-    }
-    let to_ask_back = head(original, "x-spira-kind") == ASK_BACK;
+) -> String {
     let actor = from_localpart(&head(raw, "from"));
     let agent = actor == REPLY_ACTOR
         || (!actor.is_empty() && home.join("runes").join(format!("{actor}.md")).is_file());
-    let said = to_ask_back || (agent && asked_marker(mail_root, ask).exists());
-    said.then(|| format!("X-Spira-Kind: {SAID}\n{raw}"))
+    let said = !answers_nothing(raw)
+        && (head(original, "x-spira-kind") == ASK_BACK
+            || agent && messages(mail_root, ask).iter().any(Message::is_ask_back));
+    let mark = if said { NO_ANSWER } else { "" };
+    format!("X-Spira-Thread: {ask}\n{mark}{raw}")
+}
+
+fn pending_dir(mail_root: &Path) -> PathBuf {
+    mail_root.join(MAILBOX).join("pending")
+}
+
+fn write_whole(mail_root: &Path, dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let tmp = mail_root.join(MAILBOX).join("tmp");
+    fs::create_dir_all(&tmp)?;
+    fs::create_dir_all(dir)?;
+    fs::write(tmp.join(name), text)?;
+    fs::rename(tmp.join(name), dir.join(name))
 }
 
 /// Copies a delivered reply into `ask`'s thread.
 pub(crate) fn keep(mail_root: &Path, ask: &str, raw: &str) -> Result<(), String> {
-    let dir = mail_root.join(MAILBOX);
-    let fail = |e: std::io::Error| format!("delivered, but not kept on the question: {e}");
-    maildir::mail_ensure(&dir).map_err(fail)?;
+    let Some(dir) = dir_of(mail_root, ask) else {
+        return Ok(());
+    };
     let id = head(raw, "message-id");
     let name = match id.is_empty() {
         true => maildir::mint_msgid(),
@@ -146,35 +149,29 @@ pub(crate) fn keep(mail_root: &Path, ask: &str, raw: &str) -> Result<(), String>
         true => format!("Date: {}\n", crate::rfc822::now()),
         false => String::new(),
     };
-    let tmp = dir.join("tmp").join(&name);
-    fs::write(&tmp, format!("X-Spira-Thread: {ask}\n{date}{raw}")).map_err(fail)?;
-    fs::rename(&tmp, dir.join("cur").join(&name)).map_err(fail)?;
-    if head(raw, "x-spira-kind") == ASK_BACK {
-        let marker = asked_marker(mail_root, ask);
-        if let Some(parent) = marker.parent() {
-            fs::create_dir_all(parent).map_err(fail)?;
-        }
-        fs::write(marker, "").map_err(fail)?;
-    }
-    Ok(())
+    write_whole(mail_root, &dir, &name, &format!("{date}{raw}"))
+        .map_err(|e| format!("delivered, but not kept on the question: {e}"))
 }
 
-/// Where an ask-back goes: the asker's live session when the asker is a dwarf that has one, else
-/// the mailbox a reply to the question is routed to.
-fn asker(mail_root: &Path, run_dir: &Path, home: &Path, question: &str) -> String {
-    let from = head(question, "from");
-    let actor = from_localpart(&from);
-    let persona = actor != "concierge" && home.join("runes").join(format!("{actor}.md")).is_file();
-    let session = persona.then(|| {
-        ::bead::claimdesc::live_dwarf_mailbox(
-            &head(question, "x-spira-work-bead"),
-            &run_dir.to_string_lossy(),
-            &mail_root.to_string_lossy(),
-        )
-    });
-    session
-        .flatten()
-        .unwrap_or_else(|| reply_mailbox(&from, home, mail_root))
+/// Whether the session of the persona that asked, on the item it asked about, is still running.
+fn session_alive(run_dir: &Path, persona: &str, bead: &str) -> bool {
+    let pidfile = run_dir.join(format!("dwarf-{persona}-{bead}.pid"));
+    pidfile.is_file() && ::bead::claimdesc::dwarf_alive(&pidfile.to_string_lossy())
+}
+
+/// Where an ask-back goes: the asker's live session, else the Concierge, so that it is never in a
+/// mailbox nothing reads.
+fn asker(mail_root: &Path, run_dir: &Path, question: &str) -> String {
+    let persona = from_localpart(&head(question, "from"));
+    let bead = head(question, "x-spira-work-bead");
+    let session = mail_root.join(format!("dwarf-{bead}"));
+    match !bead.is_empty()
+        && session.join("new").is_dir()
+        && session_alive(run_dir, &persona, &bead)
+    {
+        true => format!("dwarf-{bead}"),
+        false => "concierge".to_string(),
+    }
 }
 
 /// The operator's `said` back on the question mailed as `question_id`: delivered to whoever asked,
@@ -193,15 +190,18 @@ pub fn ask_back(
         .and_then(|p| maildir::read_text(&p).ok())
         .ok_or_else(|| format!("the question's mail <{question_id}> cannot be read"))?;
     let ask = head(&question, "x-spira-bead");
-    let heard = messages(mail_root)
+    let dir = dir_of(mail_root, &ask)
+        .ok_or_else(|| format!("the question's mail <{question_id}> names no ask"))?;
+    let heard = messages(mail_root, &ask)
         .iter()
-        .filter(|m| m.ask == ask && head(&m.text, "x-spira-kind") != ASK_BACK)
+        .filter(|m| !m.is_ask_back())
         .count();
     let id = format!(
         "back-{ask}-{}@spira",
         maildir::name_of_id(&format!("{heard}:{said}"))
     );
-    if copy_of(mail_root, &id).is_some() {
+    let name = maildir::name_of_id(&id);
+    if dir.join(&name).is_file() {
         return Ok(());
     }
     let header = message::header("From", &format!("{actor} <{actor}@spira>"))?
@@ -210,7 +210,8 @@ pub fn ask_back(
             &format!("Asked back: {}", head(&question, "subject")),
         )?
         + &message::header("X-Spira-Kind", ASK_BACK)?
-        + &message::header("X-Spira-Channel", channel)?;
+        + &message::header("X-Spira-Channel", channel)?
+        + NO_ANSWER;
     let send = |to: &str| {
         let raw = format!(
             "{header}X-Spira-To: {to}\nDate: {}\nMessage-ID: <{id}>\nIn-Reply-To: <{}>\n\n{said}{SIGNATURE}{actor} asks back on {ask}. The question stays open; this is not an answer to act on.\nReply with `mail sendmail --from \"<Name> <name@spira>\" --in-reply-to \"<{id}>\"`, your reply on stdin.\nTo change the recommendation, start stdin with `X-Spira-Default: <new default>` and a blank line.\n",
@@ -219,55 +220,70 @@ pub fn ask_back(
         );
         sendmail_to(home, mail_root, false, &raw, Some(to)).map(|_| ())
     };
-    let to = asker(mail_root, run_dir, home, &question);
-    send(&to).or_else(|e| match to == "concierge" {
-        true => Err(e),
-        false => send("concierge"),
-    })
+    let to = asker(mail_root, run_dir, &question);
+    if to != "concierge" {
+        // Recorded before delivery: a session that ends at any point after is followed up.
+        write_whole(mail_root, &pending_dir(mail_root), &name, &ask)
+            .map_err(|e| format!("cannot record who the message went to: {e}"))?;
+        if send(&to).is_ok() {
+            return Ok(());
+        }
+    }
+    send("concierge")
 }
 
-/// Sends the Concierge every unreplied ask-back whose dwarf session no longer holds it. Returns
-/// how many were sent.
-pub fn carry(mail_root: &Path, run_dir: &Path) -> Result<usize, String> {
-    let thread = messages(mail_root);
+/// Sends the Concierge every unreplied ask-back whose dwarf session no longer holds it. `open` says
+/// whether an ask still waits for an answer; `None` leaves it for the next pass. Returns how many
+/// were sent.
+pub fn carry(
+    mail_root: &Path,
+    run_dir: &Path,
+    open: &dyn Fn(&str) -> Option<bool>,
+) -> Result<usize, String> {
+    let fail = |e: std::io::Error| format!("cannot carry an ask-back to the Concierge: {e}");
     let mut carried = 0;
-    for (i, m) in thread.iter().enumerate() {
-        let to = head(&m.text, "x-spira-to");
-        let Some(bead) = to.strip_prefix("dwarf-") else {
+    for record in maildir::sorted_entries(&pending_dir(mail_root)) {
+        let ask = fs::read_to_string(&record).map_err(fail)?;
+        let name = record.file_name().unwrap_or_default().to_string_lossy();
+        let Some(text) = dir_of(mail_root, &ask)
+            .and_then(|dir| maildir::read_text(&dir.join(name.as_ref())).ok())
+        else {
             continue;
         };
-        let replied = thread[i + 1..]
+        let thread = messages(mail_root, &ask);
+        let after = thread
             .iter()
-            .any(|l| l.ask == m.ask && head(&l.text, "x-spira-kind") != ASK_BACK);
-        if replied || head(&m.text, "x-spira-kind") != ASK_BACK {
-            continue;
-        }
-        let name = maildir::name_of_id(&head(&m.text, "message-id"));
-        let marker = mail_root.join(MAILBOX).join("carried").join(&name);
-        if marker.exists() {
-            continue;
-        }
-        let session = mail_root.join(&to);
+            .skip_while(|m| head(&m.text, "message-id") != head(&text, "message-id"));
+        let replied = after.into_iter().any(|m| !m.is_ask_back());
+        let to = head(&text, "x-spira-to");
+        let bead = to.strip_prefix("dwarf-").unwrap_or_default();
+        let persona = find_message_by_id(mail_root, &head(&text, "in-reply-to"))
+            .and_then(|p| maildir::read_text(&p).ok())
+            .map(|q| from_localpart(&head(&q, "from")))
+            .unwrap_or_default();
         let held = ["new", "cur"]
             .iter()
-            .any(|sub| maildir::find_named(&session, sub, &name).is_some())
-            && ::bead::claimdesc::live_dwarf_mailbox(
-                bead,
-                &run_dir.to_string_lossy(),
-                &mail_root.to_string_lossy(),
-            )
-            .is_some();
-        if held {
-            continue;
+            .any(|sub| maildir::find_named(&mail_root.join(&to), sub, &name).is_some())
+            && session_alive(run_dir, &persona, bead);
+        let over = replied
+            || match held {
+                true => false,
+                false => match open(&ask) {
+                    None => false,
+                    Some(false) => true,
+                    Some(true) => {
+                        let dir = mail_root.join("concierge");
+                        maildir::mail_ensure(&dir).map_err(fail)?;
+                        fs::write(dir.join("tmp").join(name.as_ref()), &text).map_err(fail)?;
+                        maildir::mail_deliver(&dir, &name, false).map_err(fail)?;
+                        carried += 1;
+                        true
+                    }
+                },
+            };
+        if over {
+            fs::remove_file(&record).map_err(fail)?;
         }
-        let dir = mail_root.join("concierge");
-        let fail = |e: std::io::Error| format!("cannot carry an ask-back to the Concierge: {e}");
-        maildir::mail_ensure(&dir).map_err(fail)?;
-        fs::write(dir.join("tmp").join(&name), &m.text).map_err(fail)?;
-        maildir::mail_deliver(&dir, &name, false).map_err(fail)?;
-        fs::create_dir_all(mail_root.join(MAILBOX).join("carried")).map_err(fail)?;
-        fs::write(marker, "").map_err(fail)?;
-        carried += 1;
     }
     Ok(carried)
 }
@@ -334,6 +350,9 @@ mod tests {
             );
             sendmail(&self.home(), &self.root(), false, &raw).unwrap();
         }
+        fn carry(&self) -> usize {
+            carry(&self.root(), &self.run(), &|_| Some(true)).unwrap()
+        }
         fn count(&self, mbox: &str) -> usize {
             ["new", "cur"]
                 .iter()
@@ -351,9 +370,9 @@ mod tests {
                 .collect()
         }
         fn last_back(&self) -> String {
-            let back = messages(&self.root())
+            let back = messages(&self.root(), "sp-ask")
                 .into_iter()
-                .rfind(|m| head(&m.text, "x-spira-kind") == ASK_BACK)
+                .rfind(Message::is_ask_back)
                 .unwrap();
             bare(&head(&back.text, "message-id")).to_string()
         }
@@ -367,14 +386,14 @@ mod tests {
         fx.back("why?");
         fx.back("why?");
         assert_eq!(fx.count("concierge"), 1, "one message sent twice is one");
-        assert!(asked_back(&fx.root()).contains("sp-ask"));
+        assert!(asked_back(&fx.root(), "sp-ask"));
         fx.reply("Concierge <concierge@spira>", &fx.last_back(), "");
         fx.reply("claude <claude@spira>", "q1@spira", "");
         assert_eq!(fx.answers(), Vec::<String>::new());
-        assert!(asked_back(&fx.root()).is_empty());
+        assert!(!asked_back(&fx.root(), "sp-ask"));
         fx.back("why?");
         assert!(
-            asked_back(&fx.root()).contains("sp-ask"),
+            asked_back(&fx.root(), "sp-ask"),
             "after a reply it is asked again"
         );
         fx.reply("boss <boss@spira>", "q1@spira", "");
@@ -398,22 +417,35 @@ mod tests {
         let pid = fx.session();
         fx.back("why?");
         assert_eq!((fx.count("dwarf-sp-work"), fx.count("concierge")), (1, 0));
-        assert_eq!(carry(&fx.root(), &fx.run()), Ok(0));
+        assert_eq!(fx.carry(), 0);
         fs::remove_file(pid).unwrap();
         fs::remove_dir_all(fx.root().join("dwarf-sp-work")).unwrap();
-        assert_eq!(carry(&fx.root(), &fx.run()), Ok(1));
-        assert_eq!(carry(&fx.root(), &fx.run()), Ok(0));
+        assert_eq!((fx.carry(), fx.carry()), (1, 0));
         assert_eq!(fx.count("concierge"), 1);
 
         let ended = Fx::new("builder");
         ended.back("why?");
         assert_eq!(ended.count("concierge"), 1, "no session: the Concierge");
 
+        let another = Fx::new("skuld");
+        another.session();
+        another.back("why?");
+        assert_eq!(another.count("concierge"), 1, "another persona's session");
+
         let replied = Fx::new("builder");
         let pid = replied.session();
         replied.back("why?");
         replied.reply("Builder <builder@spira>", &replied.last_back(), "");
         fs::remove_file(pid).unwrap();
-        assert_eq!(carry(&replied.root(), &replied.run()), Ok(0));
+        assert_eq!(replied.carry(), 0);
+
+        let closed = Fx::new("builder");
+        let pid = closed.session();
+        closed.back("why?");
+        fs::remove_file(pid).unwrap();
+        let unknown = carry(&closed.root(), &closed.run(), &|_| None);
+        let shut = carry(&closed.root(), &closed.run(), &|_| Some(false));
+        assert_eq!((unknown, shut, closed.carry()), (Ok(0), Ok(0), 0));
+        assert_eq!(closed.count("concierge"), 0);
     }
 }

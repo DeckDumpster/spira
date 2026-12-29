@@ -86,6 +86,8 @@ pub struct Said {
     pub from: String,
     pub date: String,
     pub text: String,
+    /// When, as the store writes a time, to be ordered among the ask's comments.
+    pub at: String,
 }
 
 /// The question's mail: what a reply threads to.
@@ -111,17 +113,21 @@ pub fn asked(mail_root: &std::path::Path) -> BTreeMap<String, Asked> {
         .flat_map(|mbox| ["new", "cur"].map(|sub| mail_root.join(mbox).join(sub)))
         .flat_map(|dir| maildir::sorted_entries(&dir))
         .collect();
+    let modified = |f: &PathBuf| {
+        std::fs::metadata(f)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH)
+    };
     // Across the folders: a newer revision may still be unread while an older one has been read.
-    files.sort_by_key(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
-    let texts: Vec<String> = files
-        .iter()
-        .filter_map(|f| maildir::read_text(f).ok())
-        .collect();
+    files.sort_by_key(modified);
     let head = |t: &str, name: &str| message::header_ci_before_blank(t, name);
     let mut out: BTreeMap<String, Asked> = BTreeMap::new();
     let mut threads: BTreeMap<String, String> = BTreeMap::new();
-    let mut replies: Vec<(String, String)> = Vec::new();
-    for t in texts {
+    let mut replies: Vec<(String, thread::Message)> = Vec::new();
+    for f in &files {
+        let Ok(t) = maildir::read_text(f) else {
+            continue;
+        };
         let ask = head(&t, "x-spira-bead");
         let in_reply_to = bare(&head(&t, "in-reply-to"));
         let question = matches!(head(&t, "x-spira-kind").as_str(), "question" | "decision")
@@ -140,48 +146,54 @@ pub fn asked(mail_root: &std::path::Path) -> BTreeMap<String, Asked> {
                 },
             );
         } else if !in_reply_to.is_empty() {
-            replies.push((in_reply_to, t));
+            let reply = thread::Message {
+                text: t,
+                at: modified(f),
+            };
+            replies.push((in_reply_to, reply));
         }
     }
-    // The thread's copies, then any reply that only a mailbox holds.
-    let kept = thread::messages(mail_root);
-    let ids: BTreeSet<String> = kept
-        .iter()
-        .map(|m| bare(&head(&m.text, "message-id")))
-        .filter(|id| !id.is_empty())
-        .collect();
-    let loose = replies
-        .into_iter()
-        .filter(|(_, t)| !ids.contains(&bare(&head(t, "message-id"))))
-        .filter_map(|(to, t)| threads.get(&to).map(|ask| (ask.clone(), t)));
-    let all: Vec<(String, String)> = loose
-        .chain(kept.into_iter().map(|m| (m.ask, m.text)))
-        .collect();
-    for (ask, t) in all {
-        let Some(q) = out.get_mut(&ask) else {
-            continue;
-        };
-        let revised = head(&t, "x-spira-default");
-        if !revised.is_empty() {
-            q.default = revised;
+    for (ask, q) in &mut out {
+        // The thread's copies, and any reply that only a mailbox holds.
+        let mut all = thread::messages(mail_root, ask);
+        let kept: BTreeSet<String> = all
+            .iter()
+            .map(|m| bare(&head(&m.text, "message-id")))
+            .collect();
+        all.extend(
+            replies
+                .iter()
+                .filter(|(to, m)| {
+                    threads.get(to) == Some(ask)
+                        && !kept.contains(&bare(&head(&m.text, "message-id")))
+                })
+                .map(|(_, m)| thread::Message {
+                    text: m.text.clone(),
+                    at: m.at,
+                }),
+        );
+        all.sort_by_key(|m| m.at);
+        for m in all {
+            let revised = head(&m.text, "x-spira-default");
+            if !revised.is_empty() {
+                q.default = revised;
+            }
+            let since = m.at.duration_since(std::time::UNIX_EPOCH);
+            let said = Said {
+                from: head(&m.text, "from"),
+                date: head(&m.text, "date"),
+                text: thread::words(&m.text).trim().to_string(),
+                at: mail::rfc822::format_stored(since.map_or(0, |d| d.as_secs() as i64)),
+            };
+            // `reply` both sends its words and copies them to him: one thing said.
+            if q.said
+                .last()
+                .is_none_or(|l| (&l.from, &l.text) != (&said.from, &said.text))
+            {
+                q.said.push(said);
+            }
         }
-        let said = Said {
-            from: head(&t, "from"),
-            date: head(&t, "date"),
-            text: thread::words(&t).trim().to_string(),
-        };
-        // `reply` both sends its words and copies them to him: one thing said.
-        if q.said
-            .last()
-            .is_none_or(|l| (&l.from, &l.text) != (&said.from, &said.text))
-        {
-            q.said.push(said);
-        }
-    }
-    for ask in thread::asked_back(mail_root) {
-        if let Some(q) = out.get_mut(&ask) {
-            q.asked_back = true;
-        }
+        q.asked_back = thread::asked_back(mail_root, ask);
     }
     out
 }
@@ -670,18 +682,23 @@ fn said_section(q: &Question) -> String {
     let by = |who: &str, at: &str, said: &str| {
         format!("<p class=dim>{} · {}</p>{}", esc(who), esc(at), prose(said))
     };
-    let mut b = format!("<h2>Said so far</h2>{}", prose(q.notes));
-    for c in comments {
-        b.push_str(&by(
-            &text(&c["author"]),
-            &text(&c["created_at"]),
-            &text(&c["text"]),
-        ));
-    }
-    for s in thread {
-        b.push_str(&by(&s.from, &s.date, &s.text));
-    }
-    b
+    let mut each: Vec<(String, String)> = comments
+        .iter()
+        .map(|c| {
+            let at = text(&c["created_at"]);
+            let said = by(&text(&c["author"]), &at, &text(&c["text"]));
+            (at, said)
+        })
+        .collect();
+    each.extend(
+        thread
+            .iter()
+            .map(|s| (s.at.clone(), by(&s.from, &s.date, &s.text))),
+    );
+    // Stable: what shares a time keeps its own source's order.
+    each.sort_by(|a, b| a.0.cmp(&b.0));
+    let each: String = each.into_iter().map(|(_, said)| said).collect();
+    format!("<h2>Said so far</h2>{}{each}", prose(q.notes))
 }
 
 /// An answer sent to a question that is still open: on its way, or spent without closing it.
@@ -1072,6 +1089,64 @@ mod tests {
 
         assert_eq!(send(&form(&[("take", "1")])), Submitted::Sent);
         assert_eq!(fx.replies()[0].para, "new");
+    }
+
+    #[test_id(t2nc7vh)]
+    #[test]
+    fn a_question_asked_back_on_says_so_in_order_and_a_failed_send_keeps_the_text() {
+        let said = |at: &str, text: &str| Said {
+            from: "boss".into(),
+            date: at.into(),
+            text: text.into(),
+            at: at.into(),
+        };
+        let asked = Asked {
+            asked_back: true,
+            said: vec![said("2026-01-02T00:00:00Z", "my question back")],
+            ..Default::default()
+        };
+        let comments = json!([
+            {"author": "a", "created_at": "2026-01-03T00:00:00Z", "text": "later comment"},
+            {"author": "a", "created_at": "2026-01-01T00:00:00Z", "text": "earlier comment"},
+        ]);
+        let failed = Submitted::Failed(StatusCode::INTERNAL_SERVER_ERROR, "disk full".into());
+        let typed = form(&[("back", "kept words")]);
+        let html = render_question(&Question {
+            id: "sp-ask",
+            ask: &open(),
+            title: "t",
+            description: "d",
+            comments: &comments,
+            notes: "",
+            held: &[],
+            asked: Some(&asked),
+            sent: None,
+            form: &typed,
+            outcome: Some(&failed),
+        });
+        let at = |what: &str| html.find(what).unwrap_or_else(|| panic!("{what}: {html}"));
+        assert!(at("earlier comment") < at("my question back"));
+        assert!(at("my question back") < at("later comment"));
+        at("you asked something back");
+        at("disk full");
+        at(">kept words</textarea>");
+
+        let item = cockpit_ops::lcview::Item {
+            id: "sp-ask".into(),
+            ..Default::default()
+        };
+        let row = |asked_back| {
+            render_list(
+                &[Waiting {
+                    item: &item,
+                    recommendation: "",
+                    asked_back,
+                }],
+                None,
+            )
+        };
+        assert!(row(true).contains("you asked something back"));
+        assert!(!row(false).contains("you asked something back"));
     }
 
     fn page(default: &str, ask: Value, form: &Fields, outcome: Option<&Submitted>) -> String {

@@ -826,9 +826,8 @@ fn gather_asks(env: &Env, s: &mut Snapshot, mail: Option<&str>) {
     {
         Ok(mut asks) => {
             if let Some(mail) = mail {
-                let back = mail::thread::asked_back(Path::new(mail));
                 for a in &mut asks {
-                    a.asked_back = back.contains(&a.id);
+                    a.asked_back = mail::thread::asked_back(Path::new(mail), &a.id);
                 }
             }
             let label = s.ask_label.clone();
@@ -2052,10 +2051,10 @@ mod tests {
     #[test]
     fn the_pane_says_a_question_was_asked_back_until_someone_replies() {
         let dir = testkit::TempDir::new("lcgather-asked-back");
-        let thread = dir.path().join("mail/thread/cur");
+        let thread = dir.path().join("mail/thread/sp-ask");
         std::fs::create_dir_all(&thread).unwrap();
         let said = |name: &str, kind: &str| {
-            let raw = format!("X-Spira-Thread: sp-ask\n{kind}\nwords\n");
+            let raw = format!("{kind}\nwords\n");
             std::fs::write(thread.join(name), raw).unwrap();
         };
         let mail = dir.path().join("mail").to_string_lossy().into_owned();

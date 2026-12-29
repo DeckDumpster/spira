@@ -258,7 +258,7 @@ pub fn sendmail_to(
             let orig_from = message::header_ci_before_blank(&text, "from");
             dest_mailbox = reply_mailbox(&orig_from, home, mail_root);
             original = Some(Orig::read(&text));
-            threaded = thread::of(mail_root, &text, &in_reply_to).map(|ask| (ask, text));
+            threaded = thread::of(&text).map(|ask| (ask, text));
             if to.is_none() {
                 orig_file = Some(path);
             }
@@ -273,7 +273,7 @@ pub fn sendmail_to(
     }
     let marked = threaded
         .as_ref()
-        .and_then(|(ask, text)| thread::marked(mail_root, home, ask, text, raw));
+        .map(|(ask, text)| thread::marked(mail_root, home, ask, text, raw));
     let raw = marked.as_deref().unwrap_or(raw);
 
     let dir = mail_root.join(&dest_mailbox);
