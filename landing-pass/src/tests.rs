@@ -736,6 +736,7 @@ struct FakeLc {
     holds: RefCell<Vec<String>>,
     unholds: RefCell<Vec<String>>,
     refuse_unhold: Cell<bool>,
+    red_withdrawn: Cell<bool>,
     waiting: RefCell<Vec<(String, String)>>,
     /// When each waiting row entered its state.
     since: RefCell<HashMap<String, u64>>,
@@ -816,7 +817,7 @@ impl crate::lifecycle::Lc for FakeLc {
         id: &str,
         tip: &str,
         red: &crate::lifecycle::Red,
-    ) -> Result<String, String> {
+    ) -> Result<crate::lifecycle::RedAnswer, String> {
         let crate::lifecycle::Red {
             reason,
             step,
@@ -826,7 +827,11 @@ impl crate::lifecycle::Lc for FakeLc {
         self.reds
             .borrow_mut()
             .push(format!("{id} {tip} {reason} step={step} message={message}"));
+        if self.red_withdrawn.get() {
+            return Ok(crate::lifecycle::RedAnswer::Withdrawn("withdrawn".into()));
+        }
         self.certify(id, tip, "red", reason)
+            .map(crate::lifecycle::RedAnswer::Recorded)
     }
     fn unhold(&self, id: &str, kind: &str) -> Result<String, String> {
         if self.refuse_unhold.get() {
@@ -4835,6 +4840,103 @@ fn past_the_bound_an_unjudged_tip_is_not_held_and_not_gated_again_and_one_incide
     h.run();
     assert_eq!(q.queued().len(), 1, "{:?}", h.out.lines());
     assert_eq!(q.queued()[0].tip, "t1");
+}
+
+fn host_verdict(h: &H, first_or_second: &str) {
+    file_verdict(
+        h,
+        "sp-a",
+        "t1",
+        75,
+        &format!("gate: host outcome: the judge ruled the host.\n{first_or_second}\ngate: VERDICT=NO_VERDICT reason=host branch=b repo=spira suite=-\n"),
+    );
+    h.run();
+}
+
+fn incidents(h: &H) -> Vec<String> {
+    h.lib
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("incident "))
+        .cloned()
+        .collect()
+}
+
+#[test_id(thlf73r)]
+#[test]
+fn a_host_outcome_is_gated_again_and_the_second_in_a_row_raises_one_item_instead_of_a_third() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    host_verdict(&h, "first run's output");
+    assert!(h
+        .lib
+        .find("note sp-a")
+        .contains("the judge ruled the host."));
+    assert!(incidents(&h).is_empty());
+    h.clock.t.set(h.clock.t.get() + h.s.gate_backoff as u64 + 1);
+    h.run();
+    assert_eq!(q.queued().len(), 1, "{:?}", h.out.lines());
+
+    host_verdict(&h, "second run's output");
+    let filed = incidents(&h);
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert!(
+        filed[0].contains("first run's output") && filed[0].contains("second run's output"),
+        "{filed:?}"
+    );
+    assert!(!h.lib.has("reopen") && !h.lib.has("noverdict"));
+    assert!(h.lc.holds.borrow().is_empty() && h.lc.reds.borrow().is_empty());
+    h.clock
+        .t
+        .set(h.clock.t.get() + h.s.noverdict_class_window as u64 + 1);
+    h.run();
+    assert!(q.queued().is_empty(), "no third run");
+    // what `queue regate` does
+    Files::new(&h.s.run).clear_backoff("spira/sp-a");
+    h.run();
+    assert_eq!(q.queued().len(), 1, "{:?}", h.out.lines());
+}
+
+#[test_id(t003pal)]
+#[test]
+fn host_outcomes_with_another_verdict_between_them_are_not_in_a_row() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    host_verdict(&h, "one");
+    file_verdict(
+        &h,
+        "sp-a",
+        "t1",
+        75,
+        "gate: VERDICT=NO_VERDICT reason=lock-timeout branch=b repo=spira suite=-\n",
+    );
+    h.run();
+    host_verdict(&h, "two");
+    assert!(incidents(&h).is_empty(), "{:?}", incidents(&h));
+}
+
+#[test_id(tk0j4tf)]
+#[test]
+fn a_red_the_row_refuses_as_withdrawn_reopens_nothing_and_the_tip_is_gated_again() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    h.lc.red_withdrawn.set(true);
+    let out =
+        "gate: STARTED=41\ngate: VERDICT=FAIL reason=branch-red branch=b repo=spira suite=-\n";
+    assert_eq!(GateRun::parse(1, out.into()).started, 41);
+    file_verdict(&h, "sp-a", "t1", 1, out);
+    h.run();
+    assert_eq!(h.lc.reds.borrow().len(), 1);
+    assert!(!h.lib.has("reopen"), "{:?}", h.lib.calls.borrow());
+    h.run();
+    assert_eq!(
+        crate::gateq::GateQueue::new(&h.s.run).queued().len(),
+        1,
+        "{:?}",
+        h.out.lines()
+    );
 }
 
 /// The lifecycle row's `reason`, as the store would hold it after an event.

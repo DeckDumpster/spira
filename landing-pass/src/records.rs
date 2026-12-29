@@ -375,6 +375,35 @@ impl Files {
         );
     }
 
+    /// A back-off of `tip` that no release activation lifts.
+    pub fn hold_tip(&self, branch: &str, tip: &str, until: u64) {
+        let _ = fs::create_dir_all(self.run.join("gate-backoff"));
+        let _ = atomic_write(
+            &self.backoff_file(branch),
+            &format!("{tip}\n{until}\nrelease={ANY_RELEASE}\n"),
+        );
+    }
+
+    fn host_file(&self, branch: &str) -> PathBuf {
+        self.run.join("gate-host").join(branch_key(branch))
+    }
+
+    /// The last run at `tip` ended as the host's, with `out`.
+    pub fn note_host(&self, branch: &str, tip: &str, out: &str) {
+        let _ = fs::create_dir_all(self.run.join("gate-host"));
+        let _ = atomic_write(&self.host_file(branch), &format!("{tip}\n{out}"));
+    }
+
+    pub fn host_output(&self, branch: &str, tip: &str) -> Option<String> {
+        let text = fs::read_to_string(self.host_file(branch)).ok()?;
+        let (was, out) = text.split_once('\n')?;
+        (was == tip).then(|| out.to_string())
+    }
+
+    pub fn forget_host(&self, branch: &str) {
+        let _ = fs::remove_file(self.host_file(branch));
+    }
+
     /// A back-off that holds `tip` only while the landing ref stays at `base_sha`.
     pub fn hold_for_base(&self, branch: &str, tip: &str, base_sha: &str, until: u64) {
         let _ = fs::create_dir_all(self.run.join("gate-backoff"));
@@ -687,7 +716,7 @@ impl Files {
             .lines()
             .nth(2)
             .and_then(|l| l.strip_prefix("release="))
-            == Some(self.release.as_str())
+            .is_some_and(|r| r == self.release || r == ANY_RELEASE)
     }
 
     pub fn write_status(&self, st: &StatusFile) {
@@ -836,6 +865,8 @@ mod deferred_tests {
         assert_eq!(f.bump_deferred("spira/sp-a", "spira", 9), 5);
     }
 }
+
+const ANY_RELEASE: &str = "*";
 
 fn held_base(backoff: &str) -> Option<&str> {
     backoff.lines().nth(3)?.strip_prefix("base=")

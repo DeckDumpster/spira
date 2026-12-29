@@ -28,6 +28,8 @@ pub enum CertifyCause {
     /// The machine refused the event.
     Rejected,
     NoRow,
+    /// The red was withdrawn at this tip and this run is no newer.
+    Withdrawn,
     UnknownOutcome,
     /// The row could not be read.
     RowUnreadable,

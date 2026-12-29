@@ -7,6 +7,8 @@
 extern crate spira_test_id;
 /// The transcript line naming the landing-ref commit the gate merged the branch onto.
 pub const BASE_LINE: &str = "gate: BASE=";
+/// The line naming when the run that judged the verdict started, epoch seconds.
+pub const STARTED_LINE: &str = "gate: STARTED=";
 
 pub mod alert_drill;
 pub mod buildtiming;

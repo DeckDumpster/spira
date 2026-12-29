@@ -8802,7 +8802,7 @@ fn resubmit_at_the_ejected_red_tip_withdraws_the_red_in_one_step() {
     fs::create_dir_all(&red).unwrap();
     fs::write(
         red.join("k1"),
-        gate::redcache::render(1, "branch-red", "s", "w", 1, "c", T_FIX, "m\n"),
+        gate::redcache::render(1, "branch-red", "s", "w", 1, 1, "c", T_FIX, "m\n"),
     )
     .unwrap();
     assert!(
@@ -10610,7 +10610,7 @@ fn absolve_clears_a_red_only_the_gate_recorded() {
     let rec = red.join("k1");
     fs::write(
         &rec,
-        gate::redcache::render(1, "branch-red", "s", "w", 1, "c", "tb", "m\n"),
+        gate::redcache::render(1, "branch-red", "s", "w", 1, 1, "c", "tb", "m\n"),
     )
     .unwrap();
     assert_eq!(

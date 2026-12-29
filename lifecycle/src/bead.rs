@@ -289,10 +289,19 @@ pub struct LifecycleRow {
     /// a claim and its release, dropped when the row moves anywhere else.
     #[serde(default)]
     pub rejected: Option<Rejection>,
+    /// The last red withdrawn by hand; a gate run that started no later cannot record it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<Withdrawal>,
     /// Set while the item names images of its issue: no tip is delivered until `issue-match`
     /// has found no difference at that tip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_match: Option<IssueMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Withdrawal {
+    pub tip: String,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -385,6 +394,7 @@ impl LifecycleRow {
             session_ends: Vec::new(),
             manual_hold: None,
             ask_since: None,
+            withdrawn: None,
             takeover: None,
             red_deny: None,
             rejected: None,
@@ -510,6 +520,10 @@ pub enum BeadEventKind {
         message: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deny: Option<String>,
+        /// When the gate run that judged this red started, epoch seconds, 0 when it did not
+        /// say; absent on a red no gate run produced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_started: Option<i64>,
     },
     /// A SUBMITTED row handed back to REWORK by name rather than by a gate verdict. `cause`
     /// becomes the row's reason; `bars_tip` alone says whether the tip may be submitted again.
@@ -933,8 +947,30 @@ pub fn known_red(row: &LifecycleRow) -> bool {
 /// match check on both `BeadState` and `BeadEventKind` — a new variant on either enum fails
 /// to compile here until this function accounts for it, which is the property the design
 /// calls "a test that fails when a state or event variant is added without an entry."
+/// A red of a gate run that started no later than the withdrawal of a red at its tip.
+fn withdrawn_red(row: &LifecycleRow, kind: &BeadEventKind) -> Option<Refusal> {
+    let BeadEventKind::GateRed {
+        tip,
+        run_started: Some(started),
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    let w = row.withdrawn.as_ref()?;
+    (w.tip == *tip && *started <= w.at).then(|| Refusal::RedWithdrawn {
+        tip: tip.clone(),
+        at: w.at,
+    })
+}
+
 pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
     let mut out = apply_transition(row, ev);
+    if out.applied {
+        if let Some(refusal) = withdrawn_red(row, &ev.kind) {
+            return Outcome::refuse(row.clone(), refusal);
+        }
+    }
     if out.applied {
         record_builder_session(row, ev, &mut out.row);
         if let BeadEventKind::Claim {
@@ -1507,6 +1543,10 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
                 new.gate_key = None;
             }
             new.reason = Some(break_glass.stamp(&ev.actor, tip));
+            new.withdrawn = Some(Withdrawal {
+                tip: tip.clone(),
+                at: ev.at.unwrap_or(0),
+            });
             new.version += 1;
             Outcome::applied(new)
         }
@@ -1621,6 +1661,10 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
                 out.row.reason = Some(break_glass.stamp(&ev.actor, tip));
                 if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
                     out.row.ejected_red_tip = None;
+                    out.row.withdrawn = Some(Withdrawal {
+                        tip: tip.clone(),
+                        at: ev.at.unwrap_or(0),
+                    });
                 }
                 if row.round_red_tip.as_deref() == Some(tip.as_str()) {
                     out.row.round_red_tip = None;
@@ -2694,6 +2738,7 @@ fn edge_probes() -> Vec<BeadEventKind> {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         },
         BeadEventKind::Reopened {
             tip: TIP.into(),
@@ -2935,6 +2980,7 @@ mod tests {
             step: None,
             message: None,
             deny: deny.map(String::from),
+            run_started: None,
         };
         apply(&r, &ev(BeadState::Submitted, r.version, red)).row
     }
@@ -3149,6 +3195,7 @@ mod tests {
                 step: None,
                 message: None,
                 deny: None,
+                run_started: None,
             },
             BeadEventKind::GateInfra {
                 tip: "1111111111111111111111111111111111111111".into(),
@@ -3514,6 +3561,7 @@ mod tests {
                 step: None,
                 message: None,
                 deny: None,
+                run_started: None,
             },
             17600,
         );
@@ -3586,6 +3634,7 @@ mod tests {
             step: step.map(String::from),
             message: Some("prose".into()),
             deny: None,
+            run_started: None,
         };
         let submit = || BeadEventKind::Submit { tip: tip.into() };
         let mut r = LifecycleRow::filed("sp-x");
@@ -5475,6 +5524,7 @@ mod tests {
                 step: None,
                 message: None,
                 deny: None,
+                run_started: None,
             },
         );
         assert!(red.applied);
@@ -6263,6 +6313,7 @@ mod tests {
                     step: None,
                     message: None,
                     deny: None,
+                    run_started: None,
                 },
             ),
             (
@@ -6273,6 +6324,7 @@ mod tests {
                     step: None,
                     message: None,
                     deny: None,
+                    run_started: None,
                 },
             ),
         ];
@@ -6301,6 +6353,7 @@ mod tests {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         };
         for state in [BeadState::Submitted, BeadState::Certified] {
             assert_eq!(
@@ -6426,6 +6479,61 @@ mod tests {
         );
     }
 
+    #[test_id(thrw2ko)]
+    #[test]
+    fn a_withdrawn_red_is_recorded_again_only_by_a_gate_run_that_started_after_the_withdrawal() {
+        let t = "1111111111111111111111111111111111111111";
+        let mut red = row(BeadState::Rework);
+        red.tip = Some(t.into());
+        red.ejected_red_tip = Some(t.into());
+        let mut absolve = ev(
+            red.state,
+            red.version,
+            BeadEventKind::Absolve {
+                tip: t.into(),
+                break_glass: BreakGlass {
+                    reason: "host load".into(),
+                    evidence: "rerun green".into(),
+                    evidence_tip: t.into(),
+                },
+            },
+        );
+        absolve.actor = "concierge".into();
+        absolve.at = Some(100);
+        let cleared = apply(&red, &absolve).row;
+        let record = |run_started| {
+            apply(
+                &cleared,
+                &ev(
+                    cleared.state,
+                    cleared.version,
+                    BeadEventKind::GateRed {
+                        tip: t.into(),
+                        reason: GateRedReason::SuitesFailed,
+                        step: None,
+                        message: None,
+                        deny: None,
+                        run_started,
+                    },
+                ),
+            )
+        };
+        for old in [0, 99, 100] {
+            let out = record(Some(old));
+            assert_eq!(
+                out.refusal,
+                Some(Refusal::RedWithdrawn {
+                    tip: t.into(),
+                    at: 100
+                }),
+                "{old}"
+            );
+            assert_eq!(out.row, cleared);
+        }
+        assert!(record(Some(101)).applied);
+        assert!(record(None).applied, "a red no gate run produced");
+    }
+
     #[test_id(tnn95t1)]
     #[test]
     fn a_pr_red_bead_resubmitted_at_the_same_tip_is_refused() {
@@ -6442,6 +6550,7 @@ mod tests {
                     step: None,
                     message: None,
                     deny: None,
+                    run_started: None,
                 },
             ),
         );
@@ -6530,6 +6639,7 @@ mod tests {
                         step: None,
                         message: None,
                         deny: None,
+                        run_started: None,
                     },
                 ),
             );
@@ -6551,6 +6661,7 @@ mod tests {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         };
         let out = apply(&r, &ev(BeadState::Certified, r.version, red));
         assert!(out.applied);
@@ -6568,6 +6679,7 @@ mod tests {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         };
         let out = apply(&r, &ev(BeadState::Certified, r.version, stale));
         assert!(matches!(out.refusal, Some(Refusal::TipMismatch { .. })));
@@ -7149,6 +7261,7 @@ mod tests {
                     step: None,
                     message: None,
                     deny: None,
+                    run_started: None,
                 },
             ),
         );
@@ -7459,6 +7572,7 @@ mod tests {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         };
         let out = apply(&r, &ev(BeadState::InDelivery, r.version, red));
         assert!(out.applied, "{:?}", out.refusal);
@@ -7482,6 +7596,7 @@ mod tests {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         };
         let out = apply(&r, &ev(BeadState::InDelivery, r.version, red));
         assert!(!out.applied);

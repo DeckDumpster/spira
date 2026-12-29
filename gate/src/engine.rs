@@ -29,6 +29,11 @@ pub const FAIL: i32 = 1;
 pub const NOVERDICT: i32 = 75;
 pub const BASEFAIL: i32 = 76;
 
+/// The NO_VERDICT reason of a red the gate judge laid on the host; the pass reads it.
+pub const HOST: &str = "host";
+/// How the sentence that says so begins; the pass puts that line on the item.
+pub const HOST_LINE: &str = "gate: host outcome: ";
+
 /// `spira_gate_outcome`.
 pub fn outcome(st: i32) -> &'static str {
     match st {
@@ -52,6 +57,7 @@ pub struct Verdict {
 /// and ran the branch before the base's fences failed; a refusal means the target itself is suspect.
 pub(crate) fn hands_on_build(vd: &Verdict) -> bool {
     vd.status != NOVERDICT
+        || vd.reason == HOST
         || crate::publish::is_cap_reason(&vd.reason)
         || vd.reason == "base-untestable"
 }
@@ -114,6 +120,8 @@ struct State {
     recording: Option<Recording>,
     gate_log: PathBuf,
     start: u64,
+    /// When the run that judged a replayed red started.
+    replayed_start: Option<u64>,
     waited: u64,
     /// The tree-lock wait at millisecond precision; `waited` truncates a sub-second wait to 0.
     waited_ms: u64,
@@ -412,6 +420,7 @@ fn rerun_red_tests<W: World>(
     };
     let (mut notes, mut judged, mut held, mut charged) = (String::new(), 0, Vec::new(), Vec::new());
     let mut ruled_ours: Vec<String> = Vec::new();
+    let (mut asked, mut host) = (0, Vec::new());
     let mut reading = ReachReading::default();
     for t in cleared {
         let first = parse::red_kind(at.out, &t);
@@ -469,6 +478,7 @@ fn rerun_red_tests<W: World>(
         }
         let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd, at.comp);
         let ruled = judge_cleared(w, &mut at, &t, &again, &judge_cmd);
+        asked += 1;
         let relabel = |reruns: &mut Vec<String>, to: &str| {
             let green = format!("{t}:{first}/green");
             for e in reruns.iter_mut().filter(|e| **e == green) {
@@ -495,6 +505,7 @@ fn rerun_red_tests<W: World>(
         match call {
             FlipCall::Branch => charged.push(format!("gate: the gate judge ruled {t}, {how} on a rerun of the same tree, the branch's: {evidence}")),
             FlipCall::Host => {
+                host.push(t.clone());
                 let line = format!("gate: host — the gate judge ruled the host caused {t}, {how} on a rerun of the same tree; no row, no bead: {evidence}");
                 w.eprint(&line);
                 notes.push_str(&line);
@@ -534,6 +545,19 @@ fn rerun_red_tests<W: World>(
         ));
     }
     let spaced = |l: &[String]| l.join(" ");
+    // The judge ruled the host every time it was asked, so what the cap kept from it goes too.
+    if !held.is_empty()
+        && asked > 0
+        && host.len() == asked
+        && twice.is_empty()
+        && unproven.is_empty()
+        && unrecorded.is_empty()
+        && charged.is_empty()
+    {
+        return Err(v(NOVERDICT, HOST, format!(
+            "{HOST_LINE}the gate judge ruled the host caused every red test it was asked about ({}) and the flip cap ({MAX_GATE_FLIPS}) kept {} from it, so nothing is charged and the gate runs again at this tip.\n{notes}--- first run ---\n{}\n--- rerun ---\n{}",
+            spaced(&host), spaced(&held), parse::tail_bytes(at.out, 4000), parse::tail_bytes(&again, 4000))));
+    }
     let mut tail = String::new();
     tail.push_str(&notes);
     for line in &charged {
@@ -1643,6 +1667,7 @@ impl<'w, W: World> Trial<'w, W> {
             {
                 self.s.suite = red.suite;
                 self.s.replayed = true;
+                self.s.replayed_start = Some(red.started);
                 self.s.replay_note = format!(" replayed=key:{}@{}", self.s.key, red.when);
                 return v(red.status, &red.reason, format!(
                     "gate: this exact tree was already judged red by {name}'s gate at {} ({}) — repeated, not re-run.\ngate: key {} — same tree, same changed files, same command, same harness.\n{}{}",
@@ -3506,13 +3531,14 @@ impl<'w, W: World> Trial<'w, W> {
             };
             let deny = if o == "red" { &self.s.deny_judged } else { "" };
             let bead = self.s.bead.as_str();
+            let started = self.judged_from().to_string();
             crate::recording::record(
                 &Offer {
                     bead,
                     tip: &tip,
                     outcome: o,
                 },
-                &|| w.lc_certify(bead, &tip, o, &d, &step, &message, deny),
+                &|| w.lc_certify(bead, &tip, o, &d, &step, &message, deny, &started),
                 &|| w.lc_row(bead),
             )
         };
@@ -3542,6 +3568,10 @@ impl<'w, W: World> Trial<'w, W> {
             ),
         );
         rec
+    }
+
+    fn judged_from(&self) -> u64 {
+        self.s.replayed_start.unwrap_or(self.s.start)
     }
 
     fn ejected(&self, ctx: &Ctx) -> String {
@@ -3594,6 +3624,7 @@ impl<'w, W: World> Trial<'w, W> {
                 &self.s.suite,
                 &w.utc(),
                 w.stamp(),
+                self.s.start,
                 &self.s.caller,
                 &self.s.branch_tip,
                 &vd.msg,
@@ -3995,6 +4026,7 @@ impl<'w, W: World> Trial<'w, W> {
         } else {
             &self.s.repo_name
         };
+        w.eprint(&format!("{}{}", crate::STARTED_LINE, self.judged_from()));
         w.eprint(&format!(
             "gate: VERDICT={} reason={} branch={} repo={} suite={} ran={}{}",
             outcome(vd.status),
@@ -4009,7 +4041,17 @@ impl<'w, W: World> Trial<'w, W> {
                 format!(" policy={}", self.s.policy)
             }
         ));
-        if !self.s.replayed && crate::redcache::recordable(vd.status, &vd.reason) {
+        let withdrawn = self
+            .s
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.cause == Some(CertifyCause::Withdrawn));
+        if withdrawn {
+            // A cached copy would repeat the old run's red and be refused until it expired.
+            if let Some(p) = crate::redcache::path(&self.s.verdict_dir, &self.s.key) {
+                w.remove(&p);
+            }
+        } else if !self.s.replayed && crate::redcache::recordable(vd.status, &vd.reason) {
             self.record_red(&vd);
         }
         self.watch_faults(&vd);

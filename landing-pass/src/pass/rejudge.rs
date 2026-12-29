@@ -154,6 +154,7 @@ impl Pass<'_> {
                     step: &step,
                     message: &message,
                     deny: g.deny_judged(),
+                    started: g.started,
                 };
                 match self.lc.rejudge_red(id, tip, &red) {
                     Ok(_) => self.lib.note(id, &format!("Re-judged under the changed deny list: {br} is still red at {tip} ({reason}). Nothing is charged for this run.\nFailed step: {step}\nMessage: {message}\n\n{}", tail_lines(&g.out, 20))),

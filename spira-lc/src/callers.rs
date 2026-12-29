@@ -352,12 +352,13 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
         "deliver" => deliver(args, m),
         "certify" => {
             if !need(3) {
-                return usage("certify <bead-id> <tip> <pass|red|infra|nothing|rejudged|rejudge-red> [detail] [actor] [step] [message] [deny]");
+                return usage("certify <bead-id> <tip> <pass|red|infra|nothing|rejudged|rejudge-red> [detail] [actor] [step] [message] [deny] [run-started]");
             }
             let red_at = RedAt {
                 step: a(5),
                 message: a(6),
                 deny: a(7),
+                started: a(8),
             };
             certify(
                 m,
@@ -1132,6 +1133,7 @@ struct RedAt {
     step: String,
     message: String,
     deny: String,
+    started: String,
 }
 
 impl RedAt {
@@ -1176,7 +1178,14 @@ fn written(
             typed(
                 "refused",
                 format!("{outcome} tip={tip}"),
-                CertifyAnswer::new(CertifyResult::Refused).because(CertifyCause::Rejected, &text),
+                CertifyAnswer::new(CertifyResult::Refused).because(
+                    if text.starts_with(crate::control::state::RED_WITHDRAWN) {
+                        CertifyCause::Withdrawn
+                    } else {
+                        CertifyCause::Rejected
+                    },
+                    &text,
+                ),
             )
         };
         if !stale {
@@ -1359,6 +1368,7 @@ fn certify(
             step: RedAt::bounded(&red_at.step),
             message: RedAt::bounded(&red_at.message),
             deny: RedAt::bounded(&red_at.deny),
+            run_started: Some(red_at.started.parse().unwrap_or(0)),
         },
         "infra" => BeadEventKind::GateInfra { tip: tip.into() },
         "nothing" => BeadEventKind::GateNothing { tip: tip.into() },

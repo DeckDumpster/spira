@@ -3,6 +3,7 @@
 
 use crate::budget::{gate_fits, gate_lock_wait};
 use crate::gateq::{GateQueue, Job as GateJob};
+use crate::lifecycle::RedAnswer;
 use crate::model::{BeadRow, GateOutcome, GateRun, LandMode, RepoRow, RunRecord, Settings};
 use crate::order::{basefail_fix_decision, certify_order, is_base_fix, OrderRow};
 use crate::ports::{Beads, Clock, Git, ImageCheck, Lib, Procs, Tools};
@@ -24,6 +25,9 @@ use std::path::{Path, PathBuf};
 
 /// Dead gates on one branch, with no gate dying elsewhere between, that make the branch the cause.
 const DEAD_GATES_RED: u32 = 2;
+
+/// Longer than any item waits: what `queue regate` or a new tip ends.
+const HOST_HOLD_SECS: u64 = 10 * 365 * 86_400;
 
 /// A NO_VERDICT that names no host-side cause: the gate ran the branch and never finished.
 fn is_dead_gate_reason(reason: &str) -> bool {
@@ -213,7 +217,7 @@ impl<'a> Pass<'a> {
     }
 
     /// A red verdict recorded with the step it failed at and that step's message.
-    fn lc_certify_red(&self, id: &str, tip: &str, reason: &str, g: &GateRun) -> bool {
+    fn lc_certify_red(&self, id: &str, tip: &str, reason: &str, g: &GateRun) -> Option<RedAnswer> {
         let (step, message) = g.red_at();
         match self.lc.certify_red(
             id,
@@ -223,17 +227,24 @@ impl<'a> Pass<'a> {
                 step: &step,
                 message: &message,
                 deny: g.deny_judged(),
+                started: g.started,
             },
         ) {
             Ok(a) => {
-                self.log(&format!("CHECK6 {id}: lifecycle certify red at {tip}: {a}"));
-                true
+                let said = match &a {
+                    RedAnswer::Recorded(line) => line.clone(),
+                    RedAnswer::Withdrawn(why) => format!("refused, {why}"),
+                };
+                self.log(&format!(
+                    "CHECK6 {id}: lifecycle certify red at {tip}: {said}"
+                ));
+                Some(a)
             }
             Err(why) => {
                 self.log(&format!(
                     "CHECK6 {id}: LIFECYCLE: certify red at {tip} did not happen ({why})"
                 ));
-                false
+                None
             }
         }
     }
@@ -1169,6 +1180,7 @@ impl<'a> Pass<'a> {
                 step: "lint",
                 message: &message,
                 deny: "",
+                started: self.clock.now(),
             },
         ) {
             self.log(&format!(
@@ -1533,6 +1545,9 @@ impl<'a> Pass<'a> {
             return Flow::Next;
         }
         self.files.forget_marked(br);
+        if !(g.outcome == GateOutcome::NoVerdict && g.reason_or("") == gate::engine::HOST) {
+            self.files.forget_host(br);
+        }
         self.note_gate_run(br, &tip, &g);
         let review = self.review_at_verdict(id, &tip, g.outcome);
         let review = self.join_refutation(&repo.path, id, &tip, g.outcome, review);
@@ -1580,7 +1595,14 @@ impl<'a> Pass<'a> {
                 ));
             } else {
                 match g.outcome {
-                    GateOutcome::Fail => drop(self.lc_certify_red(id, &tip, &reason, &g)),
+                    GateOutcome::Fail => {
+                        if let Some(RedAnswer::Withdrawn(_)) =
+                            self.lc_certify_red(id, &tip, &reason, &g)
+                        {
+                            self.log(&format!("CHECK6 {id}: the red of {br} at {tip} is the withdrawn one — nothing reopened; the tip is gated again"));
+                            return Flow::Next;
+                        }
+                    }
                     GateOutcome::NoVerdict => drop(self.lc_certify(id, &tip, "infra", "")),
                     _ => {}
                 }
@@ -1770,6 +1792,7 @@ impl<'a> Pass<'a> {
             reason: Some(last.map_or_else(|| "died".to_string(), |d| d.reason.clone())),
             suite: "-".into(),
             ran: last.map_or_else(|| "-".to_string(), |d| d.ran.clone()),
+            started: 0,
         };
         Some(self.conclude_death(w, br, id, tip, &g, case.deaths.len().max(2) as u32, verdict))
     }
@@ -1864,6 +1887,9 @@ impl<'a> Pass<'a> {
         moved: bool,
     ) -> bool {
         let name = &w.repo.name;
+        if reason == gate::engine::HOST && !moved {
+            return self.host_outcome(w, br, id, tip, &g.out);
+        }
         self.lib
             .noverdict(id, br, name, reason, g.outcome.word(), &g.out);
         let mut held = false;
@@ -1890,6 +1916,58 @@ impl<'a> Pass<'a> {
             }
         }
         !moved && !held
+    }
+
+    /// The judge laid the red on the host: nobody is charged and the tip is gated again. A second
+    /// such run in a row raises one item with both outputs and holds the tip until `queue regate`
+    /// or a new tip. True when it may be gated again now.
+    fn host_outcome(&self, w: &Walk, br: &str, id: &str, tip: &str, out: &str) -> bool {
+        let repo = &w.repo.name;
+        let why = out
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix(gate::engine::HOST_LINE))
+            .unwrap_or("the gate judge ruled the host caused the red");
+        self.lib.note(id, &format!("Gate at {tip}: {why}"));
+        let now = self.clock.now();
+        let Some(first) = self.files.host_output(br, tip) else {
+            self.files.note_host(br, tip, &tail_bytes(out, 6000));
+            self.files
+                .back_off(br, tip, now + self.s.gate_backoff.max(0) as u64);
+            return true;
+        };
+        let filing = crate::model::IncidentFiling {
+            clear: spira_store::incident::Clear::NoClear,
+            cause: "gate-unjudged".into(),
+            repo: repo.to_string(),
+            reference: format!("gate-unjudged:{repo}:host:{id}:{tip}"),
+            title: format!("{repo}'s gate laid {id}'s red on the host twice running"),
+            body: [
+                format!("{repo}'s gate judge ruled the host caused the red of {id} ({br} at {tip}) on two runs in a row. Nothing was charged and the item was not reopened."),
+                format!("The tip is not gated a third time: mend the host, then `queue regate --bead {id}`; a new tip is gated as usual."),
+                String::new(),
+                "--- first run ---".into(),
+                first,
+                "--- second run ---".into(),
+                tail_bytes(out, 6000),
+            ]
+            .join("\n"),
+        };
+        match self.lib.file_incident(&filing) {
+            Ok(inc) => {
+                self.files.forget_host(br);
+                self.files.hold_tip(br, tip, now + HOST_HOLD_SECS);
+                self.log(&format!("CHECK6 {id}: {br} at {tip}: the host twice running — incident {inc}; not gated again until the tip moves or `queue regate`"));
+            }
+            Err(e) => {
+                self.files
+                    .back_off(br, tip, now + self.s.noverdict_class_window.max(0) as u64);
+                self.log(&format!(
+                    "CHECK6 {id}: {br} at {tip}: the host twice running, and the incident was not filed: {e}"
+                ));
+            }
+        }
+        false
     }
 
     /// Reopens the bead for a red verdict on `tip`, the note carrying `why` and the gate's tail.
