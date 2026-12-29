@@ -2,11 +2,12 @@
 //! submits a `scheduler.lease` event each time the answer changes.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use runtime::event::{HALT_STREAM, SCHEDULER_LEASE};
 use runtime::host::Submit;
-use runtime::sources::{Running, Source};
+use runtime::sources::{on_pool, Running, Source};
 use runtime::EventKind;
 use spira_store::lc_call::LcClient;
 use tokio::sync::mpsc;
@@ -88,24 +89,24 @@ impl Source for LeaseHeld {
             let mut sent = 0u64;
             while !tx.is_closed() {
                 let client = self.client.clone();
-                let answer = tokio::task::spawn_blocking(move || {
+                let asked = Arc::new(move || {
                     client
                         .call(&["lease", "status"])
                         .map(|r| (r.code, r.out))
                         .map_err(|e| e.to_string())
-                })
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
+                });
+                let answer = on_pool(NAME, asked)
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
                 if let Some(why) = held.hear(answer, Instant::now()) {
-                    eprintln!(
-                        "spira-runtime: {}",
-                        match why.as_str() {
-                            "" => "the lease is held; work effects run".to_string(),
-                            why => format!("work effects are held without the lease: {why}"),
-                        }
-                    );
+                    let line = match why.as_str() {
+                        "" => "the lease is held; work effects run".to_string(),
+                        why => format!("work effects are held without the lease: {why}"),
+                    };
+                    let said = Arc::new(move || eprintln!("spira-runtime: {line}"));
+                    let _ = on_pool(NAME, said).await;
                     sent += 1;
-                    let id = format!("{NAME}/{}/{sent}", std::process::id());
+                    let id = format!("{NAME}/{sent}");
                     let kind = EventKind::new(SCHEDULER_LEASE, &why);
                     if tx.send(Submit::new(&id, HALT_STREAM, kind)).await.is_err() {
                         return;
