@@ -103,6 +103,7 @@ impl Source for LeaseHeld {
                         "" => "the lease is held; work effects run".to_string(),
                         why => format!("work effects are held without the lease: {why}"),
                     };
+                    // loop-safe: runs on the offload pool
                     let said = Arc::new(move || eprintln!("spira-runtime: {line}"));
                     let _ = on_pool(NAME, said).await;
                     sent += 1;
