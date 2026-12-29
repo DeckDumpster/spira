@@ -44,6 +44,7 @@ impl Sweep<'_> {
             reserved,
             carried: self.integrations(),
             pr_repos,
+            waits: spira_config::stack_conflict::waits(&self.run_dir),
         })
         .map_err(|e| e.to_string())
     }

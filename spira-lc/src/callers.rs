@@ -1599,11 +1599,11 @@ fn phase(m: &mut dyn Machine, args: &[String]) -> Answer {
     with_row(m, id, holder, |_| Ok(BeadEventKind::Phase { phase }))
 }
 
-/// `disposition <bead-id> <lapsed|thrash|slain> [note] [actor]` — record how the session was
+/// `disposition <bead-id> <lapsed|thrash|signin|unbuilt|slain> [note] [actor]` — record how the session was
 /// cut short on the WORKING row; the teardown reads it instead of a marker file.
 fn disposition(m: &mut dyn Machine, args: &[String]) -> Answer {
     let (Some(id), Some(name)) = (args.first(), args.get(1)) else {
-        return usage("disposition <bead-id> <lapsed|thrash|slain> [note] [actor]");
+        return usage("disposition <bead-id> <lapsed|thrash|signin|unbuilt|slain> [note] [actor]");
     };
     let Some(status) = DispositionStatus::from_str(name) else {
         return usage(&format!(

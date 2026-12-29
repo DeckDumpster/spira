@@ -396,6 +396,8 @@ pub struct LifecycleRow {
     pub snoozed_until: Option<i64>,
     /// A dependent's stacked base failed to merge this row's tip; set by [`mark_stack_conflicts`].
     pub stack_conflict: bool,
+    /// The standing waits that name this row; set by [`mark_stack_conflicts`].
+    pub waits: Vec<spira_config::stack_conflict::Wait>,
     /// A round or a gate found this row's tip red; nothing stacks on it (`spira-lc list`'s `known_red`).
     pub known_red: bool,
     /// A directed claim has reserved the row (`spira-lc list`'s `takeover`).
@@ -510,6 +512,7 @@ pub fn parse_lifecycle(text: &str) -> Result<HashMap<String, LifecycleRow>, Stri
                 tip,
                 snoozed_until,
                 stack_conflict: false,
+                waits: Vec::new(),
                 known_red,
                 taken_over: r.get("takeover").is_some_and(|t| !t.is_null()),
                 stack,
@@ -521,7 +524,13 @@ pub fn parse_lifecycle(text: &str) -> Result<HashMap<String, LifecycleRow>, Stri
 }
 
 pub fn mark_stack_conflicts(lc: &mut HashMap<String, LifecycleRow>, run: &std::path::Path) {
+    let waits = spira_config::stack_conflict::waits(run);
     for r in lc.values_mut() {
+        r.waits = waits
+            .iter()
+            .filter(|w| w.parties.contains_key(&r.bead_id))
+            .cloned()
+            .collect();
         r.stack_conflict = matches!(r.state, BeadState::Certified | BeadState::InDelivery)
             && r.tip
                 .as_deref()
@@ -757,6 +766,13 @@ pub fn stack_plan(
         if !ok {
             return Err(Verdict::Blocked(bid));
         }
+    }
+    let waiting = stack.keys().find(|b| {
+        lc.get(*b)
+            .is_some_and(|row| row.waits.iter().any(|w| w.blocks(&stack)))
+    });
+    if let Some(bid) = waiting {
+        return Err(Verdict::Blocked(bid.clone()));
     }
     let depth = stacked_max.map_or(0, |d| d + 1);
     if depth > stack_max_depth {
@@ -1528,6 +1544,56 @@ mod tests {
         mark_stack_conflicts(&mut lc, &run);
         assert_eq!(
             claimable(&child, &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 }
+        );
+    }
+
+    #[test_id(t8rdcob)]
+    #[test]
+    fn a_dependent_of_an_unbuildable_stack_stays_blocked_with_no_lapse() {
+        let tmp = testkit::TempDir::new("rank-sw");
+        let run = tmp.path().to_path_buf();
+        let bd: HashMap<_, _> = [
+            bdrec("A", "open", "task", "spira"),
+            bdrec("C", "open", "task", "spira"),
+        ]
+        .into();
+        let mut both = blocked_on("B", "A");
+        both.dependencies
+            .push(blocked_on("B", "C").dependencies.remove(0));
+        let mut lc: HashMap<_, _> = [
+            lcrow("B", BeadState::Ready, &[], 0),
+            lcrow("A", BeadState::Certified, &[], 0),
+            lcrow("C", BeadState::Certified, &[], 0),
+        ]
+        .into();
+        spira_config::stack_conflict::record_wait(
+            &run,
+            &spira_config::stack_conflict::Wait {
+                parties: [("A", "tip-A"), ("C", "tip-C")]
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .into(),
+                repo: run.clone(),
+                cause: spira_config::stack_conflict::Cause::Conflict {
+                    landing_ref: "main".into(),
+                    landing_tip: "l1".into(),
+                },
+            },
+        )
+        .unwrap();
+        for _ in 0..3 {
+            mark_stack_conflicts(&mut lc, &run);
+            assert_eq!(claimable(&both, &lc, &bd, 4), Verdict::Blocked("A".into()));
+        }
+        assert_eq!(
+            claimable(&blocked_on("B", "A"), &lc, &bd, 4),
+            Verdict::Claimable { depth: 1 },
+            "one side of a pair alone merges"
+        );
+        lc.get_mut("C").unwrap().tip = Some("tip-C2".into());
+        mark_stack_conflicts(&mut lc, &run);
+        assert_eq!(
+            claimable(&both, &lc, &bd, 4),
             Verdict::Claimable { depth: 1 }
         );
     }

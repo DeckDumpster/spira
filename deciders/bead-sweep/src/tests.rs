@@ -134,6 +134,7 @@ fn files_of(s: &Snapshot) -> String {
         reserved: s.reserved.clone(),
         carried: s.carried.clone(),
         pr_repos: s.pr_repos.clone(),
+        waits: s.waits.clone(),
         concierge: Looked::default(),
     })
     .unwrap()
@@ -1301,4 +1302,26 @@ fn a_run_of_lost_passes_outlives_an_unfinished_turn_and_ends_at_a_judged_pass() 
     assert_eq!(second.next_wake_ms, Some(NOW_MS + 120_000));
     let pass = look(&snap(vec![], vec![]), None, "{\"ids\":[]}", &second.carry);
     assert_eq!(lost(&pass.carry).next_wake_ms, Some(NOW_MS + 60_000));
+}
+
+#[test_id(t6uv5vf)]
+#[test]
+fn an_item_waiting_on_an_unbuildable_stack_is_listed_with_what_ends_the_wait() {
+    let mut pre = row("sp-pre", "CERTIFIED", 1.0);
+    pre.tip = Some("t1".into());
+    let mut item = row("sp-a", "READY", 1.0);
+    item.blocked_by = vec!["sp-pre".into()];
+    let mut s = snap(vec![pre, item], vec![]);
+    assert_eq!(lines(&s), Vec::<String>::new());
+    s.waits = vec![spira_config::stack_conflict::Wait {
+        parties: [("sp-pre".to_string(), "t1".to_string())].into(),
+        repo: "r".into(),
+        cause: spira_config::stack_conflict::Cause::Missing,
+    }];
+    assert_eq!(
+        only(&s),
+        format!("SUSPECT sp-a READY {}", s.waits[0].describe())
+    );
+    s.rows[0].tip = Some("t2".into());
+    assert_eq!(lines(&s), Vec::<String>::new());
 }
