@@ -473,7 +473,12 @@ pub fn start(w: &dyn World, spec_path: &str) -> Reply {
     let mut args = vec!["mending", "pickup"];
     args.extend(t.iter().map(String::as_str));
     args.extend(["--deadline-secs", &secs, "--actor", ACTOR]);
-    lc_ok(w, &args)
+    // The harness picks the failure up at the session's first line, so a refusal of a row
+    // already MENDING is no failure.
+    lc_ok(w, &args).or_else(|why| match target_row(w, &spec) {
+        Some(r) if r["state"] == "MENDING" => Ok("MENDING".into()),
+        _ => Err(why),
+    })
 }
 
 /// Stamps the end of triage; the machine refuses a second stamp, which is not an error here.
@@ -1796,6 +1801,22 @@ mod tests {
         assert_eq!(w.lc_calls(), vec!["lc mending pickup r-9 --pass 3 --suite test-x.sh --deadline-secs 417 --actor mender"]);
         w.deadline = Err("SPIRA_MENDER_DEADLINE_SECS is not a registered config key".into());
         assert!(start(&w, "spec").is_err());
+
+        // Picked up at the session's first line: the second pickup is refused and that is fine.
+        let mut w = Fake::new();
+        let pickup =
+            "mending pickup r-9 --pass 3 --suite test-x.sh --deadline-secs 417 --actor mender";
+        w.lc_answers.insert(pickup.into(), (1, "refused".into()));
+        for (state, ok) in [("MENDING", true), ("UNSURE", false)] {
+            w.lc_answers.insert(
+                "mending list --batch r-9".into(),
+                (
+                    0,
+                    format!(r#"[{{"pass":3,"suite":"test-x.sh","state":"{state}"}}]"#),
+                ),
+            );
+            assert_eq!(start(&w, "spec").is_ok(), ok, "{state}");
+        }
     }
 
     #[test_id(tbm6t9h)]

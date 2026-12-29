@@ -23,6 +23,9 @@ pub struct Row {
     /// The round members a return sends back; none for a deadline expiry.
     pub returned: Vec<String>,
     pub picked_at: Option<i64>,
+    /// The item filed to mend the row, and when its present claim was taken.
+    pub mender: Option<String>,
+    pub claimed_at: Option<i64>,
     /// When the row was opened.
     pub failed_at: Option<i64>,
     /// RETURNED by the deadline, not by anyone's verdict.
@@ -80,6 +83,8 @@ fn row_of(r: &Value) -> Option<Result<Row, String>> {
             })
             .unwrap_or_default(),
         picked_at: r.get("picked_at").and_then(Value::as_i64),
+        mender: r.get("mender").and_then(Value::as_str).map(String::from),
+        claimed_at: None,
         failed_at: r.get("failed_at").and_then(Value::as_i64),
         expired: r.get("expired").and_then(Value::as_bool).unwrap_or(false),
         provisional,
@@ -115,12 +120,12 @@ fn unpicked(r: &Row) -> bool {
 }
 
 /// The latest moment the wait may still be going: a row nobody has picked up may wait until
-/// `pickup_s` after it opened, a picked-up row until its own deadline.
+/// `pickup_s` after it opened or its mender was claimed, a picked-up row until its own deadline.
 fn cap(rows: &[Row], began: i64, deadline_s: i64, pickup_s: i64) -> i64 {
     rows.iter()
         .filter(|r| live(r))
         .map(|r| match unpicked(r) {
-            true => r.failed_at.unwrap_or(began) + pickup_s,
+            true => r.failed_at.unwrap_or(began).max(r.claimed_at.unwrap_or(0)) + pickup_s,
             false => r.deadline.unwrap_or(began + deadline_s),
         })
         .max()
@@ -173,7 +178,7 @@ fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64, pickup_s: i64) -> Result
 
 /// What the scheduler said of not calling the mender rune, read only when a row went unpicked.
 fn why_unpicked<M: Menders>(m: &mut M, rows: &[Row]) -> String {
-    if !rows.iter().any(unpicked) {
+    if !rows.iter().any(|r| unpicked(r) && r.claimed_at.is_none()) {
         return String::new();
     }
     match m.uncalled(MENDER_RUNE) {
@@ -186,6 +191,9 @@ fn why_unpicked<M: Menders>(m: &mut M, rows: &[Row]) -> String {
 /// `queue round return` refuses to name nobody, so a RETURNED row that names nobody was not a
 /// mender's verdict.
 fn lapse(r: &Row) -> Option<Lapse> {
+    if r.state == "UNSURE" && r.diagnosis.ends_with(lifecycle::mending::SILENT_SINCE) {
+        return Some(Lapse::Unpicked);
+    }
     if let Some(p) = r.provisional.as_ref().filter(|_| r.expired) {
         return Some(Lapse::Settled {
             kind: p.name().into(),
@@ -205,11 +213,20 @@ fn lapse(r: &Row) -> Option<Lapse> {
 
 fn failure(r: Row, pickup_s: i64, unpicked_why: &str) -> Failure {
     if unpicked(&r) {
-        return Failure {
-            diagnosis: format!(
+        let diagnosis = match r.claimed_at {
+            Some(at) => format!(
+                "the mender of {} was taken at {}, {}",
+                r.suite,
+                u64::try_from(at).map_or_else(|_| at.to_string(), crate::io::utc_stamp),
+                lifecycle::mending::SILENT_SINCE
+            ),
+            None => format!(
                 "no mender picked up {} within {pickup_s} s of its red; {unpicked_why}",
                 r.suite
             ),
+        };
+        return Failure {
+            diagnosis,
             suite: r.suite,
             outcome: Outcome::Unsure,
             members: vec![],
@@ -404,6 +421,22 @@ pub fn returns(rows: Vec<Row>) -> Vec<Failure> {
     returns_by_pass(rows).into_iter().map(|(_, f)| f).collect()
 }
 
+/// Reads the claim of each WAITING row's mender off its item. A claim that cannot be read is
+/// no claim, which is judged by the bound from the red.
+fn claims(rows: &mut [Row], show: impl Fn(&str) -> Result<String, String>) {
+    for r in rows.iter_mut().filter(|r| unpicked(r)) {
+        let Some(bead) = r.mender.as_deref() else {
+            continue;
+        };
+        let item = show(bead).and_then(|out| spira_store::lc_state::parse_show(&out));
+        r.claimed_at = item
+            .ok()
+            .flatten()
+            .filter(|i| i.working())
+            .and_then(|i| i.since);
+    }
+}
+
 /// The batch's mending rows of every pass.
 pub fn all_rows(env: &crate::io::Env, batch: &str) -> Result<Vec<Row>, String> {
     parse_rows(&crate::io::lcq(
@@ -440,10 +473,12 @@ impl Menders for LcMenders<'_> {
     }
     fn rows(&mut self) -> Result<Vec<Row>, String> {
         let pass = self.pass;
-        Ok(all_rows(self.env, self.batch)?
+        let mut rows: Vec<Row> = all_rows(self.env, self.batch)?
             .into_iter()
             .filter(|r| r.pass == pass)
-            .collect())
+            .collect();
+        claims(&mut rows, |bead| crate::io::lcq(self.env, &["show", bead]));
+        Ok(rows)
     }
     fn sweep(&mut self) -> Result<(), String> {
         crate::io::lcq(self.env, &["mending", "sweep", "--actor", "batcher"]).map(|_| ())
@@ -586,6 +621,42 @@ mod tests {
         assert_eq!(m.now, 1900);
         assert_eq!(said[0].outcome, Outcome::Unsure);
         assert_eq!(said[0].lapse, Some(Lapse::Unpicked));
+    }
+
+    #[test_id(tafyng5)]
+    #[test]
+    fn a_taken_row_whose_agent_never_spoke_is_waited_on_from_its_claim_and_said_to_be_taken() {
+        let listed =
+            r#"[{"pass":1,"suite":"s","state":"WAITING","failed_at":1000,"mender":"sp-m"}]"#;
+        let mut rows = parse_rows(listed).unwrap();
+        claims(&mut rows, |id| {
+            Ok(format!(
+                r#"{{"bead":{{"bead_id":"{id}","state":"WORKING","since":1500}}}}"#
+            ))
+        });
+        let mut m = Unclaimed { now: 1100, rows };
+        let said = wait(&mut m, 300, 900).unwrap();
+        assert_eq!(m.now, 2400);
+        assert_eq!(
+            said[0].lapsed().unwrap(),
+            "the mender of s was taken at 19700101T002500Z, silent since"
+        );
+
+        let mut unread = parse_rows(listed).unwrap();
+        claims(&mut unread, |_| Err("store unreachable".into()));
+        assert_eq!(unread[0].claimed_at, None);
+    }
+
+    #[test_id(ti3oxbc)]
+    #[test]
+    fn a_failure_given_up_after_silent_starts_reads_as_no_mender_having_worked_it() {
+        let rows = parse_rows(
+            r#"[{"pass":1,"suite":"s","state":"UNSURE","diagnosis":"taken at noon, silent since"}]"#,
+        )
+        .unwrap();
+        let said = failure(rows[0].clone(), 900, "");
+        assert_eq!(said.lapse, Some(Lapse::Unpicked));
+        assert_eq!(said.lapsed().unwrap(), "taken at noon, silent since");
     }
 
     #[test_id(teo0dvg)]

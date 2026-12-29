@@ -428,6 +428,7 @@ impl<B: Backend> Mender<'_, B> {
             v["state"] = Value::from(r.row.state.as_str());
             v["deadline"] = Value::from(r.row.deadline_at(self.now));
             v["failed_at"] = Value::from(r.failed_at);
+            v["mender"] = Value::from(r.mender);
             out.push(v);
         }
         Ok(Value::Array(out).to_string())

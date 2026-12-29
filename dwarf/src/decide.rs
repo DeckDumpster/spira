@@ -71,6 +71,8 @@ pub enum NoteKey {
     /// The session filled in the cover sheet: the item is the builders' once it is released.
     HandedOn,
     Capacity,
+    /// No launch of the session wrote a first line.
+    SilentStart,
     /// The box found the sign-in's usage used up or unreadable and started no tool.
     UsageRefused,
     SignIn,
@@ -98,6 +100,8 @@ pub enum NoteKey {
 pub struct DispositionIn {
     pub sent_back: bool,
     pub handed_on: bool,
+    /// Every launch was ended for writing no first line.
+    pub silent_start: bool,
     /// bd status at teardown (`?` when unreadable).
     pub status: String,
     pub capacity: bool,
@@ -238,6 +242,14 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
     }
     if i.handed_on {
         return d("handed-on", false, None, HandedOn);
+    }
+    if i.silent_start {
+        return d(
+            "silent-start",
+            false,
+            Some("unjudged-silent-start"),
+            SilentStart,
+        );
     }
     if i.result_pending {
         return d("result-pending", false, None, ResultPending);
