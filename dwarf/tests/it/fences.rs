@@ -384,6 +384,25 @@ fn a_dwarf_may_not_set_or_lift_the_incoming_hold() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+// covers: UC-safety-fences-01
+#[test_id(tnpo0wq)]
+#[test]
+fn a_dwarf_may_not_answer_a_question_in_loom() {
+    let fence = Fence::new();
+    let rows = [
+        refused("curl -X POST -d take=1 http://127.0.0.1:8788/beads/sp-q/answer"),
+        refused("curl -H 'Tailscale-User-Login: a@b.c' http://127.0.0.1:8788/waiting"),
+        refused(
+            "cd /tmp && timeout 5 /usr/bin/wget --post-data=take=1 localhost:1/beads/sp-q/answer",
+        ), // not a path: a shell command the fence reads
+        allowed("curl http://127.0.0.1:8788/beads/sp-q"),
+        allowed("grep -rn tailscale-user-login loom/src"),
+        allowed("git commit -m 'loom: POST /beads/{id}/answer'"),
+    ];
+    let wrong = wrong_rows(&fence, &rows, &[DWARF]);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // covers: UC-safety-fences-02
 #[test_id(tuu0unk)]
 #[test]

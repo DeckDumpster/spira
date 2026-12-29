@@ -125,6 +125,8 @@ pub struct Pending {
     /// The whole reply body; `para` when the body is empty.
     pub body: String,
     pub orig: Option<Orig>,
+    /// `X-Spira-Channel`; empty for a reply that names none.
+    pub channel: String,
     /// The ledger's lines other than `fail:*`.
     pub done: std::collections::BTreeSet<String>,
     /// How often each step has failed.
@@ -258,6 +260,7 @@ fn pending_with(
             para,
             body,
             orig,
+            channel: message::header_ci_before_blank(&text, "x-spira-channel"),
             done: lines,
             fails,
         });

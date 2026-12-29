@@ -4,7 +4,7 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "Loom — a read endpoint over the live beads graph, with the budget that keeps it cheap."
+description = "Loom — a web endpoint over the live beads graph, with the budget that keeps it cheap."
 
 [[bin]]
 name = "loom"
@@ -17,7 +17,7 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["cockpit-ops/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "spira-pub/integration", "task-kernel/integration", "watcher-pure/integration"]
+integration = ["cockpit-ops/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "spira-pub/integration", "task-kernel/integration", "watcher-pure/integration", "mail/integration"]
 [dependencies]
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
@@ -25,6 +25,8 @@ store-view = { path = "../store-view" }
 runtime = { path = "../runtime" }
 spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
+mail = { path = "../mail" }
+form_urlencoded = "1"
 cockpit-ops = { path = "../cockpit/ops" }
 release = { path = "../release" }
 task-kernel = { path = "../task-kernel" }

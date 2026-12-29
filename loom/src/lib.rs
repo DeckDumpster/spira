@@ -1,10 +1,12 @@
-//! Loom's read endpoints: the stuck page and its bead timelines, the lifecycle view, and
+//! Loom's endpoints: the stuck page and its bead timelines, the lifecycle view,
 //! `GET /api/ops` for the Spira ops dashboard, and `/units`, the per-unit run history. Every one reads the lifecycle read model or
-//! the collector's snapshot files; none reads `bd`.
+//! the collector's snapshot files; none reads `bd`. The one write is the operator's answer to a
+//! question, delivered as mail ([`asks`]).
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod asks;
 pub mod dwarves;
 pub mod factory;
 pub mod forge_rounds;
@@ -25,7 +27,7 @@ use units_source::{HostUnitsSource, UnitsSource};
 use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use ops::OpsSnapshot;
 use serde_json::{json, Value};
@@ -73,6 +75,15 @@ pub struct Config {
     pub units_install: String,
     /// The bounds the factory page judges waits by, pinned once; the refusal when they cannot be.
     pub transitions: Result<waits::Config, String>,
+    /// The tailnet login an answer is taken from, from `SPIRA_OPERATOR_LOGIN`; empty takes none.
+    pub operator_login: String,
+    /// The maildir root the questions are read from and an answer is delivered into.
+    pub mail_root: std::path::PathBuf,
+    pub mail_mute: bool,
+    /// The name an answer is sent under, from `SPIRA_OPERATOR_ACTOR`.
+    pub operator_actor: String,
+    /// The harness home, which says whose mailbox a reply goes to.
+    pub home: std::path::PathBuf,
 }
 
 pub mod confwatch;
@@ -111,6 +122,11 @@ impl Config {
                 None => spira_config::release_env::tool("units-install")?,
             },
             transitions: waits::pinned(),
+            operator_login: cfg("SPIRA_OPERATOR_LOGIN").map_err(|e| format!("loom: {e}"))?.trim().to_string(),
+            mail_root: cfg("SPIRA_MAIL").map_err(|e| format!("loom: {e}"))?.into(),
+            mail_mute: matches!(cfg("SPIRA_MAIL_MUTE").map_err(|e| format!("loom: {e}"))?.as_str(), "1" | "true"),
+            operator_actor: cfg("SPIRA_OPERATOR_ACTOR").map_err(|e| format!("loom: {e}"))?,
+            home,
         })
     }
 }
@@ -143,6 +159,10 @@ impl Config {
             format!("SPIRA_BROKER={}\n", self.broker),
             format!("SPIRA_UNITS_INSTALL={}\n", self.units_install),
             format!("WAIT_BOUNDS={:?}\n", self.transitions),
+            format!("SPIRA_OPERATOR_LOGIN={}\n", self.operator_login),
+            format!("SPIRA_MAIL={}\n", self.mail_root.display()),
+            format!("SPIRA_MAIL_MUTE={}\n", self.mail_mute),
+            format!("SPIRA_OPERATOR_ACTOR={}\n", self.operator_actor),
         ];
         lines.concat()
     }
@@ -191,6 +211,8 @@ pub struct Loom {
     batches_cell: Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
     /// The built factory floor, held for `cfg.cache`; the lock is kept across the rebuild so concurrent viewers share one.
     factory_cell: Mutex<Option<(std::time::Instant, Value)>>,
+    /// Held across one answer's check and delivery, so two sends deliver once.
+    answering: Mutex<()>,
     /// The retained `round/` values: where a running pass's progress is read.
     rounds: RoundValues,
 }
@@ -224,6 +246,7 @@ impl Loom {
             forge_ci: forge_rounds::Cache::default(),
             batches_cell: Mutex::new(Default::default()),
             factory_cell: Mutex::new(None),
+            answering: Mutex::new(()),
             rounds: Box::new(|| Ok(Default::default())),
         }
     }
@@ -575,7 +598,8 @@ async fn vm_round_route(
     html_response(
         StatusCode::OK,
         format!(
-            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>{refresh}<title>{id}</title><style>body{{font:14px monospace;margin:8px;background:#111;color:#ddd}}a{{color:#8cf}}pre{{white-space:pre-wrap;word-break:break-all}}</style><h3>{repo} · {id}</h3><p>{phase} · VM {vm}</p><p>members {members}</p><p><a href=/>back</a></p><pre>{log}</pre>",
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>{refresh}<title>{id}</title><style>body{{font:14px monospace;margin:8px;background:#111;color:#ddd}}a{{color:#8cf}}pre{{white-space:pre-wrap;word-break:break-all}}</style><p>{waiting}</p><h3>{repo} · {id}</h3><p>{phase} · VM {vm}</p><p>members {members}</p><p><a href=/>back</a></p><pre>{log}</pre>",
+            waiting = shell::waiting_link(now::waiting(&snap)),
             id = stuck::esc(&b.id),
             repo = stuck::esc(&b.repo),
             phase = stuck::esc(&b.phase),
@@ -907,35 +931,133 @@ async fn stuck_bead_route(
 }
 
 async fn ask_page_or_missing(loom: &Loom, id: &str) -> Response {
-    let missing = || {
-        html_response(
-            StatusCode::NOT_FOUND,
-            "<!doctype html><p>no such bead</p>".into(),
-        )
-    };
     match lc_json(loom, &["show-ask", id]).await {
         Ok(ask) => {
-            let content = lc_json(loom, &["content", "show", id, "--json"])
-                .await
-                .unwrap_or(Value::Null);
-            let mut held = lifecycle_snapshot(loom)
-                .map(|(s, _)| cockpit_ops::blockers::held_by(&s, id))
-                .unwrap_or_default();
-            let work = stuck::text(&ask["work_bead"]);
-            if !work.is_empty() && !held.contains(&work) {
-                held.insert(0, work);
-            }
-            html_response(
-                StatusCode::OK,
-                shell::with_bar(
-                    &stuck::render_ask(now_s(), id, &held, &ask, &content),
-                    &page_bar(loom),
-                ),
-            )
+            question_response(loom, id, &ask, StatusCode::OK, &Default::default(), None).await
         }
-        Err(e) if e.contains("exited 1") => missing(),
+        Err(e) if e.contains("exited 1") => html_response(
+            StatusCode::NOT_FOUND,
+            "<!doctype html><p>no such bead</p>".into(),
+        ),
         Err(e) => unavailable("ask", &e),
     }
+}
+
+/// The bead row of an ask, or `Null`.
+async fn ask_content(loom: &Loom, id: &str) -> Value {
+    let v = lc_json(loom, &["content", "show", id, "--json"])
+        .await
+        .unwrap_or(Value::Null);
+    v.as_array().and_then(|a| a.first()).cloned().unwrap_or(v)
+}
+
+async fn question_response(
+    loom: &Loom,
+    id: &str,
+    ask: &Value,
+    status: StatusCode,
+    form: &asks::Fields,
+    outcome: Option<&asks::Submitted>,
+) -> Response {
+    let content = ask_content(loom, id).await;
+    let comments = lc_json(loom, &["content", "comments", id, "--json"])
+        .await
+        .unwrap_or_else(|e| json!([{ "author": "comments unread", "text": e }]));
+    let mut held = lifecycle_snapshot(loom)
+        .map(|(s, _)| cockpit_ops::blockers::held_by(&s, id))
+        .unwrap_or_default();
+    let work = stuck::text(&ask["work_bead"]);
+    if !work.is_empty() && !held.contains(&work) {
+        held.insert(0, work);
+    }
+    let mail_root = &loom.config().mail_root;
+    let asked = asks::asked(mail_root).remove(id);
+    let sent = asks::sent(mail_root, id);
+    let page = asks::render_question(&asks::Question {
+        id,
+        ask,
+        title: &stuck::text(&content["title"]),
+        description: &stuck::text(&content["description"]),
+        comments: &comments,
+        notes: &stuck::text(&content["notes"]),
+        held: &held,
+        asked: asked.as_ref(),
+        sent: sent.as_deref(),
+        form,
+        outcome,
+    });
+    html_response(status, shell::with_bar(&page, &page_bar(loom)))
+}
+
+async fn answer_route(
+    State(loom): State<Arc<Loom>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !valid_bead_id(&id) {
+        return html_response(
+            StatusCode::BAD_REQUEST,
+            "<!doctype html><p>not a bead id</p>".into(),
+        );
+    }
+    let form = asks::fields(&body);
+    let _one = loom.answering.lock().await;
+    let ask = match lc_json(&loom, &["show-ask", &id]).await {
+        Ok(ask) => ask,
+        Err(e) => {
+            let failed = asks::Submitted::Failed(StatusCode::SERVICE_UNAVAILABLE, e);
+            let status = StatusCode::SERVICE_UNAVAILABLE;
+            return question_response(&loom, &id, &Value::Null, status, &form, Some(&failed)).await;
+        }
+    };
+    let cfg = loom.config();
+    let answering = asks::Answering {
+        operator_login: &cfg.operator_login,
+        addr: &cfg.addr,
+        mail_root: cfg.mail_root.clone(),
+        home: cfg.home.clone(),
+        mute: cfg.mail_mute,
+        actor: &cfg.operator_actor,
+    };
+    let description = stuck::text(&ask_content(&loom, &id).await["description"]);
+    let outcome = asks::submit(&answering, &headers, &ask, &description, &form);
+    let status = match &outcome {
+        asks::Submitted::Sent => {
+            // See Other: a reload of the page it lands on posts nothing.
+            return Response::builder()
+                .status(StatusCode::SEE_OTHER)
+                .header(header::LOCATION, format!("/beads/{id}"))
+                .body(axum::body::Body::empty())
+                .expect("a response with a valid status and headers");
+        }
+        asks::Submitted::Closed => StatusCode::CONFLICT,
+        asks::Submitted::Unanswered(_) => StatusCode::OK,
+        asks::Submitted::Failed(status, _) => *status,
+    };
+    question_response(&loom, &id, &ask, status, &form, Some(&outcome)).await
+}
+
+async fn waiting_route(State(loom): State<Arc<Loom>>) -> Response {
+    let (snap, _) = match lifecycle_snapshot(&loom) {
+        Ok(x) => x,
+        Err(e) => return unavailable("waiting on you", &e),
+    };
+    let view = cockpit_ops::lcview::view(&snap);
+    let asked = asks::asked(&loom.config().mail_root);
+    let rows: Vec<asks::Waiting> = view
+        .decide
+        .iter()
+        .map(|item| asks::Waiting {
+            item,
+            recommendation: asked.get(&item.id).map_or("", |a| &a.default),
+        })
+        .collect();
+    let page = asks::render_list(&rows, view.decide_error.as_deref());
+    html_response(
+        StatusCode::OK,
+        shell::with_bar(&page, &now::bar(Some(&snap), now_s())),
+    )
 }
 
 async fn units_page_route(State(loom): State<Arc<Loom>>) -> Response {
@@ -1556,6 +1678,8 @@ pub fn router(loom: Arc<Loom>) -> Router {
         .route("/factory", get(factory_page_route))
         .route("/api/factory", get(factory_api_route))
         .route("/beads/{id}", get(stuck_bead_route))
+        .route("/beads/{id}/answer", post(answer_route))
+        .route("/waiting", get(waiting_route))
         .route("/units", get(units_page_route))
         .route("/api/units", get(units_api_route))
         .route("/api/states", get(states_api_route))

@@ -118,7 +118,12 @@ pub fn lift(env: &Env, input: &str) -> Result<String, String> {
 
 pub fn answer(env: &Env, input: &str) -> Result<String, String> {
     step(env, input, |j, lc| {
-        mail::lc::answer_ask(lc, &j.bead, &j.para, &j.actor, "mail", &j.key).map_or(Ok(false), Err)
+        let channel = if j.channel.is_empty() {
+            "mail"
+        } else {
+            &j.channel
+        };
+        mail::lc::answer_ask(lc, &j.bead, &j.para, &j.actor, channel, &j.key).map_or(Ok(false), Err)
     })
 }
 

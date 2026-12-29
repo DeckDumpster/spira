@@ -63,13 +63,17 @@ changes nothing. Kinds that need someone are `starved`, `stuck`, `stack-deadlock
 `held`, `world-drained`, `capacity-paused`, `pool-paused`, `throttled`, `fleet-saturated`, `waiting`,
 `poisoned` and `sequenced`. Exit 2 means it could not classify.
 
-**To see the pages:** `loom` serves read-only pages at the address in `spira.loom_addr`.
+**To see the pages:** `loom` serves pages at the address in `spira.loom_addr`.
+
+**To answer from a phone:** keep `spira.loom_addr` on loopback, publish it with `tailscale serve`, and set
+`spira.operator_login` to your tailnet login. Every page's top bar links to `/waiting`.
 
 | Page | Shows |
 |---|---|
 | `/` | The state pipeline, live rounds with a progress bar each, dwarves. |
 | `/stuck` | Beads that moved in the last day or are past their state's usual dwell, stuck ones first. |
-| `/beads/<id>` | One bead's timeline and the rounds it was in; for an ask, its text. |
+| `/beads/<id>` | One bead's timeline and the rounds it was in; for an ask, the question and its answer form. |
+| `/waiting` | The questions waiting on you, oldest first. |
 | `/rounds`, `/rounds/<repo>/<batch>` | Recent rounds; one round's members, passes, suite table and log tail. |
 | `/dwarves` | Each running dwarf: persona, model, bead, phase, lease. |
 | `/units` | Every user unit with a verdict, recent runs and success rates. |

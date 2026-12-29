@@ -1,0 +1,6 @@
+TYPE=string
+GROUP=operator
+DOC=The tailnet login Loom takes an answer from, as Tailscale serve names it. Unset: Loom refuses every answer.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_OPERATOR_LOGIN:=}"
+SPIRA_CONF_DEFAULT_EOF

@@ -21,7 +21,7 @@ else uses to talk to it.
 | `spira-store` | The client: the socket protocol, deadlines and retry rules, typed lifecycle rows, and row writes. | [spira-store](../../spira-store/README.md) |
 | `store-view` | The projection: an in-memory copy of the hot records, kept current by watch, that refuses to answer when stale. | [store-view](../../store-view/README.md) |
 | `store-persist` | Durability for the planning store when its data directory is in RAM. | [store-persist](../../store-persist/README.md) |
-| `loom` | A read-only HTTP endpoint over the stores and the cockpit's snapshots. | [loom](../../loom/README.md) |
+| `loom` | An HTTP endpoint over the stores and the cockpit's snapshots, where the operator also answers questions. | [loom](../../loom/README.md) |
 | `edda` | What happened between two points, read from the store, the scheduler, sagas and git, in the order the records give. | [edda](../../edda/README.md) |
 
 ## Terms
@@ -78,7 +78,8 @@ the store last confirmed its revision and is refused past the bound, so a proces
 answering instead of answering from old data.
 
 `loom` is the one member that serves people directly. It answers HTTP requests from a projection, from socket
-reads bounded by a per-read budget, and from the snapshot files the cockpit's collector writes.
+reads bounded by a per-read budget, and from the snapshot files the cockpit's collector writes. Its one write is
+the operator's answer to a question, delivered as a mail reply; it writes no store.
 
 ## Durability
 

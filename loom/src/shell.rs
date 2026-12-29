@@ -45,6 +45,8 @@ pub struct Bar {
     pub release: String,
     pub world: String,
     pub dwarves: Option<(usize, usize)>,
+    /// Questions waiting on the operator; `None` when that cannot be read.
+    pub waiting: Option<usize>,
     pub age_s: Option<i64>,
 }
 
@@ -62,6 +64,11 @@ pub fn tabs(active: &str) -> String {
     }
     t.push_str("</nav>");
     t
+}
+
+pub fn waiting_link(n: Option<usize>) -> String {
+    let n = n.map_or("?".to_string(), |n| n.to_string());
+    format!("<a href=/waiting style=\"text-decoration:underline\">waiting on you {n}</a>")
 }
 
 pub fn bar_html(b: &Bar) -> String {
@@ -83,16 +90,22 @@ pub fn bar_html(b: &Bar) -> String {
         None => "<span class=lm-bad>no snapshot</span>".to_string(),
     };
     format!(
-        "<div class=lm-top><b>SPIRA</b><span>{}</span><span>world {}</span><span>dwarves {dwarves}</span><span class=lm-dim>refreshed {age}</span></div>",
+        "<div class=lm-top><b>SPIRA</b><span>{}</span><span>world {}</span><span>dwarves {dwarves}</span>{}<span class=lm-dim>refreshed {age}</span></div>",
         dash(&b.release),
         dash(&b.world),
+        waiting_link(b.waiting),
     )
 }
 
-/// A full page: the bar slot, the tabs, then `body`. Fill the slot with `with_bar`.
+/// A full page: the bar slot, the tabs, then `body`. Fill the slot with `with_bar`. A
+/// `refresh_s` of 0 never reloads.
 pub fn shell(active: &str, title: &str, refresh_s: u32, body: &str) -> String {
+    let refresh = match refresh_s {
+        0 => String::new(),
+        s => format!("<meta http-equiv=refresh content={s}>"),
+    };
     format!(
-        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><meta http-equiv=refresh content={refresh_s}><title>{} · Loom</title><style>{PAGE_CSS}{NAV_CSS}</style><body>{BAR_SLOT}{}{body}</body>",
+        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">{refresh}<title>{} · Loom</title><style>{PAGE_CSS}{NAV_CSS}</style><body>{BAR_SLOT}{}{body}</body>",
         esc(title),
         tabs(active),
     )

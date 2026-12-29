@@ -61,7 +61,8 @@ added context, so a dwarf receives mail without asking for it.
 
 Each message is RFC 5322 text. Besides `From`, `Subject`, `Date` and `Message-ID` (`<id>@spira`) it may carry
 `X-Spira-Kind`, `X-Spira-Default`, `X-Spira-Requested-By`, `X-Spira-Urgent`, `X-Spira-Digest`,
-`X-Spira-Condition`, `X-Spira-Bead` (the tracking ask), `X-Spira-Work-Bead`, `X-Spira-Lint-Override` and
+`X-Spira-Condition`, `X-Spira-Channel` (how a reply arrived, recorded on the ask; `mail` when absent),
+`X-Spira-Bead` (the tracking ask), `X-Spira-Work-Bead`, `X-Spira-Lint-Override` and
 `X-Spira-Repeat-Override`.
 
 ## How it works

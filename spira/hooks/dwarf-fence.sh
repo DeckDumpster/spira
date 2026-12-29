@@ -182,6 +182,37 @@ if [ -z "$reason" ]; then
     esac
 fi
 
+# Answering a question is the operator's alone. Loom believes the login header from anything on
+# this machine, so an HTTP client that sends it, or posts to the answer route, is refused.
+if [ -z "$reason" ]; then
+    case "$cmd" in
+        *[Tt]ailscale-[Uu]ser-[Ll]ogin*|*/beads/*/answer*)
+            _answers="$(printf '%s' "$cmd" | fence_py -c '
+import re, shlex, sys
+try:
+    lex = shlex.shlex(sys.stdin.read(), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    toks = list(lex)
+except ValueError:
+    sys.exit(0)
+segs = [[]]
+for t in toks:
+    if t and set(t) <= set("&|;()<>"):
+        segs.append([])
+    else:
+        segs[-1].append(t)
+for seg in segs:
+    while seg and (seg[0] in ("timeout", "env", "command", "nice", "nohup", "exec") or seg[0][:1].isdigit() or re.match(r"^[A-Za-z_]\w*=", seg[0])):
+        seg = seg[1:]
+    if seg and seg[0].split("/")[-1] in ("curl", "wget", "http", "https", "xh"):
+        if any(re.search(r"tailscale-user-login|/beads/[^/]+/answer", a, re.I) for a in seg[1:]):
+            print("1"); break
+' )"
+            [ "$_answers" = "1" ] &&
+                reason="dwarves may not answer the operator's questions in Loom: only the operator answers; ask with work ask" ;;
+    esac
+fi
+
 # release's mutating subcommands (activate, install-tarball, rollback — sp-jsnbm: the
 # release crate's DESIGN.md) replace activate.sh's own fence entry: deploy.sh and
 # land-local are the only callers. build/verify/prune/status/stage/canary stay allowed —
