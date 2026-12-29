@@ -1,31 +1,14 @@
-# spira/testenv/Containerfile — Ubuntu 24.04 with system and user systemd,
-# Rust, and every dependency the manifest in deps.toml declares.
+# spira/testenv/Containerfile — Ubuntu 24.04 with system and user systemd, Rust, the system
+# packages the tests exercise, and the third-party tools flake.nix names at flake.lock's revision.
 #
-# THE IMAGE IS VERIFIED, NOT ASSERTED. After installation, doctor-check.sh reads conf.sh's
-# deps.toml manifest, tiered by spira_bin_tier, and fails the build on any runtime-tier
-# absence or any un-waived optional/operator-tier absence. A program added to the manifest
-# fails this build until the image carries it — the mechanism is self-maintaining in the
-# right direction.
+# THE IMAGE IS VERIFIED, NOT ASSERTED. doctor-check.sh fails the build when a program of the
+# flake environments is not what its name runs.
 #
-# SIZING. Only what the tests need to run against, nothing more. The caller's checkout is
-# bind-mounted by testenv.sh at /workspace; this image provides only the runtime.
+# BUILD CONTEXT. The build context is spira/ (the harness root); COPY paths are relative to it.
+# testenv stages the repository's flake.nix and flake.lock into it at testenv/.flake/.
 #
-# BUILD CONTEXT. The build context is spira/ (the harness root), set by
-# testenv.sh's -f flag. COPY paths below are relative to that root.
-#
-# MULTI-STAGE. Two builder stages keep heavy build dependencies out of the
-# runtime image.
-#
-# bd-builder: Go toolchain (~245 MB), source clone, module cache and build
-#   cache (~3 GB combined). None are used at runtime; only the compiled binary
-#   crosses into the runtime stage. rm -rf in a later layer never shrinks an
-#   image — only not writing the bytes does.
-#
-# rust-builder: the pinned official rust image. The toolchain itself
-#   must survive into the runtime image because build.sh compiles
-#   $SPIRA_REPO/loom at runtime from a bind-mounted candidate branch and the
-#   source does not exist at image-build time. So the builder stage is used for
-#   ACQUISITION only — installer and caches are discarded, toolchain is copied.
+# RUST. The builder stage is for acquisition only: the toolchain must survive into the runtime
+# image because a tree under test is compiled from a bind-mounted checkout.
 
 # Global: redeclared per-stage (ARG scope ends at the next FROM). Stage 3 pins
 # RUSTUP_TOOLCHAIN to this so a workspace rust-toolchain.toml naming another
@@ -33,84 +16,30 @@
 # Supplied by testenv (--build-arg) from rust-toolchain.toml's channel; no default, so a
 # build that forgets it fails at FROM rather than installing some other compiler.
 ARG RUST_VERSION
-ARG GO_VERSION=1.26.5
-ARG DOLT_VERSION=2.2.3
-ARG AWS_CLI_VERSION=2.37.1
 
-# ── Stage 1: build bd ─────────────────────────────────────────────────────────
-FROM docker.io/library/golang:${GO_VERSION} AS bd-builder
-
-ENV DEBIAN_FRONTEND=noninteractive
-
-ARG BD_TAG=v1.2.1
-ARG BD_REPO=https://github.com/steveyegge/beads.git
-# TARGETARCH is populated by the builder from --platform (amd64, arm64, ...) and matches
-# Go's own release naming, so no translation table is needed here.
-ARG TARGETARCH
-
-# Go comes from the pinned official golang image above. git clones the source,
-# build-essential supplies gcc for CGO_ENABLED=1.
-RUN apt-get update -q && \
-    apt-get install -yq --no-install-recommends \
-        ca-certificates \
-        git \
-        build-essential \
-        cmake \
-    && rm -rf /var/lib/apt/lists/*
-
-# CGO_ENABLED=1: embedded Dolt is opened through cgo; a pure-Go build refuses
-# at runtime. -tags gms_pure_go: avoids ICU linking failures via go-mysql-server.
-# /out/bd is the only artifact that crosses into the runtime stage. The Go
-# toolchain, source clone, module cache, and build cache are all discarded with
-# this builder stage.
-RUN mkdir /out && \
-    git clone --depth 1 --branch "${BD_TAG}" "${BD_REPO}" /tmp/bd-src && \
-    cd /tmp/bd-src && \
-    CGO_ENABLED=1 /usr/local/go/bin/go build -tags gms_pure_go -o /out/bd ./cmd/bd
-
-# ── Stage 2: Rust toolchain from the pinned official rust image ───────────────
-# ACQUISITION ONLY: only /usr/local/cargo and /usr/local/rustup cross into the runtime stage.
-#
-# The toolchain must survive into the runtime image — build.sh compiles
-# $SPIRA_REPO/loom at runtime from a bind-mounted candidate branch and the
-# source does not exist at image-build time. This differs from the bd-builder
-# stage, which is discarded whole because bd is compiled once from a pinned
-# tag and only the binary is needed afterwards.
+# ── Stage 1: Rust toolchain from the pinned official rust image ───────────────
 FROM docker.io/library/rust:${RUST_VERSION}-slim AS rust-builder
 
-# ── Stage 2b: habit-hook tools and the broker from the flake's pinned nixpkgs ────────────────
-# util-linux links only flock: its mount, su and login must stay Ubuntu's setuid ones.
-# NIXPKGS_REV must equal the nixpkgs input in flake.nix (spira-env).
+# ── Stage 2: the flake's tool environments ────────────────────────────────────
+# The gcroots are the stable names stage 3 reads the environments by; nix itself is one too.
 FROM docker.io/nixos/nix:2.24.10 AS nix-tools
-ARG NIXPKGS_REV=1e69be93f90631933f1b6cb823bc985c152d2575
-RUN nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#rust-code-analysis" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#shellcheck" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#llvmPackages.clang-unwrapped" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#mosquitto" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#git" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#python3" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#tmux" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#util-linux" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#gnutar" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#gzip" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#cargo-nextest" > /tmp/outs && \
-    dirname "$(dirname "$(readlink -f "$(command -v nix)")")" >> /tmp/outs && \
-    nix --extra-experimental-features nix-command copy --no-check-sigs --to /out/root $(cat /tmp/outs) && \
-    mkdir -p /out/bin /out/root/nix/var/nix/gcroots && \
-    for p in $(cat /tmp/outs); do ln -s "$p" "/out/root/nix/var/nix/gcroots/$(basename "$p")"; done && \
-    for p in $(cat /tmp/outs); do for b in "$p"/bin/*; do n=$(basename "$b"); case "$p" in *-util-linux-*) [ "$n" = flock ] || continue;; esac; if [ -e "$b" ]; then ln -sfn "$b" "/out/bin/$n"; fi; done; done
-
-FROM docker.io/dolthub/dolt:${DOLT_VERSION} AS dolt-src
-
-FROM docker.io/amazon/aws-cli:${AWS_CLI_VERSION} AS aws-src
+COPY testenv/.flake/ /flake/
+RUN set -e; roots=/out/root/nix/var/nix/gcroots; mkdir -p "$roots"; \
+    for env in spira-env spira-dev-env; do \
+        out="$(nix --extra-experimental-features 'nix-command flakes' build --no-link \
+            --print-out-paths --no-update-lock-file "path:/flake#$env")"; \
+        ln -s "$out" "$roots/$env"; \
+    done; \
+    ln -s "$(dirname "$(dirname "$(readlink -f "$(command -v nix)")")")" "$roots/nix"; \
+    nix --extra-experimental-features nix-command copy --no-check-sigs --to /out/root \
+        $(readlink "$roots"/*)
 
 # ── Stage 3: runtime image ────────────────────────────────────────────────────
 FROM docker.io/library/ubuntu:24.04
 ARG RUST_VERSION
 
 ENV DEBIAN_FRONTEND=noninteractive
-# Same TARGETARCH as the bd-builder stage; each FROM starts a fresh ARG scope.
+# Set by the builder from --platform.
 ARG TARGETARCH
 
 # ── Rust toolchain from the builder stage ──────────────────────────────────
@@ -126,22 +55,13 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     PATH=/usr/local/cargo/bin:$PATH \
     RUSTUP_TOOLCHAIN=${RUST_VERSION}
 
-# ── Base: system init, session bus, core tools ─────────────────────────────
-# All from the distro archive; no external download scripts.
-# git, python3, tmux, flock, tar, gunzip and cargo-nextest come from nix-tools (the flake's
-# nixpkgs), not apt.
-# jq: suites read the JSON that spira-lc prints with it (test-ops-read-model.sh).
-# Rust is provided above via rustup; cargo and rustc are NOT installed from apt
-#   so that only one compiler exists on PATH.
-# inotify-tools: provides inotifywait; test-mail-deliver.sh exercises the real binary.
-# aerc: test-mail-deliver.sh and related suites use it as a stub target.
-# nodejs: scripts and suites that still run under node.
-# build-essential: gcc for cargo's C linker when compiling Rust crates.
-# cmake: aws-lc-sys, rustls's crypto provider.
-# curl+ca-certificates: download gh and dolt release archives.
+# ── Base: the system's own packages ───────────────────────────────────────
+# All from the distro archive; everything flake.nix provides comes from nix-tools instead.
+# build-essential: gcc for cargo's C linker.
+# curl+ca-certificates: the system's trust store and fetcher.
 # iproute2: `ip -br addr`, which round-vm's mirror daemon reads to check its listen address.
 # locales: locale-gen; suites need a UTF-8 locale for string operations.
-# inotify-tools/aerc: installed above; comments updated there.
+# aerc: test-mail-deliver.sh and related suites use it as a stub target.
 # bubblewrap: cargo's target runner (tools/test-sandbox/runner) runs every test binary under
 #   bwrap and refuses to run one without it.
 RUN apt-get update -q && \
@@ -153,19 +73,13 @@ RUN apt-get update -q && \
         dbus \
         dbus-user-session \
         sudo \
-        jq \
         curl \
         ca-certificates \
-        gpg \
         build-essential \
-        inotify-tools \
         aerc \
-        nodejs \
         unzip \
         locales \
         iproute2 \
-        inotify-tools \
-        aerc \
         podman \
         uidmap \
         netavark \
@@ -182,11 +96,20 @@ RUN locale-gen en_US.UTF-8
 ENV LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
 
-# The nix tools come before the first RUN that calls git, python3 or tar.
-# The store arrives with its database and belongs to spirauser (uid 1001): an install run in
-# here builds the release's flake into it, single-user.
+# ── The flake's tools ──────────────────────────────────────────────────────
+# Before the first RUN that calls one. The store arrives with its database and belongs to
+# spirauser (uid 1001): an install run in here builds the release's flake into it, single-user.
+# Linked into /usr/local/bin, ahead of the distro's copies, except over a program the distro
+# runs setuid or through PAM (mount, su, login): a store copy can be neither.
 COPY --from=nix-tools --chown=1001:1001 /out/root/nix /nix
-COPY --from=nix-tools /out/bin/ /usr/local/bin/
+RUN for b in /nix/var/nix/gcroots/*/bin/*; do \
+        n="${b##*/}"; \
+        if [ -x "$b" ] && ! [ -u "/usr/bin/$n" ] && ! [ -e "/etc/pam.d/$n" ]; then \
+            ln -sfn "$b" "/usr/local/bin/$n"; \
+        fi; \
+    done
+# The test fixtures' embedded-store bd, by the name testdb.sh looks for.
+RUN ln -s /nix/var/nix/gcroots/spira-dev-env/bin/bd /usr/local/bin/bd-embedded
 
 # ── Git identity — embedded bd init and suites that commit need an author ──
 # bd init creates an initial commit; git refuses without user.name/user.email.
@@ -196,50 +119,6 @@ COPY --from=nix-tools /out/bin/ /usr/local/bin/
 # System-level config is read by all users including spirauser.
 RUN git config --system user.email "spirauser@localhost" && \
     git config --system user.name "spirauser"
-
-# ── gh — GitHub CLI ────────────────────────────────────────────────────────
-# Official GitHub CLI apt repository. Pinned to the stable channel rather than
-# a specific version so security patches arrive without a Containerfile edit.
-RUN mkdir -p /etc/apt/keyrings && \
-    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 300 \
-        https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-        | gpg --dearmor -o /etc/apt/keyrings/githubcli.gpg && \
-    chmod go+r /etc/apt/keyrings/githubcli.gpg && \
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] \
-https://cli.github.com/packages stable main" \
-        > /etc/apt/sources.list.d/github-cli.list && \
-    apt-get update -q && \
-    apt-get install -yq --no-install-recommends gh && \
-    rm -rf /var/lib/apt/lists/*
-
-# ── dolt — SQL server for bd's server-backed testdb mode ──────────────────
-# Pinned to the same version as the operator's install to avoid schema drift
-# between server and client during server-mode test runs.
-COPY --from=dolt-src /usr/local/bin/dolt /usr/local/bin/dolt
-
-# ── duckdb — the query layer over run/tsd/'s JSONL files (sp-sbc6o) ───────────────────────
-# The DuckDB Foundation's duckdb-cli wheel, pinned. Runtime-tier in deps.toml: tsd-query.sh has no
-# fallback path, so an image without it fails the doctor-check step below rather than shipping a gap.
-ARG DUCKDB_VERSION=1.5.5
-RUN apt-get update -q && \
-    apt-get install -yq --no-install-recommends python3-pip && \
-    pip install --no-cache-dir --break-system-packages --target /opt/duckdb-cli "duckdb-cli==${DUCKDB_VERSION}" && \
-    chmod 0755 /opt/duckdb-cli/duckdb_cli/duckdb && \
-    ln -s /opt/duckdb-cli/duckdb_cli/duckdb /usr/local/bin/duckdb && \
-    apt-get purge -y python3-pip && apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/*
-
-# ── aws CLI v2 — from the pinned official amazon/aws-cli image ──────────────
-# Required when the runner pool spills to EC2.
-COPY --from=aws-src /usr/local/aws-cli /usr/local/aws-cli
-RUN ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws
-
-# ── bd — copied from builder stage ────────────────────────────────────────
-# The bd-builder stage compiled bd and was then discarded: Go toolchain,
-# source clone, and both Go caches (~3 GB combined) never appear in this layer.
-# Both bd and bd-embedded are installed: testdb.sh checks for bd-embedded by name.
-COPY --from=bd-builder /out/bd /usr/local/bin/bd
-RUN install -m 0755 /usr/local/bin/bd /usr/local/bin/bd-embedded
 
 # ── claude stub — satisfies 'command -v claude' checks ────────────────────
 # concierge.sh calls spira_require claude before any subcommand dispatch,
@@ -251,32 +130,17 @@ RUN printf '#!/bin/sh\n# testenv stub: satisfies command -v claude and spira_req
     > /usr/local/bin/claude && chmod 0755 /usr/local/bin/claude
 
 # ── doctor-check: image is verified, not asserted ─────────────────────────
-# COPY the WHOLE spira/ tree (the entire build context) into a scratch location, and run
-# the check script from inside it. All of it is deleted after; none of it is a runtime tool.
-#
-# WHY THE WHOLE TREE, not just conf.sh + deps.toml + the two check scripts as before
-# (sp-xjnzl). conf.sh now resolves configuration through a `spira-config` subprocess call
-# even for a plain deps.toml read (`spira_deps_list` — conf.sh's own "wave 4.5: becomes an
-# eval of resolve"), AND it regenerates its own `conf.d.*.generated.sh` fragments through a
-# sibling `conf-gen.sh`, which in turn needs its OWN sibling `conf.d/` registry (297 files)
-# and a place to write two output files — three more siblings a hand-picked COPY list kept
-# needing, one at a time, discovered only by running the build. This image never installs
-# Spira's own binaries (release-tier; testenv stages them per run, see
-# DEPS_TIERS_DOCTOR_CHECK_READS in container.rs), so `spira-config` still has to arrive a
-# different way: testenv's own driver (stage_spira_config, container.rs) copies ITS sibling
-# spira-config — built alongside it by the SAME `cargo build --workspace` every caller
-# already runs before a cold image build — into the build context at
-# testenv/.doctor-check-spira-config; a missing one is a loud COPY failure, not a
-# silently-absent manifest reader. It stays on PATH through BOTH conf.sh-sourcing steps below
-# (this one and SPIRA_RELEASES's, further down).
+COPY testenv/doctor-check.sh /usr/local/share/doctor-check.sh
+# On the bare system PATH, which is what the fixtures run with.
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin bash /usr/local/share/doctor-check.sh \
+        /nix/var/nix/gcroots/spira-env/bin /nix/var/nix/gcroots/spira-dev-env/bin
+
+# conf.sh, for the SPIRA_RELEASES step below, resolves through `spira-config`, which testenv
+# stages into the context (a missing one is a loud COPY failure). Both are removed there.
 COPY . /tmp/doctor-check-spira
 RUN install -m 0755 /tmp/doctor-check-spira/testenv/.doctor-check-spira-config /usr/local/bin/spira-config && \
     { spira-config --help >/dev/null 2>&1 || [ $? -ne 126 -a $? -ne 127 ] || \
-      { echo "doctor-check: the staged spira-config does not execute on ${TARGETARCH:-this arch} — it is the host's build; a cross-arch --platform build needs a spira-config built for the target" >&2; exit 1; }; } && \
-    SPIRA_TOML=/tmp/doctor-check-spira/testenv/.doctor-check.toml \
-    bash /tmp/doctor-check-spira/testenv/doctor-check.sh \
-        /tmp/doctor-check-spira/conf.sh \
-        /tmp/doctor-check-spira/testenv/doctor-waivers
+      { echo "testenv: the staged spira-config does not execute on ${TARGETARCH:-this arch} — it is the host's build; a cross-arch --platform build needs a spira-config built for the target" >&2; exit 1; }; }
 
 # ── spirauser — non-root user the tests run as ─────────────────────────────
 # A fixed UID keeps the cargo cache volume owner stable across image rebuilds.
@@ -306,7 +170,7 @@ RUN for t in nix podman; do \
 # the store, as an install leaves it: `nix build -o` replaces such a link and nothing else.
 RUN _home="$(getent passwd spirauser | cut -d: -f6)" && \
     mkdir -p "$_home/.local/lib" && \
-    ln -s "$(dirname "$(dirname "$(readlink /usr/local/bin/mosquitto)")")" "$_home/.local/lib/spira-env" && \
+    ln -s "$(readlink /nix/var/nix/gcroots/spira-env)" "$_home/.local/lib/spira-env" && \
     chown -Rh spirauser:spirauser "$_home/.local"
 
 # CARGO_HOME outside any user home directory so the volume path avoids a literal
@@ -315,7 +179,7 @@ RUN _home="$(getent passwd spirauser | cut -d: -f6)" && \
 ENV CARGO_HOME=/var/spira/cargo
 # The checkout bind-mounts read-write at /workspace (a root-level directory), so conf.sh
 # derives SPIRA_RELEASES under the container's filesystem root ($SPIRA_RELEASES below reads
-# it from the conf.sh copy staged for doctor-check, above); pre-create that directory owned
+# it from the conf.sh copy staged above); pre-create that directory owned
 # by spirauser for the same reason /var/spira/cargo and /workspace are, or install.sh's
 # release bootstrap has nowhere writable to create it.
 RUN _releases="$(env -i HOME=/root PATH="$PATH" SPIRA_CONF=/nonexistent SPIRA_REPO=/workspace \

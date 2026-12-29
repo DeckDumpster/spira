@@ -175,8 +175,7 @@ The smoke installs a release on a clean machine and drives one bead through the 
 | File | What it does | What calls it |
 |---|---|---|
 | `testenv/Containerfile` | Multi-stage definition of the image suites run inside. Its build context is this directory. | `testenv container` |
-| `testenv/doctor-check.sh` | During the image build, checks that every runtime-tier program in `deps.toml` is on `PATH` or waived. | `testenv/Containerfile` |
-| `testenv/doctor-waivers` | Programs deliberately absent from the image, each with a reason. | `doctor-check.sh` |
+| `testenv/doctor-check.sh` | During the image build, checks that every program of the flake's environments is what `PATH` runs. | `testenv/Containerfile` |
 | `testenv/shots-capture.mjs` | Captures page screenshots at given viewport widths and heights, themes and scale with a headless browser. | `testenv` |
 | `test-fixtures/` | Copies of an external provision and teardown action, read by a `spira-lint` workflow rule. | `spira-lint` |
 

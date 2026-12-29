@@ -463,7 +463,7 @@ jobs:
         #
         # A MISS IS NOT A FAILURE. testenv builds when the registry has no image
         # for this closure, which is exactly what happens on the first run after any
-        # change to the Containerfile, the bd pin or doctor.sh's program lists. The
+        # change to the Containerfile or the flake. The
         # gate is slower in that case and still correct.
         env:
           SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
@@ -480,7 +480,7 @@ jobs:
         # build for an image byte-identical to the one the previous run threw away.
         #
         # SAFE FROM ANY BRANCH, BY CONSTRUCTION. The tag is a content hash of the
-        # Containerfile, the bd pin and doctor.sh's program lists, so a branch that
+        # Containerfile, the flake and the Rust channel, so a branch that
         # changes any of them publishes under a DIFFERENT tag and cannot overwrite
         # another closure's image. Nothing floating is ever pushed — there is no
         # :latest to substitute an image built from a different recipe. A fork

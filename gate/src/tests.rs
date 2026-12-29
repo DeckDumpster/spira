@@ -10522,7 +10522,7 @@ const DOCTOR_RED: &str = "STEP 7/9: RUN doctor-check\n26 ok, 3 waived, 1 FAIL\nF
 #[test_id(taobara)]
 #[test]
 fn a_tree_whose_testenv_image_does_not_build_is_the_gates_red_image_build_with_its_step() {
-    let f = fences_fake(&["spira/deps.toml"]);
+    let f = fences_fake(&["flake.lock"]);
     image_record(
         &f,
         &crate::testenv_image::Record::Red {
@@ -10539,7 +10539,7 @@ fn a_tree_whose_testenv_image_does_not_build_is_the_gates_red_image_build_with_i
 #[test_id(t8haf1p)]
 #[test]
 fn an_image_build_still_running_when_the_tests_end_leaves_a_pass_naming_the_batcher() {
-    let f = fences_fake(&["spira/deps.toml"]);
+    let f = fences_fake(&["flake.lock"]);
     image_record(
         &f,
         &crate::testenv_image::Record::Building {
@@ -10553,7 +10553,7 @@ fn an_image_build_still_running_when_the_tests_end_leaves_a_pass_naming_the_batc
 #[test_id(th341hl)]
 #[test]
 fn an_image_build_the_host_could_not_run_is_no_verdict_never_a_red() {
-    let f = fences_fake(&["spira/deps.toml"]);
+    let f = fences_fake(&["flake.lock"]);
     image_record(
         &f,
         &crate::testenv_image::Record::Fault {
@@ -10568,7 +10568,7 @@ fn an_image_build_the_host_could_not_run_is_no_verdict_never_a_red() {
 #[test_id(twffkek)]
 #[test]
 fn a_step_that_could_not_reach_the_backend_is_no_verdict_naming_it() {
-    let f = fences_fake(&["spira/deps.toml"]);
+    let f = fences_fake(&["flake.lock"]);
     f.runs.borrow_mut().insert(
         MERGE_SHA.into(),
         (
@@ -10586,7 +10586,7 @@ fn a_step_that_could_not_reach_the_backend_is_no_verdict_naming_it() {
 #[test_id(tnt20tf)]
 #[test]
 fn a_built_image_leaves_a_plain_pass() {
-    let f = fences_fake(&["spira/deps.toml"]);
+    let f = fences_fake(&["flake.lock"]);
     image_record(
         &f,
         &crate::testenv_image::Record::Ready {

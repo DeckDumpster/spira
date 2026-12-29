@@ -13834,7 +13834,7 @@ fn image_world(files: &[(&str, &str)]) -> T {
 #[test_id(t9n3pix)]
 #[test]
 fn open_skips_by_name_a_member_whose_image_nothing_holds_and_cuts_the_rest() {
-    let t = image_world(&[("ta", "spira/deps.toml")]);
+    let t = image_world(&[("ta", "flake.lock")]);
     assert_eq!(
         t.run(&["round", "open", "--members", "sp-a,sp-b"]),
         1,
@@ -13860,7 +13860,7 @@ fn open_skips_by_name_a_member_whose_image_nothing_holds_and_cuts_the_rest() {
 #[test_id(tc0f7zh)]
 #[test]
 fn open_names_the_round_executor_that_lacks_a_members_image_and_asks_for_the_repository() {
-    let t = image_world(&[("ta", "spira/deps.toml")]);
+    let t = image_world(&[("ta", "flake.lock")]);
     t.scripts.image_check.borrow_mut().insert(
         "ta".into(),
         ImageCheck::ExecutorAbsent {
@@ -13895,7 +13895,7 @@ fn open_names_the_round_executor_that_lacks_a_members_image_and_asks_for_the_rep
 #[test_id(tphsups)]
 #[test]
 fn open_admits_a_mover_whose_image_the_host_holds() {
-    let t = image_world(&[("ta", "spira/deps.toml")]);
+    let t = image_world(&[("ta", "flake.lock")]);
     t.scripts
         .image_check
         .borrow_mut()
@@ -13928,7 +13928,7 @@ fn open_skips_a_recipe_changing_mover_without_hashing_a_tree_that_lacks_its_chan
 #[test_id(tnhn7bh)]
 #[test]
 fn open_admits_a_mover_whose_image_check_cannot_be_read_and_says_so() {
-    let t = image_world(&[("ta", "spira/deps.toml")]);
+    let t = image_world(&[("ta", "flake.lock")]);
     t.scripts
         .image_check
         .borrow_mut()
