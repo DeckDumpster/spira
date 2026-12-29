@@ -15,6 +15,8 @@ pub const DEFAULT_WINDOW_SECS: i64 = 60;
 /// How long a used-up quota lasts when the provider gives no reset time and the tool declares none.
 pub const DEFAULT_QUOTA_WINDOW_SECS: i64 = 5 * 3600;
 const CALL_LIMIT: Duration = Duration::from_secs(20);
+/// The family of the default model, which sessions run on; a grouped answer names its groups by it.
+const SESSION_GROUP: &str = "Gemini";
 
 /// The last reading of a tool's account and whether the newest call failed.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,16 +78,56 @@ fn fraction(w: &Value, now: i64) -> Option<Held> {
     })
 }
 
-/// The five-hour and weekly windows of a usage answer. `Err` when neither can be read.
-pub fn parse(answer: &str, now: i64) -> Result<Reading, &'static str> {
-    let v: Value = serde_json::from_str(answer).map_err(|_| "unreadable answer")?;
+/// A window of a grouped answer. One nobody has used has no reset time: it starts when first used.
+fn bucket(group: &Value, window: &str, length: i64, now: i64) -> Result<Held, String> {
+    let missing = |what: &str| format!("no {what} in the {SESSION_GROUP} group's {window} window");
+    let b = group["buckets"]
+        .as_array()
+        .and_then(|all| all.iter().find(|b| b["window"] == window))
+        .ok_or_else(|| format!("no {window} window in the {SESSION_GROUP} group"))?;
+    let left = b["remaining_fraction"]
+        .as_f64()
+        .filter(|r| (0.0..=1.0).contains(r))
+        .ok_or_else(|| missing("remaining_fraction"))?;
+    let reset = match b.get("reset_time") {
+        None => (left == 1.0).then_some(now + length),
+        Some(t) => t
+            .as_str()
+            .and_then(tsd::parse_ts)
+            .map(|t| t as i64)
+            .filter(|t| *t > now),
+    };
+    Ok(Held {
+        util: 1.0 - left,
+        reset: reset.ok_or_else(|| missing("coming reset_time"))?,
+        observed_at: now,
+    })
+}
+
+fn grouped(groups: &[Value], now: i64) -> Result<Reading, String> {
+    let group = groups
+        .iter()
+        .find(|g| {
+            g["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with(SESSION_GROUP))
+        })
+        .ok_or_else(|| format!("no {SESSION_GROUP} group"))?;
+    Ok(Reading {
+        five_hour: Some(bucket(group, "5h", 5 * 3600, now)?),
+        seven_day: Some(bucket(group, "weekly", 7 * 86_400, now)?),
+        held_at: None,
+    })
+}
+
+fn flat(v: &Value, now: i64) -> Result<Reading, String> {
     let find = |keys: &[&str]| {
         let at = |root: &Value| {
             keys.iter()
                 .find_map(|k| root.get(*k))
                 .and_then(|w| fraction(w, now))
         };
-        at(&v).or_else(|| {
+        at(v).or_else(|| {
             ["usage", "windows"]
                 .iter()
                 .find_map(|k| v.get(*k))
@@ -99,7 +141,18 @@ pub fn parse(answer: &str, now: i64) -> Result<Reading, &'static str> {
     };
     (r.five_hour.is_some() || r.seven_day.is_some())
         .then_some(r)
-        .ok_or("unreadable answer")
+        .ok_or_else(|| "no command.data.groups, five-hour window or weekly window".to_string())
+}
+
+/// The five-hour and weekly windows of a usage answer. `Err` says what was missing.
+pub fn parse(answer: &str, now: i64) -> Result<Reading, String> {
+    serde_json::from_str::<Value>(answer)
+        .map_err(|_| "not JSON".to_string())
+        .and_then(|v| match v["command"]["data"]["groups"].as_array() {
+            Some(groups) => grouped(groups, now),
+            None => flat(&v, now),
+        })
+        .map_err(|why| format!("unreadable answer: {why}"))
 }
 
 /// What one call is made of.
@@ -242,7 +295,7 @@ pub fn refresh_with(
         return false;
     };
     let mut kept = read(run, &src.key).unwrap_or_default();
-    match call().and_then(|a| parse(&a, now).map_err(String::from)) {
+    match call().and_then(|a| parse(&a, now)) {
         Ok(reading) => {
             kept = ToolReading {
                 reading,
@@ -426,7 +479,11 @@ mod tests {
         let leaky = format!("boom at {home}/secret");
         for (at, answer, why) in [
             (T0 + 60, Err("call failed".to_string()), "call failed"),
-            (T0 + 120, Ok("not json".to_string()), "unreadable answer"),
+            (
+                T0 + 120,
+                Ok("not json".to_string()),
+                "unreadable answer: not JSON",
+            ),
             (
                 T0 + 180,
                 Err(failure_line(leaky.as_bytes(), d.path())),
@@ -458,6 +515,57 @@ mod tests {
         .unwrap();
         assert_eq!((r.five_hour, r.seven_day.unwrap().util), (None, 0.1));
         assert!(parse(r#"{"five_hour":{"utilization":0.1,"resets_at":1}}"#, at).is_err());
+    }
+
+    /// The shape `agy usage --json` answers in, long texts left out.
+    fn grouped_answer(name: &str, five_hour: &str, weekly: &str) -> String {
+        format!(
+            r#"{{"conversation_id":"","status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[
+            {{"name":"{name}","buckets":[
+              {{"id":"gemini-weekly","window":"weekly",{weekly}}},
+              {{"id":"gemini-5h","window":"5h",{five_hour}}}]}},
+            {{"name":"Claude and GPT models","buckets":[
+              {{"id":"3p-weekly","window":"weekly","remaining_fraction":1}},
+              {{"id":"3p-5h","window":"5h","remaining_fraction":1}}]}}]}}}}}}"#
+        )
+    }
+
+    #[test_id(tw8nr3c)]
+    #[test]
+    fn a_grouped_answer_is_read_from_the_default_models_group_and_an_unused_window_is_unused() {
+        let now = tsd::parse_ts("2026-12-29T22:53:47Z").unwrap() as i64;
+        let read = |five: &str, week: &str| {
+            let r = parse(&grouped_answer("Gemini Models", five, week), now).unwrap();
+            (r.five_hour.unwrap(), r.seven_day.unwrap())
+        };
+        let full = r#""remaining_fraction":1"#;
+        let at = |left: &str, reset: &str| {
+            format!(r#""remaining_fraction":{left},"reset_time":"{reset}""#)
+        };
+        let (five, week) = read(
+            &at("1", "2026-12-30T03:53:47Z"),
+            &at("0.25", "2027-01-05T22:53:47Z"),
+        );
+        assert_eq!((five.util, five.reset), (0.0, now + 5 * 3600));
+        assert_eq!((week.util, week.reset), (0.75, now + 7 * 86_400));
+        let (five, week) = read(full, full);
+        assert_eq!((five.util, five.reset), (0.0, now + 5 * 3600));
+        assert_eq!((week.util, week.reset), (0.0, now + 7 * 86_400));
+        let (five, _) = read(&at("0", "2026-12-29T23:00:00Z"), full);
+        assert!(five.used_up(now));
+
+        let why = |name: &str, five: &str| parse(&grouped_answer(name, five, full), now);
+        assert_eq!(
+            why("Other models", full).unwrap_err(),
+            "unreadable answer: no Gemini group"
+        );
+        assert_eq!(
+            why("Gemini Models", r#""remaining_fraction":0.5"#).unwrap_err(),
+            "unreadable answer: no coming reset_time in the Gemini group's 5h window"
+        );
+        assert!(why("Gemini Models", r#""disabled":true"#)
+            .unwrap_err()
+            .contains("no remaining_fraction"));
     }
 
     fn with_key(src: &Source, key: &str) -> Source {
