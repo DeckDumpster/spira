@@ -6,7 +6,8 @@
 //! `SPIRA_RUNTIME_SOCKET`; `status` reads `scheduler status`. The `world.halted` stamps are
 //! still written by the same action for every reader not yet converted. The keep list
 //! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt, the watchdog) is
-//! never stopped. `resume` never lifts a stopped world; `start` does.
+//! never stopped. `resume` never lifts a stopped world; `start` does. A `start` of the work
+//! plane is refused while `doctor --needs` fails.
 //!
 //!   world.sh stop [--why "..."] [--work] [--observability] [--maintenance] [--all]
 //!                 [--hard] [--round-drain] [--round-drain-timeout SECS]
@@ -597,6 +598,22 @@ fn cmd_stop(args: &[String]) -> i32 {
     0
 }
 
+/// `doctor --needs` prints each lack with its command. A doctor that cannot run refuses too.
+fn machine_has_what_it_needs() -> Result<(), String> {
+    let doctor = spira_config::release_env::tool("doctor")?;
+    let out = spira_config::bounded::bounded_for(doctor, "600s")
+        .arg("--needs")
+        .output()
+        .map_err(|e| format!("cannot run doctor --needs: {e}"))?;
+    print!("{}", String::from_utf8_lossy(&out.stdout));
+    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err("this machine lacks something the report above names (doctor --needs)".to_string())
+    }
+}
+
 fn cmd_start(args: &[String]) -> i32 {
     let planes = selected_planes(args, &[Plane::Work, Plane::Observability]);
     match spira_world::cutover::read(&run_or_die()) {
@@ -607,6 +624,12 @@ fn cmd_start(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("spira: REFUSING to start — the cutover-mode record cannot be read: {e}");
+            return 1;
+        }
+    }
+    if planes.contains(&Plane::Work) {
+        if let Err(e) = machine_has_what_it_needs() {
+            eprintln!("spira: REFUSING to start — {e}");
             return 1;
         }
     }

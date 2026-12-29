@@ -5,7 +5,9 @@
 //! `$(dirname "${BASH_SOURCE[0]}")` for a bare interactive invocation. Everything conf.sh
 //! derives is captured ONCE at startup, so every check reads a consistent snapshot rather than re-sourcing per call.
 
-use crate::ports::{MetricsFlag, Placement, RootScan, RootWriter, StoreMeta, Unread, World};
+use crate::ports::{
+    DeclaredDisk, MetricsFlag, Placement, RootScan, RootWriter, StoreMeta, Unread, World,
+};
 use spira_config::container_backend::Backend;
 use spira_config::fact_kind::FactKind;
 use std::collections::BTreeMap;
@@ -692,6 +694,7 @@ impl World for Real {
             }
             Err(_) => Vec::new(),
         };
+        roots.push(("tmp".into(), Some(PathBuf::from(system_paths::TMP))));
         roots.extend(placement_roots_from(
             |k| spira_config::process::cfg(k).ok(),
             spira_config::build_dir::configured_bases(),
@@ -870,6 +873,118 @@ impl World for Real {
         ))
     }
 
+    fn required_settings(&self) -> Result<Vec<(String, String)>, String> {
+        let reg = spira_config::registry::Registry::load(&self.home)?;
+        Ok(reg
+            .keys
+            .values()
+            .filter(|k| k.required)
+            .map(|k| {
+                let value = spira_config::process::cfg(&k.name).unwrap_or_default();
+                (k.name.clone(), value)
+            })
+            .collect())
+    }
+
+    fn publish_url(&self, name: &str) -> Result<Option<String>, String> {
+        use spira_config::repos;
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let reg = repos::Registry::from_env_checkout(env.clone(), &self.home);
+        let path = self
+            .repo_field(name, "path")
+            .ok_or_else(|| format!("repo.{name}.path is not set"))?;
+        let remote = if self.repo_field(name, "land").as_deref() == Some("queue.local") {
+            if repos::publishes_nowhere(&reg, name, &env) {
+                return Ok(None);
+            }
+            repos::publish_forge(&reg, name, &env).map(|(remote, _)| remote)
+        } else {
+            self.repo_field(name, "base")
+                .and_then(|base| repos::ref_remote(&base, Some(&path)))
+        };
+        let remote = remote.unwrap_or_else(|| "origin".to_string());
+        let out = spira_config::bounded::bounded("git")
+            .args(["-C", &path, "remote", "get-url", &remote])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("git remote get-url: {e}"))?;
+        if out.status.success() {
+            return Ok(Some(
+                String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            ));
+        }
+        if Path::new(&path).is_dir() {
+            Ok(None)
+        } else {
+            Err(format!("{path} is not on disk"))
+        }
+    }
+
+    fn gh(&self, dir: &Path, args: &[&str]) -> Result<(i32, String), String> {
+        let declared = spira_config::process::cfg("SPIRA_GH")?;
+        let gh = if declared.is_empty() { "gh" } else { &declared };
+        let out = spira_config::bounded::bounded_for(gh, "30s")
+            .args(args)
+            .current_dir(dir)
+            .envs(self.child_env.iter().cloned())
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run {gh}: {e}"))?;
+        Ok((
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
+
+    fn sandbox(&self) -> Result<(), String> {
+        let program = if cfg!(target_os = "macos") {
+            system_paths::USR_BIN_SANDBOX_EXEC
+        } else {
+            "bwrap"
+        };
+        spira_config::sandbox_probe::usable(program)
+    }
+
+    fn ref_has_file(&self, repo: &Path, rev: &str, file: &str) -> bool {
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["cat-file", "-e", &format!("{rev}:{file}")])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn round_image(&self, name: &str, tree: &Path, rev: &str) -> Result<String, String> {
+        let round_vm = spira_config::release_env::tool("round-vm")?;
+        let out = spira_config::bounded::bounded_for(round_vm, "60s")
+            .args(["image-check", "--repo", name, "--tree"])
+            .arg(tree)
+            .args(["--rev", rev])
+            .envs(self.child_env.iter().cloned())
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run round-vm: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    fn disk_declarations(&self) -> BTreeMap<String, String> {
+        spira_config::process::spec()
+            .ok()
+            .and_then(|spec| spira_config::load(Path::new(&spec)).ok())
+            .map(|doc| doc.disk)
+            .unwrap_or_default()
+    }
+
+    fn on_declared_disk(&self, root: &Path, declared: &str) -> DeclaredDisk {
+        judge_declared(root, declared)
+    }
+
     fn out(&self, s: &str) {
         println!("{s}");
     }
@@ -1029,6 +1144,34 @@ pub fn placement_roots_from(
             .map(|b| (format!("SPIRA_DWARF_BUILD_BASE {}", b.display()), Some(b))),
     );
     roots
+}
+
+/// Whether `root`, or the nearest directory above it that exists, is where `declared` says.
+pub fn judge_declared(root: &Path, declared: &str) -> DeclaredDisk {
+    use std::os::unix::fs::MetadataExt;
+    let Some(there) = root.ancestors().find_map(|a| a.canonicalize().ok()) else {
+        return DeclaredDisk::Unknown(format!("nothing of {} exists", root.display()));
+    };
+    if declared == "memory" {
+        return if spira_config::build::on_tmpfs(&there) {
+            DeclaredDisk::Yes
+        } else {
+            DeclaredDisk::Elsewhere
+        };
+    }
+    let dev = |p: &Path| std::fs::metadata(p).ok().map(|m| m.dev());
+    let mount = Path::new(declared);
+    let Some(on) = dev(mount) else {
+        return DeclaredDisk::NotMounted;
+    };
+    if mount.parent().is_some_and(|up| dev(up) == Some(on)) {
+        return DeclaredDisk::NotMounted;
+    }
+    match dev(&there) {
+        Some(d) if d == on => DeclaredDisk::Yes,
+        Some(_) => DeclaredDisk::Elsewhere,
+        None => DeclaredDisk::Unknown(format!("cannot stat {}", there.display())),
+    }
 }
 
 /// Follows `p`'s symlinks and compares its device with `root`'s. `mounts` is `/proc/self/mounts`
