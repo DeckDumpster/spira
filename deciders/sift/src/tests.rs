@@ -340,6 +340,7 @@ fn a_recorded_pass_hands_work_submitted_to_both_batchers_at_the_tip_it_passed() 
     ] {
         let d = turn(answered(RECORD_PASS, &input, refused), &Carry::default());
         assert!(d.effects.is_empty());
+        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
     }
 }
 
@@ -426,6 +427,12 @@ fn a_duplicate_of_an_open_round_member_is_superseded_under_that_member() {
         "{:?}",
         d.effects
     );
+    let close = input_of(&d, STORE_CALL);
+    let unanswered = turn(
+        answered(STORE_CALL, close, Answer::Failed("no answer".into())),
+        &d.carry,
+    );
+    assert_eq!(unanswered.next_wake_ms, Some(NOW + CADENCE_MS));
 }
 
 #[test_id(ty7bd1m)]
@@ -586,9 +593,43 @@ fn a_note_that_failed_holds_the_send_back_back_and_records_the_failure() {
         &waiting,
     );
     assert_eq!(
-        lost.carry, waiting,
-        "a write lost at a restart may have landed: it is not reported as refused"
+        lost.carry.sent["a"].outcome,
+        Outcome::Failed("lost at a restart".into())
     );
+    for d in [failed, slow, lost] {
+        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+        let again = observed(&snap(conflicting()), &d.carry);
+        assert_eq!(asked(&again), [(STORE_CALL, "a:t1:note")]);
+        assert_eq!(again.carry.beads["a"], (Sifted::SentBack(1), "t1".to_string()));
+    }
+}
+
+#[test_id(tt1flxu)]
+#[test]
+fn a_send_back_that_never_landed_is_asked_for_again_without_a_second_note() {
+    let mut carry = observed(&snap(conflicting()), &Carry::default()).carry;
+    carry = turn(
+        answered(STORE_CALL, &note_call("a"), Answer::Succeeded("noted".into())),
+        &carry,
+    )
+    .carry;
+    let sent = serde_json::to_string(&Write {
+        id: "a".into(),
+        tip: "t1".into(),
+        ..Write::default()
+    })
+    .unwrap();
+    for _ in 0..=SEND_BACK_CAP {
+        let failed = turn(
+            answered(SEND_BACK, &sent, Answer::Failed("no answer".into())),
+            &carry,
+        );
+        assert_eq!(failed.next_wake_ms, Some(NOW + CADENCE_MS));
+        let again = observed(&snap(conflicting()), &failed.carry);
+        assert_eq!(asked(&again), [(SEND_BACK, "a:t1:GateRed")]);
+        assert_eq!(again.carry.beads["a"], (Sifted::SentBack(1), "t1".to_string()));
+        carry = again.carry;
+    }
 }
 
 #[test_id(tz8rq2g)]

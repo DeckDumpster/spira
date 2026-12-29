@@ -8,6 +8,8 @@
     "strand.record"
   ],
   "default_answers": {
+    "strand.alarm": "{}",
+    "strand.record": "{}",
     "classified": "{\"strands\":[],\"unrostered_judged\":true}"
   }
 }

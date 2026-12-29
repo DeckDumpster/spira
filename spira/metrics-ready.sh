@@ -72,7 +72,7 @@ STUB
 # The launcher's own `gate alert-routes` is stubbed; Grafana loads the tree's provisioning as the tree's gate assembles it, with the key's resolved value in the rules.
 if [ ${#GATE[@]} = 0 ]; then
     # batch-job: compiles the tree's own gate, which a release older than this step lacks the subcommand of
-    GATE=(timeout 600 cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+    GATE=(timeout 600 cargo run --manifest-path "$TREE/Cargo.toml" -p gate --)
 fi
 "${GATE[@]}" alert-routes --provisioning "$TREE/spira/metrics/grafana/provisioning" --routes "$TREE/spira/metrics/alert-routes" --out "$work/provisioning" </dev/null || { echo "metrics-ready: the tree's provisioning does not assemble" >&2; exit 1; }
 chmod -R a+rX "$work/provisioning"
@@ -137,11 +137,13 @@ for part in "${PARTS[@]}"; do
     fi
     name="$run_id-$unit" log="$work/$unit.log"
     : > "$log"
-    if ! ctr_image_present "$image"; then
-        unrunnable=$((unrunnable + 1))
-        echo "metrics-ready: could not run: $CTR_BACKEND has no $image for $unit and the fence pulls nothing" >&2
-        continue
-    fi
+    ctr_image_present metrics-ready "$image"; case $? in
+        0) ;;
+        1) unrunnable=$((unrunnable + 1))
+           echo "metrics-ready: could not run: $CTR_BACKEND has no $image for $unit and the fence pulls nothing" >&2
+           continue ;;
+        *) unrunnable=$((unrunnable + 1)); continue ;;
+    esac
     if [ "$part" = grafana ]; then
         plugins="$(. "$TREE/spira/metrics/stack.env" && ctr_grafana_plugin_dir metrics-ready "$VL_PLUGIN")" || { unrunnable=$((unrunnable + 1)); continue; }
         [ -z "$plugins" ] || args=(-v "$plugins:/var/lib/grafana/plugins:ro" "${args[@]}")

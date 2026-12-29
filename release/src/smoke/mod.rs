@@ -610,6 +610,7 @@ impl<'h> Smoke<'h> {
             self.git(&["config", "user.email", "smoke@spira.local"]),
             self.git(&["config", "user.name", "Spira Smoke"]),
             self.git(&["commit", "--allow-empty", "-m", "init"]),
+            // outside-door: the drill's own scratch origin, on this disk.
             self.git(&["push", "origin", "main"]),
         ];
         for c in &steps {
@@ -1067,6 +1068,7 @@ impl Smoke<'_> {
             self.git(&["add", "-A"]),
             self.git(&["update-index", "--chmod=+x", "tools/test-sandbox/runner"]),
             self.git(&["commit", "-m", "the box drill's crate"]),
+            // outside-door: the drill's own scratch origin, on this disk.
             self.git(&["push", "origin", "main"]),
         ];
         let runner = repo.join("tools/test-sandbox/runner");

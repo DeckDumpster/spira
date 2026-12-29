@@ -54,7 +54,7 @@ fn rig(
     snapshot: String,
     told: Option<Told>,
 ) -> (TaskRig, String, runtime::event::EventKind, task_declaration::Declaration) {
-    let given = Arc::new(Given::of(&[(gh::REFS, r#"{"items":[]}"#)]));
+    let given = Arc::new(Given::of(&[]));
     let (declared, reg) = registered::<gh::Decide>(DECLARATION, ROW, &[]);
     let (rig, stream, tick) = rig_of(&declared, reg, given);
     let socket = store.socket().to_path_buf();
@@ -136,7 +136,7 @@ fn woken() -> runtime::event::Registration {
 #[test_id(twzbh5n)]
 #[test]
 fn an_issue_delivery_whose_read_a_restart_cut_is_read_again_for_its_repository() {
-    let given = Arc::new(Given::of(&[(gh::REFS, r#"{"items":[]}"#)]));
+    let given = Arc::new(Given::of(&[]));
     let (declared, _) = registered::<gh::Decide>(DECLARATION, ROW, &[]);
     let (rig, stream, tick) = rig_of(&declared, woken(), given);
     let said = snapshot(vec![], vec![]);

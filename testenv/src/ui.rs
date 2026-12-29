@@ -161,23 +161,21 @@ pub fn main(
     let name = format!("testenv-ui-{}", std::process::id());
     let log = log_dir.join(format!("{name}.log"));
     let scratch = log_dir.join(&name);
-    if std::fs::create_dir_all(scratch.join("upper"))
-        .and_then(|_| std::fs::create_dir_all(scratch.join("work")))
-        .is_err()
-    {
-        return fault(format!("ui: cannot create {}", scratch.display()));
+    let overlay = Overlay {
+        lower: tree.clone(),
+        upper: scratch.join("upper"),
+        work: scratch.join("work"),
+        ctr: SRC.into(),
+    };
+    if let Err(e) = overlay.lay() {
+        return fault(format!("ui: cannot create {}: {e}", scratch.display()));
     }
     let req = RunRequest {
         name: name.clone(),
         image,
         mount: scratch.clone(),
         workdir: system_paths::guest::WORK.into(),
-        overlays: vec![Overlay {
-            lower: tree.clone(),
-            upper: scratch.join("upper"),
-            work: scratch.join("work"),
-            ctr: SRC.into(),
-        }],
+        overlays: vec![overlay],
         env: vec![
             ("UI_SPECS".into(), specs.join(" ")),
             ("UI_DIR".into(), dir.clone()),

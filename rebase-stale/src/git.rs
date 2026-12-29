@@ -1,10 +1,12 @@
 //! A thin, honest wrapper over the `git` binary. Every call names the directory it runs in;
 //! nothing here relies on the process's own cwd.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use spira_config::bounded::{bounded_for, Bounded, CALL_TIMEOUT_SECS};
+use spira_config::scratch_tree;
 
 /// The result of one git invocation: exit success plus both streams.
 #[derive(Debug)]
@@ -275,19 +277,16 @@ pub fn fresh_scratch(repo: &Git, scratch: &Path, at: &str) -> Result<Git, String
     if let Some(d) = scratch.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    // `-f -f`: a registration can be both locked and without its directory.
-    let added = repo.run([
-        "worktree".as_ref(),
-        "add".as_ref(),
-        "-q".as_ref(),
-        "-f".as_ref(),
-        "-f".as_ref(),
-        "--detach".as_ref(),
-        scratch.as_os_str(),
-        at.as_ref(),
-    ]);
-    if !added.ok {
-        said.insert(0, added.stderr.trim().to_string());
+    let mut git = |args: &[&OsStr]| {
+        let r = repo.run(args);
+        if r.ok {
+            Ok(r.stdout)
+        } else {
+            Err(r.stderr.trim().to_string())
+        }
+    };
+    if let Err(why) = scratch_tree::add(&mut git, &["-q", "--detach"], scratch, at) {
+        said.insert(0, why);
         return Err(format!(
             "cannot reset the scratch worktree: {}",
             said.join("\n")

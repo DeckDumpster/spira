@@ -94,7 +94,12 @@ fn hold_waits(
         .filter(|r| registry.land(r) == "pr")
         .cloned()
         .collect();
-    match store.waits(&pr) {
+    let (open, round_repo) = spira_config::process::cfg("SPIRA_ROUND_VM_STATE_DIR")
+        .map(|dir| spira_config::host_slot::state(std::path::Path::new(&dir)))
+        .unwrap_or_default();
+    // As the gate worker holds gates back: a round that named no repository holds them all.
+    let host_held = |repo: &str| open && round_repo.as_deref().is_none_or(|r| r == repo);
+    match store.waits(&pr, &host_held) {
         Ok(waits) => crate::slow::hold_gauges(crate::control::waits::series(
             &waits,
             &repos,
@@ -138,7 +143,8 @@ fn metrics_pass(
             r.read(&["memories".into(), "--json".into()])
                 .map_err(|e| crate::composed::ReadError::from(e).text)
         });
-        crate::store_gauges::hold_ask_week(store, memories, SystemTime::now());
+        let run = spira_config::process::cfg("SPIRA_RUN");
+        crate::store_gauges::hold_ask_week(store, memories, run, SystemTime::now());
         match store.open_attempts() {
             Ok(open) => {
                 let states: Vec<_> = open.iter().map(|a| a.row.state).collect();
@@ -523,6 +529,7 @@ fn direct_work(host: Host) -> Work {
 
 /// Arenas glibc may give the connection threads between them: a thread per connection otherwise
 /// grows an arena of its own, and what it frees stays there.
+#[cfg(target_os = "linux")]
 const MALLOC_ARENAS: libc::c_int = 2;
 
 const TRIM_EVERY_MS: u64 = 1_000;
@@ -558,6 +565,7 @@ fn return_freed_memory(idle: bool) {
             .is_ok()
     {
         // SAFETY: malloc_trim only returns free pages to the system.
+        #[cfg(target_os = "linux")]
         unsafe {
             libc::malloc_trim(0);
         }
@@ -566,6 +574,7 @@ fn return_freed_memory(idle: bool) {
 
 pub fn run(args: &[String]) -> i32 {
     // SAFETY: mallopt only sets a glibc tunable, before any thread exists.
+    #[cfg(target_os = "linux")]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, MALLOC_ARENAS);
     }
@@ -1391,6 +1400,7 @@ fn serve_received(
     if crate::slow::first_of_verb(&called.verb) {
         log_rss(&format!("after-first-{}", called.verb));
     }
+    crate::lease::served::note_request(&called.argv);
     let logged = Instant::now();
     // Timed apart from the write: it takes the recorder's lock, which the worker also takes.
     let read_ended = called.read_ended();
@@ -1703,7 +1713,7 @@ fn askers_on() -> bool {
 /// Whether the request writes nothing: its statements may end at its deadline, and a re-send runs
 /// again rather than being answered from the ledger. Wider than `is_read`, which says what a client
 /// does with a lost or cut reply.
-fn only_reads(argv: &[String]) -> bool {
+pub(crate) fn only_reads(argv: &[String]) -> bool {
     spira_store::lc_call::is_read(argv)
         || argv
             .split_first()
@@ -2525,17 +2535,12 @@ fn write_raw(
 /// Either way the start is over here.
 pub fn notify_ready(socket: Option<&str>) -> Result<(), String> {
     crate::slow::server_ready();
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::{SocketAddr, UnixDatagram};
+    use std::os::unix::net::UnixDatagram;
     let Some(s) = socket.filter(|s| !s.is_empty()) else {
         return Ok(());
     };
     let fail = |e: std::io::Error| format!("cannot tell systemd READY=1 at {s}: {e}");
-    let addr = match s.strip_prefix('@') {
-        Some(name) => SocketAddr::from_abstract_name(name.as_bytes()),
-        None => SocketAddr::from_pathname(s),
-    }
-    .map_err(fail)?;
+    let addr = spira_provider_sdk::host::notify_address(s).map_err(fail)?;
     UnixDatagram::unbound()
         .and_then(|d| d.send_to_addr(b"READY=1", &addr))
         .map(|_| ())

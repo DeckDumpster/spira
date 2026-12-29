@@ -9,7 +9,7 @@ use runtime::units::Exit;
 /// The `worker-host` verb a unit's `ExecStopPost` runs.
 pub const VERB: &str = "record-exit";
 
-const DIR: &str = "attempt-exits";
+pub(crate) const DIR: &str = "attempt-exits";
 
 fn path(run: &Path, attempt: &str) -> PathBuf {
     run.join(DIR).join(attempt)

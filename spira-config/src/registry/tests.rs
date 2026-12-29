@@ -105,6 +105,25 @@ fn parses_type_group_doc_and_default_body() {
     assert_eq!(k.default_expr(), Some("7"));
 }
 
+#[test_id(tb0kewl)]
+#[test]
+fn a_mac_takes_the_keys_mac_default_and_every_other_machine_the_shared_one() {
+    let block = |head: &str, expr: &str| {
+        format!("{head}<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${{SPIRA_A:={expr}}}\"\nSPIRA_CONF_DEFAULT_EOF\n")
+    };
+    let shared = format!("TYPE=string\n{}", block("DEFAULT", "shared"));
+    let both = format!("{shared}{}", block("DEFAULT_MACOS", ""));
+    let expr = |text: &str, macos| {
+        let key = parse_for("SPIRA_A", text, macos).unwrap();
+        key.default_expr().map(str::to_string)
+    };
+    assert_eq!(expr(&both, false).as_deref(), Some("shared"));
+    assert_eq!(expr(&both, true).as_deref(), Some(""));
+    assert_eq!(expr(&shared, true).as_deref(), Some("shared"));
+    let open = both.trim_end().trim_end_matches("SPIRA_CONF_DEFAULT_EOF");
+    assert!(parse_for("SPIRA_A", open, false).is_err());
+}
+
 #[test_id(ts22a6q)]
 #[test]
 fn a_lowercase_or_dotfile_name_is_skipped() {

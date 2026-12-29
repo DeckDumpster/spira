@@ -1105,9 +1105,9 @@ fn sync_boundary_from_landed_tree(
     if let Some(p) = wt.parent() {
         let _ = fs::create_dir_all(p);
     }
-    if !w.git.worktree_add_detached(repo, &wt, head) {
+    if let Err(why) = w.git.worktree_add_detached(repo, &wt, head) {
         return fail(format!(
-            "cannot check out {head} to read its spira/boundary.sh"
+            "cannot check out {head} to read its spira/boundary.sh: {why}"
         ));
     }
     sync_in(w, &wt, skip_if_absent, fail);

@@ -14,11 +14,11 @@ const NAME: &str = "concierge-send-keys-fence";
 const OWN_SOURCE: &str = "spira-lint/src/rules/concierge_send_keys_fence.rs";
 
 /// May name `send-keys`: the wake verb itself and the cockpit tools that drive their own panes.
-const KEYS_ALLOWED: &[&str] = &["concierge.sh", "cockpit/"];
+const KEYS_ALLOWED: &[&str] = &["concierge/src/", "cockpit/"];
 /// May call the wake verb: the mail deliverer's `mail.wake` task, and the config that names the
 /// verb.
 const WAKE_ALLOWED: &[&str] = &[
-    "concierge.sh",
+    "concierge/src/",
     "worker-surfaces/src/mail_wake.rs",
     "spira/conf.sh",
     "spira/conf.d/",
@@ -126,7 +126,7 @@ mod tests {
     fn a_send_keys_caller_is_flagged_and_the_allowed_set_is_not() {
         let rogue = b"#!/usr/bin/env bash\ntmux -L x send-keys -t concierge -l hi\n";
         assert_eq!(scan("spira/rogue.sh", rogue).len(), 1);
-        assert!(scan("concierge.sh", rogue).is_empty());
+        assert!(scan("concierge/src/tmux.rs", rogue).is_empty());
         assert!(scan("cockpit/ops/src/layout.rs", rogue).is_empty());
     }
 

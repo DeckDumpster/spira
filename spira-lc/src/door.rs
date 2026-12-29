@@ -197,7 +197,7 @@ fn work<B: Backend>(
             )
         }
         None if matches!(argv[0].as_str(), "bd-supersede" | "bd-note") => {
-            match crate::plan::stamp_control(store) {
+            match crate::plan::stamp_control(store, false) {
                 Ok(_) => {
                     if let Some(task) = task
                         .as_deref()

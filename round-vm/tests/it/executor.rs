@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use testkit::ClearedEnv as _;
 
 const REPO: &str = "spira";
 
@@ -18,7 +19,7 @@ run_entry() {
   mkdir -p "$EX/bin" "$EX/work/round-work/.runtime/spira/batch-results"
   printf '%s\n' "$entry" > "$EX/entry.sh"
   # A process group of its own, which `stop` can end.
-  ( cd "$EX/work/round-work" && HOME="$EX/work" PATH="$EX/bin:$([ -e "$EX/no-round-vm" ] || echo @ROUND_VM_DIR@):/usr/bin:/bin" SPIRA_CONTAINER_BACKEND=podman pids_limit=100 exec setsid bash "$EX/entry.sh" ) >> "$EX/entry.out" 2>&1 &
+  ( cd "$EX/work/round-work" && HOME="$EX/work" PATH="$EX/bin:$([ -e "$EX/no-round-vm" ] || echo @ROUND_VM_DIR@):@PATH@" SPIRA_CONTAINER_BACKEND=podman pids_limit=100 exec setsid bash "$EX/entry.sh" ) >> "$EX/entry.out" 2>&1 &
   echo $! > "$EX/entry.pgid"
   wait $!
   rc=$?
@@ -73,7 +74,7 @@ if [ -e "$EX/worker" ]; then
     job | worker batch --checkout "$EX/trees/round" $base --home "$EX/work" --cargo-home "$EX/cargo"
   }
   case $verb in
-  image) PATH="$EX/imagebin:/usr/bin:/bin" worker image --tag "$a_tag"; exit $? ;;
+  image) PATH="$EX/imagebin:@PATH@" worker image --tag "$a_tag"; exit $? ;;
   prepare) rm -rf "$EX/trees/$a_name"; mkdir -p "$EX/trees"
     git clone -q "$a_tree" "$EX/trees/$a_name" && git -C "$EX/trees/$a_name" checkout -q --detach "$a_commit" || exit 1
     [ ! -e "$EX/wrong-commit" ] || git -C "$EX/trees/$a_name" -c user.name=t -c user.email=t@example commit -q --allow-empty -m other
@@ -233,6 +234,7 @@ impl Fixture {
             &ADAPTER
                 .to_string()
                 .replacen("EX=\"$1\"; shift", &format!("EX={:?}", f.executor()), 1)
+                .replace("@PATH@", &testkit::script_path())
                 .replace(
                     "@ROUND_VM_DIR@",
                     testkit::bin_exe("round-vm")
@@ -339,13 +341,14 @@ impl Fixture {
     fn command(&self, args: &[&str]) -> Command {
         let testenv = testkit::bin_exe("testenv");
         let path = format!(
-            "{}:{}:/usr/bin:/bin",
+            "{}:{}:{}",
             self.controller().join("bin").display(),
-            testenv.parent().unwrap().display()
+            testenv.parent().unwrap().display(),
+            testkit::script_path()
         );
         let mut c = Command::new(testkit::bin_exe("round-vm"));
         c.args(args)
-            .env_clear()
+            .env_cleared()
             .env("HOME", self.dir.path())
             .env("PATH", path)
             .env("TMPDIR", self.dir.path())
@@ -2252,7 +2255,7 @@ while [ ! -e "$HOME/go" ]; do sleep 0.05; done
     let file = home.with_extension("sh");
     std::fs::write(&file, script).unwrap();
     Command::new("bash")
-        .env_clear()
+        .env_cleared()
         .env("PATH", std::env::var_os("PATH").unwrap())
         .arg(&file)
         .arg(home)

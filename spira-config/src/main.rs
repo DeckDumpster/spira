@@ -40,6 +40,8 @@
 //!                                       from the literal shipped default
 //!   spira-config mark <path> mine|stale the operator's ruling on one: recorded as his, or set
 //!                                       to the shipped value and recorded program
+//!   spira-config outside [--within SECS] <program> [args...]
+//!                                       the door for a change outside Spira made from shell
 //!   spira-config schema                 the JSON Schema spira.toml is validated against
 //!   spira-config rune ...              the runes registry (wave 4.22, sp-r5zd2) — names,
 //!                                       get, roster, task, lane, partitions, for-labels, model
@@ -507,18 +509,19 @@ fn cmd_resolve_sh(all: bool, file: Option<&str>, conf_d_override: Option<&str>) 
     if let Some(dir) = conf_d_override.and_then(|_| tree_spira_dir(&conf_d)) {
         RESOLVED_TREE.get_or_init(|| dir.to_path_buf());
     }
-    let toml_path = match file
+    let (scratch, toml_path) = match file
         .map(str::to_string)
         .or_else(|| locate(None).found().map(|p| p.display().to_string()))
     {
         Some(f) => match staged_for_other_tree(&f, &conf_d) {
-            Ok(staged) => Some(PathBuf::from(staged.unwrap_or(f))),
+            Ok(Some((dir, staged))) => (Some(dir), Some(PathBuf::from(staged))),
+            Ok(None) => (None, Some(PathBuf::from(f))),
             Err(e) => {
                 eprintln!("spira-config resolve: {e}");
                 return ExitCode::FAILURE;
             }
         },
-        None => None,
+        None => (None, None),
     };
     let tree_registry = match conf_d_override.and_then(|_| tree_spira_dir(&conf_d)) {
         Some(dir) if dir.join("conf.toml.d").is_dir() => match ConfRegistry::load(dir) {
@@ -530,17 +533,20 @@ fn cmd_resolve_sh(all: bool, file: Option<&str>, conf_d_override: Option<&str>) 
         },
         _ => None,
     };
-    let doc = match toml_path {
-        Some(p) => match tree_registry
+    let loaded = toml_path.map(|p| {
+        tree_registry
             .as_ref()
             .map_or_else(|| load(&p), |r| spira_config::load_against(&p, r))
-        {
-            Ok(d) => Some(d),
-            Err(e) => {
-                eprintln!("spira-config resolve: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
+    });
+    if let Some(dir) = scratch {
+        let _ = fs::remove_dir_all(dir);
+    }
+    let doc = match loaded {
+        Some(Ok(d)) => Some(d),
+        Some(Err(e)) => {
+            eprintln!("spira-config resolve: {e}");
+            return ExitCode::FAILURE;
+        }
         None => None,
     };
 
@@ -2058,9 +2064,9 @@ static RESOLVED_TREE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// A tree other than the active release resolving the production config reads it with that
 /// tree's own config delta applied, as `release config-stage` prints it; a delta that does not
-/// apply is that command's error, never the unstaged config.
-fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, String> {
-    let own = env_nonempty(spira_config::RELEASE_ENV);
+/// apply is an error, never the unstaged config. The path returned is the scratch directory
+/// the caller removes once it has read the staged layers.
+fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<(PathBuf, String)>, String> {
     let Some(tree) = tree_spira_dir(conf_d).and_then(Path::parent) else {
         return Ok(None);
     };
@@ -2070,33 +2076,14 @@ fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, St
     if !is_production_spec(file) {
         return Ok(None);
     }
-    let Some(active) = current_release(file).or_else(|| own.clone().map(PathBuf::from)) else {
+    let own = || env_nonempty(spira_config::RELEASE_ENV).map(PathBuf::from);
+    let Some(active) = current_release(file).or_else(own) else {
         return Ok(None);
     };
     if same(tree, &active) {
         return Ok(None);
     }
-    let release =
-        spira_config::release_env::resolve_tool("release", own.as_deref().or(active.to_str()))?;
-    let out = spira_config::bounded::bounded(release)
-        .args(["config-stage".as_ref(), tree.as_os_str()])
-        .env(spira_config::process::TOML_ENV, file)
-        .output()
-        .map_err(|e| format!("release config-stage: {e}"))?;
-    if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr);
-        return Err(match said.trim().lines().next() {
-            Some(line) => line.to_string(),
-            None => format!("release config-stage {}", how_it_ended(out.status.code())),
-        });
-    }
-    Ok(Some(
-        String::from_utf8_lossy(&out.stdout).trim().to_string(),
-    ))
-}
-
-fn how_it_ended(code: Option<i32>) -> String {
-    spira_config::bounded::how_it_ended(code, spira_config::bounded::CALL_TIMEOUT_SECS)
+    spira_config::config_delta::staged_for_tree(file, tree)
 }
 
 type Verb = fn(&[String]) -> ExitCode;
@@ -2176,6 +2163,7 @@ const VERBS: &[(&str, Verb)] = &[
         }
     }),
     ("repo", |args| cmd_repo(&args[1..])),
+    ("outside", |args| cmd_outside(&args[1..])),
     ("retire", |args| cmd_retire(&args[1..])),
     ("set", |args| match split_flags(&args[1..]) {
         Ok((flags, [path, value, file])) => tell_scheduler(
@@ -2255,6 +2243,31 @@ const VERBS: &[(&str, Verb)] = &[
     ("local-pass", |args| cmd_local_pass(&args[1..])),
 ];
 
+/// A change made from shell, through the door (`spira_config::outside`). Exits as the program
+/// did; 124 when it was killed at its limit.
+fn cmd_outside(args: &[String]) -> ExitCode {
+    let (asked, rest) = match args {
+        [flag, secs, rest @ ..] if flag == "--within" => {
+            (spira_config::outside::limit_named(secs), rest)
+        }
+        rest => (spira_config::outside::LIMIT, rest),
+    };
+    let Some((program, args)) = rest.split_first() else {
+        eprintln!("usage: spira-config outside [--within SECS] <program> [args...]");
+        return ExitCode::from(2);
+    };
+    let status = spira_config::outside::change_within(program, asked)
+        .args(args)
+        .status();
+    match status {
+        Ok(s) => ExitCode::from(s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
+        Err(e) => {
+            eprintln!("spira-config outside: {program}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn route(verb: &str) -> Option<fn(&[String]) -> ExitCode> {
     spira_config::verbs::find(VERBS, verb).copied()
 }
@@ -2265,7 +2278,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         None => {
             eprintln!(
                 "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
-                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|deps|repo> ...\n\
+                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|deps|repo|outside> ...\n\
                  \n\
                  \x20 init [--profile home|worker] [--out F] [--answers F] [--<key> VALUE]...\n\
                  \x20 validate [file]\n\
@@ -2280,6 +2293,7 @@ fn dispatch(args: &[String]) -> ExitCode {
                  \x20 mark <dotted.path> mine|stale\n\
                  \x20 link-model-bin <release>\n\
                  \x20 registry-index <home>\n\
+                 \x20 outside [--within SECS] <program> [args...]\n\
                  \x20 schema\n\
                  \x20 rune <names|get|roster|task|lane|partitions|taking|for-labels|model> ...\n\
                  \x20 unit <base> [service|timer]\n\
@@ -2320,6 +2334,19 @@ mod tests {
         );
     }
 
+    #[test_id(t4aauaw)]
+    #[test]
+    fn outside_exits_as_the_program_did_and_124_at_the_limit() {
+        let run = |a: &[&str]| {
+            let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            format!("{:?}", crate::cmd_outside(&args))
+        };
+        let exit = |n: u8| format!("{:?}", ExitCode::from(n));
+        assert_eq!(run(&["--within", "0.2", "sleep", "30"]), exit(124));
+        assert_eq!(run(&["false"]), exit(1));
+        assert_eq!(run(&[]), exit(2));
+    }
+
     use super::exit_for_told;
     use std::process::ExitCode;
 
@@ -2340,17 +2367,6 @@ mod tests {
         assert_eq!(line(true, false), "ok   r: gate: why");
         assert_eq!(line(false, false), "FAIL r: gate: why");
         assert_eq!(line(false, true), "cannot tell r: gate: why");
-    }
-
-    #[test_id(tc5oufl)]
-    #[test]
-    fn a_stage_that_printed_nothing_is_named_by_how_it_ended() {
-        let said = |c| crate::how_it_ended(Some(c));
-        assert_eq!(said(124), "was killed at its 5s deadline");
-        assert_eq!(said(137), "was killed by signal 9");
-        assert_eq!(said(3), "exited 3 with no message");
-        assert!(said(127).contains("not found"));
-        assert!(crate::how_it_ended(None).contains("no exit status"));
     }
 
     #[test_id(tpm8ifr)]

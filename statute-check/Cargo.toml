@@ -4,7 +4,7 @@ license.workspace = true
 version = "0.1.0"
 edition = "2021"
 autotests = false
-description = "statute-check — the statutes in force that govern a decision, ranked, with full text; and the PreToolUse hook that shows them before a decision command runs."
+description = "statute-check — the statutes in force that govern a decision, ranked, with full text; the PreToolUse hook that shows them before a decision command runs, and the Stop hook that counts decisions put to him in chat."
 
 [lib]
 name = "statute_check"
@@ -16,12 +16,14 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["saga/integration", "saga-claude/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["saga/integration", "saga-claude/integration", "spira-store/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 saga = { path = "../saga" }
 saga-claude = { path = "../saga-claude" }
+regex = "1"
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
+spira-store = { path = "../spira-store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.8"

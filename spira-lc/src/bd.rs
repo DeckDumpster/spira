@@ -60,9 +60,26 @@ pub(crate) fn stamped<S: AsRef<str>, E>(
             host,
             &spira_store::planning::claim_inputs_changed(args, stdout),
         );
-        crate::plan::stamp_after_write(host);
+        let ref_of = |id: &str| store(|sql, db| content_sql::external_ref(sql, db, id));
+        crate::plan::stamp_after_write(host, touches_github(args, &ref_of));
     }
     res
+}
+
+/// Whether the intake is owed a wake for this write. An item that cannot be read is assumed to
+/// be one of its own.
+fn touches_github<S: AsRef<str>>(
+    args: &[S],
+    ref_of: &dyn Fn(&str) -> Result<Option<String>, String>,
+) -> bool {
+    use spira_store::planning::GithubTouch;
+    match spira_store::planning::github_touch(args) {
+        None => false,
+        Some(GithubTouch::Certain) => true,
+        Some(GithubTouch::IfReferenced(id)) => ref_of(&id).map_or(true, |r| {
+            r.is_some_and(|r| r.starts_with("github:") || r.starts_with("github-untrusted:"))
+        }),
+    }
 }
 
 /// Marks the bead's readiness record for re-judgement before the write is reported done, so a
@@ -1225,5 +1242,29 @@ mod child_phase_tests {
         assert_eq!((code, out.trim()), (0, "ran"));
         let s = rec.snapshot();
         assert_eq!((s.children, s.programs), (1, vec!["testenv".to_string()]));
+    }
+}
+
+#[cfg(test)]
+mod github_wake_tests {
+    use super::touches_github;
+
+    #[test_id(tv8h3nq)]
+    #[test]
+    fn a_label_or_close_wakes_the_intake_only_for_an_item_that_has_or_may_have_a_github_reference()
+    {
+        let touched = |read: Result<Option<&str>, &str>| {
+            touches_github(&["close", "sp-a"], &|id| {
+                assert_eq!(id, "sp-a");
+                read.map(|r| r.map(String::from)).map_err(String::from)
+            })
+        };
+        assert!(touched(Ok(Some("github:o/r#1"))));
+        assert!(touched(Ok(Some("github-untrusted:o/r#1"))));
+        assert!(touched(Err("unreadable")));
+        assert!(!touched(Ok(Some("basefail:r:s"))));
+        assert!(!touched(Ok(None)));
+        let unread = |_: &str| -> Result<Option<String>, String> { panic!("no read is owed") };
+        assert!(!touches_github(&["note", "sp-a", "x"], &unread));
     }
 }

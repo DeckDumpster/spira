@@ -726,6 +726,7 @@ transitions_period
 transitions_working_min
 transitions_submit_bound
 transitions_cut_bound
+transitions_gave_way_max
 transitions_pr_bound
 transitions_deliver_bound
 transitions_activate_bound
@@ -972,3 +973,5 @@ account_week_cost_pct
 account_five_cost_pct
 account_near_cap_pct
 account_avg_samples
+lease_url
+lease_key_file

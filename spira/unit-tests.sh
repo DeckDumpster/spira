@@ -17,8 +17,9 @@ cores="$(nproc 2>/dev/null || echo 2)"
 jobs="${CARGO_BUILD_JOBS:-6}"
 [ "$jobs" -le "$cores" ] 2>/dev/null || jobs="$cores"
 threads="${RUST_TEST_THREADS:-4}"
-# Test temp files go to the container's tmpfs /tmp, never the checkout's disk.
-export TMPDIR=/tmp
+# Test temp files go to the container's tmpfs /tmp, never the checkout's disk. A Mac's sandbox
+# has no /tmp of its own and names the directory it made.
+[ "$OSTYPE" != "${OSTYPE#darwin}" ] || export TMPDIR=/tmp
 cd "$ROOT" || exit 2
 # The target is shared by every tree built in it and cargo trusts mtimes across them: the one
 # selective clean (spira/target-clean.sh, sp-ke0uk8; sp-h6m43s, sp-ipwlic) cleans only the

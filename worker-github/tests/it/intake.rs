@@ -128,11 +128,26 @@ fn offline_ask(
     ask_observe(root, record, http, serde_json::json!({ "offline": true }))
 }
 
+/// A store holding nothing under any reference.
+fn no_refs(_: &str) -> Result<Vec<gh_intake::store::KnownRef>, String> {
+    Ok(vec![])
+}
+
 /// [`offline_ask`], with `more` added to what the observe is asked.
 fn ask_observe(
     root: &testkit::TempDir,
     record: &std::sync::Mutex<ReadRecord>,
     http: &dyn gh_intake::ports::Http,
+    more: serde_json::Value,
+) -> (usize, Snapshot) {
+    observe_over(root, record, http, &no_refs, more)
+}
+
+fn observe_over(
+    root: &testkit::TempDir,
+    record: &std::sync::Mutex<ReadRecord>,
+    http: &dyn gh_intake::ports::Http,
+    by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>,
     more: serde_json::Value,
 ) -> (usize, Snapshot) {
     let home = root.path().join(HOME_REPO);
@@ -159,6 +174,7 @@ fn ask_observe(
             http,
             tally: counted,
             now_secs: &|| 1_000,
+            by_ref,
             record,
         },
         &input.to_string(),
@@ -284,6 +300,66 @@ impl gh_intake::ports::Http for Reopened {
     }
 }
 
+/// The store holds bead `b-7` for issue 7 of `org/app`.
+fn issue_seven(ext_ref: &str) -> Result<Vec<gh_intake::store::KnownRef>, String> {
+    Ok((ext_ref == "github:org/app#7")
+        .then(|| gh_intake::store::KnownRef {
+            id: "b-7".into(),
+            ext_ref: ext_ref.into(),
+            labels: vec![],
+        })
+        .into_iter()
+        .collect())
+}
+
+/// Issues 1 to `open` of each repository are open, on one page.
+struct Open(u64);
+
+impl gh_intake::ports::Http for Open {
+    fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+        if !url.contains("/issues?") {
+            return Ok((200, b"[]".to_vec()));
+        }
+        let page: Vec<_> = (1..=self.0)
+            .map(|n| {
+                serde_json::json!({ "number": n, "title": "t", "body": "b", "labels": [],
+                "author_association": "OWNER", "user": { "login": "a", "type": "User" } })
+            })
+            .collect();
+        Ok((200, serde_json::to_vec(&page).unwrap()))
+    }
+}
+
+#[test_id(tk7r2mc)]
+#[test]
+fn the_store_is_asked_only_for_the_open_issues_still_to_settle_however_many_are_closed() {
+    // Ten times the closed items the store held when this was written.
+    const CLOSED: u64 = 6_300;
+    let root = checkout();
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let store = |ext_ref: &str| {
+        asked.borrow_mut().push(ext_ref.to_string());
+        Ok(vec![])
+    };
+    let settled: Vec<u64> = (100..100 + CLOSED).collect();
+    observe_over(
+        &root,
+        &Default::default(),
+        &Open(2),
+        &store,
+        serde_json::json!({ "seen": { "org/app": settled, "org/other": [1, 2] }, "untrusted": { "org/app": [], "org/other": [] } }),
+    );
+    assert_eq!(
+        *asked.borrow(),
+        [
+            "github:org/app#1",
+            "github-untrusted:org/app#1",
+            "github:org/app#2",
+            "github-untrusted:org/app#2",
+        ]
+    );
+}
+
 #[test_id(tb2ms8q)]
 #[test]
 fn a_settled_reopen_is_read_by_one_offline_ask_and_again_when_its_beads_settle_anew() {
@@ -293,9 +369,9 @@ fn a_settled_reopen_is_read_by_one_offline_ask_and_again_when_its_beads_settle_a
             "offline": true,
             "catch_up": true,
             "seen": { "org/app": [7], "org/other": [7] },
-            "settled": [{ "slug": "org/app", "number": 7, "last_write": last_write }],
+            "rows": [["b-7", "DONE", last_write]],
         });
-        ask_observe(&root, &record, &Reopened, asked).0
+        observe_over(&root, &record, &Reopened, &issue_seven, asked).0
     };
     assert_eq!(calls(1), 3, "two pages and the reopen's events");
     assert_eq!(calls(1), 0);
@@ -465,12 +541,8 @@ impl runtime::facts::FactSource for Store {
         let mut facts = decider::Facts::default();
         for ask in asks {
             if let decider::Ask::Read { fact, .. } = ask {
-                let text = if fact == intake::REFS {
-                    serde_json::json!([{ "id": "b-7", "external_ref": "github:org/app#7", "labels": [] }])
-                } else {
-                    serde_json::json!([{ "bead_id": "b-7", "state": *self.0.lock().unwrap(), "updated_at": 0 }])
-                };
-                facts.reads.insert(fact.clone(), text.to_string());
+                let row = serde_json::json!([{ "bead_id": "b-7", "state": *self.0.lock().unwrap(), "updated_at": 0 }]);
+                facts.reads.insert(fact.clone(), row.to_string());
             }
         }
         Ok(facts)
@@ -548,11 +620,48 @@ impl Scheduler {
         }
     }
 
+    /// Restarts over a carry that has read `org/app` and holds no number of it.
+    fn seen_app(&mut self, api: String) {
+        self.rig
+            .journal
+            .commit(&runtime::journal::Turn {
+                state: [
+                    ("seen", r#"{"key":"org/app","value":[]}"#),
+                    ("asking", r#""none""#),
+                ]
+                .into_iter()
+                .map(|(row, value)| runtime::journal::StateRow {
+                    task: intake::NAME.into(),
+                    skey: if row == "seen" {
+                        runtime::rows::entry_key(row, "org/app")
+                    } else {
+                        row.into()
+                    },
+                    value: value.into(),
+                    at: 0,
+                })
+                .collect(),
+                tasks: [intake::NAME.to_string()].into(),
+                ..Default::default()
+            })
+            .expect("the carry is stored");
+        self.rig
+            .reopen(registration(api))
+            .expect("the runtime restarts");
+        self.rig
+            .declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
+    }
+
+    /// A write to an item the intake filed.
     fn store_wake(&mut self) {
+        self.changed("github-refs/watermark");
+    }
+
+    fn changed(&mut self, key: &str) {
         self.rev += 1;
         let change = StoreChanged {
             rev: self.rev,
-            keys: vec!["lifecycle/b-7".into()],
+            keys: vec![key.into()],
             reload: false,
             after: None,
             unmoved: vec![],
@@ -659,9 +768,13 @@ fn an_idle_hour_of_store_wakes_each_reaching_a_fresh_instance_asks_github_nothin
 fn every_read_intake_keeps_is_made_in_a_run_a_delivery_or_a_due_began() {
     let w = Arc::new(world());
     let effects = program(hosted(&w));
-    let mut s = Scheduler::new(forge(false), move |input| {
+    let _door = holding_door(&w.root.path().join("no-store.sock"));
+    let github = forge(false);
+    let api = github.api.clone();
+    let mut s = Scheduler::new(github, move |input| {
         ask(&effects, "intake.gh.observe", input)
     });
+    s.seen_app(api);
 
     s.store_wake();
     caused("a start", &s.settle(1_000));
@@ -687,8 +800,11 @@ fn every_read_intake_keeps_is_made_in_a_run_a_delivery_or_a_due_began() {
         "a store wake with the reopened issue's bead in flight",
         &s.settle(1_000),
     );
-    *s.bead.lock().unwrap() = "DONE";
-    s.store_wake();
+    s.since();
+    s.changed("lifecycle/b-7");
+    assert_eq!(s.settle(1_000), [], "a lease renewal wakes nothing");
+    *s.bead.lock().unwrap() = "LANDED";
+    s.changed("gh-closeout/b-7");
     caused("the settled reopen", &s.settle(1_000));
     s.store_wake();
     quiet("a store wake after the settled reopen", &s.settle(1_000));
@@ -702,10 +818,13 @@ fn a_new_instance_owes_the_read_only_once_none_is_left_or_the_scheduler_changed(
     let http = Pages { down: 0.into() };
     let owes = || offline_ask(&root, &Default::default(), &http).1.owes;
     let reads = || assert_eq!(catch_up(&root, &Default::default(), &http).0, 2);
+    let marker = run.join(intake::STARTED_FILE);
     let first = join(&run, 1).expect("the first instance");
+    std::fs::remove_file(&marker).expect("a start is marked");
     reads();
     let second = join(&run, 1).expect("an instance beside it");
     assert!(!owes(), "a second instance is no start");
+    assert!(!marker.exists(), "a second instance marks none");
     drop((first, second));
     let restarted = join(&run, 1).expect("an instance after the program's exit");
     assert!(owes(), "a restart after the last exit is a start");
@@ -718,6 +837,18 @@ fn a_new_instance_owes_the_read_only_once_none_is_left_or_the_scheduler_changed(
 /// A content door whose contract check is unsettled: the create is recorded, and the hold on it
 /// answers with the bead.
 fn unsettled_door(socket: &std::path::Path) -> std::sync::mpsc::Receiver<String> {
+    door(socket, "[]")
+}
+
+/// A door whose store holds bead `b-7` for issue 7 of `org/app`.
+fn holding_door(socket: &std::path::Path) -> std::sync::mpsc::Receiver<String> {
+    door(
+        socket,
+        r#"[{"id":"b-7","external_ref":"github:org/app#7","labels":[]}]"#,
+    )
+}
+
+fn door(socket: &std::path::Path, held: &'static str) -> std::sync::mpsc::Receiver<String> {
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
     let (heard, calls) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -733,7 +864,7 @@ fn unsettled_door(socket: &std::path::Path) -> std::sync::mpsc::Receiver<String>
             std::io::Read::read_exact(&mut from, &mut body).unwrap();
             let (verb, sub) = (argv[0].as_str().unwrap(), argv[1].as_str().unwrap());
             let (code, out) = match (verb, sub) {
-                ("content", "ref") => (0, "[]"),
+                ("content", "ref") => (0, held),
                 ("content", "create") => (2, "parked wf-1\n"),
                 ("filing-await", "wf-1") => (0, "sp-new\n"),
                 _ => (2, "unexpected"),
@@ -881,30 +1012,6 @@ fn github_with_issue(open: Arc<AtomicBool>) -> (String, Arc<std::sync::Mutex<Vec
     (api, paths)
 }
 
-/// The store's answers to the facts a wake asks, the refs read counted: the other asks name no
-/// bead on a delivery, so the store is never reached for them.
-struct CountedFacts(Arc<AtomicUsize>);
-
-impl runtime::facts::FactSource for CountedFacts {
-    fn fetch(&self, _: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
-        let mut facts = decider::Facts::default();
-        for ask in asks {
-            if let decider::Ask::Read { fact, .. } = ask {
-                if fact == intake::REFS {
-                    self.0.fetch_add(1, Ordering::SeqCst);
-                }
-                let text = if fact == intake::REFS {
-                    r#"{"items":[]}"#
-                } else {
-                    "[]"
-                };
-                facts.reads.insert(fact.clone(), text.to_string());
-            }
-        }
-        Ok(facts)
-    }
-}
-
 /// Counts the programs the host starts.
 struct Starts(Each, Arc<AtomicUsize>);
 
@@ -917,7 +1024,7 @@ impl Spawn for Starts {
 
 #[test_id(t5d2n8c)]
 #[test]
-fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_four_store_reads_three_filing_calls_and_one_started_program(
+fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_two_reference_lookups_three_filing_calls_and_one_started_program(
 ) {
     let w = Arc::new(world_of(&[("other-a", "org/a"), ("other-b", "org/b")]));
     let door = unsettled_door(&w.root.path().join("no-store.sock"));
@@ -945,7 +1052,6 @@ fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_four_stor
         .running(WORKER, ours.effects),
     );
     let effects = Arc::new(program(programs));
-    let reads = Arc::new(AtomicUsize::new(0));
     let github = Forge {
         api: api.clone(),
         ..forge(false)
@@ -955,46 +1061,15 @@ fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_four_stor
     let mut s = Scheduler::new(github, move |input| {
         ask(&observed, "intake.gh.observe", input)
     });
-    s.rig = s
-        .rig
-        .with_facts(Arc::new(CountedFacts(reads.clone())))
-        .double(intake::FILE_WORK, move |input| {
-            ask(&filed, "intake.gh.file_work", input)
-        });
-    s.rig
-        .journal
-        .commit(&runtime::journal::Turn {
-            state: [
-                ("seen", r#"{"key":"org/app","value":[]}"#),
-                ("asking", r#""none""#),
-            ]
-            .into_iter()
-            .map(|(row, value)| runtime::journal::StateRow {
-                task: intake::NAME.into(),
-                skey: if row == "seen" {
-                    runtime::rows::entry_key(row, "org/app")
-                } else {
-                    row.into()
-                },
-                value: value.into(),
-                at: 0,
-            })
-            .collect(),
-            tasks: [intake::NAME.to_string()].into(),
-            ..Default::default()
-        })
-        .expect("the carry is stored");
-    s.rig
-        .reopen(registration(api.clone()))
-        .expect("the runtime restarts");
-    s.rig
-        .declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
+    s.rig = s.rig.double(intake::FILE_WORK, move |input| {
+        ask(&filed, "intake.gh.file_work", input)
+    });
+    s.seen_app(api.clone());
     s.store_wake();
     s.settle(1_000);
 
-    let (paths_before, reads_before, starts_before) = (
+    let (paths_before, starts_before) = (
         paths.lock().unwrap().len(),
-        reads.load(Ordering::SeqCst),
         started.load(Ordering::SeqCst)
             + std::fs::read_to_string(&counter).map_or(0, |t| t.lines().count()),
     );
@@ -1012,8 +1087,14 @@ fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_four_stor
     );
     assert_eq!(
         door.try_iter().collect::<Vec<_>>(),
-        ["content ref", "content create", "filing-await wf-1"],
-        "the filing's calls on the store"
+        [
+            "content ref",
+            "content ref",
+            "content ref",
+            "content create",
+            "filing-await wf-1"
+        ],
+        "the observe's two lookups, then the filing's calls on the store"
     );
     let requests: Vec<_> = s.rig.requested()[requested_before..]
         .iter()
@@ -1027,11 +1108,6 @@ fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_four_stor
         requests.iter().filter(|n| *n == "store.call").count(),
         0,
         "{requests:?}"
-    );
-    assert_eq!(
-        reads.load(Ordering::SeqCst) - reads_before,
-        4,
-        "store reads: {requests:?}"
     );
     let starts = started.load(Ordering::SeqCst)
         + std::fs::read_to_string(&counter).map_or(0, |t| t.lines().count())

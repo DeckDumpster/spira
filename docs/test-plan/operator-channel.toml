@@ -360,8 +360,8 @@ launcher = { site = "release/src/session_hook.rs", needle = "hook_command" }
 [[use_case]]
 id = "UC-operator-channel-49"
 tier = "T1"
-statement = "The Concierge session is given no Stop hook: its settings carry the two Bash PreToolUse hooks, and its liveness is the subscriber/concierge last will."
-launcher = { site = "concierge.sh", needle = "session_settings" }
+statement = "The Concierge session's settings carry the two Bash PreToolUse hooks, the compaction notice and one Stop hook, which only counts a decision put to him in chat; its liveness is the subscriber/concierge last will."
+launcher = { site = "concierge/src/launch.rs", needle = "pub fn settings" }
 
 [[use_case]]
 id = "UC-operator-channel-50"

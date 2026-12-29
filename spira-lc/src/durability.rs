@@ -427,6 +427,47 @@ fn ship_op(
     })
 }
 
+/// `admin-ship-drain`: uploads what lc-serve has staged, runs before snapshots. The scheduler's
+/// `lc.ship` does this while it turns; a halt holds it, so a halted installation's last changes
+/// leave the machine through here. Exit 0 with nothing left staged, 1 when an upload failed, 2 with
+/// no destination or credentials.
+pub fn admin_ship_drain(backup_url: &str, dir: &Path) -> (i32, String) {
+    if backup_url.is_empty() {
+        return (
+            CANNOT_TELL,
+            "admin-ship-drain: SPIRA_LC_BACKUP_URL is empty: there is nowhere to ship to".into(),
+        );
+    }
+    let put = match uploader(backup_url) {
+        Ok(u) => u,
+        Err(e) => return (CANNOT_TELL, format!("admin-ship-drain: {e}")),
+    };
+    match ship::drain(&runtime::ports::RealFs, dir, &put) {
+        Err(e) => (1, format!("admin-ship-drain: {e}")),
+        Ok(d) => {
+            let went = format!("admin-ship-drain: {} object(s) uploaded", d.uploaded.len());
+            match d.failed {
+                Some(e) => (1, format!("{went}, then: {e}")),
+                None => (0, went),
+            }
+        }
+    }
+}
+
+/// The destination and, for a bucket, the credentials the environment holds.
+fn uploader(backup_url: &str) -> Result<Uploader, String> {
+    let dest = Dest::parse(backup_url)?;
+    let creds = match dest {
+        Dest::S3 { .. } => Some(S3Creds::from_env()?),
+        Dest::File(_) => None,
+    };
+    Ok(Uploader {
+        dest,
+        creds,
+        deadline: ARCHIVE_PUT_DEADLINE,
+    })
+}
+
 const ARCHIVE_PUT_USAGE: &str = "usage: spira-lc admin-archive-put --file <path> --key <name>";
 // batch-job: one archive's upload, bounded by its size (up to one PUT's limit), not a round trip
 const ARCHIVE_PUT_DEADLINE: Duration = Duration::from_secs(3_600);
@@ -466,17 +507,7 @@ pub fn admin_archive_put(args: &[String], backup_url: &str) -> (i32, String) {
         return (REFUSED, format!("admin-archive-put: refused: {file} is {len} bytes, over the single-PUT limit of {MAX_PUT_BYTES}; this verb has no multipart upload"));
     }
     let name = format!("archive/{key}");
-    let up = match Dest::parse(backup_url).and_then(|dest| {
-        let creds = match dest {
-            Dest::S3 { .. } => Some(S3Creds::from_env()?),
-            Dest::File(_) => None,
-        };
-        Ok(Uploader {
-            dest,
-            creds,
-            deadline: ARCHIVE_PUT_DEADLINE,
-        })
-    }) {
+    let up = match uploader(backup_url) {
         Ok(u) => u,
         Err(e) => return (CANNOT_TELL, format!("admin-archive-put: {e}")),
     };
@@ -736,20 +767,17 @@ pub(crate) mod tests {
             "the run waits in queue/"
         );
 
+        assert_eq!(admin_ship_drain("", sh.dir()).0, CANNOT_TELL);
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        let (code, said) = admin_ship_drain(&format!("file://{}", blocked.display()), sh.dir());
+        assert_eq!(code, 1, "{said}");
         let off = dir.path().join("off");
-        let drained = ship::drain(
-            &runtime::ports::RealFs,
-            sh.dir(),
-            &Uploader {
-                dest: Dest::File(off.clone()),
-                creds: None,
-                deadline: PUT_DEADLINE,
-            },
-        )
-        .unwrap();
-        assert!(
-            drained.failed.is_none() && drained.uploaded.len() == 3,
-            "{drained:?}"
+        let url = format!("file://{}", off.display());
+        let (code, said) = admin_ship_drain(&url, sh.dir());
+        assert_eq!(
+            (code, said.as_str()),
+            (0, "admin-ship-drain: 3 object(s) uploaded")
         );
         assert!(off.join("revlog").is_dir());
         assert_eq!(

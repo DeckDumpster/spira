@@ -15,6 +15,10 @@
     "host.store.gc"
   ],
   "default_answers": {
+    "host.unit.start": "{}",
+    "host.unit.enable": "{}",
+    "host.disk.prune": "{}",
+    "host.store.gc": "{}",
     "units.read": "{}",
     "disk.read": "{}",
     "release.read": "{\"on_main\":true}",

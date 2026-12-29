@@ -157,10 +157,7 @@ pub mod stop;
 pub mod store;
 
 pub fn default_host() -> String {
-    std::fs::read_to_string(format!("{}/kernel/hostname", system_paths::PROC_SYS))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    ports::host::name()
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "unknown-host".to_string())
 }

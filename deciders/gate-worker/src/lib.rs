@@ -839,7 +839,12 @@ impl Decider for Decide {
     const WATCHES: &'static [decider::Watch] = &[
         decider::Watch::File(decider::Root::Run, "gate-worker/legs"),
         decider::Watch::File(decider::Root::Run, "rounds"),
-        decider::Watch::PathUnder("SPIRA_ROUND_VM_STATE_DIR", HOST_SLOT_FILE),
+        decider::Watch::PathOrBelow {
+            key: "SPIRA_ROUND_VM_STATE_DIR",
+            root: decider::Root::Run,
+            under: "round-vm",
+            below: &[HOST_SLOT_FILE],
+        },
         decider::Watch::RepoMap,
     ];
 

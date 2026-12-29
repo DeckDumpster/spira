@@ -22,6 +22,7 @@ const MARKERS: &[(&str, &str)] = &[
     ("BDQ_READ_CONSIDERED=", "bdq-read"),
     ("STORE_DOOR_CONSIDERED=", "store-door"),
     ("one-test-program:", "one-test-program"),
+    ("outside-door:", "outside-door"),
     ("Sourced, never executed", "script-exec"),
 ];
 const NO_RULE: &str = "no spira-lint rule reads it";

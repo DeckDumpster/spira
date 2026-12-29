@@ -34,20 +34,17 @@ pub fn mark(dir: &Path, pid: u32, start: u64) -> std::io::Result<Compiling> {
     Ok(Compiling(file))
 }
 
-/// The start time of process `pid` in clock ticks since boot (field 22 of `/proc/<pid>/stat`);
-/// `None` when it does not exist.
+/// [`crate::process::Info::start`] of process `pid`; `None` when it does not exist.
 pub fn process_start(pid: u32) -> Option<u64> {
-    // stat_fields()[0] is field 3 (state); starttime is field 22, so [19].
-    process_stat_fields(pid)?.get(19)?.parse().ok()
+    crate::process::info(pid).map(|i| i.start)
 }
 
 /// The fields of `/proc/<pid>/stat` after the command name, from field 3 (the state); `None`
-/// when the process does not exist.
+/// when the process does not exist. Executors built on 0.1 call it; [`crate::process`] answers on
+/// every system.
+#[cfg(target_os = "linux")]
 pub fn process_stat_fields(pid: u32) -> Option<Vec<String>> {
-    let s = std::fs::read_to_string(format!("{}/{pid}/stat", crate::paths::PROC)).ok()?;
-    // comm may contain spaces and parens: the fields after it start past the LAST ')'.
-    let rest = &s[s.rfind(')')? + 1..];
-    Some(rest.split_whitespace().map(str::to_string).collect())
+    crate::process::stat_fields(pid)
 }
 
 /// Whether a marked compile in `dir` still runs: any marker whose process is running now.

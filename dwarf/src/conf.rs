@@ -602,9 +602,10 @@ mod tests {
             "the matcher can see its offender"
         );
         assert!(!reads_rune_model(include_str!("../../spira/lib.sh")));
-        let concierge = include_str!("../../concierge.sh");
-        assert!(!reads_rune_model(concierge));
-        assert!(concierge.contains("MODEL=\"$(persona_model \"$RUNE\")\""));
+        assert!(!reads_rune_model(include_str!("../../concierge.sh")));
+        let launch = include_str!("../../concierge/src/launch.rs");
+        assert!(!launch.contains("RUNE_MODEL"));
+        assert!(launch.contains("brief::persona_model(s)"));
     }
 
     #[test_id(t95r3w0)]
