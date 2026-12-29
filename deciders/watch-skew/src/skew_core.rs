@@ -551,11 +551,13 @@ pub fn check_local(
     if findings.is_empty() {
         if manifest_commit == tip {
             w.out(&format!(
-                "skew: in effect — {activated_name} matches {base} ({tip}); MANIFEST verifies"
+                "skew: in effect — {activated_name} matches {base} ({tip}); {}",
+                verified(activated_name)
             ));
         } else {
             w.out(&format!(
-                "skew: in effect — {activated_name} is a recorded standing hotfix ({hotfix_line}); {base} is at {tip}; MANIFEST verifies"
+                "skew: in effect — {activated_name} is a recorded standing hotfix ({hotfix_line}); {base} is at {tip}; {}",
+                verified(activated_name)
             ));
         }
         return EXIT_OK;
@@ -575,6 +577,15 @@ pub fn check_local(
     EXIT_FINDING
 }
 
+/// What a passing verify of the release `name` covered.
+fn verified(name: &str) -> &'static str {
+    if is_sha40(name) {
+        "MANIFEST verifies"
+    } else {
+        "MANIFEST verifies (programs only)"
+    }
+}
+
 /// The runtime is managed apart from the Home repository: only its own verify can fail it.
 fn check_unshipped(w: &dyn World, activated_name: &str, escalate_flag: bool) -> i32 {
     let releases = match w.env("SPIRA_RELEASES") {
@@ -587,7 +598,8 @@ fn check_unshipped(w: &dyn World, activated_name: &str, escalate_flag: bool) -> 
     let (ok, verify_out) = w.release_verify_no_pre_activate(activated_name, releases.as_deref());
     if ok {
         w.out(&format!(
-            "skew: in effect — {activated_name}; MANIFEST verifies; the home repository ships no release, so it is not compared with it"
+            "skew: in effect — {activated_name}; {}; the home repository ships no release, so it is not compared with it",
+            verified(activated_name)
         ));
         return EXIT_OK;
     }

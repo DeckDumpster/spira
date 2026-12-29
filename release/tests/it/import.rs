@@ -140,13 +140,33 @@ fn an_imported_real_tarball_verifies() {
         .unwrap()
         .entries
         .contains_key("spira/generated"));
-    let out = release(&[
-        "verify".as_ref(),
-        SHA.as_ref(),
-        "--no-pre-activate".as_ref(),
-    ]);
+    // The same tarball as `install-tarball` leaves it: named by version, with its own MANIFEST.
+    RealUnpack.extract(&tarball, &releases).unwrap();
+    let verify = |name: &str| {
+        release(&[
+            "verify".as_ref(),
+            name.as_ref(),
+            "--no-pre-activate".as_ref(),
+        ])
+    };
+    let out = verify(SHA);
     assert!(out.status.success(), "{}", said(&out));
+    let out = verify(TOP);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("only its programs"), "{}", said(&out));
+
     fsutil::make_writable(&releases);
+    for name in [SHA, TOP] {
+        std::fs::write(releases.join(name).join("bin/work"), "damaged").unwrap();
+        let out = verify(name);
+        assert!(!out.status.success(), "{}", said(&out));
+        for want in ["FAILS verify", "bin/work: sha256", "MANIFEST says"] {
+            assert!(said(&out).contains(want), "{name} {want}: {}", said(&out));
+        }
+    }
+    std::fs::remove_file(releases.join(TOP).join("bin/tool")).unwrap();
+    let out = verify(TOP);
+    assert!(said(&out).contains("bin/tool: listed"), "{}", said(&out));
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) -> String {

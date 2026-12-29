@@ -135,6 +135,9 @@ environment is not touched by a `verify`. Both the dependency check and `pre-act
 `SPIRA_RELEASE` and `PATH` set from the release under verification, never inherited from the caller, so the
 programs judged are the release's own.
 
+A release named by version, not by commit (from `install-tarball`), carries the tarball's MANIFEST. `verify`
+checks only that each program it lists is present and unchanged, says so, and records nothing.
+
 ### Judging a release by its own code
 
 For `verify` and `activate`, if `<releases>/<sha>/bin/release` differs from the running program and the
