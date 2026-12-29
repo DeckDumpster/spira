@@ -137,17 +137,25 @@ mod tests {
 
     #[test_id(t69eg7c)]
     #[test]
-    fn the_derived_ceiling_divides_by_the_jobs_the_unit_tier_defaults_to() {
-        let script = std::fs::read_to_string(
-            spira_config::resolve::locate_home_for_process()
-                .unwrap()
-                .join("unit-tests.sh"),
-        )
-        .unwrap();
-        let want = format!("jobs=\"${{CARGO_BUILD_JOBS:-{}}}\"", adm::RUN_CARGO_JOBS);
+    fn the_unit_script_refuses_by_name_when_it_is_handed_no_jobs() {
+        let tree = testkit::TempDir::new("testenv-unit-script-jobs");
+        let script = tree.path().join("spira/unit-tests.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(tree.path().join("target")).unwrap();
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        std::fs::copy(home.join("unit-tests.sh"), &script).unwrap();
+        std::fs::write(tree.path().join("target/unit-tests.crates"), "c\n").unwrap();
+        let out = std::process::Command::new("bash")
+            .arg(&script)
+            .env_clear()
+            .env("PATH", testkit::script_path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{said}");
         assert!(
-            script.contains(&want),
-            "spira/unit-tests.sh no longer defaults to {want}"
+            said.contains("CARGO_BUILD_JOBS was not handed over"),
+            "{said}"
         );
     }
 

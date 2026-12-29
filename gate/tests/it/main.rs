@@ -3,6 +3,7 @@ extern crate spira_test_id;
 
 mod alert_drill;
 mod alert_receiver;
+mod build_fence;
 mod gate_sweep;
 mod grafana_log;
 mod test_review;

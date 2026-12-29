@@ -154,8 +154,9 @@ printf 'build-fence: cargo check %s\n' "${scope[*]}" >&2
 stream="$CARGO_TARGET_DIR/build-fence.$$.json"
 errs="$CARGO_TARGET_DIR/build-fence.$$.err"
 trap 'rm -f "$stream" "$errs"' EXIT
-# The release in force starts this with no CARGO_BUILD_JOBS; require it once one that hands it over is.
-"$CARGO_BIN" check -j "${GATE_STEP_JOBS:-${CARGO_BUILD_JOBS:-6}}" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json 2>&1 >"$stream" | tee "$errs" >&2; rc=${PIPESTATUS[0]}
+jobs="${GATE_STEP_JOBS:-${CARGO_BUILD_JOBS:-}}"
+[ -n "$jobs" ] || { printf 'build-fence: CARGO_BUILD_JOBS (a gate step is handed it as GATE_STEP_JOBS) was not handed over\n' >&2; exit 2; }
+"$CARGO_BIN" check -j "$jobs" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json 2>&1 >"$stream" | tee "$errs" >&2; rc=${PIPESTATUS[0]}
 # `work checks` reads from it what this row recompiled.
 [ ! -f "$CARGO_TARGET_DIR/spira-row-units" ] || cat "$stream" >> "$CARGO_TARGET_DIR/spira-row-units"
 if [ "$rc" -ne 0 ]; then

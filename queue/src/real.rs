@@ -1452,6 +1452,7 @@ fn suite_run_command(
         c.args(["--tests", &tests.join(",")]);
     }
     c.args([tip, repo]);
+    spira_config::shares::hand_to(&mut c);
     c
 }
 
