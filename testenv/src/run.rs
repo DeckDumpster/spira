@@ -2788,8 +2788,6 @@ fn run_recorded(
     let mx = schedule::maxpar(&MaxparInputs {
         nproc: util::nproc(),
         ceiling: s.maxpar_ceiling,
-        // The memory read happens only when no figure was given.
-        #[allow(clippy::unnecessary_lazy_evaluations)]
         mem_avail_mib: s.mem_avail_mib.unwrap_or_else(|| {
             spira_config::proc_table::memory_available_kib().unwrap_or(0) as i64 / 1024
         }),
