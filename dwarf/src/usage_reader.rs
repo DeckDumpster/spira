@@ -2,12 +2,18 @@
 //! The box keeps the reading under the run directory, where the picker and the pane read it.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::conf::{self, Conf};
 use crate::seam;
 
 pub const VERB: &str = "usage-reader";
+
+/// The reader box's own folder. Its mounts cannot hold a colon, and every sign-in's key does.
+pub(crate) fn state_dir(run: &Path, entry: &spira_config::SignInEntry) -> PathBuf {
+    let key = spira_config::tool_usage::key(entry).replace(':', "%");
+    run.join(format!("{key}.usage-box"))
+}
 
 fn start(args: &[String]) -> Result<(), String> {
     let [entry] = args else {
@@ -28,14 +34,13 @@ fn start(args: &[String]) -> Result<(), String> {
         .filter(|t| !t.usage_command.is_empty())
         .ok_or_else(|| format!("tool {:?} declares no usage_command", entry.tool))?;
     let ask = crate::acp::declared(tool, &entry.path)?;
-    let key = spira_config::tool_usage::key(&entry);
     crate::boxed::read_usage(&crate::boxed::UsageRead {
         tool: ask,
         usage: crate::boxed::UsageCheck {
             dir: conf.run.join(spira_config::tool_usage::DIR),
             source: crate::restrict::usage_source(&entry.tool, tool, &entry.path),
         },
-        state: conf.run.join(format!("{key}.usage-box")),
+        state: state_dir(&conf.run, &entry),
         init: std::env::current_exe().map_err(|e| e.to_string())?,
         id_prefix: conf.s("SPIRA_ID_PREFIX"),
     })

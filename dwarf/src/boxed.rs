@@ -1638,6 +1638,20 @@ mod tests {
         }
     }
 
+    #[test_id(tm4kq7d)]
+    #[test]
+    fn the_usage_readers_folder_for_a_folder_sign_in_can_be_mounted() {
+        let d = testkit::TempDir::new("box-reader");
+        let entry = spira_config::SignInEntry {
+            tool: "agy".into(),
+            path: d.join("accounts/builder"),
+        };
+        let state = crate::usage_reader::state_dir(&d.join("run"), &entry);
+        let mut mounts = Mounts::default();
+        mounts.add(&state.join("sock"), SOCKETS, "rw");
+        engine_args("usage-x", mounts, &state.join("rootfs")).unwrap();
+    }
+
     #[test_id(tq9z1hm)]
     #[test]
     fn the_host_runner_gets_the_host_users_temp_root_not_the_sessions() {
