@@ -18,7 +18,7 @@ pub fn store_blocks(rows: &[serde_json::Value]) -> std::collections::BTreeMap<St
         .collect()
 }
 
-use super::{RepoLanding, RepoRounds, Unlanded, Waiting};
+use super::{RepoLanding, RepoRounds, Round, RunAsk, Unlanded, Waiting};
 
 /// A provisional round member parked behind an unlanded or unapproved prerequisite: deliberate, not a stall.
 pub const PARKED_PROVISIONAL: &str = "delivered-certifies-nothing";
@@ -91,6 +91,90 @@ pub fn waiting(live: &[Value]) -> Vec<Value> {
                 && !parked_provisional(r)
         })
         .cloned()
+        .collect()
+}
+
+/// Drops the reserved beads and every bead of a stopped repo.
+pub fn leave_out(waiting: &mut Vec<Value>, reserved: &BTreeSet<String>, stopped: &BTreeSet<String>) {
+    waiting.retain(|r| {
+        !r["bead_id"].as_str().is_some_and(|b| reserved.contains(b))
+            && !r["repo"].as_str().is_some_and(|p| stopped.contains(p))
+    });
+}
+
+/// A staged round waits its turn behind a running one, so its arrival is no progress.
+fn is_open(batch: &Value) -> bool {
+    matches!(
+        batch["state"].as_str(),
+        Some("OPEN" | "CI_RUNNING" | "ATTRIBUTING" | "REBUILDING" | "GREEN")
+    )
+}
+
+/// The open rounds that have a pull request, whose CI run is read from the forge.
+pub fn forge_runs(batches: &[Value]) -> Vec<RunAsk> {
+    batches
+        .iter()
+        .filter(|b| is_open(b) && (as_u64(&b["pr"]).is_some() || b["round"]["pr"].is_string()))
+        .filter_map(|b| {
+            Some(RunAsk {
+                batch: b["batch_id"].as_str()?.to_string(),
+                repo: b["repo"].as_str()?.to_string(),
+                branch: b["round"]["branch"].as_str()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Each open round with where it stands and a mark that moves only when it progresses. A
+/// heartbeat's time and a pass's free-text detail are left out of it, and so is the land's own
+/// record: a refused land rewrites it on every retry, so its step is judged apart.
+pub fn open_rounds(batches: &[Value], runs: &BTreeMap<String, Option<u64>>) -> Vec<Round> {
+    batches
+        .iter()
+        .filter(|b| is_open(b))
+        .filter_map(|b| {
+            let batch = b["batch_id"].as_str()?;
+            let recorded = match &b["progress"] {
+                Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
+                v => v.clone(),
+            };
+            let land = &recorded[landing::KEY];
+            let mark = serde_json::json!([
+                b["state"],
+                b["phase"],
+                b["pass"],
+                b["version"],
+                recorded["attribution"],
+                [&recorded["pass"], &recorded["phase"], &recorded["step"]],
+                [
+                    &recorded["done"],
+                    &recorded["tests"]["done"],
+                    &recorded["unit"]["done"]
+                ],
+            ]);
+            let word = |v: &Value| v.as_str().map(str::to_string);
+            let landing_step = word(&land["step"]).filter(|_| b["state"] == "GREEN");
+            let phase = match (&landing_step, word(&recorded["phase"])) {
+                (Some(step), _) => format!("land ({step})"),
+                (None, Some(phase)) => match word(&recorded["step"]) {
+                    Some(step) if step != phase => format!("{phase} ({step})"),
+                    _ => phase,
+                },
+                (None, None) => [word(&b["state"]), word(&b["phase"])]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            };
+            Some(Round {
+                repo: b["repo"].as_str()?.to_string(),
+                batch: batch.to_string(),
+                phase,
+                mark: mark.to_string(),
+                step: word(&land["step"]).filter(|_| land["ended"] != true),
+                active: runs.get(batch).copied().flatten(),
+            })
+        })
         .collect()
 }
 

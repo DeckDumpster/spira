@@ -1207,6 +1207,248 @@ fn the_hold_releases_of_every_stalled_repos_oldest_bead_are_asked_in_turn_until_
 
 const REFUSAL: &str = "queue land-local: release abc failed to build or verify: release verify exited 1: | programs: worker-host: no answer within 5s; refused, local/main left at def";
 
+/// One open round as the store lists it; a forge round names its pull request and branch.
+fn open_round(batch: &str, state: &str, phase: &str, forge: bool) -> serde_json::Value {
+    let mut r = serde_json::json!({
+        "batch_id": batch, "repo": "r", "state": state, "phase": phase, "pass": "1",
+        "version": "3", "last_at": "9000", "progress": null,
+    });
+    if forge {
+        r["pr"] = 7.into();
+        r["round"] = serde_json::json!({"branch": "queue/b"});
+    }
+    r
+}
+
+/// A look at `now_s` over a reserved bead submitted long ago, a bead waiting since the last
+/// landing at `landed`, and `rounds`, whose rows record the progress `pass`.
+fn replay(
+    carried: &Carry,
+    now_s: u64,
+    landed: u64,
+    rounds: Vec<serde_json::Value>,
+    pass: Option<serde_json::Value>,
+) -> Turn {
+    let mut rounds = rounds;
+    if let (Some(r), Some(p)) = (rounds.first_mut(), pass) {
+        r["progress"] = p;
+    }
+    let facts = Facts {
+        reads: reads(
+            vec![
+                row("held-by-op", "SUBMITTED", "r", 100),
+                row("b1", "SUBMITTED", "r", landed),
+            ],
+            vec![],
+            rounds,
+        ),
+        ..Facts::default()
+    };
+    let snap = Snapshot {
+        reserved: ["held-by-op".to_string()].into(),
+        released: BTreeMap::from([("b1".to_string(), None)]),
+        ..readable(vec![RepoLanding {
+            repo: "r".into(),
+            last_landing: landed,
+            ..Default::default()
+        }])
+    };
+    let body = serde_json::to_string(&snap).unwrap();
+    call(
+        answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
+        &facts,
+        carried,
+        now_s * 1000,
+        &cfg(),
+    )
+}
+
+fn pass(phase: &str, step: &str, done: u64, updated_at: u64) -> serde_json::Value {
+    serde_json::json!({"pass": "p", "phase": phase, "step": step, "done": done, "updated_at": updated_at})
+}
+
+fn filing(t: &Turn) -> Filing {
+    serde_json::from_str(&named(t, FILE)[0].input).unwrap()
+}
+
+#[test_id(t50acxf)]
+#[test]
+fn a_local_round_in_its_seeded_runs_or_certifying_is_not_a_stall() {
+    let mut carry = Carry::default();
+    // Each look is past the bound after the one before, with the pass moved on between them.
+    for (now, phase, step, done) in [
+        (10_000, "vm", "", 0),
+        (10_700, "suites", "suites", 40),
+        (11_400, "suites", "suites", 90),
+        (12_100, "build", "unit-build", 0),
+    ] {
+        let t = replay(
+            &carry,
+            now,
+            now - 600,
+            vec![open_round("bt", "CI_RUNNING", "suites", false)],
+            Some(pass(phase, step, done, now)),
+        );
+        assert!(named(&t, FILE).is_empty(), "{now}: {:?}", t.acts);
+        assert!(t.carry.conditions.is_empty());
+        assert_eq!(t.wake, Some((now + 600) * 1000), "looked at again");
+        carry = t.carry;
+    }
+}
+
+#[test_id(tq8d4rm)]
+#[test]
+fn rounds_replaced_without_advancing_do_not_hold_the_page_back() {
+    let cut = |id| vec![open_round(id, "CI_RUNNING", "build", false)];
+    let first = replay(&Carry::default(), 10_000, 9_400, cut("one"), None);
+    let second = replay(&first.carry, 10_500, 9_400, cut("two"), None);
+    assert!(named(&second, FILE).is_empty());
+    let third = replay(&second.carry, 10_600, 9_400, cut("three"), None);
+    assert!(filing(&third).title.contains("round three stuck"));
+    let after_a_landing = replay(&second.carry, 10_600, 10_000, cut("three"), None);
+    assert!(named(&after_a_landing, FILE).is_empty());
+}
+
+#[test_id(tf11k1v)]
+#[test]
+fn a_local_round_stays_quiet_while_it_advances_and_pages_naming_the_phase_it_stops_in() {
+    let rounds = || vec![open_round("bt", "CI_RUNNING", "build", false)];
+    let mut carry = Carry::default();
+    for (now, step) in [(10_000, "build"), (10_500, "unit-build"), (11_000, "lint")] {
+        let t = replay(&carry, now, 9_400, rounds(), Some(pass("build", step, 0, now)));
+        assert!(named(&t, FILE).is_empty(), "{step}");
+        carry = t.carry;
+    }
+    // A heartbeat that only restamps the body is no progress.
+    let quiet = replay(&carry, 11_599, 9_400, rounds(), Some(pass("build", "lint", 0, 11_599)));
+    assert!(named(&quiet, FILE).is_empty());
+    let stuck = replay(&quiet.carry, 11_600, 9_400, rounds(), Some(pass("build", "lint", 0, 11_600)));
+    let f = filing(&stuck);
+    assert!(
+        f.title.contains("1 beads waiting, oldest b1"),
+        "the reserved bead is neither counted nor the oldest: {}",
+        f.title
+    );
+    for said in [&f.title, &f.body, &f.line] {
+        assert!(said.contains("round bt stuck in build (lint), no progress for 600s"), "{said}");
+    }
+    let resumed = replay(&stuck.carry, 11_700, 9_400, rounds(), Some(pass("unit-tests", "unit-tests", 1, 11_700)));
+    assert!(named(&resumed, CLOSE).is_empty(), "the episode lasts until a landing");
+    assert!(named(&resumed, FILE).is_empty());
+}
+
+#[test_id(tzp9hys)]
+#[test]
+fn a_forge_round_is_held_quiet_by_its_ci_runs_activity_and_pages_when_the_run_stops() {
+    let rounds = || vec![open_round("bt", "CI_RUNNING", "suites", true)];
+    let seen = replay(&Carry::default(), 10_000, 9_500, rounds(), None);
+    let asking = replay(&seen.carry, 10_700, 10_100, rounds(), None);
+    let [Effect::Probe(probe)] = asking.acts.as_slice() else {
+        panic!("the runs are asked for: {:?}", asking.acts);
+    };
+    let probe: serde_json::Value = serde_json::from_str(&probe.input).unwrap();
+    assert_eq!(
+        probe["runs"],
+        serde_json::json!([{"batch": "bt", "repo": "r", "branch": "queue/b"}])
+    );
+    let answered_with = |last: u64| {
+        let facts = Facts {
+            reads: reads(vec![row("b1", "SUBMITTED", "r", 9_000)], vec![], rounds()),
+            ..Facts::default()
+        };
+        let snap = Snapshot {
+            runs: BTreeMap::from([("bt".to_string(), Some(last))]),
+            released: BTreeMap::from([("b1".to_string(), None)]),
+            ..readable(vec![RepoLanding {
+                repo: "r".into(),
+                ..Default::default()
+            }])
+        };
+        let body = serde_json::to_string(&snap).unwrap();
+        call(
+            answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
+            &facts,
+            &seen.carry,
+            10_700_000,
+            &cfg(),
+        )
+    };
+    assert!(named(&answered_with(10_600), FILE).is_empty());
+    let stopped = filing(&answered_with(10_050));
+    assert!(
+        stopped.title.contains("stuck in CI_RUNNING/suites, no progress for 650s"),
+        "{}",
+        stopped.title
+    );
+}
+
+#[test_id(tm3c9qa)]
+#[test]
+fn a_green_round_whose_land_is_retried_and_refused_is_not_progressing() {
+    let green = |ended: bool| {
+        let mut r = open_round("bt", "GREEN", "", false);
+        r["progress"] = serde_json::json!({"land": {"step": "landing", "at": 1, "due_s": 30, "ended": ended}});
+        vec![r]
+    };
+    let first = replay(&Carry::default(), 10_000, 9_400, green(false), None);
+    let ended = replay(&first.carry, 10_300, 9_400, green(true), None);
+    let again = replay(&ended.carry, 10_400, 9_400, green(false), None);
+    let retried = replay(&again.carry, 10_600, 9_400, green(true), None);
+    let f = filing(&retried);
+    assert!(f.title.contains("stuck in land (landing)"), "{}", f.title);
+}
+
+#[test_id(tb6w2hn)]
+#[test]
+fn a_land_that_reaches_new_steps_is_progressing() {
+    let at_step = |step: &str| {
+        let mut r = open_round("bt", "GREEN", "", false);
+        r["progress"] = serde_json::json!({"land": {"step": step, "at": 1, "due_s": 30}});
+        vec![r]
+    };
+    let mut carry = Carry::default();
+    for (now, step) in [(10_000, "seeds"), (10_500, "release"), (11_000, "landing")] {
+        let t = replay(&carry, now, 9_400, at_step(step), None);
+        assert!(named(&t, FILE).is_empty(), "{step}");
+        carry = t.carry;
+    }
+}
+
+#[test_id(tzr72xb)]
+#[test]
+fn a_repo_that_cuts_no_round_pages_as_before_on_its_unreserved_beads() {
+    // pr and push: nothing but the landing ref says they move.
+    let t = replay(&Carry::default(), 10_000, 9_400, vec![], None);
+    let f = filing(&t);
+    assert!(f.title.ends_with("1 beads waiting, oldest b1 waiting 600s"), "{}", f.title);
+    let over = replay(&Carry::default(), 10_000, 9_400, vec![open_round("bt", "LANDED", "", false)], None);
+    assert_eq!(named(&over, FILE).len(), 1, "a landed round holds nothing back");
+}
+
+#[test_id(t82a1d8)]
+#[test]
+fn a_stopped_repos_beads_are_not_waiting() {
+    let facts = Facts {
+        reads: reads(vec![row("b1", "SUBMITTED", "r", 100)], vec![], vec![]),
+        ..Facts::default()
+    };
+    let observe = Snapshot {
+        released: BTreeMap::from([("b1".to_string(), None)]),
+        ..readable(vec![RepoLanding {
+            repo: "r".into(),
+            ..Default::default()
+        }])
+    };
+    let stopped = Snapshot {
+        stopped: ["r".to_string()].into(),
+        ..observe.clone()
+    };
+    let t = observed(&Carry::default(), &stopped, &facts);
+    assert!(t.acts.is_empty(), "{:?}", t.acts);
+    let running = whole(observe, &facts);
+    assert_eq!(running.landings[0].waiting, 1);
+}
+
 fn attempt(batch: &str, head: &str, at_ms: u64, verdict: LandVerdict) -> LandAttempt {
     LandAttempt {
         batch: batch.into(),
