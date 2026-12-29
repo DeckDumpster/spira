@@ -1,6 +1,7 @@
 //! Each waiting item as a fact the alert rules judge: when its wait on an edge began, whether an
 //! unlanded prerequisite of it is moving, and how many items and open rounds each repository has. A round
-//! closing and another item landing move a wait, so their times are recorded as they commit.
+//! closing and another item landing move a wait, so their times are recorded as they commit. An
+//! item whose gate gave way to a host round carries that round until the gate starts again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -19,6 +20,7 @@ pub const SINCE: &str = "spira_lifecycle_wait_since";
 pub const PREREQUISITE: &str = "spira_lifecycle_prerequisite_live";
 pub const WAITS: &str = "spira_lifecycle_waits";
 pub const ROUNDS_OPEN: &str = "spira_lifecycle_rounds_open";
+pub const GAVE_WAY: &str = "spira_lifecycle_gave_way";
 
 const TO_CERTIFIED: &str = "SUBMITTED→CERTIFIED";
 const TO_DELIVERY: &str = "CERTIFIED→IN_DELIVERY";
@@ -33,8 +35,16 @@ pub struct Moved {
     pub round_closed: i64,
 }
 
-/// The wait labels told on the last pass: (repo, edge, item).
-pub type Told = BTreeSet<(String, &'static str, String)>;
+/// The wait labels told on the last pass: (repo, edge, item, round).
+pub type Told = BTreeSet<(String, &'static str, String, String)>;
+
+/// An item whose gate has not started since it gave way.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Gave {
+    pub round: String,
+    /// The times it gave way while a round still holds the host, 0 once none does.
+    pub excusing: u32,
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Waits {
@@ -44,6 +54,8 @@ pub struct Waits {
     pub prerequisites: BTreeMap<(String, String, String), bool>,
     /// Each repository's rounds not yet ended.
     pub rounds: BTreeMap<String, usize>,
+    /// (repo, item) to the gate it gave up.
+    pub gave_way: BTreeMap<(String, String), Gave>,
 }
 
 fn live(r: &LifecycleRecord) -> bool {
@@ -85,8 +97,9 @@ impl<B: Backend> Store<B> {
         Ok(())
     }
 
-    /// Every wait standing now; `pr` names the repositories that land by pull request.
-    pub fn waits(&self, pr: &BTreeSet<String>) -> Result<Waits> {
+    /// Every wait standing now; `pr` names the repositories that land by pull request, and
+    /// `host_held` says whether a host round holds back a repository's gates.
+    pub fn waits(&self, pr: &BTreeSet<String>, host_held: &dyn Fn(&str) -> bool) -> Result<Waits> {
         let rev = self.contract().head()?;
         let states = [BeadState::Submitted, BeadState::Certified];
         let rows = self.records_page(rev, Some(&states), None, None, None, |r| {
@@ -112,6 +125,19 @@ impl<B: Backend> Store<B> {
             } else {
                 (TO_DELIVERY, entered.max(moved.round_closed))
             };
+            if r.row.state == BeadState::Submitted {
+                let gave = self
+                    .gave_way(&id)?
+                    .filter(|g| g.waiting && r.row.tip.as_deref() == Some(g.tip.as_str()));
+                if let Some(g) = gave {
+                    let excusing = if host_held(&repo) { g.times } else { 0 };
+                    let gave = Gave {
+                        round: g.round,
+                        excusing,
+                    };
+                    out.gave_way.insert((repo.clone(), id.clone()), gave);
+                }
+            }
             // A row with no time of entry can only page sooner.
             out.since
                 .insert((repo.clone(), edge, id.clone()), start.max(1));
@@ -151,8 +177,8 @@ impl<B: Backend> Store<B> {
     }
 }
 
-/// The series of one pass: each wait, 0 once for each told last pass and gone now, each
-/// prerequisite, and every repository's counts of waiting items and open rounds.
+/// The series of one pass: each wait, 0 once for each told last pass and gone now, each gate
+/// given up, each prerequisite, and every repository's counts of waiting items and open rounds.
 pub fn series(waits: &Waits, repos: &[String], told: &mut Told, at: SystemTime) -> Vec<Series> {
     let labels = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs
@@ -166,21 +192,40 @@ pub fn series(waits: &Waits, repos: &[String], told: &mut Told, at: SystemTime) 
         labels: labels(pairs),
         at,
     };
-    let wait = |key: &(String, &'static str, String), value: i64| {
-        let (repo, edge, item) = key;
-        one(
-            SINCE,
-            value as f64,
-            &[("repo", repo), ("edge", edge), ("item", item)],
-        )
+    let wait = |key: &(String, &'static str, String, String), value: i64| {
+        let (repo, edge, item, round) = key;
+        let mut pairs = vec![("repo", repo.as_str()), ("edge", edge), ("item", item)];
+        if !round.is_empty() {
+            pairs.push(("round", round));
+        }
+        one(SINCE, value as f64, &pairs)
     };
-    let mut out: Vec<Series> = waits.since.iter().map(|(k, v)| wait(k, *v)).collect();
+    let now: BTreeMap<_, i64> = waits
+        .since
+        .iter()
+        .map(|((repo, edge, item), since)| {
+            let round = waits
+                .gave_way
+                .get(&(repo.clone(), item.clone()))
+                .filter(|_| *edge != ANSWERED)
+                .map_or_else(String::new, |g| g.round.clone());
+            ((repo.clone(), *edge, item.clone(), round), *since)
+        })
+        .collect();
+    let mut out: Vec<Series> = now.iter().map(|(k, v)| wait(k, *v)).collect();
     out.extend(
         told.iter()
-            .filter(|k| !waits.since.contains_key(*k))
+            .filter(|k| !now.contains_key(*k))
             .map(|k| wait(k, 0)),
     );
-    *told = waits.since.keys().cloned().collect();
+    *told = now.into_keys().collect();
+    for ((repo, item), gave) in &waits.gave_way {
+        out.push(one(
+            GAVE_WAY,
+            f64::from(gave.excusing),
+            &[("repo", repo), ("item", item)],
+        ));
+    }
     for ((repo, item, prerequisite), moving) in &waits.prerequisites {
         out.push(one(
             PREREQUISITE,
@@ -251,5 +296,23 @@ mod tests {
         ];
         assert_eq!(said(&waits, &mut told), zero);
         assert_eq!(said(&waits, &mut told), zero[1..]);
+
+        // A gate given up puts its round on the wait, and the unlabelled series is ended.
+        waits.since.insert(key("sp-a"), 500);
+        said(&waits, &mut told);
+        let gave = Gave {
+            round: "b-1".to_string(),
+            excusing: 1,
+        };
+        let item = ("alpha".to_string(), "sp-a".to_string());
+        waits.gave_way.insert(item, gave);
+        assert_eq!(
+            said(&waits, &mut told)[..3],
+            [
+                row(SINCE, &format!("{wait} b-1"), 500.0),
+                row(SINCE, wait, 0.0),
+                row(GAVE_WAY, "alpha sp-a", 1.0)
+            ]
+        );
     }
 }

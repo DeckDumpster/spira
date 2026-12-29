@@ -84,7 +84,10 @@ fn running_dir(run: &Path, entry: &str) -> PathBuf {
 fn alive(pid: &str) -> bool {
     pid.parse::<i32>().is_ok_and(|p| {
         // SAFETY: signal 0 only checks that the process exists.
-        unsafe { libc::kill(p, 0) == 0 || *libc::__errno_location() == libc::EPERM }
+        unsafe {
+            libc::kill(p, 0) == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
     })
 }
 

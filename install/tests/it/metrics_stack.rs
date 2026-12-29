@@ -1,6 +1,7 @@
 // `spira/metrics-stack.sh` against a scripted container client on PATH.
 
 use std::io::{BufRead, BufReader};
+use testkit::ClearedEnv as _;
 
 use crate::alert_drill::declared;
 use std::process::{Command, Output, Stdio};
@@ -12,7 +13,8 @@ struct Host {
 }
 
 impl Host {
-    /// A podman whose `network exists` fails and whose `network create` is `create_body`.
+    /// A podman that knows no network until it makes one, whose `network create` is `create_body`,
+    /// and whose every container is this install's. Each call is logged after a space.
     fn new(create_body: &str) -> Host {
         let dir = testkit::TempDir::new("metrics-stack");
         std::fs::create_dir_all(dir.join("bin")).unwrap();
@@ -21,12 +23,14 @@ impl Host {
         testkit::write_exe(
             dir.join("bin/podman"),
             &format!(
-                "#!/bin/sh\necho \"$*\" >> {log}\n\
+                "#!/bin/sh\necho \" $*\" >> {log}\n\
                  case \" $* \" in\n\
-                 *' network exists '*) exit 1 ;;\n\
+                 *' network exists '*|*' network inspect '*) exit 1 ;;\n\
+                 *' container inspect '*) echo {data} ;;\n\
                  *' network create '*) {create_body} ;;\n\
                  esac\nexit 0\n",
-                log = log.display()
+                log = log.display(),
+                data = dir.join("data").display(),
             ),
         );
         testkit::write_exe(dir.join("bin/systemd-notify"), "#!/bin/sh\nexit 0\n");
@@ -38,7 +42,7 @@ impl Host {
         Command::new("bash")
             .arg(spira.join("metrics-stack.sh"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env("HOME", self.dir.path())
             .env(
                 "PATH",
@@ -73,6 +77,10 @@ fn stderr(out: &Output) -> String {
 
 #[test_id(tk81eng)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the stack has a store of its own on Linux only; a Mac's is the podman machine's"
+)]
 fn start_reaches_run_when_the_network_exists_but_podman_cannot_say_so() {
     let h = Host::new(&format!(
         "case \" $* \" in *' --ignore '*) exit 0 ;; esac; echo '{ALREADY}' >&2; exit 125"
@@ -82,7 +90,7 @@ fn start_reaches_run_when_the_network_exists_but_podman_cannot_say_so() {
 
     let calls = h.podman_calls();
     assert!(
-        calls.lines().any(|l| l.contains(" run ")),
+        calls.lines().any(|l| l.contains("run --rm ")),
         "no run step; exit {:?}\n{calls}{}",
         out.status.code(),
         stderr(&out)
@@ -103,11 +111,15 @@ fn start_exits_2_with_podmans_error_when_the_network_cannot_be_created() {
         "{}",
         stderr(&out)
     );
-    assert!(!h.podman_calls().lines().any(|l| l.contains(" run ")));
+    assert!(!h.podman_calls().lines().any(|l| l.contains("run --rm ")));
 }
 
 #[test_id(t56k0l8)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the stack has a store of its own on Linux only; a Mac's is the podman machine's"
+)]
 fn stop_still_stops_the_container_with_ignore_and_the_grace() {
     let h = Host::new("exit 0");
 
@@ -130,7 +142,11 @@ fn the_collector_mounts_only_its_config_and_leaves_no_state_directory() {
     let mounts = |part: &str| -> Vec<String> {
         h.run(&[part]);
         let calls = h.podman_calls();
-        let run = calls.lines().rev().find(|l| l.contains(" run ")).unwrap();
+        let run = calls
+            .lines()
+            .rev()
+            .find(|l| l.contains("run --rm "))
+            .unwrap();
         run.split_whitespace()
             .skip_while(|w| *w != "-v")
             .filter(|w| w.starts_with('/'))
@@ -202,7 +218,7 @@ impl Unit {
         for d in ["bin", "sys", "xdg", "prod"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
-        for d in [system_paths::USR_BIN, system_paths::BIN] {
+        for d in testkit::script_path().split(':') {
             for e in std::fs::read_dir(d).unwrap().flatten() {
                 let name = e.file_name();
                 if name != "docker" && name != "podman" {
@@ -262,7 +278,7 @@ exit 0
         let mut c = Command::new("bash");
         c.arg(spira.join("metrics-stack.sh"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env("HOME", self.dir.path())
             .env(
                 "PATH",
@@ -350,6 +366,10 @@ fn on_docker_each_part_runs_attached_reads_ready_and_is_stopped_by_its_unit() {
 
 #[test_id(t1478ge)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "podman's conmon runs in the podman machine there, not on the host"
+)]
 fn on_podman_the_unit_hands_over_to_conmon_and_the_launcher_is_not_mistaken_for_it() {
     let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
 
@@ -367,6 +387,10 @@ fn on_podman_the_unit_hands_over_to_conmon_and_the_launcher_is_not_mistaken_for_
 
 #[test_id(txtgw2u)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "podman's conmon runs in the podman machine there, not on the host"
+)]
 fn a_podman_inspect_that_gets_no_answer_is_asked_again_and_the_unit_hands_over_to_conmon() {
     let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
     let out_dir = u.dir.display().to_string();
@@ -540,9 +564,17 @@ fn a_docker_container_of_the_same_name_that_is_not_this_installs_is_never_touche
 
 /// A process named `comm`, holding a child that stands for the container and runs `on_term` when
 /// signalled. Both end when the returned process's stdin closes.
+/// Each backend with the name its unit's main process has. Podman's runs in a machine of its own on
+/// a Mac, whose units have only the attached client.
+const MAIN_PROCESSES: &[(&str, &str)] = &[
+    #[cfg(target_os = "linux")]
+    ("podman", "conmon"),
+    ("docker", "spira-dockerrun"),
+];
+
 fn main_process(comm: &str, on_term: &str) -> std::process::Child {
     let script = format!(
-        r#"printf {comm} > /proc/$$/comm
+        r#"[ ! -d /proc/self ] || printf {comm} > /proc/$$/comm
 exec 3<&0
 bash -c 'trap "{on_term}" TERM; echo up; read -r _ <&3' &
 wait
@@ -586,7 +618,7 @@ fn run_step(u: &Unit, mut main: std::process::Child, shell: &str) -> Output {
     let base = u.command(&["stop", "grafana", "20"]);
     let out = Command::new("timeout")
         .args(["15", "sh", "-c", shell])
-        .env_clear()
+        .env_cleared()
         .envs(base.get_envs().filter_map(|(k, v)| Some((k, v?))))
         .env("MAINPID", main.id().to_string())
         .stdin(Stdio::null())
@@ -600,7 +632,7 @@ fn run_step(u: &Unit, mut main: std::process::Child, shell: &str) -> Output {
 #[test_id(tshlj00)]
 #[test]
 fn a_stop_client_that_stalls_before_it_signals_does_not_keep_the_container_waiting() {
-    for (backend, comm) in [("podman", "conmon"), ("docker", "spira-dockerrun")] {
+    for &(backend, comm) in MAIN_PROCESSES {
         let u = Unit::new(backend, "exit 0");
         let log = u.dir.join("client.log").display().to_string();
         // `stop` never reaches the container; docker's `kill` does, on the daemon's side.
@@ -639,7 +671,7 @@ fn a_stop_client_that_stalls_before_it_signals_does_not_keep_the_container_waiti
 #[test_id(ts5k9nm)]
 #[test]
 fn a_container_that_outlives_its_grace_is_killed_by_the_stop_client() {
-    for (backend, comm) in [("podman", "conmon"), ("docker", "spira-dockerrun")] {
+    for &(backend, comm) in MAIN_PROCESSES {
         let u = Unit::new(backend, "exit 0");
         stalling_client(&u, "*' wait '*) exec sleep 1000 ;;");
         let main = main_process(comm, "");
@@ -711,6 +743,10 @@ fn a_docker_container_that_is_not_this_installs_is_never_signalled() {
 
 #[test_id(t7czu1e)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "podman's conmon runs in the podman machine there, not on the host"
+)]
 fn each_units_exec_stop_stops_its_part_when_the_main_process_is_conmon() {
     for (part, _, _) in PARTS {
         let u = Unit::new("podman", "exit 0");
@@ -748,6 +784,10 @@ fn each_units_exec_stop_stops_its_part_when_the_main_process_is_conmon() {
 
 #[test_id(tpomrlj)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "the stack has a store of its own on Linux only; a Mac's is the podman machine's"
+)]
 fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
     let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
     let out = u.run(&["collector"]);
@@ -762,25 +802,51 @@ fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
         .join("../spira")
         .canonicalize()
         .unwrap();
-    assert_eq!(
-        u.log("client.log"),
-        [
-            format!("{store} network create --ignore spira-metrics"),
-            format!(
-                "{store} run --rm --replace --network spira-metrics --cgroups=split \
+    let mut want = vec![
+        format!("{store} network create --ignore spira-metrics"),
+        format!(
+            "{store} run --rm --replace --network spira-metrics --cgroups=split \
                  --sdnotify=ignore --security-opt no-new-privileges --name otel-collector \
                  -e GOMAXPROCS=1 -p 127.0.0.1:4318:4318 \
                  -v {}/metrics/collector.yaml:/etc/otelcol/config.yaml:ro \
                  docker.io/otel/opentelemetry-collector-contrib:0.108.0 \
                  --config=/etc/otelcol/config.yaml",
-                spira.display()
-            ),
-            format!("{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"),
-            format!("{store} stop --ignore -t 20 otel-collector"),
-        ],
-        "{}",
-        stderr(&out)
+            spira.display()
+        ),
+    ];
+    want.push(format!(
+        "{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"
+    ));
+    want.push(format!("{store} stop --ignore -t 20 otel-collector"));
+    assert_eq!(u.log("client.log"), want, "{}", stderr(&out));
+}
+
+#[cfg(target_os = "macos")]
+#[test_id(tl0vxpp)]
+#[test]
+fn on_a_macs_podman_the_launcher_names_no_store_and_stops_its_own_container() {
+    let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
+    let out = u.run(&["collector"]);
+    let started = u.log("client.log");
+    let run = started.iter().find(|c| c.starts_with("run ")).unwrap();
+    let labelled = format!(
+        "run --rm --network spira-metrics --label spira.metrics_data={} --security-opt",
+        u.dir.join("data").display()
     );
+    assert!(run.starts_with(&labelled), "{run}");
+    assert_eq!(u.log("notify.log"), ["--ready"], "{}", stderr(&out));
+
+    let stopped = u.run(&["stop", "collector", "20"]);
+    assert!(stopped.status.success(), "{}", stderr(&stopped));
+    let calls = u.log("client.log");
+    assert!(
+        calls[started.len()..]
+            .iter()
+            .any(|c| c.starts_with("stop -t ") && c.ends_with(" otel-collector")),
+        "{calls:?}"
+    );
+    // The client there drives the podman machine, and refuses a storage flag.
+    assert!(!calls.iter().any(|c| c.contains("--root")), "{calls:?}");
 }
 
 /// The contact point's target the launcher must never invent.
@@ -812,7 +878,7 @@ fn grafana_is_not_started_without_a_target_its_alerts_can_reach() {
             stderr(&out)
         );
         assert!(
-            !u.log("client.log").iter().any(|c| c.contains(" run ")),
+            !u.log("client.log").iter().any(|c| c.contains("run --rm ")),
             "{target:?}: {:?}",
             u.log("client.log")
         );
@@ -839,7 +905,7 @@ fn grafana_is_not_started_without_the_operators_escalation_address() {
             stderr(&out)
         );
         assert!(
-            !u.log("client.log").iter().any(|c| c.contains(" run ")),
+            !u.log("client.log").iter().any(|c| c.contains("run --rm ")),
             "{value:?}: {:?}",
             u.log("client.log")
         );
@@ -872,7 +938,7 @@ fn grafana_is_not_started_without_both_outside_monitor_addresses() {
                 stderr(&out)
             );
             assert!(
-                !u.log("client.log").iter().any(|c| c.contains(" run ")),
+                !u.log("client.log").iter().any(|c| c.contains("run --rm ")),
                 "{key}={value:?}: {:?}",
                 u.log("client.log")
             );
@@ -890,7 +956,7 @@ fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
     let calls = u.log("client.log");
     let run = calls
         .iter()
-        .find(|c| c.contains(" run "))
+        .find(|c| c.contains("run --rm "))
         .unwrap_or_else(|| panic!("no run: {calls:?} {}", stderr(&out)));
     assert!(
         run.contains("-e SPIRA_ALARM_URL=http://192.0.2.7:9433/grafana "),
@@ -927,7 +993,7 @@ fn grafana_mounts_the_notification_policies_assembled_from_the_routes_beside_the
         )]
     );
     let calls = u.log("client.log");
-    let run = calls.iter().find(|c| c.contains(" run ")).unwrap();
+    let run = calls.iter().find(|c| c.contains("run --rm ")).unwrap();
     assert!(
         run.contains(&format!(
             "-v {}:/etc/grafana/provisioning:ro ",
@@ -965,7 +1031,7 @@ fn grafanas_outside_monitor_contact_points_post_to_exactly_the_configured_addres
     let calls = u.log("client.log");
     let run = calls
         .iter()
-        .find(|c| c.contains(" run "))
+        .find(|c| c.contains("run --rm "))
         .unwrap_or_else(|| panic!("no run: {calls:?} {}", stderr(&out)));
     let contacts = contact_points();
     let posted: Vec<String> = [ALERT_PATH_CONTACT, CONCIERGE_CONTACT]

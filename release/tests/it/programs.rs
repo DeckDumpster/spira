@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use release::programs::{faults, problems, Limits, HUNG};
 
+/// A Mac inspects a script it has not run before, one at a time across the machine.
+const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 4000 } else { 400 });
 const LIMITS: Limits = Limits {
-    answer: Duration::from_millis(400),
-    exit: Duration::from_millis(400),
+    answer: LIMIT,
+    exit: LIMIT,
 };
 
 /// Reads one message and answers it on the socket, as a program does.
@@ -30,6 +32,12 @@ fn ship(rel: &Path, program: &str, body: &str) {
     declare(rel, program);
     std::fs::create_dir_all(rel.join("bin")).unwrap();
     testkit::write_exe(rel.join("bin").join(program), &format!("#!/bin/sh\n{body}"));
+}
+
+/// Runs a shipped program that exits 3, so a Mac has inspected it before a time limit is on it.
+fn run_before(rel: &Path, program: &str) {
+    let ran = std::process::Command::new(rel.join("bin").join(program)).status();
+    assert_eq!(ran.unwrap().code(), Some(3));
 }
 
 fn pid_file(rel: &Path, program: &str) -> PathBuf {
@@ -251,6 +259,7 @@ fn a_program_still_running_past_a_limit_is_marked_late_and_one_that_exited_is_no
     let rel = testkit::TempDir::new("programs-late-mark");
     ship(rel.path(), "worker-mute", "sleep 30\n");
     ship(rel.path(), "source-quits", "exit 3\n");
+    run_before(rel.path(), "source-quits");
     let mut late: Vec<(bool, bool)> = faults(rel.path(), &[], LIMITS)
         .iter()
         .map(|p| (p.why.contains("worker-mute"), p.late))
@@ -268,6 +277,7 @@ fn a_release_only_late_programs_failed_exits_verify_as_a_host_fault() {
     found.add_programs(faults(rel.path(), &[], LIMITS));
     assert_eq!(found.exit(), release::HOST_FAULT_EXIT);
     ship(rel.path(), "source-quits", "exit 3\n");
+    run_before(rel.path(), "source-quits");
     found.add_programs(faults(rel.path(), &[], LIMITS));
     assert_eq!(found.exit(), 1);
 }

@@ -71,7 +71,7 @@ Only three timers exist outside the scheduler. Everything else periodic is a sch
 | Timer | Fires | What runs |
 |---|---|---|
 | `spira-watchdog.timer` | every minute by default | `spira-watchdog pass`, which restarts the scheduler when it is absent or wedged (see the failure model). |
-| `lc-backup.timer` | twice a day | `lc-backup.sh run`, an off-box backup of the stores. |
+| `lc-backup.timer` | every five minutes | `lc-backup.sh run`, an off-box backup of the stores. |
 | `lc-backup-drill.timer` | once a week | `lc-backup.sh drill`, which restores the newest backup into scratch space and checks it. |
 
 ### Transient, started by the scheduler

@@ -111,6 +111,7 @@ in_default {
 }
 /^(TYPE|GROUP|DOC|MAX|SCHEMA)=/ { next }
 $0 == "DEFAULT<<'"'"'SPIRA_CONF_DEFAULT_EOF'"'"'" { in_default = 1; next }
+$0 == "DEFAULT_MACOS<<'"'"'SPIRA_CONF_DEFAULT_EOF'"'"'" { in_default = 1; next }
 $0 == "" { next }
 { print "conf-gen.sh: " file ": unrecognised line, ignoring: " $0 > "/dev/stderr" }
 END {

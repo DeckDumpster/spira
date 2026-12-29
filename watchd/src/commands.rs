@@ -284,11 +284,11 @@ pub fn cmd_tailers(rows: &[Row], run: &str) -> String {
         }
         let pid = crate::lock::read_holder_pid(&lock);
         let since = if pid != "?" {
-            std::fs::metadata(format!("{}/{pid}", system_paths::PROC))
+            pid.parse()
                 .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs().to_string())
+                .and_then(spira_config::proc_table::info)
+                .and_then(|i| spira_config::proc_table::started_epoch(i.start))
+                .map(|s| s.to_string())
                 .unwrap_or_default()
         } else {
             String::new()

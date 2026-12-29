@@ -28,7 +28,12 @@ listed marker sits on, which question 4 judges wherever it is.
    - a limit passed as a struct field or parameter on the success path, sized to the expected time;
    - a cutoff sized to fit under the tier's own kill;
    - a silence window;
-   - a call to a kit helper that polls.
+   - a call to a kit helper that polls;
+   - a wait that returns before what the next line needs is true. Ask of every wait: what is true at the
+     moment this returns, and is it the thing the next line needs? Name the wait's line. For example:
+     - a shell runs `echo $BASHPID > f; exec sleep 3000`, and the test reads the pid from `f` and then
+       needs that process to be `sleep`: the read returns while it is still the shell.
+     - `until(|| file.exists())`, then a pid parsed from the file: the file exists before the pid is in it.
 
    Where the crate offers a fake for the thing the test depends on, say which.
 

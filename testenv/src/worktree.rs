@@ -2,7 +2,9 @@
 //! worktree when it already holds exactly that commit, clean; else a warm scratch slot;
 //! else a throwaway worktree. The caller's worktree is never removed.
 
-use crate::util::git;
+use crate::util::{git, git_os};
+use spira_config::scratch_tree;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -236,6 +238,10 @@ fn head_of(wt: &Path) -> Option<String> {
 /// differ, so cargo's fingerprints keep `target/` warm; everything else untracked or ignored
 /// is removed, so the slot is the commit and nothing else.
 pub(crate) fn prepare_slot(repo: &Path, slot: &Path, commit: &str) -> Result<(), String> {
+    let mut add = |args: &[&OsStr]| git_os(repo, args);
+    if scratch_tree::half_made(slot) {
+        scratch_tree::clear_broken(&mut add, slot)?;
+    }
     let mut registered = slot.join(".git").exists() && head_of(slot).is_some();
     if registered && git(slot, &["cat-file", "-e", &format!("{commit}^{{tree}}")]).is_err() {
         // The slot's object store lacks the commit's objects: rebuild it from the repo's.
@@ -244,9 +250,7 @@ pub(crate) fn prepare_slot(repo: &Path, slot: &Path, commit: &str) -> Result<(),
     if !registered {
         let _ = git(repo, &["worktree", "prune"]);
         let _ = fs::remove_dir_all(slot);
-        let p = slot.display().to_string();
-        git(repo, &["worktree", "add", "-q", "--detach", &p, commit])?;
-        return Ok(());
+        return scratch_tree::add(&mut add, &["-q", "--detach"], slot, commit);
     }
     git(slot, &["checkout", "-q", "--detach", "--force", commit])?;
     git(slot, &["clean", "-ffdxq", "-e", "/target"])?; // not a path: gitignore pattern
@@ -351,7 +355,7 @@ pub fn acquire(req: &Request, log: &dyn Fn(&str)) -> Result<Worktree, String> {
     reap_stale_test_scratch(
         &std::env::temp_dir(),
         STALE_SCRATCH_AGE,
-        &|pid| Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(),
+        &|pid| spira_config::proc_table::exists_named(&pid.to_string()),
         log,
     );
     for i in 0..req.slots {
@@ -375,10 +379,11 @@ pub fn acquire(req: &Request, log: &dyn Fn(&str)) -> Result<Worktree, String> {
     let eph = base.join(format!(".testenv-{}", std::process::id()));
     let _ = git(req.repo, &["worktree", "prune"]);
     let _ = fs::remove_dir_all(&eph);
-    let p = eph.display().to_string();
-    git(
-        req.repo,
-        &["worktree", "add", "-q", "--detach", &p, req.commit],
+    scratch_tree::add(
+        &mut |args| git_os(req.repo, args),
+        &["-q", "--detach"],
+        &eph,
+        req.commit,
     )
     .map_err(|e| {
         format!(

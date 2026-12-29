@@ -115,11 +115,11 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Fourteen rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Fifteen rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`workspace-license`, `persona-prompt-refs`, `published-command-refs` and `new-shell-suite`. The list is `BASE_RELATIVE` in `lib.rs`.
+`workspace-license`, `persona-prompt-refs`, `published-command-refs`, `new-shell-suite` and `test-bins`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
@@ -155,6 +155,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `doors-coverage` | A tool whose usage text says it is the only path for something and that has no row in `spira/doors.toml`. | `spira-lint/doors-coverage-allow` |
 | `dwarf-state-readers` | Code that reports on a dwarf reading its run from a marker file, pidfile, lease file or `/proc` instead of the lifecycle row. | none |
 | `decider-pure` | A crate marked `decider-crate = true` depending on a crate that does input or output, or naming the standard library's clock, files, network, processes or environment. | none |
+| `effect-default-answer` | An effect a `<dir>/program.json` declares with no entry in its `default_answers`: the simulator cannot answer it, so every seeded run that asks it is red. | none |
 | `env-edit-shared-binary` | A test that edits the process environment through `testkit::env` sharing a test binary with a test that runs without the environment lock. | none |
 | `env-set-var-leak` | Test code calling `env::set_var` or `env::remove_var` directly instead of through `testkit::env`. | `spira-lint/env-set-var-leak-allow` |
 | `event-taxonomy` | An emitted event kind that is not declared, a declared kind that does not fit the events table, or a named call site that is no longer wired. | none; `spira-lint/event-kinds` is the declaration list it reads |
@@ -179,6 +180,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `new-shell-suite` | A `spira/test-*.sh` the base does not hold: the round reads it as a corpus suite, and no new shell suite is allowed. | none; rename the file, or write the test in Rust |
 | `no-download-install` | A script installing software by piping a download into a shell or archive tool, or by running a file it just downloaded. | none |
 | `one-runtime` | Source or test files in a language other than the runtime the repository declares as `runtime` in `.spira/testenv.toml`. A file's language comes from its extension or, without one, its shebang; shell, data and prose have none. A repository that declares no runtime passes. | none; `build_tools` in the same file admits a frontend toolchain |
+| `outside-door` | A push or a GitHub write that does not go through `spira_config::outside`: in Rust, a write's arguments (or a write method, in a file that speaks to GitHub) in a statement that names neither the door nor a command bound from it; in shell and runes, such a command typed without `spira-config outside`. `release-retract.sh`, which runs on GitHub's runners, is not read. | none; an `outside-door:` comment on the statement says why it is not a change outside Spira |
 | `otel-binaries` | A workspace crate that builds a binary without depending on `spira-otel`. | `spira-lint/otel-binaries-allow` (a count of crates) |
 | `payload-argv-lint` | A JSON payload handed to an interpreter through argv or the environment instead of stdin. An argument or environment string over the kernel's size limit fails the exec, and the caller reads empty output. | `spira/payload-argv-lint-allow` (one case-insensitive regex per line, matched against `<path>:<line>: <source line>`; a regex that does not compile is an error) |
 | `persona-prompt-refs` | A `spira/runes/*.md` line naming a tool, verb, skill or `{{…}}` path the tree does not ship. A skill is named as a backticked name followed by the word `skill`, and ships as `spira/claude-plugins/<plugin>/skills/<name>/SKILL.md` in a plugin the marketplace lists. With a base, also a bare `tool verb` whose bin the branch renamed or dropped. `rule audit` asks the same matcher (`tool_refs`) of an installed release. | `persona-prompt-refs-allow`: `<count> <skill>`, unshipped skills only |
@@ -197,6 +199,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `sift-state-readers` | Operator-facing tooling reading the pre-round screen's files instead of `sift status --json`. | `spira-lint/sift-state-readers-allow` |
 | `state-from-text` | A decision about an object's state made by parsing text output. The four classes are `output` (a predicate on a command's output), `cannot-tell` (matching the words "cannot tell"), `state-word` (matching a state name as a substring) and `unit-name` (taking an identity out of a unit name). | `spira-lint/state-from-text-allow` (`<count> <class>`) |
 | `store-door` | Code other than the store's door invoking the database or the bead tool, or connecting to the database server. The doors are the module's `DOORS` table. | `spira-lint/store-door-allow` (a count of sites); line marker `STORE_DOOR_CONSIDERED="<why>"`, which is logged on stderr each run |
+| `test-bins` | A `[package.metadata.spira] test-bins` entry that is not a package of the workspace, or is a package that builds no program; the finding names the package that builds a program of that name. No package without a program is a right entry: the list exists to have programs built. | none |
 | `test-id-duplicate` | A literal `#[test_id(<id>)]` that appears more than once in the tree. | none |
 | `test-id-row-orphan` | A branch removing the last `#[test_id(<id>)]` that an active registry row names. | none; the gated bead may delete its own disabled test |
 | `test-id-unstamped` | A Rust `#[test]` or `#[tokio::test]` without `#[test_id(<id>)]`. | none |

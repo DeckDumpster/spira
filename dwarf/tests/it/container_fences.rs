@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use testkit::ClearedEnv as _;
 use testkit::{git, TempDir};
 
 fn sys_path() -> String {
-    format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
+    testkit::script_path()
 }
 
 pub(crate) fn spira() -> PathBuf {
@@ -82,7 +83,7 @@ esac
 /// metric `-` is a rule that always fires. A store that cannot be read is heard only from the rules
 /// whose provisioned `execErrState` is not `OK`. As the real one does, it takes each address from its
 /// environment, and evaluates often enough to fire only with the lowered interval in both its
-/// environment and the provisioning it has mounted, and no hold still counted in minutes.
+/// configuration and the provisioning it has mounted, and no hold still counted in minutes.
 const DRILL_GRAFANA: &str = r#"#!/bin/bash
 store="$1"
 mkdir -p "$STUB_DRILL"
@@ -90,10 +91,14 @@ touch "$STUB_DRILL/$store.samples"
 unreachable=""
 ! tr '\0' '\n' < "$STUB_RUNS/$store.args" | grep -qx -- -httpListenAddr=:8429 || unreachable=1
 args="$(tr '\0' '\n' < "$STUB_RUNS/${store%-v*}-g${store##*-v}.args")"
-grep -qx 'GF_UNIFIED_ALERTING_MIN_INTERVAL=10s' <<<"$args" || exit 0
+ini="$(grep -m1 ':/etc/grafana/grafana.ini:ro$' <<<"$args")"
+for clock in scheduler_tick_interval min_interval admin_config_poll_interval alertmanager_config_poll_interval; do
+    grep -qx "$clock = 1s" "${ini%%:*}" || exit 0
+done
+grep -qx 'enable = configurableSchedulerTick' "${ini%%:*}" || exit 0
 mounted="$(grep -m1 ':/etc/grafana/provisioning:ro$' <<<"$args")"
 intervals="$(grep -rhE '^[ -]*interval:' "${mounted%%:*}/alerting")"
-[ -n "$intervals" ] && ! grep -qv ': 10s$' <<<"$intervals" || exit 0
+[ -n "$intervals" ] && ! grep -qv ': 1s$' <<<"$intervals" || exit 0
 ! grep -rqE '^ *for: .*[mh]' "${mounted%%:*}/alerting" || exit 0
 errs="$(awk '/uid:/ {u=$NF} /execErrState:/ && $NF != "OK" {print u}' "${mounted%%:*}"/alerting/*.yaml)"
 while read -r uid address metric threshold; do
@@ -168,7 +173,8 @@ state="$STUB_STATE"
 case "$verb" in
 info)
     case "$*" in
-    *DockerRootDir*) [ -n "${STUB_NO_STORAGE:-}" ] || echo "$STUB_STORAGE" ;;
+    *DockerRootDir*) [ -z "${STUB_INFO_ERRS:-}" ] || { echo "$STUB_INFO_ERRS" >&2; exit 1; }
+        [ -n "${STUB_NO_STORAGE:-}" ] || echo "$STUB_STORAGE" ;;
     *) if [ -n "${STUB_ROOTFUL:-}" ]; then echo '{"SecurityOptions":["name=seccomp"]}'; else echo '{"SecurityOptions":["name=seccomp","name=rootless"]}'; fi ;;
     esac ;;
 run)
@@ -235,7 +241,9 @@ ps)
         if [ "$seen" -lt "$STUB_PS_REFUSES" ]; then echo $((seen + 1)) > "$state/../ps-refused"; echo "Error: the listing is busy" >&2; exit 125; fi
     fi
     f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; [ ! -p "${STUB_LISTED:-}" ] || echo "$f" > "$STUB_LISTED"; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
-image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac
+image) [ -z "${STUB_IMAGE_HANGS:-}" ] || case "$*" in *"$STUB_IMAGE_HANGS"*) exec sleep 600 ;; esac
+    [ -z "${STUB_IMAGE_ERRS:-}" ] || case "$*" in *"$STUB_IMAGE_ERRS"*) echo "Error: the image store is locked" >&2; [ "$me" = docker ] && exit 1 || exit 125 ;; esac
+    [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) [ "$me" = podman ] || { for last; do :; done; echo "Error: No such image: $last" >&2; }; exit 1 ;; esac
     case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
 exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
 *) ;;
@@ -539,7 +547,7 @@ impl Rig {
         let mut c = Command::new("bash");
         c.arg(spira().join(script))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .env(
                 "PATH",
                 format!(
@@ -708,6 +716,9 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
             .iter()
             .map(|a| {
                 let a = a.replace(&tree, "TREE").replace(&data, "LIVE");
+                if a.starts_with("spira.metrics_data=") && a.ends_with("/data") {
+                    return "OWNER".to_string();
+                }
                 match a.strip_prefix(&scratch).and_then(|r| r.split_once('/')) {
                     Some((_, rest)) => format!("WORK/{rest}"),
                     None if a.ends_with(&format!("-{unit}")) => "NAME".to_string(),
@@ -718,7 +729,12 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
         args.join(" ")
     };
     let head = "--name NAME --network none --pull never";
-    let common = "--rm --security-opt no-new-privileges -e GOMAXPROCS=1";
+    // A Mac's containers share the podman machine, so the launcher labels them as its own.
+    let label = match cfg!(target_os = "macos") {
+        true => "--label OWNER ",
+        false => "",
+    };
+    let common = format!("--rm {label}--security-opt no-new-privileges -e GOMAXPROCS=1");
     assert_eq!(
         recorded("victoria-metrics"),
         format!("{head} {common} -v WORK/data/vm:/storage docker.io/victoriametrics/victoria-metrics:v1.102.1 -storageDataPath=/storage -retentionPeriod=30d -httpListenAddr=:8428 -inmemoryDataFlushInterval=1m")
@@ -1022,8 +1038,11 @@ fn a_host_with_no_installed_plugin_copy_still_gives_a_verdict_and_mounts_no_plug
 #[test_id(tqkdaz9)]
 #[test]
 fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing() {
-    for fence in ["grafana", "metrics"] {
-        let mut rig = Rig::new(Backend::Podman);
+    for (b, fence) in BOTH
+        .into_iter()
+        .flat_map(|b| [(b, "grafana"), (b, "metrics")])
+    {
+        let mut rig = Rig::new(b);
         write(rig.dir.join("logs"), PROVISIONED);
         rig.set("STUB_IMAGE_ABSENT", "1");
         let (rc, out) = if fence == "grafana" {
@@ -1033,8 +1052,14 @@ fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing
         };
         assert_eq!(rc, 75, "{fence}: {out}");
         assert!(
-            out.contains(": could not run: podman has no docker.io/")
-                && out.contains("pulls nothing"),
+            out.contains(&format!(
+                ": could not run: {} has no docker.io/",
+                if b == Backend::Docker {
+                    "docker"
+                } else {
+                    "podman"
+                }
+            )) && out.contains("pulls nothing"),
             "{fence}: {out}"
         );
         assert!(
@@ -1077,6 +1102,77 @@ fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing
             "{:?}",
             rig.calls()
         );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tk4w8rd)]
+#[test]
+fn a_client_that_hangs_or_errs_on_the_image_check_is_asked_once_more_and_is_the_hosts_fault() {
+    let image = "docker.io/grafana/grafana:";
+    let cases = [
+        (Backend::Podman, "STUB_IMAGE_HANGS", "no answer within 5s"),
+        (
+            Backend::Podman,
+            "STUB_IMAGE_ERRS",
+            "Error: the image store is locked",
+        ),
+        (
+            Backend::Docker,
+            "STUB_IMAGE_ERRS",
+            "Error: the image store is locked",
+        ),
+    ];
+    for (b, knob, cause) in cases {
+        for fence in ["grafana", "metrics"] {
+            let mut rig = Rig::new(b);
+            write(rig.dir.join("logs"), PROVISIONED);
+            rig.set(knob, "grafana/grafana");
+            write(
+                rig.dir.join("run-out"),
+                "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+            );
+            let (rc, out) = if fence == "grafana" {
+                rig.grafana(&["--force"])
+            } else {
+                rig.metrics(&["--force"])
+            };
+            assert_eq!(rc, 75, "{fence} {knob}: {out}");
+            let said = format!("could not say whether it has {image}");
+            let (_, why) = gate::parse::fence_could_not_run(
+                out.lines().find(|l| l.contains(&said)).unwrap_or(""),
+            )
+            .unwrap_or_else(|| panic!("{fence} {knob}: {out}"));
+            assert!(
+                why.starts_with(&format!(
+                    "{} {said}",
+                    if b == Backend::Docker {
+                        "docker"
+                    } else {
+                        "podman"
+                    }
+                )) && why.contains(cause)
+                    && why.contains("this is the host, not the branch"),
+                "{fence} {knob}: {out}"
+            );
+            assert!(
+                !out.contains(&format!("has no {image}")) && !out.contains("pulls nothing"),
+                "{fence} {knob}: {out}"
+            );
+            let asked: Vec<String> = rig
+                .calls()
+                .into_iter()
+                .filter(|c| c.contains(" image ") && c.contains(image))
+                .collect();
+            assert_eq!(asked.len(), 2, "{fence} {knob}: {asked:?}");
+            assert!(
+                !rig.calls()
+                    .iter()
+                    .any(|c| c.contains(" pull ") || (c.contains(" run ") && c.contains(image))),
+                "{:?}",
+                rig.calls()
+            );
+        }
     }
 }
 
@@ -1457,7 +1553,7 @@ fn decoy_log(rig: &Rig) -> String {
 fn assert_decoy_is_resolved_by_the_unfiltered_path(rig: &Rig, client: &str) {
     let o = Command::new("bash")
         .args(["-c", &format!("{client} info")])
-        .env_clear()
+        .env_cleared()
         .env(
             "PATH",
             format!("{}:{}", rig.dir.join("bin").display(), rig.system_path),
@@ -1638,18 +1734,24 @@ fn round_image_preflight_and_metrics_ready_leave_no_container_at_their_time_limi
 #[test_id(tx2b9ge)]
 #[test]
 fn round_image_preflight_refuses_a_daemon_that_reports_no_storage_directory() {
-    let mut rig = Rig::new(Backend::Docker);
-    rig.disk("1:1", 0);
-    rig.set("STUB_NO_STORAGE", "1");
-    let (rc, out) = rig.preflight(&["--force"]);
-    assert_eq!(rc, 75, "{out}");
-    assert!(
-        out.contains("docker")
-            && out.contains(&rig.endpoint)
-            && out.contains("no storage directory"),
-        "{out}"
-    );
-    assert!(!rig.calls().iter().any(|c| c.contains(" run ")));
+    for (knob, said) in [
+        ("STUB_NO_STORAGE", "the daemon reports no storage directory"),
+        (
+            "STUB_INFO_ERRS",
+            "the daemon did not say where it keeps its storage (Error: the daemon is busy)",
+        ),
+    ] {
+        let mut rig = Rig::new(Backend::Docker);
+        rig.disk("1:1", 0);
+        rig.set(knob, "Error: the daemon is busy");
+        let (rc, out) = rig.preflight(&["--force"]);
+        assert_eq!(rc, 75, "{out}");
+        assert!(
+            out.contains("docker") && out.contains(&rig.endpoint) && out.contains(said),
+            "{out}"
+        );
+        assert!(!rig.calls().iter().any(|c| c.contains(" run ")));
+    }
 }
 
 // covers: UC-safety-fences-36
@@ -2213,6 +2315,29 @@ fn a_drill_whose_grafana_stopped_could_not_run_and_is_not_red_against_the_rule()
 }
 
 // covers: UC-safety-fences-36
+#[test_id(toq0gmo)]
+#[test]
+fn a_drill_whose_grafana_ends_stops_waiting_long_before_its_cutoff() {
+    let mut rig = drill_rig(Backend::Podman);
+    rig.set("STUB_GRAFANA_EXITS", "1");
+    amend(
+        &rig,
+        &format!("spira/metrics/alert-drills/{HELD_RULE}.toml"),
+        "value = 3,",
+        "value = 0,",
+    );
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "120"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains(&format!(
+            "could not run: {HELD_RULE}: Grafana ended by itself within "
+        )) && !out.contains("red:"),
+        "{out}"
+    );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
 #[test_id(tfcq6dy)]
 #[test]
 fn a_changed_route_drills_only_the_rule_it_routes() {
@@ -2690,11 +2815,7 @@ fn readable(fd: std::os::fd::RawFd) -> bool {
 
 /// The child's exit, or a failure once it has had 30 s.
 fn exited(child: &mut std::process::Child) -> std::process::ExitStatus {
-    // SAFETY: pidfd_open takes no pointer; the descriptor is owned here.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) };
-    assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
-    // SAFETY: a new descriptor nothing else owns.
-    let fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) };
+    let fd = testkit::pidfd(child.id()).expect("a child not yet reaped");
     assert!(
         readable(std::os::fd::AsRawFd::as_raw_fd(&fd)),
         "still running after 30s"
@@ -2705,13 +2826,9 @@ fn exited(child: &mut std::process::Child) -> std::process::ExitStatus {
 /// Runs `command` so that the end of every process it leaves, its guard among them, is an event:
 /// each inherits the write end of one pipe.
 fn holding_a_pipe(command: &mut Command) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
-    let mut fds = [0i32; 2];
-    // SAFETY: pipe2 fills the two descriptors this frame then owns.
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-    // SAFETY: both are new descriptors nothing else owns.
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let (read, write) = std::io::pipe().unwrap();
     let raw = write.as_raw_fd();
     // SAFETY: dup2 is async-signal-safe.
     unsafe {
@@ -2724,7 +2841,10 @@ fn holding_a_pipe(command: &mut Command) -> (std::process::Child, std::sync::mps
     drop(write);
     let (tx, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut Vec::new());
+        let _ = std::io::Read::read_to_end(
+            &mut std::fs::File::from(OwnedFd::from(read)),
+            &mut Vec::new(),
+        );
         let _ = tx.send(());
     });
     (child, ended)

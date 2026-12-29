@@ -19,7 +19,7 @@ pub struct Pruned {
 const STALE_WORKTREE_SECS: u64 = 3 * 24 * 3600;
 
 fn pid_alive(pid: &str) -> bool {
-    Path::new(system_paths::PROC).join(pid).exists()
+    spira_config::proc_table::exists_named(pid)
 }
 
 /// Releases named by a git hook in any worktree under `<run>/worktree`: a hook that points at

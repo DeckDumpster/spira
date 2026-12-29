@@ -165,7 +165,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("plan_items", PLAN),
     ("plan_items_asks_open", PLAN),
     ("plan_items_epic_open", PLAN),
-    ("plan_items_github_full", PLAN),
 ];
 
 /// Fields whose values are not the rows', each with why: they are not compared.

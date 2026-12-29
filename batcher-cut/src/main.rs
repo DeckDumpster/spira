@@ -54,7 +54,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "       batcher pause-lift --repo R --by concierge|operator --reason TEXT [--run DIR]"
     );
-    eprintln!("       batcher recut --repo R --batch ID --by concierge|operator --reason \"<what changed>\" [--run DIR]   (cut once more the round that ended unjudged as ID)");
+    eprintln!("       batcher recut --repo R --batch ID --by concierge|operator --reason \"<what changed>\" [--run DIR]   (cut the members of the ended round ID once more, and no others)");
     eprintln!("       batcher save-round --repo R --batch ID --out DIR [--run DIR] [--db DIR] [--home DIR]   (see: batcher save-round -h)");
     eprintln!("exit codes: 0 done (a lift with no pause says so and exits 0); 1 refused or failed; 2 usage");
     ExitCode::from(2)
@@ -604,6 +604,11 @@ impl drive::RoundOps for LiveOps<'_> {
             why,
         );
         self.eject_with(member, suites, &fails, true, Some(&lead), None)
+    }
+
+    fn eject_seeded(&mut self, member: &Member, why: &str) -> Result<(), String> {
+        let suites = [drive::SEEDS.to_string()];
+        self.eject_with(member, &suites, &[], true, Some(why), None)
     }
 
     fn package_graph(&self) -> Option<batcher::unitattr::PackageGraph> {
@@ -2335,7 +2340,15 @@ fn attribute_in(
     let round = now().to_string();
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
     let listed = io::set_branch(&repo, &round_branch, &io::head_of(&wt)?).map(|()| Vec::new());
+    let (seeded, after_pass) = match (o.batch.as_deref(), io::head_of(&wt)) {
+        (Some(batch), Ok(head)) => {
+            batcher_cut::seeds::standing(&env_.run, batch, &head, o.after_pass.as_deref())
+        }
+        _ => (None, o.after_pass.clone()),
+    };
     let mut edge = LiveEdge {
+        seeded,
+        after_pass,
         o,
         env_: &env_,
         repo: &repo,
@@ -2357,11 +2370,29 @@ struct LiveEdge<'a> {
     round_branch: String,
     round: String,
     given: Vec<(String, String)>,
+    seeded: Option<batcher_cut::seeds::SeedRed>,
+    after_pass: Option<PathBuf>,
 }
 
 impl<'a> judge::Edge for LiveEdge<'a> {
     type Runner = vm::VmRunner<'a>;
     type Ops = LiveOps<'a>;
+
+    fn seed_red(&self) -> Option<batcher_cut::seeds::SeedRed> {
+        self.seeded.clone()
+    }
+
+    fn culprit(
+        &self,
+        red: &batcher_cut::seeds::SeedRed,
+        members: &[Member],
+    ) -> Result<Option<String>, String> {
+        let tips: Vec<(String, String)> = members
+            .iter()
+            .map(|m| (m.id.clone(), m.tip.clone()))
+            .collect();
+        batcher_cut::seeds::culprit(self.env_, self.repo, self.wt, &self.start_sha, red, &tips)
+    }
 
     fn current(&self, batch: &str) -> Result<Vec<String>, String> {
         io::open_rounds(self.env_, self.repo)?
@@ -2395,7 +2426,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         own_commits: vm::RoundCommits,
     ) -> Result<(Self::Runner, Self::Ops), String> {
         let (o, env_, repo) = (self.o, self.env_, self.repo);
-        if let Some(pass) = o
+        if let Some(pass) = self
             .after_pass
             .as_deref()
             .filter(|p| !p.join(vm::ROUND_COMMITS_FILE).is_file())
@@ -2413,11 +2444,13 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         .with_round_commits(own_commits.clone())
         .in_batch(o.batch.as_deref())
         .attribution()
-        .after_pass(o.after_pass.clone())
+        .after_pass(self.after_pass.clone())
         .with_deny_list(deny)?;
-        if let (Some(b), Some(pass)) = (o.batch.as_deref(), o.after_pass.as_deref()) {
-            io::round_corpus_ended_red(env_, repo, b);
-            if pass.is_dir() {
+        if let Some(b) = o.batch.as_deref() {
+            if self.seeded.is_some() || self.after_pass.is_some() {
+                io::round_corpus_ended_red(env_, repo, b);
+            }
+            if let Some(pass) = self.after_pass.as_deref().filter(|p| p.is_dir()) {
                 io::keep_attributed_pass(&env_.run, b, pass, Some(&io::rounds_prune(env_, b)));
             }
         }
@@ -2428,7 +2461,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
             start_sha: self.start_sha.clone(),
             round_branch: self.round_branch.clone(),
             evidence: runner.results.display().to_string(),
-            pass: o.after_pass.clone(),
+            pass: self.after_pass.clone(),
             round: self.round.clone(),
             changed,
             own_commits,
@@ -2475,7 +2508,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
                 &env_.run,
                 b,
                 &runner.results,
-                o.after_pass.is_some(),
+                self.after_pass.is_some(),
                 Some(&io::rounds_prune(env_, b)),
             );
         }
@@ -2737,9 +2770,78 @@ fn pause_lift(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
 fn recut(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
     let (run, by, reason) = person_flags(o)?;
     let batch = o.batch.as_deref().ok_or("--batch is required")?;
-    pace::Files::new(Path::new(&run), &o.repo).allow_recut(batch, &by, &reason, now())?;
-    writeln!(out, "batcher: {}: {by} allows one more cut of the round that ended unjudged as {batch}; the next pass takes it, and a round id that is not the latest of an unjudged round allows nothing", o.repo)
-        .map_err(|e| e.to_string())
+    let home = o.home.clone().ok_or("SPIRA_HOME unset (pass --home)")?;
+    let env_ = env_for(o, home, PathBuf::from(&run))?;
+    let repo = find_repo(&env_, &o.repo)?;
+    let rows = io::lcq(&env_, &["list", "--batches", "--batch", batch])?;
+    let members = ended_members(&rows, &repo.name, batch)?;
+    let (pool, left) = io::certified_pool_left_out(&env_, &repo)?;
+    let have: Vec<(String, String)> = pool.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
+    let mut why = batcher_pure::cut::absent(&members, &have, &left);
+    if why.is_empty() {
+        let named = pool
+            .into_iter()
+            .filter(|m| members.iter().any(|(id, _)| id == &m.id))
+            .collect();
+        why = batcher_pure::cut::unselectable(named, &io::sifted_tips(&env_)?);
+    }
+    if !why.is_empty() {
+        return Err(format!(
+            "recut of {batch} refused, nothing changed: {}",
+            why.join("; ")
+        ));
+    }
+    pace::Files::new(Path::new(&run), &o.repo).allow_recut(batch, &members, &by, &reason, now())?;
+    let ids: Vec<&str> = members.iter().map(|(id, _)| id.as_str()).collect();
+    writeln!(
+        out,
+        "batcher: {}: {by} orders one cut of {batch}'s members and no others: {}; the next pass takes it",
+        o.repo,
+        ids.join(", ")
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// The members and tips of round `batch` of `repo`, from `list --batches`; refused unless the
+/// round ended without landing.
+fn ended_members(rows: &str, repo: &str, batch: &str) -> Result<Vec<(String, String)>, String> {
+    let rows: serde_json::Value =
+        serde_json::from_str(rows).map_err(|e| format!("list --batches: {e}"))?;
+    let row = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["batch_id"] == batch && r["repo"] == repo)
+        .ok_or_else(|| format!("{repo} has no round {batch}"))?;
+    match row["state"].as_str().unwrap_or_default() {
+        "ABANDONED" | "DISCARDED" | "SETTLED" => {}
+        "LANDED" => {
+            return Err(format!(
+                "round {batch} landed: there is nothing to cut again"
+            ))
+        }
+        "GREEN" => {
+            return Err(format!(
+                "round {batch} is still open and green: `queue round land {batch}` lands it"
+            ))
+        }
+        state => return Err(format!("round {batch} is still open ({state})")),
+    }
+    let members: Vec<(String, String)> = row["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some((
+                m["bead_id"].as_str()?.to_string(),
+                m["tip"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    if members.is_empty() {
+        return Err(format!("round {batch} holds no member"));
+    }
+    Ok(members)
 }
 
 fn pause_show(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
@@ -2937,5 +3039,44 @@ fn dispatch() -> ExitCode {
             eprintln!("batcher: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod recut_tests {
+    use super::ended_members;
+    use spira_test_id::test_id;
+
+    fn rows(state: &str) -> String {
+        serde_json::json!([{
+            "batch_id": "B1", "repo": "spira", "state": state,
+            "members": [{"bead_id": "sp-a", "tip": "ta"}, {"bead_id": "sp-b", "tip": "tb"}],
+        }])
+        .to_string()
+    }
+
+    #[test_id(tkj4o6j)]
+    #[test]
+    fn a_recut_names_the_members_of_a_round_that_ended_without_landing() {
+        let got = ended_members(&rows("ABANDONED"), "spira", "B1").unwrap();
+        assert_eq!(
+            got,
+            [("sp-a".into(), "ta".into()), ("sp-b".into(), "tb".into())]
+        );
+    }
+
+    #[test_id(tkj4o6k)]
+    #[test]
+    fn a_recut_of_a_round_it_cannot_cut_says_why() {
+        for (state, why) in [
+            ("GREEN", "queue round land B1"),
+            ("CI_RUNNING", "still open"),
+            ("LANDED", "landed"),
+        ] {
+            let e = ended_members(&rows(state), "spira", "B1").unwrap_err();
+            assert!(e.contains(why), "{state}: {e}");
+        }
+        let e = ended_members("[]", "spira", "B9").unwrap_err();
+        assert!(e.contains("no round B9"), "{e}");
     }
 }

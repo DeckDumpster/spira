@@ -96,6 +96,8 @@ pub struct Conf {
     pub spira_conf: Option<String>,
     /// The user runtime directory the ops pane reads the scheduler's document under.
     pub runtime_dir: Option<String>,
+    /// The pinned tools' folder, ahead of the system's in every pane: a Mac's own bash is 3.2.
+    pub env_bin: String,
 }
 
 impl Conf {
@@ -200,6 +202,9 @@ impl Conf {
             spira_repo,
             spira_conf,
             runtime_dir: env_nonempty("XDG_RUNTIME_DIR"),
+            env_bin: spira_config::spira_env_bin(
+                &env_nonempty("HOME").ok_or("cockpit: HOME is not set")?,
+            ),
         })
     }
 
@@ -215,8 +220,9 @@ impl Conf {
             p.push_str(&format!("XDG_RUNTIME_DIR='{d}' "));
         }
         p.push_str(&format!(
-            "SPIRA_RELEASE='{r}' PATH='{r}/bin:{r}/spira:/usr/local/bin:/usr/bin:/bin' ",
-            r = self.spira_release
+            "SPIRA_RELEASE='{r}' PATH='{r}/bin:{r}/spira:{e}:/usr/local/bin:/usr/bin:/bin' ",
+            r = self.spira_release,
+            e = self.env_bin
         ));
         p
     }
@@ -1338,21 +1344,8 @@ fn session_of(window: &str) -> &str {
 /// MUST NEVER answer 0 for "could not tell": every caller compares this against a file
 /// mtime, and 0 reads as "running code from before the file existed", forcing a respawn.
 fn proc_start(pid: i32) -> Option<i64> {
-    let stat = fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    let close = stat.rfind(')')?;
-    let rest = stat.get(close + 1..)?;
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    // state(0) ppid(1) pgrp(2) session(3) tty_nr(4) tpgid(5) flags(6) minflt(7) cminflt(8)
-    // majflt(9) cmajflt(10) utime(11) stime(12) cutime(13) cstime(14) priority(15) nice(16)
-    // num_threads(17) itrealvalue(18) starttime(19) — field 21 overall, index 19 after the
-    // `)`. Converted to wall-clock via the kernel boot time and clock ticks/sec.
-    let starttime_ticks: i64 = fields.get(19)?.parse().ok()?;
-    let hz = 100i64; // sysconf(_SC_CLK_TCK); 100 on every Linux this harness targets.
-    let uptime = fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?;
-    let uptime_secs: f64 = uptime.split_whitespace().next()?.parse().ok()?;
-    let now = now_epoch();
-    let boot_time = now - uptime_secs as i64;
-    Some(boot_time + starttime_ticks / hz)
+    let seen = spira_config::proc_table::info(u32::try_from(pid).ok()?)?;
+    spira_config::proc_table::started_epoch(seen.start)
 }
 
 fn chrono_like_timestamp() -> String {
@@ -1501,6 +1494,7 @@ mod tests {
             spira_repo: repo.into(),
             spira_conf: None,
             runtime_dir: None,
+            env_bin: "env/bin".into(),
         }
     }
 
@@ -1543,6 +1537,7 @@ mod tests {
             spira_repo: String::new(),
             spira_conf: Some("etc/spira-custom.conf".into()),
             runtime_dir: Some("run/u7".into()),
+            env_bin: "env/bin".into(),
         };
         let p = c.rel_prefix();
         assert!(
@@ -1551,7 +1546,7 @@ mod tests {
         );
         assert!(p.contains("SPIRA_CONF='etc/spira-custom.conf'"));
         assert!(p.contains("SPIRA_RELEASE='rel'"));
-        assert!(p.contains("PATH='rel/bin:rel/spira:/usr/local/bin:/usr/bin:/bin'"));
+        assert!(p.contains("PATH='rel/bin:rel/spira:env/bin:/usr/local/bin:/usr/bin:/bin'"));
     }
 
     const TEST_RUN: &str = "run";

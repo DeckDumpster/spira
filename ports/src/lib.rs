@@ -15,9 +15,10 @@ pub mod task_scope;
 
 pub use fs::{Fs, Meta, RealFs, SimFaults, SimFs};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
+pub use spira_provider_sdk::{host, thread};
 pub use tally::{
     count_start, counting, in_tally, read_calls_since, started, take_untallied, thread_cpu_us,
-    thread_read_calls, Counted, Counting, Tally, Untallied,
+    thread_read_calls, Counted, Counting, Tally, Untallied, SAMPLE_READS,
 };
 
 use std::collections::BTreeMap;
@@ -301,7 +302,14 @@ pub fn os_seed() -> Result<u64, String> {
     let mut bytes = [0u8; 8];
     loop {
         // SAFETY: the pointer and length are those of `bytes`.
+        #[cfg(target_os = "linux")]
         let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+        // SAFETY: as above.
+        #[cfg(not(target_os = "linux"))]
+        let got = match unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } {
+            0 => bytes.len() as isize,
+            _ => -1,
+        };
         if got == bytes.len() as isize {
             return Ok(u64::from_ne_bytes(bytes));
         }
@@ -527,8 +535,7 @@ fn exited(child: &Child) -> std::io::Result<bool> {
 
 /// SIGKILLs the child's group and reaps the child; only valid while the child is unreaped.
 fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
-    // SAFETY: no memory is involved.
-    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    let _ = spira_provider_sdk::process::kill_group(child.id() as libc::pid_t);
     child.wait()
 }
 

@@ -6,6 +6,7 @@ use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use testkit::ClearedEnv as _;
 
 use saga::{Call, Kind, Speaker, Told};
 use serde_json::{json, Value};
@@ -39,6 +40,8 @@ enum Act {
 
 struct World {
     dir: TempDir,
+    /// Executes `running.sh` until it is dropped.
+    running: std::process::Child,
     env: Vec<(String, String)>,
     /// Fence name and the hook command registered for it.
     hooks: Vec<(&'static str, String)>,
@@ -52,6 +55,13 @@ fn repo_spira() -> PathBuf {
         .unwrap()
 }
 
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = self.running.kill();
+        let _ = self.running.wait();
+    }
+}
+
 impl World {
     fn new(allow: &str, deny: &str) -> World {
         let dir = TempDir::new("fence-calls");
@@ -61,7 +71,7 @@ impl World {
         for d in [&home.join("hooks"), &bin] {
             std::fs::create_dir_all(d).unwrap();
         }
-        for d in ["run/worktree/sp-x", "prod", "mail", "repo", "proc/1234/fd"] {
+        for d in ["run/worktree/sp-x", "prod", "mail", "repo"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         for f in [
@@ -82,12 +92,12 @@ impl World {
             "#!/bin/sh\ncase \"$2\" in names) echo fixture ;; field) echo \"$FIXTURE_REPO\" ;; *) exit 1 ;; esac\n",
         );
         let script = dir.join("running.sh");
-        std::fs::write(&script, "sleep 1\n").unwrap();
-        std::fs::write(
-            dir.join("proc/1234/cmdline"),
-            format!("bash\0{}\0", script.display()),
-        )
-        .unwrap();
+        std::fs::write(&script, "read -r _\n").unwrap();
+        let running = std::process::Command::new("bash")
+            .arg(&script)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
 
         let run = dir.join("run");
         let tree = run.join("worktree/sp-x");
@@ -105,7 +115,6 @@ impl World {
             ("SPIRA_HOME", repo_spira().display().to_string()),
             ("SPIRA_TOML", toml.display().to_string()),
             ("SPIRA_RUN", run.display().to_string()),
-            ("SPIRA_PROC_ROOT", dir.join("proc").display().to_string()),
             ("SPIRA_DWARF", "builder".into()),
             ("SPIRA_CONCIERGE", "1".into()),
             (
@@ -167,6 +176,7 @@ impl World {
             .to_string();
         World {
             dir,
+            running,
             env,
             hooks,
             compacted,
@@ -196,7 +206,7 @@ impl World {
     fn spawn(&self, command: &str) -> Child {
         Command::new("bash")
             .args(["-c", command])
-            .env_clear()
+            .env_cleared()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.tree())
             .stdin(Stdio::piped())
@@ -518,7 +528,7 @@ fn descendants(pid: u32, out: &mut Vec<u32>) {
 }
 
 fn is_judge(pid: u32) -> bool {
-    std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC))
+    spira_config::proc_table::cmdline(pid)
         .is_ok_and(|c| c.split(|b| *b == 0).any(|a| a == b"--judge"))
 }
 

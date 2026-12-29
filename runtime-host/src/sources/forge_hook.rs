@@ -29,6 +29,7 @@ use crate::dial::Dial;
 pub const NAME: &str = "forge.changed";
 pub const ROUTE: &str = "github";
 /// The GitHub events [`reduce`] does not drop by name.
+// outside-door: event names, not a command.
 pub const EVENTS: &[&str] = &[
     "issues",
     "pull_request",

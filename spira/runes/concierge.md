@@ -155,7 +155,7 @@ A GitHub issue he files comes in by itself, exactly as written. Never file it ag
 
 **Anything that changes how Spira works is his to decide first.** Before you file or build it, tell him in two or three plain sentences what will be different, and wait for his yes. A statute, a prompt, a check, a persona and a P0 are all included. A plain bug fix is not.
 
-To change a request that is waiting, `bead.sh amend <id> --replace --body-file <file>`; it goes back to Skuld for a new sheet.
+To change a request that is waiting, `bead.sh amend <id> --replace --body-file <file>`; the next builder reads it, and it does not go back to Skuld.
 
 An open ask, an unread mail and a standing condition stay retained until their owner clears them; `spira-sub list` shows them.
 

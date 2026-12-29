@@ -1,5 +1,5 @@
 # The reading is a time: 0 is a store never backed up.
 samples = [
     { series = 'spira_backup_ok_at{store="drill"}', value = 0, age = 60 },
-    { series = 'spira_backup_max_age_seconds', value = 50400, age = 60 },
+    { series = 'spira_backup_max_age_seconds', value = 3600, age = 60 },
 ]

@@ -26,6 +26,7 @@ watchdog supervisor.
 |---|---|---|
 | `ports` | `Clock`, `Rng`, `Proc`, `Fs` and `Net` traits with real and simulated implementations; the tally of programs started; CPU and read-call charges; compare-before-write. | [ports](../../ports/README.md) |
 | `system-paths` | Every absolute operating-system path the code names, as constants. | [system-paths](../../system-paths/README.md) |
+| `file-watch` | inotify's interface on Linux and on a Mac, where FSEvents and kqueue are behind it. | this document |
 | `spira-provider-sdk` | The versioned package a Rust executor registered with Spira builds against: bounded processes, start accounting, the Work toolkit and compile marks, the request's environment names, host paths and id rules. Its code is what the harness itself uses. | [spira-provider-sdk](../../spira-provider-sdk/README.md) |
 | `spira-test-support` | The versioned package of test helpers a provider's tests share with Spira's: `TempDir`, `ChildGuard`, `write_exe`, `env`, `env_read`, `Signal`, `Deadline`, `await_file`, `alive`, `gone`, `git`, `manifest_dir`. `testkit` re-exports it. | [spira-test-support](../../spira-test-support/README.md) |
 | `testkit` | Test scaffolding: the helpers of `spira-test-support`, and `bin_exe` with a staleness check, a throwaway MQTT broker, OTLP sinks. | [testkit](../../testkit/README.md) |
@@ -34,6 +35,7 @@ watchdog supervisor.
 | `tsd` | Observation rows in families: JSON-lines files under `<run>/tsd/` or samples in the metrics store. Programs `tsd-write` and `tsd-read`; retention; typed records. | [tsd](../../tsd/README.md) |
 | `tsd-lifecycle-export` | Copies the lifecycle audit log into the `bead-stage` family and checks it has not fallen behind. | [tsd-lifecycle-export](../../tsd-lifecycle-export/README.md) |
 | `unit-run` | Records each systemd user-unit execution from D-Bus signals into the `unit-run-dbus` family; a dependency-free D-Bus client. | [unit-run](../../unit-run/README.md) |
+| `launchd-units` | Runs systemd unit files under launchd on a Mac. Programs `unitctl`, which also answers as `systemctl`, `systemd-run` and `systemd-notify`, and `unit-supervise`, which runs one unit. | [On a Mac](../install.md#on-a-mac) |
 | `proc-starts` | Counts process starts in the kernel with eBPF and pushes them by unit, program and starter. | [proc-starts](../../proc-starts/README.md) |
 | `unify` | An empty package that makes every cargo selection resolve the same dependency features. | [README](../../unify/README.md) |
 

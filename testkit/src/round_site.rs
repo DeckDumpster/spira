@@ -19,7 +19,7 @@ done
 echo "$verb $a_name $a_round" >> "$EX/calls"
 [ -e "$EX/down-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
 export SPIRA_TOML="$EX/config.toml" SPIRA_HOME=@SPIRA_HOME@
-export PATH="$EX/cargo/bin:/usr/bin:/bin"
+export PATH="$EX/cargo/bin:@PATH@"
 home="$EX/homes/$a_round"
 case $verb in
 driver) "$RV" driver ;;
@@ -143,6 +143,8 @@ EX=@EX@
 while [ $# -gt 0 ]; do case $1 in -o) link=$2; shift 2 ;; *) shift ;; esac; done
 mkdir -p "$link-store/bin" && ln -sfn "$link-store" "$link"
 printf '#!/bin/sh\necho dolt version stand-in\n' > "$link-store/bin/dolt" && chmod +x "$link-store/bin/dolt"
+# Before the machine's own rustup, which some have and which would ask the network for a toolchain.
+printf '#!/bin/sh\nprintf "%%s\\n" clippy rustfmt\n' > "$link-store/bin/rustup" && chmod +x "$link-store/bin/rustup"
 exit 0
 "#;
 
@@ -184,6 +186,7 @@ impl Site {
             at("adapter"),
             &fill(ADAPTER)
                 .replace("@RV@", &format!("{:?}", round_vm.display().to_string()))
+                .replace("@PATH@", &crate::script_path())
                 .replace(
                     "@SPIRA_HOME@",
                     &format!("{:?}", spira_home.display().to_string()),

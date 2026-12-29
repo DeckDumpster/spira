@@ -174,7 +174,7 @@ fn a_land_refused_for_a_cause_outside_the_tree_is_asked_again_and_charges_nobody
 
 #[test_id(tiowjkf)]
 #[test]
-fn land_attempts_of_one_head_are_bounded_and_the_round_then_stays_green_and_unlanded() {
+fn a_round_waiting_on_the_host_is_asked_to_land_until_it_does() {
     let mut d = land_at_h1(unanswered());
     let mut asked = 1;
     for day in 1..20 {
@@ -186,10 +186,20 @@ fn land_attempts_of_one_head_are_bounded_and_the_round_then_stays_green_and_unla
             d = reply(&d, LAND, unanswered());
         }
     }
-    assert_eq!(asked, LAND_ATTEMPTS);
+    assert_eq!(asked, 20);
     assert_eq!(state_of(&d.carry), State::Landing);
     assert_eq!(rc(&d.carry).batch.as_deref(), Some("B1"));
-    assert_eq!(rc(&d.carry).land_attempts.len(), LAND_ATTEMPTS);
+    let attempts = &rc(&d.carry).land_attempts;
+    let last = attempts.last().unwrap().at_ms;
+    assert_eq!(
+        land_due_ms(attempts, "B1", "h1"),
+        last + LAND_RETRY_CAP_MS,
+        "the wait stops growing"
+    );
+    let fixed = observed_at(&Policy::default(), &d.carry, green_b1(), NOW + 30 * LATE);
+    let landed = reply(&fixed, LAND, Outcome::Succeeded("{}".into()));
+    assert_eq!(state_of(&landed.carry), State::Idle);
+    assert!(!asks(&landed, CERTIFY), "no new pass: {:?}", names(&landed));
 }
 
 #[test_id(tyc7wgm)]

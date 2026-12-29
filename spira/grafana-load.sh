@@ -34,7 +34,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 GATE=() LIMIT=300 DRILL_LIMIT=240 DRILL_QUIET=45
+TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 GATE=() LIMIT=300 DRILL_LIMIT=120 DRILL_QUIET=20
 while [ $# -gt 0 ]; do
     case "$1" in
         --tree) TREE="$2"; shift 2 ;;
@@ -51,10 +51,10 @@ done
 DRILL_GATE=("${GATE[@]}")
 if [ ${#GATE[@]} = 0 ]; then
     # batch-job: compiles the tree's gate, then drills every rule's stack at its cutoff
-    DRILL_GATE=(timeout 600 cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+    DRILL_GATE=(timeout 600 cargo run --manifest-path "$TREE/Cargo.toml" -p gate --)
     # batch-job: compiles the tree's own gate, which a release older than this step lacks the subcommand of
     # outlives the log follower's $LIMIT, so the limit is never reported as the reader failing
-    GATE=(timeout "$((LIMIT + 30))" cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+    GATE=(timeout "$((LIMIT + 30))" cargo run --manifest-path "$TREE/Cargo.toml" -p gate --)
 fi
 INPUTS=(spira/metrics/grafana/ spira/metrics/alert-routes/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/grafana-load.sh gate/src/run_guard.rs)
 DRILL_INPUTS=(spira/metrics/grafana/provisioning/alerting/ spira/metrics/alert-routes/ spira/metrics/alert-drills/ spira/grafana-load.sh gate/src/alert_drill.rs gate/src/run_guard.rs)
@@ -114,7 +114,11 @@ ctr_select grafana-load "$scratch" || exit 75
 images=("$GRAFANA_IMAGE")
 [ "$drill" = 0 ] || images+=("${VM_IMAGE:?grafana-load: stack.env gives no VM_IMAGE}")
 for image in "${images[@]}"; do
-    ctr_image_present "$image" || { echo "grafana-load: could not run: $CTR_BACKEND has no $image and the fence pulls nothing" >&2; exit 75; }
+    ctr_image_present grafana-load "$image"; case $? in
+        0) ;;
+        1) echo "grafana-load: could not run: $CTR_BACKEND has no $image and the fence pulls nothing" >&2; exit 75 ;;
+        *) exit 75 ;;
+    esac
 done
 plugins="$(ctr_grafana_plugin_dir grafana-load "$VL_PLUGIN")" || exit 75
 

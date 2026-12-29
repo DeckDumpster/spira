@@ -2,7 +2,7 @@
 //! Safe while dwarves are active: installs new/changed unit files and daemon-reloads, but
 //! never restarts a running service. `landing-pass` runs this after every pass.
 //!
-//! usage: unit-ensure [--diff] [--retire]
+//! usage: unit-ensure [--diff] [--retire] [--wait-for-systemd]
 //! `--retire` also stops, disables and deletes this instance's units the release no longer ships.
 
 use install::bootstrap;
@@ -57,7 +57,10 @@ fn run_main() -> ExitCode {
     };
     let dir = bootstrap::unit_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let systemctl = RealSystemctl::from_env();
+    let mut systemctl = RealSystemctl::from_env();
+    if std::env::args().any(|a| a == release::activate::WAIT_FOR_SYSTEMD) {
+        systemctl = systemctl.waiting();
+    }
     let world_halted = bootstrap::world_halted();
     let no_suspend = |_: &str| false; // unit-ensure.sh never read ctrl.sh's suspended set either.
     let ctx = Ctx {

@@ -73,7 +73,7 @@ if [ "$rc" -eq 0 ]; then
 fi
 if [ "$rc" -eq 0 ]; then
     ours=$(git -C "$wiki" rev-parse HEAD)
-    if ! perr=$(timeout 30 git -C "$wiki" push 2>&1); then  # batch-job: network push to the brain remote
+    if ! perr=$(spira-config outside --within 30 git -C "$wiki" push 2>&1); then  # batch-job: network push to the brain remote
         rc=1
         if [ "$(git -C "$wiki" rev-parse HEAD)" = "$ours" ]; then
             git -C "$wiki" reset -q --soft "$before" && git -C "$wiki" reset -q -- "${paths[@]}" \

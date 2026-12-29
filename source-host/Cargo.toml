@@ -22,9 +22,10 @@ path = "tests/container_backend.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["deciders/integration", "install/integration", "system-paths/integration", "ports/integration", "reconciler/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-ctrl/integration", "spira-otel/integration", "spira-test-id/integration", "testkit/integration", "unit-run/integration"]
+integration = ["deciders/integration", "install/integration", "system-paths/integration", "ports/integration", "reconciler/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-ctrl/integration", "spira-otel/integration", "spira-test-id/integration", "testkit/integration", "unit-run/integration", "spira-provider-sdk/integration"]
 
 [dependencies]
+spira-provider-sdk = { path = "../spira-provider-sdk" }
 deciders = { path = "../deciders" }
 install = { path = "../install" }
 libc = "0.2"

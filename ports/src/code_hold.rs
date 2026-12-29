@@ -1,5 +1,6 @@
 //! Holds a process's own code in memory: once a page of it is used it is never evicted, so a
-//! starved disk cannot stall the process on a page it has run before. Nothing here reads a page in.
+//! starved disk cannot stall the process on a page it has run before. Linux holds a page from its
+//! first use on, so nothing here reads one in; macOS can only read all of it in and hold it.
 
 use std::fmt::Write as _;
 
@@ -183,6 +184,9 @@ pub fn held_through(regions: &[Region], held: &[Region]) -> Option<Kind> {
     through
 }
 
+#[cfg(target_os = "macos")]
+mod mac;
+
 const INFINITY: u64 = libc::RLIM_INFINITY;
 
 fn errno_text(call: &str) -> String {
@@ -201,7 +205,20 @@ fn memlock() -> Result<libc::rlimit, String> {
     Ok(lim)
 }
 
+/// The kernel's count of this process's locked memory, in bytes.
+#[cfg(target_os = "macos")]
+pub fn vm_lck() -> Result<u64, String> {
+    mac::locked(0, usize::MAX)
+}
+
+/// How much of the `len` bytes at `start` the kernel counts as locked.
+#[cfg(target_os = "macos")]
+pub fn vm_lck_of(start: usize, len: usize) -> Result<u64, String> {
+    mac::locked(start, len)
+}
+
 /// `VmLck` of `/proc/self/status`, in bytes: the kernel's count of locked memory.
+#[cfg(target_os = "linux")]
 pub fn vm_lck() -> Result<u64, String> {
     let status = std::fs::read_to_string(format!("{}/status", system_paths::PROC_SELF))
         .map_err(|e| format!("read /proc/self/status: {e}"))?;
@@ -214,6 +231,16 @@ pub fn vm_lck() -> Result<u64, String> {
 }
 
 /// Holds this process's own code: see [`hold`].
+#[cfg(target_os = "macos")]
+pub fn hold_process() -> Record {
+    let mut errors = Vec::new();
+    let mut r = hold(&mac::regions(&mut errors));
+    r.errors.extend(errors);
+    r
+}
+
+/// Holds this process's own code: see [`hold`].
+#[cfg(target_os = "linux")]
 pub fn hold_process() -> Record {
     let maps = std::fs::read_to_string(format!("{}/maps", system_paths::PROC_SELF));
     let exe = std::fs::read_link(format!("{}/exe", system_paths::PROC_SELF));
@@ -227,8 +254,18 @@ pub fn hold_process() -> Record {
     }
 }
 
+#[cfg(target_os = "linux")]
+unsafe fn lock_when_used(start: usize, len: usize) -> libc::c_long {
+    libc::syscall(libc::SYS_mlock2, start, len, libc::MLOCK_ONFAULT)
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn lock_when_used(start: usize, len: usize) -> libc::c_int {
+    libc::mlock(start as *const libc::c_void, len)
+}
+
 /// Raises the soft locked-memory limit to the hard one, then holds `regions` in order up to the
-/// limit. A page already resident is held now, any other when first used; none is read in.
+/// limit. On Linux a page already resident is held now and any other when first used.
 /// Failures go in the record; the caller carries on.
 pub fn hold(regions: &[Region]) -> Record {
     let mut errors = Vec::new();
@@ -263,18 +300,11 @@ pub fn hold(regions: &[Region]) -> Record {
     };
     let mut held = Vec::new();
     for slice in plan(regions, budget, page) {
-        // SAFETY: mlock2 only changes the residency policy of a range of this process's own mappings.
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_mlock2,
-                slice.start,
-                slice.len,
-                libc::MLOCK_ONFAULT,
-            )
-        };
+        // SAFETY: a lock only changes the residency policy of a range of this process's own mappings.
+        let rc = unsafe { lock_when_used(slice.start, slice.len) };
         if rc != 0 {
             errors.push(errno_text(&format!(
-                "mlock2({:#x}, {})",
+                "mlock({:#x}, {})",
                 slice.start, slice.len
             )));
             break;

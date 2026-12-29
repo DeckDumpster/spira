@@ -315,8 +315,6 @@ struct FakeSystemctl {
     /// The connection's state read of a unit named here fails with this, after that many reads of
     /// it have answered.
     read_fails: BTreeMap<String, (usize, String)>,
-    slow_reads: RefCell<BTreeMap<String, usize>>,
-    slow_after_restart: BTreeMap<String, usize>,
     /// Units the manager says it does not have.
     absent: BTreeSet<String>,
     /// Run at every state read that finds a unit `activating`, as the activation's wait does.
@@ -383,8 +381,6 @@ impl FakeSystemctl {
             opened: Cell::new(0),
             conn_reads: RefCell::new(vec![]),
             read_fails: BTreeMap::new(),
-            slow_reads: RefCell::new(BTreeMap::new()),
-            slow_after_restart: BTreeMap::new(),
             absent: BTreeSet::new(),
             on_activating_read: None,
             at_activating_read: RefCell::new(vec![]),
@@ -438,10 +434,6 @@ impl Events for FakeEvents<'_> {
         let sc = self.0;
         let answered = sc.reads_of(unit);
         sc.conn_reads.borrow_mut().push(unit.into());
-        if let Some(n) = sc.slow_reads.borrow_mut().get_mut(unit).filter(|n| **n > 0) {
-            *n -= 1;
-            return Err("systemd: LoadUnit: no reply within 5s".into());
-        }
         if let Some((_, e)) = sc.read_fails.get(unit).filter(|f| answered >= f.0) {
             return Err(e.clone());
         }
@@ -702,9 +694,6 @@ impl Systemctl for FakeSystemctl {
             return Err(format!("{unit}: RefuseManualStop=yes denies a restart job"));
         }
         self.restarts.borrow_mut().push(unit.into());
-        if let Some(n) = self.slow_after_restart.get(unit) {
-            self.slow_reads.borrow_mut().insert(unit.into(), *n);
-        }
         self.order.borrow_mut().push(format!("restart {unit}"));
         self.stamps
             .borrow_mut()
@@ -5067,7 +5056,7 @@ fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
     let rel = w.cfg.releases.join(A);
     exe(
         &rel.join("bin/spira-lc"),
-        "#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline\n",
+        "#!/bin/sh\nif [ -d /proc/self ]; then tr '\\0' ' ' < /proc/$PPID/cmdline; else ps -o args= -p $PPID; fi\n",
     );
     let reads = activate::RealReads(&w.cfg);
     let bounded = activate::Reads::lc_within(
@@ -6282,6 +6271,10 @@ fn run_pre_activate(
     stub(&rel.join("spira/self-test.sh"), "#!/bin/sh\nexit 0\n");
     file(&rel.join("systemd/spira-runtime.service"), "[Service]\n");
     stub(&root.join("path/spira-lc"), "#!/bin/sh\nexit 0\n");
+    stub(
+        &root.join("path/timeout"),
+        "#!/bin/sh\nshift\nexec \"$@\"\n",
+    );
     for (name, body) in layers {
         file(&root.join(name), body);
     }
@@ -10668,28 +10661,6 @@ fn activation_whose_read_fails_with(said: &str) {
     assert!(sc.restarts.borrow().is_empty());
     assert!(!w.cfg.releases.join("current").exists());
     assert_eq!(*sc.spawned_reads.borrow(), Vec::<String>::new());
-}
-
-#[test_id(tt1d3c7)]
-#[test]
-fn a_state_read_that_gets_no_answer_after_a_restart_is_asked_again_and_the_release_goes_active() {
-    let w = world_activating_a_changed_unit();
-    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.slow_after_restart
-        .insert("spira-tool-prod.service".into(), 3);
-    sc.start_budgets
-        .insert("spira-tool-prod.service".into(), Duration::from_secs(30));
-
-    let out = activate_with(&w, &sc).unwrap();
-
-    assert!(out.restarted.iter().any(|u| u == "spira-tool-prod.service"));
-    assert_eq!(sc.slow_reads.borrow()["spira-tool-prod.service"], 0);
-}
-
-#[test_id(tglfjap)]
-#[test]
-fn a_state_read_past_its_deadline_rolls_the_activation_back_naming_the_unit() {
-    activation_whose_read_fails_with("GetAll: no reply within 5s");
 }
 
 #[test_id(tjk932j)]

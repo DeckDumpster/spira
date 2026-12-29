@@ -156,7 +156,9 @@ round)
     cd "$HOME/round-work" || exit 2
     git fetch --quiet origin "+refs/heads/$ref:refs/heads/$ref" || exit 2
     git checkout --quiet --force --detach "refs/heads/$ref" || exit 2
-    cargo build -j "$(nproc)" -q --profile release -p testenv --bin testenv || exit 4
+    "#,
+    spira_config::base_dirs_words!("$PWD", "${CARGO_TARGET_DIR:-$PWD/target}"),
+    r#" cargo build -j "$(nproc)" -q --profile release -p testenv --bin testenv || exit 4
     "$tenv" --mode parallel --profile release --suites "$suites" --repeat-reason "$reason" HEAD
     rc=$?
     stage_bins || echo "round-vm: staging the binaries failed" >&2
@@ -164,16 +166,18 @@ round)
 workspace)
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
     cd "$d" || exit 2
-    CARGO_TARGET_DIR="$HOME/attr-target" cargo build -j "$(nproc)" -q --profile release --workspace --config profile.release.incremental=false >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
+    "#,
+    spira_config::base_dirs_words!("$PWD", "$HOME/attr-target"),
+    r#" CARGO_TARGET_DIR="$HOME/attr-target" cargo build -j "$(nproc)" -q --profile release --workspace --config profile.release.incremental=false >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     echo "ok 0 0 - - - 0" > "$SPIRA_BATCH_RESULTS/workspace-build.result"
     cd "$HOME" && rm -rf "$d"
     exit 0 ;;
 unit)
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
     cd "$d" || exit 2
     scope_of unit
     [ -f "$HOME/round-nextest.toml" ] || { echo "round-vm: no round-nextest.toml on this VM: the round's unit tier has not run here" >&2; exit 2; }
@@ -194,7 +198,7 @@ unit)
 integration)
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
     cd "$d" || exit 2
     scope_of integration
     [ -f "$HOME/round-nextest.toml" ] || { echo "round-vm: no round-nextest.toml on this VM: the round's unit tier has not run here" >&2; exit 2; }
@@ -271,9 +275,11 @@ lint)
     [ "${#gated[@]}" -ne 0 ] || { echo "round-vm: the round's members cannot be read: the lint probe does not judge without them" >&2; exit 2; }
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
     cd "$d" || exit 2
-    CARGO_TARGET_DIR="$HOME/attr-target" cargo build -j "$(nproc)" -q --profile release --locked -p spira-lint --config profile.release.incremental=false >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
+    "#,
+    spira_config::base_dirs_words!("$PWD", "$HOME/attr-target"),
+    r#" CARGO_TARGET_DIR="$HOME/attr-target" cargo build -j "$(nproc)" -q --profile release --locked -p spira-lint --config profile.release.incremental=false >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     "$HOME/attr-target/release/spira-lint" --root "$d" --base origin/base --deny-list "$SPIRA_TEST_DENY_LIST" "${gated[@]}" >&2
     rc=$?
     cd "$HOME" && rm -rf "$d"
@@ -283,7 +289,7 @@ lint)
 artifacts|dev)
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
     cd "$d" || exit 2
     if [ "$build" = artifacts ]; then
         "$tenv" --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" --repeat-reason "$reason" HEAD "$d"
@@ -777,6 +783,15 @@ mod tests {
         (rc, made, ran)
     }
 
+    /// The `SPIRA_` variables an `env` dump names; a value that mentions one is not a leak.
+    fn spira_names(env: &str) -> Vec<&str> {
+        env.lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(name, _)| name)
+            .filter(|name| name.contains("SPIRA_"))
+            .collect()
+    }
+
     fn attr_job_env(
         d: &TempDir,
         build: &str,
@@ -818,7 +833,7 @@ mod tests {
             testkit::write_exe(home.join("round-work/target/release/testenv"), "#!/bin/bash\necho \"$*\" >> \"$HOME/testenv.calls\"; [ ! -e \"$HOME/listing-fails\" ] || exit 1; for a in \"$@\"; do sed -n \"s/^$a //p\" \"$HOME/test-bins\" 2>/dev/null; done; exit 0\n");
         }
         stub("cargo", &format!("echo \"$*\" >> \"$HOME/cargo.calls\"; case \"$*\" in \"build --profile unittest\"*) env > \"$HOME/build.env\"; [ ! -e \"$HOME/build-fails\" ]; exit $?;; esac; echo \"$*\" > \"$HOME/cargo.args\"; env > \"$HOME/cargo.env\"; {said}exit {cargo_rc}"));
-        let status = std::process::Command::new(system_paths::BIN_BASH)
+        let status = std::process::Command::new("bash")
             .args([
                 "-c",
                 REMOTE_ATTR_SCRIPT,
@@ -832,8 +847,12 @@ mod tests {
                 "",
             ])
             .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), testkit::script_path()),
+            )
             .env("HOME", &home)
+            .env("TMPDIR", d.path())
             .status()
             .unwrap();
         let ran = fs::read_to_string(home.join("cargo.args")).unwrap_or_default();
@@ -843,7 +862,10 @@ mod tests {
                 ran.contains("--lib --bins"),
                 "the unit phase's targets: {ran}"
             );
-            assert!(!env.contains("SPIRA_"), "a scrubbed environment: {env}");
+            assert!(
+                spira_names(&env).is_empty(),
+                "a scrubbed environment: {env}"
+            );
         }
         (
             status.code().unwrap(),
@@ -851,6 +873,28 @@ mod tests {
             ran,
             env,
         )
+    }
+
+    /// The mirror is a directory here, and copying its files races whatever is writing to it.
+    #[test_id(t3p6xqt)]
+    #[test]
+    fn no_attribution_clone_copies_the_mirrors_files() {
+        let clones: Vec<&str> = REMOTE_ATTR_SCRIPT
+            .lines()
+            .filter(|l| l.trim_start().starts_with("git clone "))
+            .collect();
+        assert!(!clones.is_empty());
+        assert!(
+            clones.iter().all(|l| l.contains(" --no-local ")),
+            "{clones:?}"
+        );
+    }
+
+    #[test_id(trv2sex)]
+    #[test]
+    fn a_leaked_spira_variable_is_named_and_a_value_that_mentions_one_is_not() {
+        let env = "DEPS=CARGO_MANIFEST_DIR,SPIRA_HOME\nSPIRA_HOME=/h\n";
+        assert_eq!(spira_names(env), ["SPIRA_HOME"]);
     }
 
     #[test_id(twf96dt)]
@@ -877,7 +921,7 @@ mod tests {
                     .any(|l| l.starts_with("PATH=") && l.contains(&format!("{dir}/bin"))),
                 "{build}: {env}"
             );
-            assert!(!env.contains("SPIRA_"), "{build}: {env}");
+            assert!(spira_names(&env).is_empty(), "{build}: {env}");
             assert!(
                 env.lines()
                     .any(|l| l.starts_with("CARGO_TARGET_DIR=") && l.ends_with("home/attr-target")),
@@ -894,12 +938,13 @@ mod tests {
         let run = |suites: &str, options: &str| {
             let d = TempDir::new();
             fs::create_dir_all(d.path().join("bin")).unwrap();
-            testkit::write_exe(
+            testkit::write_exe_answering(
                 d.path().join("bin/docker"),
                 &format!(
                     "#!/bin/bash\n[ \"$3\" = run ] && echo '50000 100000' || echo '{options}'\n"
                 ),
             );
+            testkit::write_exe(d.path().join("bin/busybox"), "#!/bin/bash\n");
             testkit::write_exe(
                 d.path().join("bin/declare-daemon"),
                 &format!("#!/bin/bash\n{declare}\n"),

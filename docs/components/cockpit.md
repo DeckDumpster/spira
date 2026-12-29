@@ -61,7 +61,8 @@ or `rebuild`.
 
 ## The Concierge session
 
-`concierge.sh` owns the Concierge's lifetime. `start` composes the brief: the Concierge rune (the persona
+`concierge.sh`, a shim over the [`concierge`](../../concierge/README.md) program, owns the Concierge's
+lifetime. `start` composes the brief: the Concierge rune (the persona
 prompt) with its placeholders filled, followed by the statute book in force. It refuses to start on a
 missing rune, an empty statute book or an unfilled placeholder. It then writes a launcher script and starts
 the client inside a tmux session on the concierge socket, as a transient systemd unit so it outlives the
@@ -80,7 +81,8 @@ it:
 
 `concierge.sh wake "<text>"` types a line into the Concierge's prompt. It looks at the pane twice, a moment
 apart, and exits 75 without typing when the input line is not empty or the cursor moved, so it never
-interleaves with the operator's typing. `status`, `attach`, `here`, `brief` and `stop` do what they say. The
+interleaves with the operator's typing. The faint example the client shows on an empty line does not count
+as text. `stop` returns once the client has ended. `status`, `attach`, `here` and `brief` do what they say. The
 scheduler's `concierge.ensure` task starts `concierge.service` (`concierge.sh start`) when the session is
 gone or one of its inputs changed.
 
@@ -112,6 +114,12 @@ program that parses the snapshot.
    draws it as a foldable tree. `loom` draws the same `View` as a web page.
    `health once [rows [cols]]` prints that same tree once, at the size asked, from the same document and
    the pane's saved fold state.
+
+The pane's last section, COST, is what the units that ended in the last hour used: processor time and disk
+bytes for Spira's own, sessions, tests and builds, as total/per bead being worked, or totals alone when none is.
+`unit-run` reads each unit's counters once, as it ends, and publishes the sums retained on `cost/units`.
+A service still running is not in them. The request's live count of file and folder operations is not delivered: no counter a unit ends with gives
+them, so they show `?`.
 
 A reader always knows how old its data is: each file is written only when what it shows changes (a heartbeat
 or a repeated rate-limit reading is written only before the copy on file would mislead), and one
@@ -159,6 +167,7 @@ findings and a coverage ledger.
 |---|---|---|
 | `cockpit` | The crate `cockpit/ops` (`cockpit-ops`). The layout (`layout`, `rebuild`), the ops pane (`lc-view`), the ops document's reads, `reply` / `resolve`, and the unstarted `health` renderer; plus the tmux scripts | [cockpit/ops/README.md](../../cockpit/ops/README.md) |
 | `cockpit-collect` | The probes and the tier machinery that produce the cockpit snapshot | [cockpit-collect/README.md](../../cockpit-collect/README.md) |
+| `concierge` | The program behind `concierge.sh`: starts, rotates, wakes and stops the Concierge session | [concierge/README.md](../../concierge/README.md) |
 | `ctx-meter` | Duration and clock-time formats, write-by-rename and the client's project-directory name | [ctx-meter/README.md](../../ctx-meter/README.md) |
 | `cr` | Code review draws, from pick to findings | [cr/README.md](../../cr/README.md) |
 | `margin-client` | The client library for the Margin reader | [margin-client/README.md](../../margin-client/README.md) |

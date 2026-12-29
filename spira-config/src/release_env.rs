@@ -125,7 +125,7 @@ pub fn dwarf_unit_env() -> Result<Vec<(String, String)>, String> {
         (crate::RELEASE_ENV.to_string(), release.clone()),
         (
             "PATH".to_string(),
-            format!("{release}/bin:{release}/spira:/usr/local/bin:/usr/bin:/bin"),
+            crate::release_path_with_env_and_tail(&release, &crate::spira_env_bin(&home), "")?,
         ),
         ("HOME".to_string(), home),
         (

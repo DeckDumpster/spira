@@ -82,6 +82,9 @@ pub fn fresh(keys: &[String]) -> Result<BTreeMap<String, String>, String> {
 /// it on by name (a production-locator guard) rather than read it.
 pub const TOML_ENV: &str = spira_provider_sdk::env_names::TOML;
 
+/// The variable naming the harness install a child tool reads.
+pub const HOME_ENV: &str = "SPIRA_HOME";
+
 /// The spec `$SPIRA_TOML` names — one file, or `base:override` layers — for a caller that must
 /// HAND it on (a rendered unit, a launched process) rather than read it: the only door onto the
 /// spec's location (spira-config is the only door onto spira.toml). Unset is a refusal.

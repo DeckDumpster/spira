@@ -38,6 +38,10 @@ never named again, so its value is cleared with an empty retained publish when t
 of one-off units the manager no longer lists. The values of long-lived units and of reused transient names are
 never cleared. Readers treat a clearing as a withdrawal, not an end.
 
+**Topic:** `cost/units`, retained: `spira_pub::costs::Costs`, the processor time and disk bytes of the runs
+that ended in the last hour, summed by minute of end and by whose work the unit did. A restart rebuilds it
+from the stored rows.
+
 **Metrics:** `spira_unit_runs` (count) and `spira_unit_run_seconds`, labelled `unit` and `result`. Transient
 unit names of the form `run-r<hex>.service` are collapsed to `run-*.service` in the label.
 

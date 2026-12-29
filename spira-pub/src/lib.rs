@@ -11,6 +11,7 @@ extern crate spira_test_id;
 
 pub mod cli;
 pub mod cockpit;
+pub mod costs;
 pub mod link;
 pub mod noverdict;
 mod publisher;

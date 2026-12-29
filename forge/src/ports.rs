@@ -36,6 +36,12 @@ pub trait Gh {
     /// Same, but stdin is `input` (when given) and stdout+stderr are merged — bash's
     /// `branch-protect` (`2>&1`) and `pr-create` (body on stdin) shape.
     fn call_merged(&self, repo: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> GhOut;
+
+    /// [`Gh::call`] for a write: production sends it through the door (`spira_config::outside`).
+    fn change(&self, repo: Option<&Path>, args: &[&str]) -> GhOut;
+
+    /// [`Gh::call_merged`] for a write.
+    fn change_merged(&self, repo: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> GhOut;
 }
 
 /// A program run as a plain subprocess (the artifact-zip Python reader, `gh api` for a

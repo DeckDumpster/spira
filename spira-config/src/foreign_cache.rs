@@ -171,7 +171,7 @@ mod tests {
         if child == 0 {
             // SAFETY: as above.
             unsafe {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                spira_provider_sdk::host::die_with_parent();
                 libc::pause();
                 libc::_exit(0);
             }

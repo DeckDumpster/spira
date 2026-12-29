@@ -29,7 +29,7 @@ The tasks that drive them:
 
 | Task | Cadence | Library | Carried state |
 |---|---|---|---|
-| `intake.gh` | an issue delivery; no period | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `last_ok_hour` |
+| `intake.gh` | an issue delivery, and the changes below; no period | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `last_ok_hour` |
 | `intake.gh_closeout` | `SPIRA_RUNTIME_GH_CLOSEOUT_SECS` (default 120) | `gh_intake::closeout` | None |
 | `intake.filings` | `SPIRA_RUNTIME_INTAKE_FILINGS_SECS` (default 600) | `filings_collect` | `beads`, `applied`, `alarmed` |
 | `watch.runtime` | A change under `lifecycle/` or to a land ref, the day a pinned line ends, and a 6 hour poll of the upstream tables | the `watch.runtime` decider | `ledger`: (repository, runtime) to bead id; `upgrades`: (repository, kind) to the open upgrade job and the next deadline |
@@ -44,6 +44,12 @@ records the writes it would have made without making them.
 has a GitHub remote. If the world is halted (the file `<run>/world.halted` exists) the probe returns an empty
 snapshot and the tick does nothing.
 
+**Wakes.** Besides a delivery: `github-refs/watermark`, which moves with the planning watermark when a
+write changes an item's GitHub reference, or the labels or settling of an item that carries one;
+`gh-closeout/`; `world/state`; the repository map and the config files; `<run>/intake-gh-started`, written
+when the observe's program starts with nothing read; a due the task armed; and a filing refusal newly held.
+A lifecycle change, a lease renewal among them, is not one. No turn lists the store's items.
+
 **Read.** For each target the probe fetches every open issue through `gh_intake::logic::fetch_open_issues`,
 using a forge App token minted once per probe by `broker token`. It then gathers, inside the probe, every
 answer the decision will need, so that `decide` makes no calls:
@@ -52,8 +58,9 @@ answer the decision will need, so that `decide` makes no calls:
   `github-untrusted:<slug>#<n>`), one point lookup each through the store's `content ref` verb;
 - for each such issue, the trust answer: whether the author has access, or who applied `spira:accept` and
   whether that login has access, and whether a login's organisation membership is hidden;
-- for each reopened issue the decider names as having all its beads terminal (it reads their lifecycle rows
-  as a declared fact, whose ids it carries from the turn that first saw the reopen), the reopen event,
+- for each reopened issue whose beads are all terminal (the decider reads their lifecycle rows
+  as a declared fact, whose ids it carries from the turn that first saw the reopen, and hands to the
+  probe, which finds the settled ones), the reopen event,
   the reopen actor's access and the comments since the close;
 - for each issue that was open last tick and is missing now, how it closed (at most 30 lookups per probe, and
   none started more than 45 s after the first).
