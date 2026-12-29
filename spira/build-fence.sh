@@ -154,7 +154,7 @@ stream="$CARGO_TARGET_DIR/build-fence.$$.json"
 errs="$CARGO_TARGET_DIR/build-fence.$$.err"
 trap 'rm -f "$stream" "$errs"' EXIT
 # The release in force starts this with no CARGO_BUILD_JOBS; require it once one that hands it over is.
-"$CARGO_BIN" check -j "${CARGO_BUILD_JOBS:-6}" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json >"$stream" 2>"$errs"; rc=$?
+"$CARGO_BIN" check -j "${SPIRA_GATE_JOBS:-${CARGO_BUILD_JOBS:-6}}" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json >"$stream" 2>"$errs"; rc=$?
 # `work checks` reads from it what this row recompiled.
 [ ! -f "$CARGO_TARGET_DIR/spira-row-units" ] || cat "$stream" >> "$CARGO_TARGET_DIR/spira-row-units"
 if [ "$rc" -ne 0 ]; then
