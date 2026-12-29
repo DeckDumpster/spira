@@ -287,6 +287,9 @@ pub fn has_build_spec(text: &str) -> bool {
 /// GitHub closeout reads it so such a request's settlement stays off the issue.
 pub const FILED_THROUGH_BEAD_KEY: &str = "filed_through_bead";
 
+/// Item metadata key naming who filed it; absent when the filing could not tell.
+pub const FILED_BY_KEY: &str = "filed_by";
+
 /// The line gh-intake puts ahead of the issue text it quotes: a body holding it has an issue behind it.
 pub use drafts::issue::epic::{UNTRUSTED_FENCE_END, UNTRUSTED_FENCE_LINE};
 

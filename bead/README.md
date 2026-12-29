@@ -60,7 +60,7 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    `--submitted` has nothing left to build and does not.
 
 The cover sheet (`sheet.rs`) is Skuld's addition to the same item: expected, done when, limits, what it waits
-for, priority and a verdict of ready, question or no. It is kept as metadata, shown above the request, which
+for, priority and a verdict of ready, question, question for the operator, or no. It is kept as metadata, shown above the request, which
 is never rewritten. A ready item goes to the builders.
 
 The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A lane
