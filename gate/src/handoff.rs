@@ -142,21 +142,12 @@ fn take_into(
     let altered = std::cell::Cell::new(0);
     let clean = |beside: &Path| {
         altered.set(warm::remove_altered_copies(beside).map_err(|e| named(beside, e))?);
-        let done = Command::new("bash")
-            .arg(
-                work.join("spira")
-                    .join(spira_config::build_dir::CLEAN_SCRIPT),
-            )
-            .arg(work)
-            .env("CARGO_TARGET_DIR", beside)
-            .envs(spira_config::release_env::child_path_env_for_process())
-            .stdout(Stdio::null())
-            .counted()
-            .status() // batch-job: the selective clean, under the round's own cap
-            .map_err(|e| format!("the selective clean: {e}"))?;
-        done.success()
-            .then_some(())
-            .ok_or_else(|| format!("the selective clean failed ({done})"))
+        let path = std::env::var("PATH").map_err(|e| format!("PATH: {e}"))?;
+        let script = work
+            .join("spira")
+            .join(spira_config::build_dir::CLEAN_SCRIPT);
+        spira_config::build_dir::clean(&script, work, beside, &path, false, "round", Some(repo))
+            .map(drop)
     };
     let usable = |commit: &str| holds(work, from, commit);
     match warm::warm_start_keeping(root, repo, &dest, work, &clean, &usable) {
