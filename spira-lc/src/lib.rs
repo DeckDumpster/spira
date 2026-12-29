@@ -637,16 +637,15 @@ pub fn run_cli() -> i32 {
     }
     if let Some((mut code, mut out)) = client::try_socket(&args) {
         // A release waits out the outside changes already let through.
-        while args == ["lease", "release"] {
-            let Some(secs) = lease::served::release_wait(&out) else {
-                break;
-            };
-            eprintln!("{out}");
-            std::thread::sleep(std::time::Duration::from_secs(secs));
-            let Some(again) = client::try_socket(&args) else {
-                break;
-            };
-            (code, out) = again;
+        if args == ["lease", "release"] {
+            while let Some(secs) = lease::served::release_wait(&out) {
+                eprintln!("{out}");
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                let Some(again) = client::try_socket(&args) else {
+                    break;
+                };
+                (code, out) = again;
+            }
         }
         spira_store::lc_call::print_answer(code, &out);
         return code;

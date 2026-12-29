@@ -434,7 +434,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         "writes what it refuses to lease.log in the run directory",
         &mut || {
             // A request with no holder behind it is refused and logged.
-            let (code, _) = crate::lease::served::verb(&["outside".into(), "a push".into()]);
+            let (_, _) = crate::lease::served::verb(&["outside".into(), "a push".into()]);
             let log = run.join(crate::lease::served::LOG);
             let end = Instant::now() + FAILSAFE;
             loop {

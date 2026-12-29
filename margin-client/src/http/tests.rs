@@ -687,7 +687,7 @@ fn with_a_lease_and_no_lc_serve_a_write_is_refused_and_a_read_still_goes() {
         ],
     );
     let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
-    spira_config::process::with_fresh(|| {
+    let ran = spira_config::process::with_fresh(|| {
         let (base, served) = serve_once("{}");
         let m = client(&dir, &base);
         let refused = m.close("c1").unwrap_err();
@@ -695,4 +695,5 @@ fn with_a_lease_and_no_lc_serve_a_write_is_refused_and_a_read_still_goes() {
         let _ = m.collection("c1");
         assert!(served.join().unwrap().starts_with("GET "));
     });
+    ran.unwrap();
 }

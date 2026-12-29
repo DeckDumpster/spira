@@ -48,7 +48,7 @@ fn admit(what: &str) -> io::Result<()> {
     // is no installation to hold one.
     let url = match cfg("SPIRA_LEASE_URL") {
         Ok(url) => url,
-        Err(_) if std::env::var_os("SPIRA_TOML").is_none() => return Ok(()),
+        Err(_) if crate::process::spec().is_err() => return Ok(()),
         Err(why) => {
             return Err(io::Error::other(format!(
                 "outside change not made, lease_url is unreadable: {why}"
