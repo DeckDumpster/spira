@@ -1,8 +1,8 @@
-//! spira-world — shared primitives for `world.sh`, `dwarves.sh` and `slay.sh` (DESIGN.md).
+//! spira-world — shared primitives for `world`, `dwarves` and `slay` (DESIGN.md).
 //!
-//! Three tools, one crate, because `world.sh stop` slays dwarves the same way `slay.sh` does,
-//! `world.sh start` reads suspensions the same way `ctrl.sh` (now `spira-ctrl`) does, and
-//! `dwarves.sh status` counts live dwarves the same way `world.sh status` does — in bash these
+//! Three tools, one crate, because `world stop` slays dwarves the same way `slay` does,
+//! `world start` reads suspensions the same way `ctrl.sh` (now `spira-ctrl`) does, and
+//! `dwarves status` counts live dwarves the same way `world status` does — in bash these
 //! were three separate re-derivations (the exact drift lib.sh's own comments warn about);
 //! in Rust they are one function each, called from three binaries.
 
@@ -61,7 +61,7 @@ pub fn instance() -> Result<String, String> {
 
 /// The declared harness home (`SPIRA_HOME`, else `$SPIRA_RELEASE/spira`) when it holds `lib.sh`.
 /// Needed only by the seams that call into lib.sh (slay's work destruction, dwarves' lane
-/// report) — `world.sh` and `ctrl.sh` proper never need it.
+/// report) — `world` and `ctrl.sh` proper never need it.
 pub fn locate_home() -> Option<PathBuf> {
     resolve_home().ok().filter(|h| h.join("lib.sh").is_file())
 }

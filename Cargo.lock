@@ -2531,6 +2531,7 @@ name = "release"
 version = "0.1.0"
 dependencies = [
  "file-watch",
+ "launchd-units",
  "libc",
  "runtime",
  "rustc-demangle",

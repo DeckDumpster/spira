@@ -1,4 +1,4 @@
-//! The live dwarf lines `dwarves.sh status` prints: the split the scheduler's call pass counted.
+//! The live dwarf lines `dwarves status` prints: the split the scheduler's call pass counted.
 
 use unit_model::fleet::{Class, Split};
 

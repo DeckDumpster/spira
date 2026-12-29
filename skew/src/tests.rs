@@ -279,7 +279,7 @@ impl World for Fake {
         if *self.mail_ok.borrow() {
             Ok(())
         } else {
-            Err("mail.sh failed".into())
+            Err("mail failed".into())
         }
     }
     fn now_stamp(&self) -> String {
@@ -888,7 +888,7 @@ fn a_mailer_that_refuses_is_reported_with_its_output_and_the_finding_still_exits
     assert_eq!(check(&f, true), EXIT_FINDING);
     let out = f.stdout_joined();
     assert!(
-        out.contains("escalation failed") && out.contains("mail.sh failed"),
+        out.contains("escalation failed") && out.contains("mail failed"),
         "{out}"
     );
     assert!(!out.contains("skew: escalated"), "{out}");

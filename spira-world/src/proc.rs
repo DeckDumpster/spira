@@ -28,7 +28,7 @@ pub fn live_workers(table: &[(u32, Vec<u8>)], worker_paths: &[&str]) -> Vec<Stri
     out
 }
 
-/// Is `unit` one of the work services `world.sh stop` excludes deliberately: the query
+/// Is `unit` one of the work services `world stop` excludes deliberately: the query
 /// engine behind the operator's dashboard (`spira-loom[-<instance>]`). Pure string matching.
 pub fn is_excluded_work_service(unit: &str, instance_suffix: &str) -> bool {
     unit == "spira-loom.service" || unit == format!("spira-loom{instance_suffix}.service")

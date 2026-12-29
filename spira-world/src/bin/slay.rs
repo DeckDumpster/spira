@@ -1,4 +1,4 @@
-//! slay.sh — stop one dwarf cleanly and make its bead say what is true. Replaces
+//! slay — stop one dwarf cleanly and make its bead say what is true. Replaces
 //! spira/slay.sh (bash).
 //!
 //! The decisions, the arguments and every refusal are `spira_world::slay`, behind ports; this
@@ -364,14 +364,14 @@ fn main() {
     let run =
         spira_world::spira_run().unwrap_or_else(|e| fatal(&format!("spira: FATAL slay: {e}")));
     let submitted_label = spira_config::process::cfg("SPIRA_SUBMITTED_LABEL")
-        .unwrap_or_else(|e| fatal(&format!("slay.sh: FATAL: {e}")));
+        .unwrap_or_else(|e| fatal(&format!("slay: FATAL: {e}")));
     let home = spira_world::locate_home().unwrap_or_else(|| {
-        fatal("slay.sh: cannot locate lib.sh — the bead's claim, note and work were NOT touched")
+        fatal("slay: cannot locate lib.sh — the bead's claim, note and work were NOT touched")
     });
     let store =
         spira_config::process::cfg("SPIRA_DB").unwrap_or_else(|e| format!("(unresolved: {e})"));
     let world =
-        hel::verbs::real_world(None).unwrap_or_else(|e| fatal(&format!("slay.sh: FATAL: {e}")));
+        hel::verbs::real_world(None).unwrap_or_else(|e| fatal(&format!("slay: FATAL: {e}")));
     let registry = spira_config::repos::Registry::from_env(env::vars().collect(), &home);
 
     let git = RealGit { world };

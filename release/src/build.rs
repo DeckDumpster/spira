@@ -324,6 +324,9 @@ pub(crate) fn assemble(stage: &Path, dir: &Path, a: &Assembly) -> Result<Assembl
     // every compat name in bin/ and spira/ — this was the one path (`queue land-local` →
     // `release build --bin-dir`) that never did.
     crate::compat::link(stage, &bin_dir)?;
+    if cfg!(target_os = "macos") {
+        launchd_units::make_systemd_links(stage).map_err(|e| format!("{sha}: {e}"))?;
+    }
 
     // MODEL-BIN (sp-zf4q3): the one release directory the model's restricted PATH names —
     // only `work`, linked to ../bin/work — so no tool in bin/ that calls bd is reachable by

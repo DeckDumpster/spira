@@ -32,15 +32,15 @@
 #   4. Fetch the release tarball from the forge.
 #   5. Check DB migration compatibility before drain.
 #   7. Pre-deploy health check: run doctor; refuse if any FAIL (pre-existing issue, not release).
-#   8. world.sh drain — wait for live dwarves to finish; refuse if they do not.
+#   8. world drain — wait for live dwarves to finish; refuse if they do not.
 #      With --force: drain --timeout 0, then slay each live dwarf (--keep-work --reopen).
 #   9. Write SPIRA_PROD to spira.conf before restarting services.
 #  10. release install-tarball — unpack, atomic symlink swap, daemon-reload, restart units.
 #  11. activated release's install.sh — re-render unit files with SPIRA_HOME and SPIRA_PROD
 #      set to the release, so unit ExecStart paths are not stamped from the invoking directory.
 #  12. layout ensure.
-#  13. world.sh resume.
-#  14. Health check: world.sh status, doctor, skew check.
+#  13. world resume.
+#  14. Health check: world status, doctor, skew check.
 #      On failure: restore prior state, restart, resume, exit 1 naming what failed.
 #
 # EXIT
@@ -68,7 +68,7 @@ fi
 _SC="${SPIRA_SYSTEMCTL:-systemctl}"
 # Sibling tools by bare name on the launcher's PATH (sp-gypjk); systemd/ and cockpit/ are
 # not on that PATH, so those two stay addressed relative to this tree.
-_WORLD="${SPIRA_WORLD_SH:-world.sh}"
+_WORLD="${SPIRA_WORLD_SH:-world}"
 # release install-tarball (sp-jsnbm) replaces activate.sh: unpack, atomic symlink swap,
 # daemon-reload, restart. SPIRA_ACTIVATE_SH keeps its name (a test double's own binary,
 # not necessarily named "release") but now takes the subcommand as its own first argument.
@@ -80,11 +80,7 @@ _INSTALL="${SPIRA_INSTALL_SH:-units-install}"
 _COCKPIT="${SPIRA_COCKPIT_LAYOUT_SH:-layout}"
 _DOCTOR="${SPIRA_DOCTOR_SH:-doctor}"
 _SKEW="${SPIRA_SKEW_SH:-skew}"
-_SLAY="${SPIRA_SLAY_SH:-slay.sh}"
-# ctrl.sh is now the `ctrl` binary (sp-6onps); world.sh and slay.sh keep their bare .sh
-# names (a release-packaging symlink over the `world`/`slay` binaries) because the
-# Concierge's own persona text and skills call them by that exact name — ctrl.sh had no
-# such prose surface, so it moved with the rest of the fleet.
+_SLAY="${SPIRA_SLAY_SH:-slay}"
 _CTRL="${SPIRA_CTRL_SH:-ctrl}"
 
 # Save the pre-deploy production directory; first-deploy rollback restores units here.
@@ -283,9 +279,9 @@ if [ "$dry_run" = 1 ]; then
     printf 'deploy: would install asset: %s.tar.gz\n' "$release_stem"
     printf 'deploy: would check DB migration compatibility\n'
     if [ "$force" = 1 ]; then
-        printf 'deploy: would world.sh drain --timeout 0, then slay live dwarves (--force)\n'
+        printf 'deploy: would world drain --timeout 0, then slay live dwarves (--force)\n'
     else
-        printf 'deploy: would world.sh drain\n'
+        printf 'deploy: would world drain\n'
     fi
     printf 'deploy: would update spira.toml: SPIRA_PROD=%s/current/spira\n' "$SPIRA_RELEASES"
     printf 'deploy: would release install-tarball %s.tar.gz\n' "$release_stem"
@@ -314,7 +310,7 @@ if [ "$dry_run" = 1 ]; then
     printf 'deploy: would units-install (re-render units with SPIRA_PROD=%s/current/spira)\n' \
         "$SPIRA_RELEASES"
     printf 'deploy: would layout ensure\n'
-    printf 'deploy: would world.sh resume\n'
+    printf 'deploy: would world resume\n'
     printf 'deploy: would run health checks\n'
     exit 0
 fi

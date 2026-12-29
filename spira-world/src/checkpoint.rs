@@ -1,5 +1,5 @@
-//! Checkpoint holds across a `world.sh stop`: a dwarf slain by the stop leaves its bead under
-//! a `wait` hold with a `checkpoint-until:` reason, and `world.sh start` lifts them.
+//! Checkpoint holds across a `world stop`: a dwarf slain by the stop leaves its bead under
+//! a `wait` hold with a `checkpoint-until:` reason, and `world start` lifts them.
 
 use serde_json::Value;
 use spira_store::lc_call::LcClient;

@@ -233,7 +233,7 @@ pub fn lift(run: &Path, id: &str, by: LiftedBy, at_ms: u64) -> Result<Lift, Stri
     Ok(lift)
 }
 
-/// The one-line description of the held slots, for `dwarves.sh status`; `None` with no hold.
+/// The one-line description of the held slots, for `dwarves status`; `None` with no hold.
 pub fn status_line(holds: &[Hold], band: &BandRead) -> Option<String> {
     let oldest = holds.first()?;
     let secs = oldest.placed_at_ms / 1000;

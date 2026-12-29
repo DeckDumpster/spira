@@ -882,8 +882,8 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         p.ready.insert(r.name.clone(), r.ready);
     }
     let world_gate = match w.world {
-        World::Halted => Some("halted — not calling (world.sh start to lift)".to_string()),
-        World::Draining => Some("draining — not calling (world.sh resume to lift)".to_string()),
+        World::Halted => Some("halted — not calling (world start to lift)".to_string()),
+        World::Draining => Some("draining — not calling (world resume to lift)".to_string()),
         World::Running => w
             .skew
             .as_ref()

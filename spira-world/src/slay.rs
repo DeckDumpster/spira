@@ -12,9 +12,9 @@ use spira_pub::report::Reporter;
 pub const DEFAULT_WHY: &str = "slain by the operator";
 
 pub fn usage_text() -> &'static str {
-    r#"slay.sh — stop one dwarf cleanly and make its bead say what is true.
+    r#"slay — stop one dwarf cleanly and make its bead say what is true.
 
-  slay.sh --bead <id> [--why "<text>"] [--keep-work] [--overload] [--close "<reason>" | --reopen]
+  slay --bead <id> [--why "<text>"] [--keep-work] [--overload] [--close "<reason>" | --reopen]
 
 REQUIRED
   --bead <id>        The bead whose dwarf is to be stopped. Must exist in SPIRA_DB;
@@ -26,7 +26,7 @@ OPTIONAL
   --keep-work        Leave the branch and worktree exactly as they are.
   --overload         The slay is to lower the load: also place one overload hold, which takes
                      one slot out of the builder pool until a host/pressure reading has cpu
-                     and io both not over (or `dwarves.sh lift <hold>`). Without it no hold
+                     and io both not over (or `dwarves lift <hold>`). Without it no hold
                      is placed.
   --close "<reason>" Close the bead with this reason instead of releasing it.
   --reopen           Release the bead as open and unassigned. This is the default.
@@ -87,9 +87,9 @@ impl ArgError {
     /// What goes to stderr.
     pub fn message(&self) -> String {
         match self {
-            ArgError::Usage(m) => format!("slay.sh: {m}\n{}", usage_text()),
+            ArgError::Usage(m) => format!("slay: {m}\n{}", usage_text()),
             ArgError::Positional(w) => format!(
-                "slay.sh: unexpected argument \"{w}\" — this tool takes named arguments only.\nslay.sh: the bead goes in --bead, a reason goes in --why.\n"
+                "slay: unexpected argument \"{w}\" — this tool takes named arguments only.\nslay: the bead goes in --bead, a reason goes in --why.\n"
             ),
         }
     }
@@ -306,12 +306,12 @@ pub fn slay_with(ctx: &Ctx, p: &Ports, holds: &dyn Holds, a: &Args, overload: bo
     match holds.place(&a.id) {
         Ok(hold) => {
             let mut r = slay(ctx, p, a);
-            r.out.insert(0, format!("hold: {hold} placed — one slot stays empty until host/pressure clears (dwarves.sh lift {hold})"));
+            r.out.insert(0, format!("hold: {hold} placed — one slot stays empty until host/pressure clears (dwarves lift {hold})"));
             r
         }
         Err(e) => Report {
             err: vec![format!(
-                "slay.sh: could not place the overload hold: {e} — nothing was slain"
+                "slay: could not place the overload hold: {e} — nothing was slain"
             )],
             code: 1,
             ..Report::default()
@@ -326,12 +326,12 @@ pub fn slay(ctx: &Ctx, p: &Ports, a: &Args) -> Report {
     let found = p.beads.view(id).map(|v| v.id).unwrap_or_default();
     if found != id {
         r.err.push(format!(
-            "slay.sh: no bead {id} in {} — refusing to act",
+            "slay: no bead {id} in {} — refusing to act",
             ctx.store
         ));
         if !found.is_empty() {
             r.err.push(format!(
-                "slay.sh: the store answered with {found} instead (prefix match)"
+                "slay: the store answered with {found} instead (prefix match)"
             ));
         }
         r.code = 2;

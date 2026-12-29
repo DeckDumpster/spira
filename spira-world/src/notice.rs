@@ -1,4 +1,4 @@
-//! Deadline notices to live dwarves across a `world.sh stop`/`drain`.
+//! Deadline notices to live dwarves across a `world stop`/`drain`.
 //!
 //! The notice rides the same channel `bead.sh amend` uses: a message into the dwarf's
 //! mailbox, which its PostToolUse hook hands to the working session.

@@ -146,7 +146,7 @@ Checks that follow the claim, each of which releases the bead without charging a
 - a hold placed between the ready read and the claim (a directed claim keeps holds instead);
 - a rune that requires a build spec on a bead without one, and the rejection-escalation gate;
 - another live process with its working directory inside the bead's worktree;
-- the world-stop label: with other dwarves live the claim is released; otherwise `world.sh stop` runs and
+- the world-stop label: with other dwarves live the claim is released; otherwise `world stop` runs and
   the world is started again on every exit path, including one before the teardown is armed. Counting the
   live peers removes any identity file whose process is gone;
 - a `repo:` label the repository map does not resolve to a checkout (the bead is parked);

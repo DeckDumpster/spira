@@ -205,7 +205,7 @@ export PATH
 Check it from a bare environment, then check the client hooks as the client runs them:
 
 ```bash
-env -i HOME="$HOME" TERM="$TERM" bash -lc 'echo "TOML=$SPIRA_TOML"; command -v spira-config mail world.sh; "$SPIRA_RELEASE/cockpit.sh" status; echo "rc=$?"'
+env -i HOME="$HOME" TERM="$TERM" bash -lc 'echo "TOML=$SPIRA_TOML"; command -v spira-config mail world; "$SPIRA_RELEASE/cockpit.sh" status; echo "rc=$?"'
 release session-hook status
 ```
 

@@ -215,7 +215,7 @@ bead = "sp-ugnv1x"
 [[use_case]]
 id = "UC-dwarf-execution-26"
 tier = "T1"
-statement = "`slay.sh` writes the `slain` disposition first; its default/`--close`/`--keep-work` modes and argument refusals are exact"
+statement = "`slay` writes the `slain` disposition first; its default/`--close`/`--keep-work` modes and argument refusals are exact"
 
 [[use_case]]
 id = "UC-dwarf-execution-27"

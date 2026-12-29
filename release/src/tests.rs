@@ -12273,6 +12273,21 @@ fn a_binding_is_updated_by_checking_it_again_and_deleted_by_name() {
         .contains("has no binding"));
 }
 
+#[test_id(tblv7yv)]
+#[test]
+fn a_tarball_packed_on_a_mac_binds_with_its_systemd_links_taken_off() {
+    let w = imported();
+    let mac = packed(|root| {
+        for (link, target) in launchd_units::systemd_links() {
+            if link.starts_with("spira/") {
+                std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+            }
+        }
+    });
+
+    bind_with(&w, crate::bind::create, &bound_git(), &mac, A, A).unwrap();
+}
+
 fn refused_bind(git: &FakeGit, tarball: &dyn Unpack) -> String {
     let w = imported();
     let why = bind_with(&w, crate::bind::create, git, tarball, A, A).unwrap_err();

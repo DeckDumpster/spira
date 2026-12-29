@@ -219,7 +219,7 @@ specific problem — do not redo work that is already committed."
 
 pub const SLAY_MARK: &str = ": wip — salvaged at slay (";
 
-/// `render_slain_brief`: empty unless the last commit is a slay.sh wip salvage.
+/// `render_slain_brief`: empty unless the last commit is a slay wip salvage.
 pub fn slain_brief(
     last_subject: &str,
     n: &str,
