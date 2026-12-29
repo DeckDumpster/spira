@@ -154,6 +154,10 @@ fn cut<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Stri
         Ok(r) => r,
         Err(e) => return e,
     };
+    let ids: Vec<&str> = members.iter().map(|(id, _)| id.as_str()).collect();
+    if let Some(refused) = super::unexamined_refusal(store, Some(&repo), &ids) {
+        return refused;
+    }
     let req = Request::new(call.request, &actor, "lc.cut");
     let ran = store
         .plan_cut(&spec)

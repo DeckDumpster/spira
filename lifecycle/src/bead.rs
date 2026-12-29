@@ -703,6 +703,11 @@ pub enum BeadEventKind {
     Unlanded {
         break_glass: BreakGlass,
     },
+    /// A commit the item's work stands on is not in its repository after a restore: any live row
+    /// but an OPEN one goes back to READY with nothing of that work. Holds and the reservation stay.
+    StartOver {
+        why: String,
+    },
     /// Filing has finished: an OPEN record, born before its planning writes, becomes READY.
     Promote,
     /// Reserve a READY, REWORK or WORKING row for a directed claim; a newer one replaces.
@@ -1025,7 +1030,10 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
     if out.applied && row.takeover.is_some() && out.row.takeover == row.takeover {
         let kept = matches!(
             ev.kind,
-            BeadEventKind::Release | BeadEventKind::HolderDead | BeadEventKind::Takeover { .. }
+            BeadEventKind::Release
+                | BeadEventKind::HolderDead
+                | BeadEventKind::Takeover { .. }
+                | BeadEventKind::StartOver { .. }
         );
         if matches!(ev.kind, BeadEventKind::Claim { .. }) || (entered && !kept) {
             out.row.takeover = None;
@@ -1096,10 +1104,12 @@ fn record_builder_session(before: &LifecycleRow, ev: &BeadEvent, after: &mut Lif
         && after.state != BeadState::Working
         && before.persona.as_deref() == Some(BUILDER_PERSONA)
     {
+        // None of these is a session the item is charged for.
         if matches!(
             before.disposition,
             Some(DispositionStatus::SignIn | DispositionStatus::Unbuilt)
-        ) {
+        ) || matches!(ev.kind, BeadEventKind::StartOver { .. })
+        {
             after.builder_claims = after.builder_claims.saturating_sub(1);
             after.sessions = after.sessions.saturating_sub(1);
             return;
@@ -1300,6 +1310,36 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             }
             let mut new = row.clone();
             new.state = BeadState::Dropped;
+            new.reason = Some(why.clone());
+            new.version += 1;
+            Outcome::applied(new)
+        }
+        BeadEventKind::StartOver { why } => {
+            if row.state.is_terminal() {
+                return terminal(row);
+            }
+            if row.state == BeadState::Open {
+                return illegal(row, &ev.kind);
+            }
+            let mut new = row.clone();
+            new.state = BeadState::Ready;
+            new.tip = None;
+            new.gate_key = None;
+            new.holder = None;
+            new.persona = None;
+            new.lease_until = None;
+            new.stack = Stack::new();
+            new.stack_depth = 0;
+            new.sifted_tip = None;
+            new.ejected_red_tip = None;
+            new.round_red_tip = None;
+            new.round_red_cause = None;
+            new.red_deny = None;
+            new.rejected = None;
+            new.claimed_from = None;
+            if let Some(m) = new.issue_match.as_mut() {
+                m.passed = None;
+            }
             new.reason = Some(why.clone());
             new.version += 1;
             Outcome::applied(new)
@@ -1833,6 +1873,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
+            | StartOver { .. }
             | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
@@ -1966,6 +2007,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
+            | StartOver { .. }
             | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
@@ -2125,6 +2167,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
+            | StartOver { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
             | AwaitMatch { .. }
@@ -2211,6 +2254,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
+            | StartOver { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
             | AwaitMatch { .. }
@@ -2316,6 +2360,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
+            | StartOver { .. }
             | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
@@ -2446,6 +2491,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Reverted { .. }
             | Unlanded { .. }
             | Promote
+            | StartOver { .. }
             | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
@@ -2499,6 +2545,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 | Rejected { .. }
                 | RejudgeRed { .. }
                 | Promote
+                | StartOver { .. }
                 | Reopened { .. }
                 | Takeover { .. }
                 | TakeoverEnd { .. }
@@ -2700,6 +2747,7 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Resubmit { .. } => "Resubmit",
         BeadEventKind::Reverted { .. } => "Reverted",
         BeadEventKind::Unlanded { .. } => "Unlanded",
+        BeadEventKind::StartOver { .. } => "StartOver",
         BeadEventKind::Promote => "Promote",
         BeadEventKind::Takeover { .. } => "Takeover",
         BeadEventKind::TakeoverEnd { .. } => "TakeoverEnd",
@@ -2961,6 +3009,42 @@ mod tests {
             actor: "test".into(),
             at: None,
         }
+    }
+
+    #[test_id(t4wq8nf)]
+    #[test]
+    fn starting_over_returns_live_work_to_ready_keeping_holds_and_charging_nothing() {
+        let why = || BeadEventKind::StartOver { why: "gone".into() };
+        for state in ALL_STATES.into_iter().filter(|s| !s.is_terminal()) {
+            if state == BeadState::Open {
+                continue;
+            }
+            let mut r = row(state);
+            r.tip = Some(TIP.into());
+            r.holds.insert(HoldKind::Manual);
+            r.takeover = Some(Takeover {
+                by: "c".into(),
+                owner: "o".into(),
+            });
+            r.persona = Some(BUILDER_PERSONA.into());
+            r.builder_claims = 1;
+            r.sessions = 1;
+            let out = apply(&r, &ev(state, 0, why()));
+            assert!(out.applied, "{state:?}");
+            assert_eq!((out.row.state, &out.row.tip), (BeadState::Ready, &None));
+            assert_eq!((&out.row.holds, &out.row.takeover), (&r.holds, &r.takeover));
+            let charged = if state == BeadState::Working { 0 } else { 1 };
+            assert_eq!(out.row.builder_claims, charged, "{state:?}");
+            assert!(out.row.session_ends.is_empty(), "{state:?}");
+        }
+        for state in ALL_STATES.into_iter().filter(|s| s.is_terminal()) {
+            assert!(
+                !apply(&row(state), &ev(state, 0, why())).applied,
+                "{state:?}"
+            );
+        }
+        let open = ev(BeadState::Open, 0, why());
+        assert!(!apply(&row(BeadState::Open), &open).applied);
     }
 
     // Every (state, event-kind) pair, exhaustively, so a variant added to either enum
