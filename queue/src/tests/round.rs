@@ -8802,7 +8802,7 @@ fn resubmit_at_the_ejected_red_tip_withdraws_the_red_in_one_step() {
     fs::create_dir_all(&red).unwrap();
     fs::write(
         red.join("k1"),
-        gate::redcache::render(1, "branch-red", "s", "w", 1, "c", T_FIX, "m\n"),
+        gate::redcache::render(1, "branch-red", "s", "w", 1, 1, "c", T_FIX, "m\n"),
     )
     .unwrap();
     assert!(
@@ -10610,7 +10610,7 @@ fn absolve_clears_a_red_only_the_gate_recorded() {
     let rec = red.join("k1");
     fs::write(
         &rec,
-        gate::redcache::render(1, "branch-red", "s", "w", 1, "c", "tb", "m\n"),
+        gate::redcache::render(1, "branch-red", "s", "w", 1, 1, "c", "tb", "m\n"),
     )
     .unwrap();
     assert_eq!(
@@ -11187,14 +11187,8 @@ fn a_one_member_round_whose_ci_entry_never_ran_twice_ejects_nobody_and_pages_the
     assert!(t.out().contains("fault=infra-fault"), "{}", t.out());
     assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
     assert!(kv_of(&t, "round")["members"].contains("sp-a"));
-    let calls = t.lib.calls.borrow();
-    let paged = calls
-        .iter()
-        .filter(|c| c.starts_with("notify") && c.contains("cannot be placed"))
-        .count();
-    assert_eq!(paged, 1, "{calls:?}");
+    assert_eq!(machine_stop_pages(&t), 1, "{:?}", t.lib.calls.borrow());
 }
-
 #[test_id(t1xgd80)]
 #[test]
 fn a_declaration_landed_after_the_rounds_base_ejects_no_one_whose_ci_entry_never_ran() {
@@ -11212,64 +11206,137 @@ fn a_declaration_landed_after_the_rounds_base_ejects_no_one_whose_ci_entry_never
     );
     assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
     assert!(kv_of(&t, "round")["members"].contains("sp-a"));
-    let calls = t.lib.calls.borrow();
-    let paged = calls
-        .iter()
-        .filter(|c| c.starts_with("notify") && c.contains("cannot be placed"))
-        .count();
-    assert_eq!(paged, 1, "{calls:?}");
+    assert_eq!(machine_stop_pages(&t), 1, "{:?}", t.lib.calls.borrow());
 }
-
 #[test_id(twkxbgs)]
 #[test]
-fn a_one_member_round_whose_started_ci_entry_left_no_verdict_twice_ejects_the_member() {
+fn a_one_member_round_whose_started_ci_entry_left_no_verdict_twice_ejects_nobody() {
     let t = two_passes_whose_ci_entry_never_ran(|t| {
         t.scripts.repo_testenv.borrow_mut().rc = 2;
         t.scripts.repo_ci_started.set(true);
     });
-    assert!(
-        t.lib.has("bead_reopen sp-a eject-red"),
-        "{:?}",
-        t.lib.calls.borrow()
-    );
-    assert!(!t.out().contains("fault=infra-fault"), "{}", t.out());
-    assert!(t.err().contains("the CI entry started"), "{}", t.err());
-    let calls = t.lib.calls.borrow();
-    assert!(calls.iter().any(|c| c.contains("consecutive passes") && c.contains("that ended without a verdict")), "{calls:?}");
-    assert!(
-        !calls.iter().any(|c| c.contains("cannot be placed")),
-        "{calls:?}"
-    );
+    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+    assert_eq!(machine_stop_pages(&t), 1, "{:?}", t.lib.calls.borrow());
 }
 
+fn machine_stop_pages(t: &T) -> usize {
+    t.lib
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("notify spira Rounds of spira stopped"))
+        .count()
+}
+
+fn rounds_stopped(t: &T) -> bool {
+    spira_config::scoped_stop::stop_for(&t.s().run, "spira", "rounds").is_some()
+}
+
+const VM_REFUSED: &str = "round-vm: REFUSED: SPIRA_ROUND_VM_CACHE_HOME is not set";
 #[test_id(t1bn5r8)]
 #[test]
-fn a_one_member_round_whose_changed_declaration_stops_the_entry_twice_ejects_the_member() {
-    let t = two_passes_whose_ci_entry_never_ran(|t| {
+fn a_vm_that_refused_to_start_two_rounds_running_stops_the_rounds_and_blames_nobody() {
+    let t = round_world();
+    *t.scripts.repo_testenv.borrow_mut() = RunOut {
+        rc: 2,
+        out: String::new(),
+        err: format!("{VM_REFUSED}\n"),
+    };
+    t.scripts.repo_no_ci_result.set(true);
+    let open_round = || {
+        assert_eq!(
+            t.run(&["round", "open", "--members", "sp-a:ta"]),
+            0,
+            "{}",
+            t.err()
+        );
+        let batch = batch_of(&t);
+        declare_own_testenv(&t);
         t.git
             .files
             .borrow_mut()
-            .insert(base_declaration_key(t), OTHER_DECLARATION.into());
-    });
+            .insert(base_declaration_key(&t), OTHER_DECLARATION.into());
+        t.git.files.borrow_mut().insert(
+            "ta:.spira/testenv.toml".into(),
+            format!("ci_entry = \"deploy/ci.sh all\"\nimage = \"{OWN_IMAGE}\"\n"),
+        );
+        batch
+    };
+    let abandon = |batch: &str| {
+        let args = ["round", "abandon", batch, "--reason", "unjudged"];
+        assert_eq!(t.run(&args), 0, "{}", t.err());
+    };
+    for n in 0..2 {
+        assert!(!rounds_stopped(&t), "stopped after {n} refusals");
+        let batch = open_round();
+        assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+        abandon(&batch);
+    }
+    assert!(rounds_stopped(&t), "{}", t.err());
+    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+    assert_eq!(machine_stop_pages(&t), 1, "{:?}", t.lib.calls.borrow());
+    let mails = t.lib.mails.borrow().clone();
     assert!(
-        t.lib.has("bead_reopen sp-a eject-red"),
-        "{:?}",
-        t.lib.calls.borrow()
+        mails
+            .iter()
+            .any(|(subject, body)| subject.contains(VM_REFUSED)
+                && body.contains("queue round start spira --by")),
+        "{mails:?}"
     );
-    assert!(!t.out().contains("fault=infra-fault"), "{}", t.out());
+
+    let start = ["round", "start", "--by", "concierge", "--reason", "set"];
+    assert_eq!(t.run(&start), 0, "{}", t.err());
+    assert!(!rounds_stopped(&t));
+    let batch = open_round();
+    assert!(kv_of(&t, "round")["members"].contains("sp-a"));
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
     assert!(
-        t.err()
-            .contains(".spira/testenv.toml differs from the round's base"),
-        "{}",
-        t.err()
-    );
-    let calls = t.lib.calls.borrow();
-    assert!(
-        calls.iter().any(|c| c.contains("podman pull /work failed")),
-        "{calls:?}"
+        !rounds_stopped(&t),
+        "the count starts again after a restart"
     );
 }
 
+#[test_id(tmf7na2)]
+#[test]
+fn a_failure_naming_the_image_the_member_changed_ejects_it_and_says_which() {
+    let t = round_world();
+    *t.scripts.repo_testenv.borrow_mut() = RunOut {
+        rc: 2,
+        out: String::new(),
+        err: String::new(),
+    };
+    t.scripts.repo_no_ci_result.set(true);
+    *t.scripts.repo_round_fault.borrow_mut() = Some(format!(
+        "ROUND-FAULT: FAULT phase=pull rc=125: {OWN_IMAGE}: manifest unknown\n"
+    ));
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    declare_own_testenv(&t);
+    t.git
+        .files
+        .borrow_mut()
+        .insert(base_declaration_key(&t), OTHER_DECLARATION.into());
+    t.git.files.borrow_mut().insert(
+        "ta:.spira/testenv.toml".into(),
+        format!("ci_entry = \"deploy/ci.sh all\"\nimage = \"{OWN_IMAGE}\"\n"),
+    );
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+
+    assert!(t.lib.has("bead_reopen sp-a eject-red"), "{}", t.err());
+    let calls = t.lib.calls.borrow();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("diff changes image in .spira/testenv.toml")),
+        "{calls:?}"
+    );
+}
 #[test_id(tp6xdds)]
 #[test]
 fn a_run_that_faulted_twice_after_writing_a_ci_result_is_still_a_faulted_pass() {
@@ -12124,6 +12191,12 @@ fn fault_next_pass(t: &T) {
         vec![("fixture-fault.out".into(), INSTALL_FAULT.into())];
 }
 
+/// A pass whose suites ran and whose fixture then faulted.
+fn fault_after_tests_next_pass(t: &T) {
+    fault_next_pass(t);
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok".into())];
+}
+
 const BACKEND_DOWN: &str = "ROUND-FAULT: FAULT phase=image rc=2: round-vm: CONTAINER-BACKEND: container backend podman: the daemon does not answer (the probe was cut at its 20s deadline)";
 
 #[test_id(tqe6pv4)]
@@ -12288,7 +12361,7 @@ fn a_red_from_a_ready_test_daemon_is_still_the_members() {
 
 #[test_id(t5mkdg8)]
 #[test]
-fn a_member_in_two_consecutive_faulted_passes_is_ejected_with_the_fault_text() {
+fn a_member_in_two_consecutive_passes_where_no_test_ran_is_not_ejected() {
     let t = round_world();
     assert_eq!(
         t.run(&["round", "open", "--members", "sp-a"]),
@@ -12299,35 +12372,12 @@ fn a_member_in_two_consecutive_faulted_passes_is_ejected_with_the_fault_text() {
     let batch = batch_of(&t);
     fault_next_pass(&t);
 
-    assert_eq!(t.run(&["round", "certify", &batch]), 4);
-    assert!(
-        !t.lib.has("bead_reopen sp-a"),
-        "one faulted pass still leaves the member in"
-    );
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 4);
-    assert!(
-        t.lib.has("bead_reopen sp-a eject-red"),
-        "{:?}",
-        t.lib.calls.borrow()
-    );
-    let comment = t
-        .lib
-        .calls
-        .borrow()
-        .iter()
-        .find(|c| c.starts_with("comment sp-a"))
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        comment.contains("units-install: no such unit") && comment.contains("2 consecutive passes"),
-        "{comment}"
-    );
-    assert!(kv_of(&t, "round")
-        .get("members")
-        .is_none_or(|m| !m.contains("sp-a")));
+    for _ in 0..2 {
+        assert_eq!(t.run(&["round", "certify", &batch]), 4);
+    }
+    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+    assert!(rounds_stopped(&t), "{}", t.err());
 }
-
 const SETTINGS_FAULT: &str = "ROUND-FAULT: FAULT settings-refused phase=suites rc=2: batch: SPIRA_NEW_KEY is not declared — every key is required; refusing
 settings-key: SPIRA_NEW_KEY
 --- the last 40 lines of the VM's script log ---
@@ -12518,20 +12568,14 @@ fn repeated_launch_faults_page_the_infrastructure_cause_not_the_bead() {
     for _ in 0..2 {
         assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
     }
-    let paged: Vec<String> = t
-        .lib
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| c.starts_with("notify") && c.contains("cannot be placed"))
-        .cloned()
-        .collect();
-    assert_eq!(paged.len(), 1, "{:?}", t.lib.calls.borrow());
+    let mails = t.lib.mails.borrow();
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    let (subject, page) = &mails[0];
     assert!(
-        paged[0].contains("usw2-az2") && !paged[0].contains("sp-a"),
-        "{}",
-        paged[0]
+        subject.starts_with("Rounds of spira stopped") && page.contains("usw2-az2"),
+        "{subject}\n{page}"
     );
+    assert!(!page.contains("sp-a"), "{page}");
 }
 
 #[test_id(tahn4tq)]
@@ -12545,12 +12589,13 @@ fn a_launch_fault_between_two_member_faults_does_not_reset_or_extend_their_count
         t.err()
     );
     let batch = batch_of(&t);
-    fault_next_pass(&t);
+    fault_after_tests_next_pass(&t);
     assert_eq!(t.run(&["round", "certify", &batch]), 4);
     launch_refused_next_pass(&t);
+    t.scripts.round_vm_results.borrow_mut().clear();
     assert_eq!(t.run(&["round", "certify", &batch]), 4);
     assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
-    fault_next_pass(&t);
+    fault_after_tests_next_pass(&t);
     assert_eq!(t.run(&["round", "certify", &batch]), 4);
     assert!(t.lib.has("bead_reopen sp-a eject-red"));
 }
@@ -12822,7 +12867,7 @@ fn a_fault_with_no_inputs_and_every_member_a_suspect_keeps_them_and_records_the_
     );
     let batch = batch_of(&t);
     seed_faulted_pass(&t, "sp-a,sp-b");
-    fault_next_pass(&t);
+    fault_after_tests_next_pass(&t);
 
     assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
 
@@ -12853,7 +12898,7 @@ fn a_kept_suspect_that_faults_a_pass_alone_is_ejected_and_its_set_lifts() {
         },
     )
     .unwrap();
-    fault_next_pass(&t);
+    fault_after_tests_next_pass(&t);
 
     assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
 
@@ -13065,7 +13110,7 @@ fn a_round_vm_that_produced_no_output_exits_77_named_counts_on_the_round_and_pag
             .calls
             .borrow()
             .iter()
-            .filter(|c| c.starts_with("notify") && c.contains(&format!("Round {batch} parked")))
+            .filter(|c| c.starts_with("notify") && c.contains("Rounds of spira stopped"))
             .count()
     };
     assert_eq!(t.run(&["round", "certify", &batch]), 77, "{}", t.err());
@@ -13087,7 +13132,7 @@ fn a_round_vm_that_produced_no_output_exits_77_named_counts_on_the_round_and_pag
         "{:?}",
         kv_of(&t, "round")
     );
-    assert_eq!(paged(&t), 1, "the second fault parks the round and pages");
+    assert_eq!(paged(&t), 1, "the second fault stops the rounds and pages");
     assert!(
         !t.lib.has("bead_reopen"),
         "a VM that never started the round is no member's fault: {:?}",

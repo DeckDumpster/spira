@@ -1325,6 +1325,7 @@ mod tests {
             targets: Default::default(),
             test_bins: vec![],
             bins: vec![],
+            tested_bins: vec![],
             test_wrapper: false,
             integration: false,
             reads: vec![],

@@ -449,7 +449,8 @@ impl<B: Backend> Store<B> {
         self.commit_step(c, state, &row.key(), &event, req)
     }
 
-    /// `Mended` on the row, and each member's move recorded on its branch, in one txn.
+    /// `Mended` on the row (`Return` when the answer also sends `returns` back), and each mended
+    /// member's move recorded on its branch, in one txn.
     #[allow(clippy::too_many_arguments)]
     pub fn record_mend(
         &self,
@@ -458,6 +459,7 @@ impl<B: Backend> Store<B> {
         checked: &[String],
         hand: Option<&HandFix>,
         report: Option<&MendReport>,
+        returns: Option<(Vec<String>, String)>,
         actor: &str,
         at: i64,
         req: &Request,
@@ -467,14 +469,25 @@ impl<B: Backend> Store<B> {
         let Some(mut cur) = c.get::<B, MendingRecord>(self, &key)? else {
             return Ok(Stepped::NoRow);
         };
-        let evidence = serde_json::json!({ "Mended": {
+        let mut evidence = serde_json::json!({ "Mended": {
             "hand": hand,
             "at": at,
             "members": moves.iter().map(|(b, f, t)| format!("{b}:{f}:{t}")).collect::<Vec<_>>(),
             "checked": checked,
         }});
         cur.row.report = report.cloned();
-        let kind = MendingEventKind::Mended { at };
+        let kind = match returns {
+            Some((members, diagnosis)) => {
+                evidence["Mended"]["returned"] = serde_json::json!(members);
+                MendingEventKind::Return {
+                    at,
+                    diagnosis,
+                    members,
+                }
+            }
+            None => MendingEventKind::Mended { at },
+        };
+        let event = kind_name(&kind);
         let next = match self.plan_mending(&mut c, &cur, &kind, evidence, actor, at)? {
             Ok(next) => next,
             Err((audit, refusal)) => {
@@ -492,13 +505,13 @@ impl<B: Backend> Store<B> {
                 from_tip: from.clone(),
                 tip: to.clone(),
                 checked: checked.to_vec(),
-                diagnosis: cur.row.diagnosis.clone(),
+                diagnosis: next.row.diagnosis.clone(),
                 at,
                 opened_at: at,
             };
             c.put(self, &keys::mend(bead, planned_at, n), &m, &[])?;
         }
-        self.commit_step(c, next.row.state, &row.key(), "Mended", req)
+        self.commit_step(c, next.row.state, &row.key(), &event, req)
     }
 }
 

@@ -14,8 +14,7 @@ pub struct Changed {
     pub exec: bool,
 }
 
-/// The kinds of test target a crate, or a selection of crates, has: cargo refuses
-/// `--lib` where no selected crate has a library, and `--test '*'` where none has a `tests/` target.
+/// The kinds of target with tests that a crate, or a selection of crates, has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Targets {
     pub lib: bool,
@@ -49,6 +48,8 @@ pub struct Member {
     pub test_bins: Vec<String>,
     /// Names of its `bin` targets.
     pub bins: Vec<String>,
+    /// The `bins` whose `test` flag is on.
+    pub tested_bins: Vec<String>,
     /// It builds the wrapper nextest runs around every test (`[package.metadata.spira] test-wrapper`).
     pub test_wrapper: bool,
     /// Its `[features]` declare `integration`.
@@ -622,7 +623,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
         String,
         Vec<(String, bool)>,
         Targets,
-        Vec<String>,
+        (Vec<String>, Vec<String>),
         Vec<String>,
         bool,
         bool,
@@ -665,6 +666,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
             .and_then(|t| t.as_array())
             .into_iter()
             .flatten()
+            .filter(|t| t.get("test").and_then(|x| x.as_bool()) != Some(false))
             .flat_map(|t| {
                 t.get("kind")
                     .and_then(|k| k.as_array())
@@ -680,7 +682,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
                 _ => {}
             }
         }
-        let bins: Vec<String> = p
+        let bin_targets: Vec<&serde_json::Value> = p
             .get("targets")
             .and_then(|t| t.as_array())
             .into_iter()
@@ -690,7 +692,13 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
                     .and_then(|k| k.as_array())
                     .is_some_and(|k| k.iter().any(|k| k.as_str() == Some("bin")))
             })
-            .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
+            .collect();
+        let named = |t: &&serde_json::Value| t.get("name")?.as_str().map(String::from);
+        let bins: Vec<String> = bin_targets.iter().filter_map(named).collect();
+        let tested_bins: Vec<String> = bin_targets
+            .iter()
+            .filter(|t| t.get("test").and_then(|x| x.as_bool()) != Some(false))
+            .filter_map(named)
             .collect();
         let test_bins = package_test_bins(p)?;
         let test_wrapper = p
@@ -703,7 +711,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
             dir,
             dep_dirs,
             targets,
-            bins,
+            (bins, tested_bins),
             test_bins,
             test_wrapper,
             integration,
@@ -721,7 +729,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
     let mut out: Vec<Member> = raw
         .iter()
         .map(
-            |(n, d, deps, targets, bins, test_bins, test_wrapper, integration)| {
+            |(n, d, deps, targets, (bins, tested), test_bins, test_wrapper, integration)| {
                 let names = |all: bool| -> Vec<String> {
                     let mut v: Vec<String> = deps
                         .iter()
@@ -740,6 +748,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
                     targets: *targets,
                     test_bins: test_bins.clone(),
                     bins: bins.clone(),
+                    tested_bins: tested.clone(),
                     test_wrapper: *test_wrapper,
                     integration: *integration,
                     reads: Vec::new(),
@@ -1003,16 +1012,11 @@ fn labelled_test_commands(
     let sel = sel.trim();
     let mut cmds = Vec::new();
     if targets.lib || targets.bin {
-        let filter = if targets.lib {
-            tier::LIB_BINS
-        } else {
-            "--bins"
-        };
         cmds.push((
             "unit",
             format!(
                 "{AROUND} cargo {}",
-                tier::unit_words(NEXTEST_CONFIG, None, sel, filter)
+                tier::unit_words(NEXTEST_CONFIG, None, sel, None)
             ),
         ));
     }
@@ -1021,7 +1025,7 @@ fn labelled_test_commands(
             "integration",
             format!(
                 "{AROUND} cargo {}",
-                tier::integration_words(NEXTEST_CONFIG, None, sel)
+                tier::integration_words(NEXTEST_CONFIG, None, sel, None)
             ),
         ));
     }
@@ -1032,11 +1036,12 @@ fn labelled_test_commands(
 /// features that build did and compiles nothing.
 fn read_check_command(crates: &[String]) -> String {
     format!(
-        "{AROUND} cargo {} -E 'test({READ_CHECK_ID})'",
+        "{AROUND} cargo {}",
         tier::integration_words(
             NEXTEST_CONFIG,
             None,
-            pkgs(&built_crates(crates, true)).trim()
+            pkgs(&built_crates(crates, true)).trim(),
+            Some(&format!("test({READ_CHECK_ID})"))
         )
     )
 }
@@ -1185,7 +1190,6 @@ pub fn reproduce_line(env: &[(String, String)], rerun: &str) -> String {
 /// cargo-named target again, `--exact`.
 pub fn unit_rerun_command(
     crates: &[String],
-    targets: Targets,
     failed_nextest: &[String],
     cargo_reruns: &[String],
     failed_libtest: &[String],
@@ -1194,24 +1198,14 @@ pub fn unit_rerun_command(
     let sel = sel.trim();
     let mut parts = Vec::new();
     if !failed_nextest.is_empty() {
-        let mut kinds = Vec::new();
-        if targets.lib {
-            kinds.push(tier::LIB_BINS);
-        } else if targets.bin {
-            kinds.push("--bins");
-        }
-        if targets.test {
-            kinds.push("--test '*'");
-        }
-        let filter = kinds.join(" ");
         let any = failed_nextest
             .iter()
             .map(|t| format!("test(={t})"))
             .collect::<Vec<_>>()
             .join(" | ");
         parts.push(format!(
-            "{AROUND} cargo {} -E '{any}'",
-            tier::unit_words(NEXTEST_CONFIG, None, sel, &filter)
+            "{AROUND} cargo {} --tests -E '{any}'",
+            tier::nextest_words(NEXTEST_CONFIG, None, sel)
         ));
     }
     if !failed_libtest.is_empty() {
@@ -1255,8 +1249,8 @@ pub fn judge_rerun_command(binaries: &[(&str, Vec<&str>)], crates: &[String]) ->
             .collect::<Vec<_>>()
             .join(" | ");
         let selection = unified(&selection, crates);
-        let words = spira_config::unit_tier::unit_words(NEXTEST_CONFIG, None, &selection, "");
-        format!("{AROUND} cargo {} -E '{any}'", words.trim_end())
+        let words = spira_config::unit_tier::nextest_words(NEXTEST_CONFIG, None, &selection);
+        format!("{AROUND} cargo {words} -E '{any}'")
     });
     let mut line = commands.collect::<Vec<_>>();
     if line.len() > 1 {
@@ -1438,6 +1432,7 @@ mod tests {
             targets: Targets::default(),
             test_bins: vec![],
             bins: vec![],
+            tested_bins: vec![],
             test_wrapper: false,
             integration: false,
             reads: vec![],
@@ -1663,29 +1658,25 @@ mod tests {
         );
     }
 
-    /// Naming a target kind overrides a manifest's `test = false`; a cargo call naming none skips
-    /// those targets, so the build must name every kind a test command does.
+    /// `--bins` and `--all-targets` override a manifest's `test = false` and link an empty harness.
     #[test_id(txq1huv)]
     #[test]
-    fn the_build_phase_compiles_every_target_kind_a_test_command_names() {
+    fn the_build_and_every_tier_select_only_targets_that_hold_tests() {
         let sel = ["gate".to_string(), "queue".to_string()];
-        let [build, test] = unit_commands_with(&sel, &[], ALL, false, 4, &Default::default());
+        let [build, test] = unit_commands_with(&sel, &[], ALL, true, 4, &Default::default());
         let harnesses = build.1.split(" && ").last().unwrap();
         let tiers: Vec<&str> = test
             .1
             .split("; ")
             .filter(|c| c.contains(" nextest run "))
             .collect();
-        assert_eq!(tiers.len(), 2, "unit and integration: {}", test.1);
-        for command in tiers {
-            for kind in ["--lib", "--bins", "--test"] {
-                assert!(
-                    !command.contains(&format!(" {kind}"))
-                        || harnesses.contains(" --all-targets")
-                        || harnesses.contains(&format!(" {kind}")),
-                    "the test phase names {kind} and the build phase does not\nbuild: {harnesses}\ntest: {command}"
-                );
+        assert_eq!(tiers.len(), 3, "unit, integration, read check: {}", test.1);
+        for command in tiers.iter().copied().chain([harnesses]) {
+            assert!(command.contains(" --tests "), "{command}");
+            for kind in ["--lib", "--bins", "--all-targets", "--test "] {
+                assert!(!command.contains(&format!(" {kind}")), "{command}");
             }
+            assert!(command.matches(" -E ").count() <= 1, "a union: {command}");
         }
     }
 
@@ -2394,7 +2385,7 @@ mod tests {
         );
         assert!(
             b.1.ends_with(
-                " --features integration --config profile.dev.incremental=false -p spira-runtime --all-targets"
+                " --features integration --config profile.dev.incremental=false -p spira-runtime --tests --examples"
             ),
             "{}",
             b.1
@@ -2407,7 +2398,7 @@ mod tests {
         let [b, _] = unit_commands(&["spira-sim".into()], ALL, 4, &Default::default());
         assert!(
             b.1.ends_with(
-                " --features integration --config profile.dev.incremental=false -p spira-sim --all-targets"
+                " --features integration --config profile.dev.incremental=false -p spira-sim --tests --examples"
             ),
             "{}",
             b.1
@@ -2503,13 +2494,7 @@ mod tests {
         let crates = ["gate".to_string(), u.to_string()];
         let judge = judge_rerun_command(&[("gate", vec!["t::x"])], &crates);
         assert!(judge.contains(&format!("-p {u} -p gate --lib")), "{judge}");
-        let again = unit_rerun_command(
-            &crates,
-            ALL,
-            &[],
-            &["-p gate --lib".into()],
-            &["t::x".into()],
-        );
+        let again = unit_rerun_command(&crates, &[], &["-p gate --lib".into()], &["t::x".into()]);
         assert!(again.contains(&format!("-p {u} -p gate --lib")), "{again}");
         let plain = judge_rerun_command(&[("gate", vec!["t::x"])], &crates[..1]);
         assert!(!plain.contains(u), "{plain}");
@@ -2563,14 +2548,14 @@ mod tests {
             w(&unit),
             format!(
                 "{AROUND} cargo {}",
-                t::unit_words(NEXTEST_CONFIG, None, "--workspace", t::LIB_BINS)
+                t::unit_words(NEXTEST_CONFIG, None, "--workspace", None)
             )
         );
         assert_eq!(
             w(&integ),
             format!(
                 "{AROUND} cargo {}",
-                t::integration_words(NEXTEST_CONFIG, None, "--workspace")
+                t::integration_words(NEXTEST_CONFIG, None, "--workspace", None)
             )
         );
     }
@@ -2580,7 +2565,10 @@ mod tests {
     fn the_integration_command_runs_under_nextest_and_a_denied_test_is_no_skip() {
         let deny = tier::DenyList::parse("disabled\ttest:t0aaaaa\tsp-x\t-\n").unwrap();
         let cmds = unit_test_commands(&["gate".to_string()], ALL, &deny);
-        let integ = cmds.iter().find(|c| c.contains("--test '*'")).unwrap();
+        let integ = cmds
+            .iter()
+            .find(|c| c.contains(" -E 'kind(test)'"))
+            .unwrap();
         assert!(
             integ.contains("nextest run --config-file target/gate-unit-nextest.toml"),
             "{integ}"
@@ -2620,7 +2608,8 @@ mod tests {
             t.1
         );
         assert!(
-            run("--test '*'").contains("tools/test-sandbox/runner --around cargo nextest run"),
+            run(" -E 'kind(test)'")
+                .contains("tools/test-sandbox/runner --around cargo nextest run"),
             "{}",
             t.1
         );
@@ -2630,13 +2619,16 @@ mod tests {
     #[test]
     fn the_integration_command_and_every_rerun_enter_the_test_sandbox_once() {
         let cmds = unit_test_commands(&["gate".into()], ALL, &Default::default());
-        let integ = cmds.iter().find(|c| c.contains("--test '*'")).unwrap();
+        let integ = cmds
+            .iter()
+            .find(|c| c.contains(" -E 'kind(test)'"))
+            .unwrap();
         assert!(
             integ.starts_with("tools/test-sandbox/runner --around cargo"),
             "{integ}"
         );
         let sel = ["gate".to_string()];
-        let rerun = unit_rerun_command(&sel, ALL, &[], &["-p gate --lib".into()], &["t::x".into()]);
+        let rerun = unit_rerun_command(&sel, &[], &["-p gate --lib".into()], &["t::x".into()]);
         assert!(
             rerun.starts_with("tools/test-sandbox/runner --around cargo"),
             "{rerun}"
@@ -2655,7 +2647,7 @@ mod tests {
         let cmds = unit_test_commands(&sel, bins, &Default::default());
         assert_eq!(cmds.len(), 1, "{cmds:?}");
         assert!(
-            cmds[0].ends_with(" -p spira-claim --bins") && !cmds[0].contains("--lib"),
+            cmds[0].ends_with(" -p spira-claim --tests -E 'not kind(test)'"),
             "{cmds:?}"
         );
         assert!(unit_test_commands(&sel, Targets::default(), &Default::default()).is_empty());
@@ -2666,14 +2658,14 @@ mod tests {
         };
         let cmds = unit_test_commands(&sel, lib, &Default::default());
         assert!(
-            cmds.len() == 1 && cmds[0].ends_with(" --lib --bins"),
+            cmds.len() == 1 && cmds[0].ends_with(" --tests -E 'not kind(test)'"),
             "{cmds:?}"
         );
         let both = Targets { test: true, ..lib };
         let cmds = unit_test_commands(&sel, both, &Default::default());
         assert!(
-            cmds[0].ends_with(" --lib --bins")
-                && cmds[1].ends_with(" --test '*'")
+            cmds[0].ends_with(" -E 'not kind(test)'")
+                && cmds[1].ends_with(" -E 'kind(test)'")
                 && cmds.len() == 2,
             "{cmds:?}"
         );
@@ -2735,8 +2727,12 @@ mod tests {
             out.status.code()
         };
         assert_eq!(run("no-such-word", "9"), Some(0), "all green");
-        assert_eq!(run("--lib", "100"), Some(100), "a red unit tier");
-        assert_eq!(run("--test", "101"), Some(101), "a red integration tier");
+        assert_eq!(run("not kind(test)", "100"), Some(100), "a red unit tier");
+        assert_eq!(
+            run("-E kind(test)", "101"),
+            Some(101),
+            "a red integration tier"
+        );
     }
 
     #[test_id(t0sawtx)]
@@ -2972,10 +2968,10 @@ mod tests {
             &Default::default(),
         );
         assert_eq!(b.0, "build");
-        assert_eq!(b.1, "CARGO_BUILD_JOBS=4 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p gate -p queue --all-targets");
+        assert_eq!(b.1, "CARGO_BUILD_JOBS=4 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p gate -p queue --tests --examples");
         assert_eq!(t.0, "test");
-        assert!(t.1.contains("; _g_t=$SECONDS; tools/test-sandbox/runner --around cargo nextest run --config-file target/gate-unit-nextest.toml --no-fail-fast --features integration --config profile.dev.incremental=false -p gate -p queue --lib --bins --cargo-verbose; _g_r=$?; echo \"gate-substep unit secs=$((SECONDS-_g_t))\"; "), "{}", t.1);
-        assert!(t.1.contains("; _g_t=$SECONDS; tools/test-sandbox/runner --around cargo nextest run --config-file target/gate-unit-nextest.toml --no-fail-fast --features integration --config profile.dev.incremental=false -p gate -p queue --test '*' --cargo-verbose; _g_r=$?; echo \"gate-substep integration secs=$((SECONDS-_g_t))\"; [ \"$_g_rc\" -ne 0 ] || _g_rc=$_g_r; exit $_g_rc"), "{}", t.1);
+        assert!(t.1.contains("; _g_t=$SECONDS; tools/test-sandbox/runner --around cargo nextest run --config-file target/gate-unit-nextest.toml --no-fail-fast --features integration --config profile.dev.incremental=false -p gate -p queue --tests -E 'not kind(test)' --cargo-verbose; _g_r=$?; echo \"gate-substep unit secs=$((SECONDS-_g_t))\"; "), "{}", t.1);
+        assert!(t.1.contains("; _g_t=$SECONDS; tools/test-sandbox/runner --around cargo nextest run --config-file target/gate-unit-nextest.toml --no-fail-fast --features integration --config profile.dev.incremental=false -p gate -p queue --tests -E 'kind(test)' --cargo-verbose; _g_r=$?; echo \"gate-substep integration secs=$((SECONDS-_g_t))\"; [ \"$_g_rc\" -ne 0 ] || _g_rc=$_g_r; exit $_g_rc"), "{}", t.1);
     }
 
     #[test_id(t88i6vn)]

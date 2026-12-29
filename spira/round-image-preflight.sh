@@ -10,6 +10,10 @@
 # Which check runs is decided by `round-vm preflight-plan`, from the same list the image hash
 # is computed from. A red prints the failing setup line and the last 40 lines of output.
 #
+# The packages are installed once per base image content and install line, into an image of their
+# own; the setup runs on that. The container work runs under SPIRA_PREFLIGHT_TIMEOUT and tells the
+# gate so (`gate-own-clock`). `gate run-guard` removes the containers however this process ends.
+#
 # Under SPIRA_PREFLIGHT_CACHE_ROOT it keeps cache/, tmp/ and, on podman, storage/ (graphroot) and run/
 # (runroot, so layer-mount records never share a file with other containers'). On docker the daemon
 # keeps its own storage, and that directory too must not be on a rotational disk.
@@ -30,12 +34,16 @@ while [ $# -gt 0 ]; do
     esac
 done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-log="" list="" stage="" inputs="" cname="" cidfile="" CTR=() CTR_RM=()
+log="" list="" stage="" inputs="" cname="" CTR=() CTR_RM=()
 cleanup() {
     local rc=$?
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && [ -n "$inputs" ] && declare -F ctr_report_inputs >/dev/null && ctr_report_inputs round-image-preflight $inputs spira/round-image-preflight.sh
-    [ -n "$cname" ] && timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$cname" >/dev/null 2>&1
-    rm -rf ${stage:+"$stage"}; rm -f ${list:+"$list"} ${cidfile:+"$cidfile"}
+    local c
+    for c in ${cname:+"$cname" "$cname-pkgs"}; do
+        timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$c" >/dev/null 2>&1
+        rm -f "/tmp/$c.cid"
+    done
+    rm -rf ${stage:+"$stage"}; rm -f ${list:+"$list"}
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -127,21 +135,35 @@ git -C "$TREE" ls-files -z --cached --others --exclude-standard \
 # No --tmpdir: a fresh libpod tmpdir runs refresh, which frees every lock in uid-wide SHM shared with running containers (sp-s2gurw).
 [ "$CTR_BACKEND" != podman ] || CTR=(podman --root "$ROOT/storage" --runroot "$ROOT/run")
 cname="spira-round-image-preflight-$$"
-# The cidfile is under /tmp, not TMPDIR.
-cidfile="/tmp/$cname.cid"
-rm -f "$cidfile"
+# The cidfiles are under /tmp, not TMPDIR.
+rm -f "/tmp/$cname.cid" "/tmp/$cname-pkgs.cid"
 mounts=(-v "$TREE:/src:ro" -v "$list:/tree.list:ro" -v "$HERE/round-image-preflight-guest.sh:/guest.sh:ro"
         -v "$CACHE/registry:/cache/registry" -v "$CACHE/target:/cache/target"
         -v "$CACHE/toolchains:/cache/toolchains")
 
 pkg_only=0
-phase_file=""
 [ "$plan" = package-list ] && pkg_only=1
 
 [ "$pkg_only" = 1 ] || {
     toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
     [ -n "$toolchain" ] || { echo "round-image-preflight: no channel in rust-toolchain.toml" >&2; exit 1; }
 }
+
+# The trap above does not outlive a SIGKILL, and bash holds a SIGTERM back until the client returns.
+guard_log="$SPIRA_RUN/run-guard.log"
+mkdir -p "$SPIRA_RUN" 2>/dev/null && { : >>"$guard_log"; } 2>/dev/null || guard_log="$ROOT/run-guard.log"
+# A release without the subcommand is served by the tree's own gate.
+# batch-job: compiles the tree's gate
+guard_exe="$(gate run-guard exe </dev/null 2>/dev/null)" \
+    || guard_exe="$(timeout 600 cargo run --manifest-path "$TREE/Cargo.toml" -p gate -- run-guard exe </dev/null)"
+[ -n "$guard_exe" ] && mkdir -p "$stage/guard" \
+    || { echo "round-image-preflight: could not run: no gate binary can guard this run's containers" >&2; exit 75; }
+exec {ready_fd}< <(exec "$guard_exe" run-guard watch "$stage/guard" "$$" "$guard_log" "$cname" "$cname" "${CTR_RM[*]}" "$LIMIT" -- "${CTR[@]}" </dev/null)
+read -r -t 60 -u "$ready_fd" ready && [ "$ready" = ready ] \
+    || { echo "round-image-preflight: could not run: the guard of this run's containers did not start" >&2; exit 75; }
+exec {ready_fd}<&-
+CTR_START=("$guard_exe" run-guard client "$stage/guard" "$LIMIT" "${#CTR[@]}" "${CTR[@]}")
+
 # A run that starts its container keeps its log here; the run that writes a new one removes the
 # older ones past KEEP_LOGS (the newest is always its own).
 KEEP_LOGS=20
@@ -149,21 +171,46 @@ mkdir -p "$ROOT/logs" || exit 75
 log="$ROOT/logs/preflight-$(date +%s%N)-$$.log"; : > "$log" || exit 75
 ls -1t "$ROOT"/logs/preflight-*.log 2>/dev/null | grep -vxF "$log" | tail -n +"$KEEP_LOGS" | while IFS= read -r old; do rm -f "$old"; done
 start=$SECONDS start_epoch=$(date +%s)
-if [ "$pkg_only" = 1 ]; then
-    printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'echo "@stage begin $(date +%s)"' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line" \
-        | timeout "$LIMIT" "${CTR[@]}" run --name "$cname" --cidfile "$cidfile" -i --network host "$IMAGE" \
-            bash -s >"$log" 2>&1
-else
-    if [ -n "$apt_line" ]; then
-        phase_file="$stage/phase"; : > "$phase_file"
-        printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'apt-get update -qq' "$apt_line" > "$stage/install.sh"
-        mounts+=(-v "$stage/install.sh:/install.sh:ro" -v "$phase_file:/phase")
-    fi
-    timeout "$LIMIT" "${CTR[@]}" run --name "$cname" --cidfile "$cidfile" --network host "${mounts[@]}" "$IMAGE" \
-        bash /guest.sh "$toolchain" >"$log" 2>&1
+left() { local r=$((LIMIT - (SECONDS - start))); [ "$r" -ge 1 ] || r=1; echo "$r"; }
+echo "gate-own-clock begin"
+
+PKG_REPO=localhost/spira-preflight-pkgs KEEP_IMAGES=3
+run_image="$IMAGE" rc=0 installing=0
+if [ -n "$apt_line" ]; then
+    base_id() { timeout 30 "${CTR[@]}" image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null; }
+    base="$(base_id)" || { timeout "$(left)" "${CTR[@]}" pull "$IMAGE" >>"$log" 2>&1; base="$(base_id)"; }
+    [ -n "$base" ] || { echo "round-image-preflight: could not run: $CTR_BACKEND has no base image $IMAGE and could not pull it" >&2; exit 75; }
+    install="$(printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line")"
+    run_image="$PKG_REPO:$(printf '%s\n' "$base" "$install" | sha256sum | cut -c1-32)"
+    ctr_image_present round-image-preflight "$run_image"
+    case $? in
+        0) echo "round-image-preflight: packages not installed again: $run_image has this install line on this base image" ;;
+        1)
+            installing=1
+            printf '%s\n' "$install" \
+                | timeout "$(left)" "${CTR_START[@]}" run --name "$cname-pkgs" --cidfile "/tmp/$cname-pkgs.cid" -i --network host "$base" \
+                    bash -s >>"$log" 2>&1
+            rc=$?
+            if [ "$rc" = 0 ]; then
+                timeout "$(left)" "${CTR[@]}" commit "$cname-pkgs" "$run_image" >>"$log" 2>&1; rc=$?
+            fi
+            if [ "$rc" = 0 ]; then
+                installing=0
+                timeout 30 "${CTR[@]}" images --format '{{.Repository}}:{{.Tag}}' "$PKG_REPO" 2>/dev/null \
+                    | tail -n +$((KEEP_IMAGES + 1)) | while IFS= read -r old; do timeout 60 "${CTR[@]}" rmi "$old" >/dev/null 2>&1; done
+            fi ;;
+        *) exit 75 ;;
+    esac
 fi
-rc=$?
+apt_secs=$((SECONDS - start))
+if [ "$rc" = 0 ] && [ "$pkg_only" = 0 ]; then
+    timeout "$(left)" "${CTR_START[@]}" run --name "$cname" --cidfile "/tmp/$cname.cid" --network host "${mounts[@]}" \
+        -e "PREFLIGHT_INSTALLED=$apt_line" "$run_image" \
+        bash /guest.sh "$toolchain" >>"$log" 2>&1
+    rc=$?
+fi
 wall=$((SECONDS - start))
+echo "gate-own-clock end"
 
 # Stage seconds are offsets of the guest's marks from the start, clamped into [previous, wall] so
 # the four stages add up to the wall; a mark that never came leaves its stage 0.
@@ -176,9 +223,10 @@ _offset() {   # _offset <mark> <previous>
     [ "$o" -le "$wall" ] || o="$wall"
     echo "$o"
 }
-c_begin="$(_offset begin 0)"
-if [ "$pkg_only" = 1 ]; then c_apt="$wall"; c_tool="$wall"; else c_apt="$(_offset rustup "$c_begin")"; c_tool="$(_offset cargo "$c_apt")"; fi
-stages="container-start=$c_begin apt=$((c_apt - c_begin)) toolchain=$((c_tool - c_apt)) rest=$((wall - c_tool))"
+[ "$apt_secs" -le "$wall" ] || apt_secs="$wall"
+if [ "$pkg_only" = 1 ]; then apt_secs=0 c_begin=0 c_apt="$wall" c_tool="$wall"
+else c_begin="$(_offset begin "$apt_secs")"; c_apt="$(_offset rustup "$c_begin")"; c_tool="$(_offset cargo "$c_apt")"; fi
+stages="container-start=$((c_begin - apt_secs)) apt=$((c_apt - c_begin + apt_secs)) toolchain=$((c_tool - c_apt)) rest=$((wall - c_tool))"
 echo "stage-seconds: $stages (wall ${wall}s)" >> "$log"
 report_kept() {
     echo "round-image-preflight: stage seconds: $stages"
@@ -193,7 +241,7 @@ if [ "$rc" -ne 0 ]; then
     echo "round-image-preflight: failing setup line: ${line:-<none traced>}" >&2
     echo "round-image-preflight: last 40 lines:" >&2
     grep -v '^@stage ' "$log" | tail -n 40 | cut -c1-300 >&2
-    if [ "$apt_same" = 1 ] && [ -n "$phase_file" ] && [ "$(cat "$phase_file" 2>/dev/null)" = install ]; then
+    if [ "$apt_same" = 1 ] && [ "$installing" = 1 ]; then
         echo "round-image-preflight: NO VERDICT — the package install failed before the tree was used, on an install line identical to ${BASE}'s; the preflight's environment, not the branch" >&2
         exit 75
     fi

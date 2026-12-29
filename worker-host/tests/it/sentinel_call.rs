@@ -164,3 +164,24 @@ fn the_observe_reports_a_refusal_whose_input_still_refuses_and_ends_the_episode_
     standing.retain(|r| *r != sign_in(&unsigned));
     assert_eq!(observed(CLAIMS).start_refusals, standing);
 }
+
+#[test_id(tsr4k8w)]
+#[test]
+fn the_observe_says_how_many_sessions_a_runes_sign_ins_can_still_carry() {
+    let w = world(true);
+    let dirs = [w.run.join("acct-a"), w.run.join("acct-b")];
+    let toml = w.run.parent().unwrap().join(spira_config::FILE_NAME);
+    let two =
+        serde_json::json!(dirs.each_ref().map(|d| format!("claude:{}", d.display()))).to_string();
+    let doc = spira_config::load(&toml).unwrap();
+    let doc = spira_config::set_path(&doc, "persona.builder.sign_ins", &two).unwrap();
+    spira_config::serialize_and_write(&toml, &doc).unwrap();
+    let now = spira_config::vtime::wall_epoch() as i64;
+    for d in &dirs {
+        spira_config::claude_usage::record_used_up(&w.run, d, now + 3_600, now).unwrap();
+    }
+    let pinned = serde_json::json!({ "SPIRA_RUNES": "builder" });
+    let input = serde_json::json!({ "claimable": CLAIMS, "pinned": pinned }).to_string();
+    let snap: sc::Snapshot = serde_json::from_str(&ask(&w, sc::OBSERVE, &input).unwrap()).unwrap();
+    assert_eq!(snap.sign_in_room.get("builder"), Some(&0));
+}

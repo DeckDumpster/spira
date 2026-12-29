@@ -58,6 +58,8 @@ pub enum Abort {
     /// The session finished but its result could not be synced to Home: the attempt holds it
     /// pending, so the teardown leaves the item, its claim and its slot as they are.
     Pending(String),
+    /// No launch of the session ever wrote a line: released, nothing charged.
+    Silent,
 }
 
 pub struct Deps<'a> {
@@ -132,6 +134,8 @@ pub struct State {
     pub pre_session_why: Option<String>,
     pub lease_refused: Option<String>,
     pub result_pending: Option<String>,
+    /// Every launch was ended for writing no first line.
+    pub silent_start: bool,
     /// The claude session id this run launched or resumed (empty before launch).
     pub session_id: String,
     /// The session carries on an earlier one, so its first request holds that conversation.
@@ -868,7 +872,7 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn adopt_sign_in(&mut self, signed: Option<restrict::SignIn>) {
+    pub(crate) fn adopt_sign_in(&mut self, signed: Option<restrict::SignIn>) {
         self.s.claude_config_dir = signed
             .as_ref()
             .and_then(restrict::SignIn::claude_dir)
@@ -930,61 +934,16 @@ impl<'a> Run<'a> {
         id: &str,
         registered: bool,
     ) -> Result<Option<restrict::SignIn>, String> {
-        use spira_config::escalation::{self, Tier};
         use spira_config::SignInEntry;
         let listed = &self.s.sign_ins;
         if listed.iter().all(SignInEntry::is_claude) {
             return Ok(None);
         }
         let spec = self.conf.s(spira_config::process::TOML_ENV);
-        let doc = spira_config::load(Path::new(&spec))?;
-        // An item whose send-backs cannot be read is treated as sent back twice.
-        let claude_only = self
-            .standing(id)
-            .is_none_or(|st| escalation::tier(&st) != Tier::Normal);
-        let (_, row) = self.shown(id);
-        let Some(row) = row else {
-            return Err(format!(
-                "{id}: its repository cannot be read, so no sign-in can be chosen for it"
-            ));
-        };
-        let repo = row
-            .label_value("repo:")
-            .unwrap_or_else(|| self.conf.repos.home_repo().to_string());
-        let allowed: Vec<SignInEntry> = listed
-            .iter()
-            .filter(|e| {
-                if e.is_claude() {
-                    return true;
-                }
-                let left_out = doc
-                    .tool
-                    .get(&e.tool)
-                    .and_then(|t| t.left_out_repos.as_ref())
-                    .map(|l| l.items().to_vec())
-                    .unwrap_or_default();
-                // A misspelled name leaves nothing out, so it keeps the tool off every item.
-                if let Some(unknown) = left_out.iter().find(|r| self.conf.repos.root(r).is_none()) {
-                    self.log(&format!(
-                        "{}: tool.{}.left_out_repos names {unknown:?}, which is no registered repository — {} takes no item until it does",
-                        self.f(),
-                        e.tool,
-                        e.tool
-                    ));
-                    return false;
-                }
-                !claude_only && !left_out.contains(&repo)
-            })
-            .cloned()
-            .collect();
+        let (allowed, why) = self.allowed_sign_ins(id)?;
         if allowed.len() == listed.len() {
             return Ok(None);
         }
-        let why = if claude_only {
-            "it was sent back twice, so it runs on Claude Code".to_string()
-        } else {
-            format!("a tool leaves repo:{repo} out")
-        };
         if allowed.is_empty() {
             return Err(format!(
                 "{id}: passed over — {why}, and persona.{}.sign_ins lists no sign-in it may run on",
@@ -1032,6 +991,66 @@ impl<'a> Run<'a> {
             ));
         }
         Ok(signed)
+    }
+
+    /// The listed sign-ins `id` may run on, and why the others are not among them.
+    pub(crate) fn allowed_sign_ins(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<spira_config::SignInEntry>, String), String> {
+        use spira_config::escalation::{self, Tier};
+        use spira_config::SignInEntry;
+        let listed = &self.s.sign_ins;
+        if listed.iter().all(SignInEntry::is_claude) {
+            return Ok((listed.clone(), String::new()));
+        }
+        let spec = self.conf.s(spira_config::process::TOML_ENV);
+        let doc = spira_config::load(Path::new(&spec))?;
+        // An item whose send-backs cannot be read is treated as sent back twice.
+        let claude_only = self
+            .standing(id)
+            .is_none_or(|st| escalation::tier(&st) != Tier::Normal);
+        let (_, row) = self.shown(id);
+        let Some(row) = row else {
+            return Err(format!(
+                "{id}: its repository cannot be read, so no sign-in can be chosen for it"
+            ));
+        };
+        let repo = row
+            .label_value("repo:")
+            .unwrap_or_else(|| self.conf.repos.home_repo().to_string());
+        let allowed: Vec<SignInEntry> = listed
+            .iter()
+            .filter(|e| {
+                if e.is_claude() {
+                    return true;
+                }
+                let left_out = doc
+                    .tool
+                    .get(&e.tool)
+                    .and_then(|t| t.left_out_repos.as_ref())
+                    .map(|l| l.items().to_vec())
+                    .unwrap_or_default();
+                // A misspelled name leaves nothing out, so it keeps the tool off every item.
+                if let Some(unknown) = left_out.iter().find(|r| self.conf.repos.root(r).is_none()) {
+                    self.log(&format!(
+                        "{}: tool.{}.left_out_repos names {unknown:?}, which is no registered repository — {} takes no item until it does",
+                        self.f(),
+                        e.tool,
+                        e.tool
+                    ));
+                    return false;
+                }
+                !claude_only && !left_out.contains(&repo)
+            })
+            .cloned()
+            .collect();
+        let why = if claude_only {
+            "it was sent back twice, so it runs on Claude Code".to_string()
+        } else {
+            format!("a tool leaves repo:{repo} out")
+        };
+        Ok((allowed, why))
     }
 
     fn standing(&self, id: &str) -> Option<spira_config::escalation::Standing> {
@@ -1153,9 +1172,7 @@ impl<'a> Run<'a> {
         let rc = std::thread::scope(|sc| {
             let done = self.work(sc);
             let rc = self.work_ended(done);
-            let rc = self.teardown(rc);
-            self.release_build_dir();
-            rc
+            self.teardown(rc)
         });
         // The heartbeat has joined, so this drops the last handle, which delivers what is queued
         // before the process exits.
@@ -1180,6 +1197,10 @@ impl<'a> Run<'a> {
             }
             Err(Abort::LeaseRefused(m)) => {
                 self.s.lease_refused = Some(m);
+                0
+            }
+            Err(Abort::Silent) => {
+                self.s.silent_start = true;
                 0
             }
             Err(Abort::Pending(m)) => {
@@ -3374,15 +3395,110 @@ impl<'a> Run<'a> {
             }
             self.check_stop()?;
         }
+        let mut launched = None;
+        let mut resume = None;
+        let mut tried = Vec::new();
+        let mut starts = 0;
+        // A resumed launch writes its message over the brief; a cold one elsewhere needs it back.
+        let brief_file = self.run_dir().join(format!("{bead}.task.md"));
+        let brief = std::fs::read(&brief_file).ok();
+        let (rc, acp) = loop {
+            let (rc, acp, trace) = self.launch_once(work, &logf, &mut resume, &mut launched)?;
+            let Some(quiet) = self.stop.silent() else {
+                break (rc, acp);
+            };
+            self.check_stop()?;
+            starts += 1;
+            self.record_silent(starts, &quiet, &trace);
+            // A remote stop that was not confirmed may have left that session running.
+            if self.stop.executor_failure().is_some() {
+                break (rc, acp);
+            }
+            if starts == crate::silent::STARTS {
+                self.publish_ended(rc, launched);
+                self.give_up_silent();
+                return Err(Abort::Silent);
+            }
+            tried.extend(self.running_sign_in());
+            if self.change_sign_in(&tried) {
+                resume = None;
+                self.s.resumed = false;
+                if let Some(brief) = &brief {
+                    let _ = std::fs::write(&brief_file, brief);
+                }
+            }
+        };
+        let launched = launched.unwrap_or_else(|| self.now());
+        let logged = saga::saga_path(&logf);
+        let exited = self.now();
+        self.s.session_exited_at = Some(exited);
+        self.s.session_wall_s = Some((exited - launched).max(0));
+        if let Some(ran) = saga::read_ran(&logged, &self.conf.trace_mark()) {
+            self.record_fact(fact_kind::RAN, &ran);
+        }
+        // Interrupted: bash's trap ran before `SESSION_RC=$rc`, so SESSION_RC stays 0.
+        self.check_stop()?;
+        if let Some(refusal) = self.stop.usage_refusal() {
+            self.s.usage_refusal = Some(refusal);
+            self.s.session_rc = rc;
+            return Ok(());
+        }
+        if acp && rc == i32::from(saga_acp::HARNESS_EXIT) {
+            self.stop.fail_executor(
+                "the tool exited, stopped answering or sent what is not ACP; the session's log says which",
+            );
+        }
+        if let Some(why) = self.stop.executor_failure() {
+            return Err(Abort::Harness(format!("{}: {bead}: {why}", self.f())));
+        }
+        self.s.session_rc = rc;
+        self.log(&format!("{}: {bead} session exited rc={rc}", self.f()));
+        if let Some(why) = self.stop.result_pending() {
+            return Err(Abort::Pending(why));
+        }
+        Ok(())
+    }
+
+    /// Before any teardown: the heartbeat is still beating, and nothing may follow the exit.
+    fn publish_ended(&self, rc: i32, launched: Option<i64>) {
+        if let Some(feed) = &self.s.feed {
+            let exited = self.now();
+            feed.ended(exited, rc, (exited - launched.unwrap_or(exited)).max(0));
+        }
+    }
+
+    /// One launch of the session on the sign-in in force: its exit code, whether a tool other
+    /// than Claude Code ran, and the trace from where it began.
+    fn launch_once(
+        &mut self,
+        work: &Path,
+        logf: &Path,
+        resume: &mut Option<(Vec<String>, PathBuf)>,
+        launched: &mut Option<i64>,
+    ) -> Result<(i32, bool, session::FirstLine), Abort> {
+        let bead = self.s.bead.clone();
+        let env = self.d.env;
         let sys_file = self.run_dir().join(format!("{bead}.system.md"));
         let mut task_file = self.run_dir().join(format!("{bead}.task.md"));
         let tool = self.s.tool_sign_in.clone();
-        let logged = saga::saga_path(&logf);
+        let logged = saga::saga_path(logf);
         let mut acp = None;
         let (mut argv, agent) = match &tool {
             None => {
                 let mut argv = self.claude_argv(&sys_file).map_err(Abort::Harness)?;
-                argv.extend(self.checkpoint_args(work, &task_file));
+                // Asked once for a resumed session: asked again it starts cold, on a task file
+                // that no longer holds the brief.
+                let kept = match resume.clone() {
+                    Some((args, file)) => {
+                        task_file = file;
+                        args
+                    }
+                    None => self.checkpoint_args(work, &task_file),
+                };
+                if self.s.resumed {
+                    *resume = Some((kept.clone(), task_file.clone()));
+                }
+                argv.extend(kept);
                 (argv, self.agent_bin().map_err(Abort::Harness)?)
             }
             Some(signed) => {
@@ -3511,7 +3627,7 @@ impl<'a> Run<'a> {
             prog,
             args,
             stdin_file: task_file,
-            log: logf,
+            log: logf.to_path_buf(),
             cwd: work.to_path_buf(),
             env: spec_env,
             timeout: self.rune.timeout_seconds,
@@ -3532,17 +3648,29 @@ impl<'a> Run<'a> {
             },
             None => None,
         };
-        // The row's builder claim count numbers this session among the bead's.
-        let sessions = self
-            .s
-            .feed
-            .as_ref()
-            .and_then(|_| self.lc_bead(&bead)?.builder_claims);
-        let launched = self.now();
-        if let Some(feed) = &self.s.feed {
-            feed.started(launched, sessions);
+        if launched.is_none() {
+            // The row's builder claim count numbers this session among the bead's.
+            let sessions = self
+                .s
+                .feed
+                .as_ref()
+                .and_then(|_| self.lc_bead(&bead)?.builder_claims);
+            let now = self.now();
+            *launched = Some(now);
+            if let Some(feed) = &self.s.feed {
+                feed.started(now, sessions);
+            }
         }
-        let rc = match &self.s.executor {
+        // The file the agent's own lines land in: a tool that writes its saga says nothing on
+        // the trace, which holds only its stderr.
+        let watched = match acp.is_none() && self.s.executor.is_none() {
+            true => spec.log.clone(),
+            false => saga::saga_path(&spec.log),
+        };
+        let watch = session::FirstLine::of(watched);
+        let trace = session::FirstLine::of(spec.log.clone());
+        self.stop.expect_first_line(watch.clone());
+        let rc = self.picking_up(&watch, || match &self.s.executor {
             None if acp.is_some() => self.d.launcher.run(&spec, &self.stop),
             None => self.run_translating(&spec),
             Some(exec) => {
@@ -3568,43 +3696,17 @@ impl<'a> Run<'a> {
                 }
                 .run(&spec, &self.stop)
             }
-        };
+        });
         drop(door);
         if !self.rune.bins.is_empty() {
             let _ = std::fs::remove_dir_all(self.run_dir().join(format!("{bead}.bin")));
         }
-        let exited = self.now();
-        // Before any teardown: the heartbeat is still beating, and nothing may follow the exit.
-        if let Some(feed) = &self.s.feed {
-            feed.ended(exited, rc, (exited - launched).max(0));
+        // Published ended before the site is released; a silent launch is not the session's end.
+        if self.stop.silent().is_none() {
+            self.publish_ended(rc, *launched);
         }
         pilgrim_site::close(self.d.exec, signin.as_ref());
-        self.s.session_exited_at = Some(exited);
-        self.s.session_wall_s = Some((exited - launched).max(0));
-        if let Some(ran) = saga::read_ran(&logged, &self.conf.trace_mark()) {
-            self.record_fact(fact_kind::RAN, &ran);
-        }
-        // Interrupted: bash's trap ran before `SESSION_RC=$rc`, so SESSION_RC stays 0.
-        self.check_stop()?;
-        if let Some(refusal) = self.stop.usage_refusal() {
-            self.s.usage_refusal = Some(refusal);
-            self.s.session_rc = rc;
-            return Ok(());
-        }
-        if acp.is_some() && rc == i32::from(saga_acp::HARNESS_EXIT) {
-            self.stop.fail_executor(
-                "the tool exited, stopped answering or sent what is not ACP; the session's log says which",
-            );
-        }
-        if let Some(why) = self.stop.executor_failure() {
-            return Err(Abort::Harness(format!("{}: {bead}: {why}", self.f())));
-        }
-        self.s.session_rc = rc;
-        self.log(&format!("{}: {bead} session exited rc={rc}", self.f()));
-        if let Some(why) = self.stop.result_pending() {
-            return Err(Abort::Pending(why));
-        }
-        Ok(())
+        Ok((rc, acp.is_some(), trace))
     }
 
     /// Runs the session on this host, writing its saga beside the output as that grows.

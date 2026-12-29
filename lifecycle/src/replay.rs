@@ -149,6 +149,7 @@ mod tests {
                     step: None,
                     message: None,
                     deny: None,
+                    run_started: None,
                 },
             ),
             bead_ev(

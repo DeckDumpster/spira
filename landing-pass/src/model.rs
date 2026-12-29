@@ -1,7 +1,7 @@
 //! The data this pass handles (DESIGN.md §3), as typed values with their on-disk and
 //! on-the-wire formats.
 
-use gate::BASE_LINE;
+use gate::{BASE_LINE, STARTED_LINE};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -419,6 +419,9 @@ pub struct GateRun {
     /// `… ran=W` — what the trial judged by (`testenv:<tiers>`, `gate.steps`, `column`, `syntax`); `-` when none, and for a done file written before the gate printed it.
     #[serde(default = "dash")]
     pub ran: String,
+    /// The last `gate: STARTED=S` line: when the run that judged it started, epoch seconds; 0 when it did not say.
+    #[serde(default)]
+    pub started: u64,
 }
 
 fn dash() -> String {
@@ -462,6 +465,12 @@ impl GateRun {
         if outcome == GateOutcome::Fail && reason.as_deref() == Some("over-cap") {
             outcome = GateOutcome::NoVerdict;
         }
+        let started = out
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix(STARTED_LINE))
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
         GateRun {
             rc,
             outcome,
@@ -469,6 +478,7 @@ impl GateRun {
             reason,
             suite,
             ran: ran.filter(|r| !r.is_empty()).unwrap_or_else(dash),
+            started,
         }
     }
     /// The landing-ref commit the gate merged the branch onto: the last `gate: BASE=<commit>` line.

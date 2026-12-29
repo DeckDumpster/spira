@@ -2,6 +2,7 @@
 //! be reached is a loud refusal of the step that needed it. Every call is in-process over
 //! [`LcClient`] (the lifecycle socket), never a `spira-lc` child.
 
+use lifecycle::certify_answer::{CertifyAnswer, CertifyCause};
 use spira_store::lc_call::LcClient;
 
 /// A SUBMITTED or CERTIFIED row, as far as the pass needs it.
@@ -33,6 +34,16 @@ pub struct Red<'a> {
     pub step: &'a str,
     pub message: &'a str,
     pub deny: &'a str,
+    /// When the run that judged it started.
+    pub started: u64,
+}
+
+/// What came of offering a red.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RedAnswer {
+    Recorded(String),
+    /// Refused: a red at this tip was withdrawn and this run is no newer.
+    Withdrawn(String),
 }
 
 /// The lifecycle machine, as far as this pass needs it: is it there?
@@ -41,8 +52,9 @@ pub trait Lc {
     fn certify(&self, id: &str, tip: &str, outcome: &str, detail: &str) -> Result<String, String>;
     /// A red `certify` that also names the step it failed at, that step's last output line and
     /// the deny list it was judged under.
-    fn certify_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String> {
+    fn certify_red(&self, id: &str, tip: &str, red: &Red) -> Result<RedAnswer, String> {
         self.certify(id, tip, "red", red.reason)
+            .map(RedAnswer::Recorded)
     }
     /// A second red on a REWORK row's red tip, judged under another deny list.
     fn rejudge_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String>;
@@ -107,9 +119,17 @@ pub struct RealLc {
 }
 
 impl RealLc {
-    fn certify_at(&self, id: &str, tip: &str, outcome: &str, red: &Red) -> Result<String, String> {
+    /// The call's exit, stdout and stderr.
+    fn offer(
+        &self,
+        id: &str,
+        tip: &str,
+        outcome: &str,
+        red: &Red,
+    ) -> Result<(i32, String, String), String> {
         let c = client(self.client.as_ref(), self.bin.as_deref())?;
-        let (rc, so, se) = run(
+        let started = red.started.to_string();
+        Ok(run(
             &c,
             &[
                 "certify",
@@ -121,17 +141,25 @@ impl RealLc {
                 red.step,
                 red.message,
                 red.deny,
+                &started,
             ],
-        );
-        let out = so.trim().to_string();
-        if rc != 0 {
-            return Err(format!(
-                "spira-lc certify exited {rc}: {out} {}",
-                se.lines().next().unwrap_or("")
-            ));
-        }
-        Ok(out)
+        ))
     }
+
+    fn certify_at(&self, id: &str, tip: &str, outcome: &str, red: &Red) -> Result<String, String> {
+        answered(self.offer(id, tip, outcome, red)?)
+    }
+}
+
+fn answered((rc, so, se): (i32, String, String)) -> Result<String, String> {
+    let out = so.trim().to_string();
+    if rc != 0 {
+        return Err(format!(
+            "spira-lc certify exited {rc}: {out} {}",
+            se.lines().next().unwrap_or("")
+        ));
+    }
+    Ok(out)
 }
 
 impl Lc for RealLc {
@@ -145,12 +173,19 @@ impl Lc for RealLc {
                 step: "",
                 message: "",
                 deny: "",
+                started: 0,
             },
         )
     }
 
-    fn certify_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String> {
-        self.certify_at(id, tip, "red", red)
+    fn certify_red(&self, id: &str, tip: &str, red: &Red) -> Result<RedAnswer, String> {
+        let said = self.offer(id, tip, "red", red)?;
+        match CertifyAnswer::read(said.0, &said.1) {
+            Some(a) if a.cause == Some(CertifyCause::Withdrawn) => {
+                Ok(RedAnswer::Withdrawn(a.evidence.unwrap_or_default()))
+            }
+            _ => answered(said).map(RedAnswer::Recorded),
+        }
     }
 
     fn rejudge_red(&self, id: &str, tip: &str, red: &Red) -> Result<String, String> {

@@ -5,7 +5,8 @@
 //! test-doctor-operator-channel.sh, test-doctor-snap-fresh.sh,
 //! test-doctor-store.sh — all retired by this bead, their coverage moved here).
 
-use crate::ports::{MetricsFlag, StoreMeta, Unread, World};
+use crate::needs::*;
+use crate::ports::{DeclaredDisk, MetricsFlag, StoreMeta, Unread, World};
 use crate::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -35,6 +36,8 @@ pub struct Fake {
     pub store_meta: RefCell<BTreeMap<PathBuf, StoreMeta>>,
     pub active_units: RefCell<Vec<String>>,
     pub unit_swap_max: RefCell<Option<String>>,
+    /// `(UnitFileState, ActiveState)` of a timer that is not enabled and running.
+    pub timers: RefCell<BTreeMap<String, (String, String)>>,
     pub tcp_open: RefCell<bool>,
     pub root_passwordless: RefCell<Option<bool>>,
     pub bd_first_id: RefCell<Option<String>>,
@@ -73,6 +76,15 @@ pub struct Fake {
     pub claude_dirs: RefCell<Vec<(String, PathBuf)>>,
     pub root_scan: RefCell<crate::ports::RootScan>,
     pub root_targets: RefCell<Vec<PathBuf>>,
+    pub settings: RefCell<Vec<(String, String)>>,
+    pub publish_urls: RefCell<BTreeMap<String, String>>,
+    pub gh_reply: RefCell<(i32, String)>,
+    pub gh_asked: RefCell<Vec<String>>,
+    pub sandbox: RefCell<Result<(), String>>,
+    pub ref_files: RefCell<Vec<String>>,
+    pub image: RefCell<Result<String, String>>,
+    pub declared_disks: RefCell<BTreeMap<String, String>>,
+    pub disk_answers: RefCell<BTreeMap<(PathBuf, String), DeclaredDisk>>,
 }
 
 impl Default for Fake {
@@ -103,6 +115,7 @@ impl Default for Fake {
             store_meta: RefCell::new(BTreeMap::new()),
             active_units: RefCell::new(Vec::new()),
             unit_swap_max: RefCell::new(None),
+            timers: RefCell::new(BTreeMap::new()),
             tcp_open: RefCell::new(false),
             root_passwordless: RefCell::new(None),
             bd_first_id: RefCell::new(None),
@@ -138,6 +151,15 @@ impl Default for Fake {
             roster: RefCell::new(None),
             plugin_list: RefCell::new(Err("no fixture".into())),
             claude_dirs: RefCell::new(Vec::new()),
+            settings: RefCell::new(Vec::new()),
+            publish_urls: RefCell::new(BTreeMap::new()),
+            gh_reply: RefCell::new((1, "gh: Validation Failed (HTTP 422)".into())),
+            gh_asked: RefCell::new(Vec::new()),
+            sandbox: RefCell::new(Ok(())),
+            ref_files: RefCell::new(Vec::new()),
+            image: RefCell::new(Ok("present".into())),
+            declared_disks: RefCell::new(BTreeMap::new()),
+            disk_answers: RefCell::new(BTreeMap::new()),
             root_scan: RefCell::new(crate::ports::RootScan::Seen(Vec::new())),
             root_targets: RefCell::new(Vec::new()),
         }
@@ -233,6 +255,19 @@ impl World for Fake {
         self.active_units.borrow().iter().any(|u| u == unit)
     }
     fn systemd_user_property(&self, unit: &str, property: &str) -> Option<String> {
+        if unit.ends_with(".timer") {
+            let (file, active) = self
+                .timers
+                .borrow()
+                .get(unit)
+                .cloned()
+                .unwrap_or_else(|| ("enabled".into(), "active".into()));
+            return Some(if property == "UnitFileState" {
+                file
+            } else {
+                active
+            });
+        }
         (unit == "dolt-beads.service" && property == "MemorySwapMax")
             .then(|| self.unit_swap_max.borrow().clone())
             .flatten()
@@ -361,6 +396,35 @@ impl World for Fake {
     }
     fn git_hooks_path(&self, _repo: &Path) -> Option<String> {
         self.hooks_path.borrow().clone()
+    }
+    fn required_settings(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(self.settings.borrow().clone())
+    }
+    fn publish_url(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.publish_urls.borrow().get(name).cloned())
+    }
+    fn pr_probe(&self, _dir: &Path, slug: &str) -> Result<(i32, String), String> {
+        self.gh_asked.borrow_mut().push(slug.to_string());
+        Ok(self.gh_reply.borrow().clone())
+    }
+    fn sandbox(&self) -> Result<(), String> {
+        self.sandbox.borrow().clone()
+    }
+    fn ref_has_file(&self, _repo: &Path, _rev: &str, file: &str) -> bool {
+        self.ref_files.borrow().iter().any(|f| f == file)
+    }
+    fn round_image(&self, _name: &str, _tree: &Path, _rev: &str) -> Result<String, String> {
+        self.image.borrow().clone()
+    }
+    fn disk_declarations(&self) -> BTreeMap<String, String> {
+        self.declared_disks.borrow().clone()
+    }
+    fn on_declared_disk(&self, root: &Path, declared: &str) -> DeclaredDisk {
+        self.disk_answers
+            .borrow()
+            .get(&(root.to_path_buf(), declared.to_string()))
+            .cloned()
+            .unwrap_or(DeclaredDisk::Elsewhere)
     }
     fn submission_status(&self) -> Option<String> {
         self.submission.borrow().clone()
@@ -1914,6 +1978,37 @@ fn events_probe_write_discarded_fails() {
     let out = check_events_probe(&f);
     assert_eq!(out[0].level, Level::Fail);
     assert!(out[0].msg.contains("are discarded"));
+}
+
+// ============================================================================ timers
+
+#[test_id(t9tnh21)]
+#[test]
+fn a_backup_timer_never_started_disabled_or_missing_is_reported() {
+    for (file, active, said) in [
+        ("disabled", "inactive", "is disabled"),
+        ("", "inactive", "is missing"),
+        ("enabled", "inactive", "is enabled but inactive"),
+    ] {
+        let f = Fake::default();
+        f.set("SPIRA_INSTANCE", "box");
+        f.timers
+            .borrow_mut()
+            .insert("lc-backup.timer".into(), (file.into(), active.into()));
+        let out = check_timers(&f);
+        let bad: Vec<_> = out.iter().filter(|l| l.level == Level::Fail).collect();
+        assert_eq!(bad.len(), 1, "{said}");
+        assert!(
+            bad[0].msg.contains(&format!("lc-backup.timer {said}")),
+            "{}",
+            bad[0].msg
+        );
+        assert!(
+            out.iter()
+                .any(|l| l.level == Level::Ok && l.msg.contains("lc-backup-drill.timer")),
+            "{said}"
+        );
+    }
 }
 
 // ============================================================================ failed units
@@ -3663,4 +3758,242 @@ fn a_store_on_disk_is_not_reported_for_swap() {
         "tmpfs srv/other tmpfs rw 0 0\ndisk srv ext4 rw 0 0\n".into(),
     );
     assert!(check_store_swap(&f).is_empty());
+}
+
+// -------------------------------------------------------- what a machine must have
+
+/// The one line a check gave, which must be fatal and carry `fix` in its advice.
+fn lacks(mut lines: Vec<Line>, fix: &str) -> Line {
+    assert_eq!(levels(&lines), vec![Level::Fail], "{lines:?}");
+    let line = lines.remove(0);
+    assert!(
+        line.detail.as_deref().unwrap_or("").contains(fix),
+        "{line:?}"
+    );
+    line
+}
+
+#[test_id(tvfidjk)]
+#[test]
+fn an_empty_required_setting_is_a_lack_naming_the_command_that_sets_it() {
+    let f = Fake::default();
+    f.set("SPIRA_TOML", "base.toml:host.toml");
+    *f.settings.borrow_mut() = vec![("SPIRA_REAPLOG".into(), "".into())];
+    let line = lacks(
+        check_settings(&f),
+        "spira-config set spira.reaplog <value> host.toml",
+    );
+    assert!(line.msg.contains("spira.reaplog"), "{line:?}");
+    f.settings.borrow_mut()[0].1 = "run/reap.log".into();
+    assert_eq!(levels(&check_settings(&f)), vec![Level::Ok]);
+}
+
+fn github_fake(code: i32, said: &str) -> Fake {
+    let f = Fake::default();
+    f.repo_names.borrow_mut().push("app".into());
+    f.publish_urls
+        .borrow_mut()
+        .insert("app".into(), "git@github.com:someone/app.git".into());
+    *f.gh_reply.borrow_mut() = (code, said.into());
+    f
+}
+
+#[test_id(tp24vtq)]
+#[test]
+fn a_gh_that_is_not_signed_in_or_not_permitted_is_a_lack() {
+    let unsigned = github_fake(
+        4,
+        "To get started with GitHub CLI, please run:  gh auth login",
+    );
+    lacks(check_github(&unsigned), "gh auth login");
+    for refused in [
+        "gh: Resource not accessible by personal access token (HTTP 403)",
+        "gh: Not Found (HTTP 404)",
+    ] {
+        lacks(check_github(&github_fake(1, refused)), "someone/app");
+    }
+}
+
+#[test_id(t8g1d72)]
+#[test]
+fn a_validation_refusal_is_a_permitted_sign_in_and_an_unreachable_github_only_warns() {
+    let f = github_fake(1, "gh: Validation Failed (HTTP 422)");
+    assert_eq!(levels(&check_github(&f)), vec![Level::Ok]);
+    assert_eq!(*f.gh_asked.borrow(), ["someone/app"]);
+    let down = github_fake(1, "error connecting to api.github.com");
+    assert_eq!(levels(&check_github(&down)), vec![Level::Warn]);
+}
+
+#[test_id(tpnt6ss)]
+#[test]
+fn a_machine_with_no_github_repository_is_asked_for_no_sign_in() {
+    let f = github_fake(4, "gh auth login");
+    f.publish_urls
+        .borrow_mut()
+        .insert("app".into(), "git/app.git".into());
+    assert!(check_github(&f).is_empty());
+    assert!(f.gh_asked.borrow().is_empty());
+    assert_eq!(
+        github_slug("https://github.com/o/r.git").as_deref(),
+        Some("o/r")
+    );
+    assert_eq!(github_slug("https://github.com.example/o/r"), None);
+}
+
+#[test_id(thjcehh)]
+#[test]
+fn a_sandbox_that_does_not_start_is_a_lack_and_apparmor_names_its_setting() {
+    let f = Fake::default();
+    *f.sandbox.borrow_mut() = Err("setting up uid map: Permission denied".into());
+    lacks(check_sandbox(&f), "user namespaces");
+    f.contents.borrow_mut().insert(
+        system_paths::APPARMOR_USERNS_RESTRICTION.into(),
+        "1\n".into(),
+    );
+    lacks(
+        check_sandbox(&f),
+        "kernel.apparmor_restrict_unprivileged_userns=0",
+    );
+    *f.sandbox.borrow_mut() = Err("cannot start bwrap: not found".into());
+    lacks(check_sandbox(&f), "apt install bubblewrap");
+}
+
+#[test_id(tmwfej2)]
+#[test]
+fn a_round_repository_without_its_landing_test_image_is_a_lack() {
+    let f = Fake::default();
+    f.repo_names.borrow_mut().push("app".into());
+    for (field, v) in [
+        ("land", "queue.local"),
+        ("path", "co"),
+        ("base", "local/main"),
+    ] {
+        f.repo_fields
+            .borrow_mut()
+            .insert(("app".into(), field.into()), v.into());
+    }
+    *f.image.borrow_mut() = Ok("absent f2656".into());
+    assert!(check_round_image(&f).is_empty(), "no image is declared");
+    f.ref_files
+        .borrow_mut()
+        .push("spira/testenv/Containerfile".into());
+    lacks(check_round_image(&f), "container image --tree .");
+    *f.image.borrow_mut() = Err("the executor did not answer".into());
+    assert_eq!(levels(&check_round_image(&f)), vec![Level::Warn]);
+    *f.image.borrow_mut() = Ok("present".into());
+    assert_eq!(levels(&check_round_image(&f)), vec![Level::Ok]);
+}
+
+fn disk_fake(declared: &str, answer: DeclaredDisk) -> Fake {
+    let f = Fake::default();
+    f.placements.borrow_mut().push((
+        "SPIRA_CARGO_HOME".into(),
+        "tmp".into(),
+        crate::ports::Placement::Elsewhere,
+    ));
+    f.declared_disks
+        .borrow_mut()
+        .insert("cargo_home".into(), declared.into());
+    f.disk_answers
+        .borrow_mut()
+        .insert(("tmp".into(), declared.into()), answer);
+    f
+}
+
+#[test_id(tcd5dlh)]
+#[test]
+fn a_root_off_its_declared_disk_is_a_lack() {
+    lacks(
+        check_declared_disks(&disk_fake("memory", DeclaredDisk::Elsewhere)),
+        "\"cargo_home\"",
+    );
+    lacks(
+        check_declared_disks(&disk_fake("srv/ssd", DeclaredDisk::NotMounted)),
+        "sudo mount srv/ssd",
+    );
+    let there = disk_fake("memory", DeclaredDisk::Yes);
+    assert_eq!(levels(&check_declared_disks(&there)), vec![Level::Ok]);
+}
+
+#[test_id(tz3xr4z)]
+#[test]
+fn a_root_with_no_declared_disk_only_warns_even_where_placement_fails_it() {
+    let f = Fake::default();
+    let on_root = crate::ports::Placement::OnRoot {
+        canonical: "gate".into(),
+        source: "dev-root".into(),
+    };
+    f.placements
+        .borrow_mut()
+        .push(("SPIRA_GATE_TARGET_ROOT".into(), "gate".into(), on_root));
+    *f.mounted_disks.borrow_mut() = Ok(vec!["sda".into(), "sdb".into()]);
+    assert_eq!(levels(&check_disk_placement(&f)), vec![Level::Fail]);
+    assert_eq!(levels(&check_declared_disks(&f)), vec![Level::Warn]);
+    assert_eq!(run_needs(&f), 0);
+    f.declared_disks
+        .borrow_mut()
+        .insert("gate_target_root".into(), "srv/ssd".into());
+    assert_eq!(run_needs(&f), 1);
+    assert!(
+        !check_disk_placement(&f)
+            .iter()
+            .any(|l| l.level == Level::Fail),
+        "a declared root is judged by its declaration"
+    );
+}
+
+#[test_id(t6fc9pv)]
+#[test]
+fn needs_alone_fails_on_a_lack_and_a_fixture_is_only_warned() {
+    let f = Fake::default();
+    *f.sandbox.borrow_mut() = Err("refused".into());
+    let mut out = Vec::new();
+    let rc = cli(&["--needs".to_string()], &mut out, || Ok(f));
+    assert_eq!(rc, 1);
+    let fixture = Fake::default();
+    *fixture.sandbox.borrow_mut() = Err("refused".into());
+    fixture.set("SPIRA_OPERATED", "0");
+    assert_eq!(
+        levels(&check_needs(&fixture))
+            .iter()
+            .filter(|l| **l == Level::Fail)
+            .count(),
+        0
+    );
+    assert_eq!(run_needs(&fixture), 0);
+}
+
+#[test_id(tzbztqi)]
+#[test]
+fn a_declared_disk_is_judged_by_the_device_the_root_lands_on() {
+    use crate::real::judge_declared;
+    let here = testkit::TempDir::new("declared-disk");
+    let not_a_mount = here.path().to_str().unwrap();
+    assert_eq!(
+        judge_declared(here.path(), not_a_mount),
+        DeclaredDisk::NotMounted
+    );
+    assert_eq!(
+        judge_declared(&here.path().join("not-yet"), system_paths::PROC),
+        DeclaredDisk::Elsewhere
+    );
+    assert_eq!(
+        judge_declared(Path::new(system_paths::PROC_SELF), system_paths::PROC),
+        DeclaredDisk::Yes
+    );
+}
+
+#[test_id(tmf0nqx)]
+#[test]
+fn a_directory_declared_by_its_path_is_a_root_of_its_own() {
+    let f = Fake::default();
+    let dir = system_paths::TMP;
+    f.declared_disks
+        .borrow_mut()
+        .insert(dir.into(), "memory".into());
+    lacks(check_declared_disks(&f), "memory");
+    f.disk_answers
+        .borrow_mut()
+        .insert((dir.into(), "memory".into()), DeclaredDisk::Yes);
+    assert_eq!(levels(&check_declared_disks(&f)), vec![Level::Ok]);
 }

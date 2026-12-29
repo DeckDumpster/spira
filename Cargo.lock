@@ -753,6 +753,7 @@ name = "doctor"
 version = "1.0.0"
 dependencies = [
  "file-watch",
+ "install",
  "libc",
  "runtime",
  "spira-config",
@@ -3767,6 +3768,7 @@ name = "spira-world"
 version = "1.0.0"
 dependencies = [
  "hel",
+ "install",
  "libc",
  "mail",
  "runtime",

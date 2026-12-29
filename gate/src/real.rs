@@ -180,6 +180,8 @@ pub struct Real {
     recorded: RefCell<std::collections::HashMap<PathBuf, String>>,
     /// The target root of each gate tree building in a builder's directory.
     pooled: RefCell<std::collections::HashMap<PathBuf, PathBuf>>,
+    /// [`crate::warm::compiled_hashes`] of each gate tree's builder directory, as it was built.
+    ran: RefCell<std::collections::HashMap<PathBuf, String>>,
     /// The prebuild lock, once claimed: held until the process ends.
     prebuilding: RefCell<Option<spira_config::admission::Mutex>>,
     /// Stands in for the configured build bases.
@@ -297,12 +299,12 @@ impl Real {
                 }
                 termed = true;
             }
-            let (compiling, compiled_secs) = {
+            let (compiling, compiled_secs, own, own_secs) = {
                 let c = compiles.lock().unwrap();
-                (c.compiling(), c.finished_secs)
+                (c.compiling(), c.finished_secs, c.own_clock(), c.own_secs)
             };
-            if let Some(limit) = deadline.filter(|_| !cut && !compiling) {
-                let ran = began.elapsed().as_secs_f64() - compiled_secs;
+            if let Some(limit) = deadline.filter(|_| !cut && !compiling && !own) {
+                let ran = began.elapsed().as_secs_f64() - compiled_secs - own_secs;
                 if ran >= limit as f64 {
                     cut = true;
                     end_group(child.id() as i32);
@@ -314,7 +316,10 @@ impl Real {
                     >= Duration::from_millis(stall.as_ref().map_or(0, |w| w.sample_ms))
                 {
                     last_sample = at;
-                    if deadline.is_some() && !compiling {
+                    if own {
+                        wt.line(at.as_millis() as u64, "");
+                    }
+                    if own || (deadline.is_some() && !compiling) {
                         std::thread::sleep(Duration::from_millis(100));
                         continue;
                     }
@@ -348,10 +353,15 @@ impl Real {
         if deadline.is_some() {
             let mut c = compiles.lock().unwrap();
             c.close(began.elapsed().as_secs_f64());
+            c.close_own(began.elapsed().as_secs_f64());
             // Truncated, so a phase cut at its deadline never reads as under it.
             let secs = c.finished_secs as u64;
             if secs > 0 {
                 out = format!("{out}\n{}{secs}", crate::stall::COMPILE_MARK);
+            }
+            let secs = c.own_secs as u64;
+            if secs > 0 {
+                out = format!("{out}\n{}{secs}", crate::stall::OWN_MARK);
             }
         }
         if cut && !stalled {
@@ -372,6 +382,7 @@ impl Real {
             leases: RefCell::new(std::collections::HashMap::new()),
             recorded: RefCell::new(std::collections::HashMap::new()),
             pooled: RefCell::new(std::collections::HashMap::new()),
+            ran: RefCell::new(std::collections::HashMap::new()),
             prebuilding: RefCell::new(None),
             bases: None,
         }
@@ -1127,6 +1138,23 @@ impl World for Real {
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         spira_otel::cgroup::Mark::own()
     }
+    fn build_mark(&self, tree: &Path) -> Option<std::time::SystemTime> {
+        let mark = tree.join("target").join(".build-mark");
+        fs::write(&mark, "").ok()?;
+        fs::metadata(&mark).ok()?.modified().ok()
+    }
+    fn written_before(
+        &self,
+        tree: &Path,
+        paths: &[&str],
+        mark: std::time::SystemTime,
+    ) -> Option<u64> {
+        let mut older = 0;
+        for p in paths {
+            older += u64::from(fs::metadata(tree.join(p)).ok()?.modified().ok()? < mark);
+        }
+        Some(older)
+    }
     fn written_bytes(&self) -> Option<u64> {
         let m = spira_otel::cgroup::Mark::own()?;
         (!m.counters.io.is_empty()).then(|| m.counters.io.iter().map(|d| d.write_bytes).sum())
@@ -1171,11 +1199,12 @@ impl World for Real {
         step: &str,
         message: &str,
         deny: &str,
+        started: &str,
     ) -> Called {
         called(
             spira_config::bounded::bounded("spira-lc")
                 .args([
-                    "certify", bead, tip, outcome, detail, "gate", step, message, deny,
+                    "certify", bead, tip, outcome, detail, "gate", step, message, deny, started,
                 ])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
@@ -1514,6 +1543,7 @@ impl World for Real {
                 line: format!("gate: no tmpfs for the build (/tmp is not one and SPIRA_GATE_TARGET_ROOT is unset) — {} builds in the tree", tree.display()),
                 build_dir: BuildDir::Cold { builder: BuilderMiss::None, pool: PoolMiss::NoTmpfs },
                 prebuild_wait_secs: None,
+                builder_unused: builder.map(|_| "no-tmpfs".to_string()),
             });
         };
         let trees = tree.parent().unwrap_or(Path::new("/"));
@@ -1526,10 +1556,17 @@ impl World for Real {
             prebuild_wait_secs = Some(waiting.elapsed().as_secs());
             line.push_str(&format!("\ngate: waited for the prebuild of {commit}"));
         }
+        let mut builder_unused = None;
+        // At the tip it tested, the builder's folder holds this branch's own programs.
         let builder = builder.filter(|b| {
-            let Some(commit) = crate::warm::landed_past(&root, repo, tree, &b.tip) else {
+            let past = (!b.tested)
+                .then(|| crate::warm::landed_past(&root, repo, tree, &b.tip))
+                .flatten();
+            let Some(commit) = past else {
                 return true;
             };
+            let short: String = commit.chars().take(12).collect();
+            builder_unused = Some(format!("built-without-{short}"));
             line.push_str(&format!(
                 "\ngate: builder directory {} not used (it was built without {commit}, which the pool holds)",
                 b.dir.display()
@@ -1549,6 +1586,7 @@ impl World for Real {
             tried => {
                 if let (Some(Err((m, why))), Some(b)) = (tried, builder) {
                     miss = m;
+                    builder_unused = Some(m.word().to_string());
                     line.push_str(&format!(
                         "\ngate: builder directory {} not used ({why}) — building as without one",
                         b.dir.display()
@@ -1619,6 +1657,7 @@ impl World for Real {
             line,
             build_dir,
             prebuild_wait_secs,
+            builder_unused,
         })
     }
     fn prebuild_claim(
@@ -1698,6 +1737,18 @@ impl World for Real {
     fn note_first_build(&self, profile_dir: &Path, secs: u64) {
         spira_config::build_dir::note_first_build(profile_dir, Duration::from_secs(secs));
     }
+    fn note_built(&self, tree: &Path) {
+        if let Some((lease, _, _)) = self.leases.borrow().get(tree) {
+            match crate::warm::compiled_hashes(lease.dir()) {
+                Ok(ran) => {
+                    self.ran.borrow_mut().insert(tree.to_path_buf(), ran);
+                }
+                Err(e) => self.eprint(&format!(
+                    "gate: the builder's directory will not join the warm pool ({e})"
+                )),
+            }
+        }
+    }
     fn release_target(
         &self,
         tree: &Path,
@@ -1724,6 +1775,7 @@ impl World for Real {
             }
         }
         crate::target::release_tree(tree, keep_release);
+        let ran = self.ran.borrow_mut().remove(tree);
         let pooled = self.pooled.borrow_mut().remove(tree);
         if let Some((mut lease, path, bead)) = self.leases.borrow_mut().remove(tree) {
             lease.note_root(tree);
@@ -1737,9 +1789,11 @@ impl World for Real {
                 Some(repo),
             ) {
                 self.eprint(&format!("gate: could not record the tree {} holds ({e}) — the next lease cleans its workspace crates", lease.dir().display()));
-            } else if let (true, Some(root)) = (hand_on, pooled) {
+            } else if let (true, Some(root), Some(ran)) = (hand_on, pooled, ran) {
                 let dir = lease.dir();
-                if let Some(line) = crate::warm::donate_shared(&root, repo, dir, tree, cap_mib) {
+                if let Some(line) =
+                    crate::warm::donate_shared(&root, repo, dir, tree, &ran, cap_mib)
+                {
                     self.eprint(&line);
                 }
             }
@@ -2182,6 +2236,7 @@ mod tests {
 
     fn builder(p: &Pool) -> crate::ports::Builder {
         crate::ports::Builder {
+            tested: false,
             bead: "sp-a".into(),
             tip: p.tip.clone(),
             dir: p.slot.clone(),
@@ -2580,6 +2635,21 @@ mod tests {
         (p, b)
     }
 
+    #[test_id(tuj80wa)]
+    #[test]
+    fn a_program_written_before_the_build_mark_is_reused_and_a_missing_one_is_unread() {
+        let t = testkit::TempDir::new("gate-build-mark");
+        let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (name, secs) in [("kept", 10), ("linked", 30)] {
+            let f = std::fs::File::create(t.join(name)).unwrap();
+            f.set_modified(at(secs)).unwrap();
+        }
+        let w = super::super::Real::new(t.to_path_buf());
+        use crate::ports::World as _;
+        assert_eq!(w.written_before(&t, &["kept", "linked"], at(20)), Some(1));
+        assert_eq!(w.written_before(&t, &["kept", "gone"], at(20)), None);
+    }
+
     // Exception to the no-binary unit rule, as for `pool()`: the preparation reads git.
     #[test_id(tvw76cb)]
     #[test]
@@ -2673,6 +2743,40 @@ mod tests {
         }
     }
 
+    #[test_id(tg8iivr)]
+    #[test]
+    fn a_builder_behind_the_landed_directory_is_passed_over_unless_it_tested_this_tip() {
+        for (tested, want_builder) in [(false, false), (true, true)] {
+            let (p, mut b) = gated(false);
+            std::fs::write(p.tree.join("f"), "2").unwrap();
+            git_in(&p.tree, &["commit", "-qam", "landed"]);
+            let landed = p.t.path().join("root").join(crate::warm::POOL);
+            let entry = landed.join("r/landed-test");
+            std::fs::create_dir_all(entry.join("debug")).unwrap();
+            let head = git_in(&p.tree, &["rev-parse", "HEAD"]);
+            std::fs::write(entry.join("built-from"), head).unwrap();
+            b.tested = tested;
+            let lim = crate::target::Limits {
+                cap_mib: 1 << 20,
+                shed_free_mib: 0,
+            };
+            let out = p
+                .real
+                .target_on_tmpfs(
+                    &p.tree,
+                    p.t.path().join("root").to_str().unwrap(),
+                    p.t.path().to_str().unwrap(),
+                    &lim,
+                    Some(&b),
+                    builds_for("r"),
+                )
+                .unwrap();
+            assert_eq!(out.build_dir == BuildDir::Builder, want_builder);
+            let unused = out.builder_unused.unwrap_or_default();
+            assert_eq!(unused.starts_with("built-without-"), !want_builder);
+        }
+    }
+
     #[test_id(t2sbyev)]
     #[test]
     fn a_gate_that_built_in_its_builders_directory_leaves_the_next_gate_a_warm_one() {
@@ -2680,6 +2784,7 @@ mod tests {
         assert_eq!(prepare(&p, &p.tree, Some(&b)), BuildDir::Builder);
         std::fs::create_dir_all(p.tree.join("target/debug/deps")).unwrap();
         std::fs::write(p.tree.join("target/debug/deps/libx.rlib"), "x").unwrap();
+        p.real.note_built(&p.tree);
         p.real.release_target(&p.tree, false, true, 1 << 20, "r");
         assert!(
             p.slot.join("debug/deps/libx.rlib").is_file(),
@@ -2892,6 +2997,44 @@ mod tests {
     fn a_compile_in_a_clocked_phase_that_makes_no_progress_is_a_stall() {
         let (rc, out) = clocked(1_000, 30, "echo '   Compiling a v0.1'; exec sleep 30");
         assert!(crate::stall::is_stall(rc, &out), "{rc} {out}");
+    }
+
+    #[test_id(tmabhn0)]
+    #[test]
+    fn a_step_under_its_own_clock_outlasts_the_deadline_and_ends_in_its_own_status() {
+        for rc in [0, 1] {
+            let (got, out) = tested_for(
+                1,
+                &format!(
+                    "echo 'gate-own-clock begin'; sleep 2; echo 'gate-own-clock end'; exit {rc}"
+                ),
+            );
+            assert_eq!(got, rc, "{out}");
+            assert!(crate::parse::step_own_secs(&out, 60) >= 2, "{out}");
+        }
+    }
+
+    #[test_id(th12yo0)]
+    #[test]
+    fn the_deadline_runs_again_once_a_steps_own_clock_ends() {
+        for end in ["gate-own-clock end", "gate-step RED rc=1 :: a"] {
+            let (rc, out) = tested_for(
+                1,
+                &format!("echo 'gate-own-clock begin'; echo '{end}'; exec sleep 30"),
+            );
+            assert_eq!(rc, 124, "{end}: {out}");
+        }
+    }
+
+    #[test_id(t1he15f)]
+    #[test]
+    fn a_silent_step_under_its_own_clock_is_no_build_stall() {
+        let (rc, out) = watched_cpu(
+            500,
+            &|| Some(0),
+            "echo 'gate-own-clock begin'; sleep 2; echo 'gate-own-clock end'",
+        );
+        assert_eq!(rc, 0, "{out}");
     }
 
     fn watched(stall: Option<super::StallWatch>, cmd: &str) -> (i32, String) {

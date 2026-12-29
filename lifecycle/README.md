@@ -147,6 +147,7 @@ The crate has no error type besides `Refusal`. Each variant names the rule that 
 | `Terminal` | The row is in a terminal state | Nothing |
 | `MalformedTip`, `TipMismatch`, `StaleTip` | The tip is not 40 hex characters, or is not the row's tip | Send the right tip |
 | `LandingStands` | `Unlanded` of a landing that carried a change of its own, or has no content proof | `queue revert` |
+| `RedWithdrawn` | A gate red from a run that started no later than the `Absolve` of a red at this tip | Only a new gate run records a red there |
 | `EjectedRedTip` | The tip was ejected from a round as red | Submit a different tip, or `Absolve` with break-glass |
 | `DepthExceeded`, `StackStale`, `StackUnchanged` | The stack is too deep, is built on a tip that moved, or is the same stack that just failed | Rebase onto the current prerequisites |
 | `AwaitingReply` | An ask hold stands | `Reply` or `AskWithdrawn` |

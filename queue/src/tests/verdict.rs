@@ -4495,6 +4495,31 @@ fn a_member_the_ended_mender_moved_is_requeued_at_the_branch_head_and_not_barred
         .any(|c| c.contains("batch-ejected-red")));
 }
 
+#[test_id(tw4n8rz)]
+#[test]
+fn a_mender_that_returns_one_member_and_mends_another_reworks_the_one_and_requeues_the_fix() {
+    let t = T::new(LandMode::Queue);
+    mended_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    t.git.set("refs/heads/spira/sp-a", "fixa");
+    mender_returns(&t, &["sp-b"]);
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(
+        t.lc.has("submit_only sp-a fixa"),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
+    assert!(t.out().contains("sp-b REWORK"), "{}", t.out());
+    assert!(!t.out().contains("sp-b requeued"), "{}", t.out());
+    let calls = t.lib.calls.borrow();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("comment sp-b") && c.contains("the mender's diagnosis")),
+        "{calls:?}"
+    );
+}
+
 #[test_id(tz2w8hb)]
 #[test]
 fn a_member_the_mender_returned_in_a_one_member_batch_goes_to_rework_with_the_evidence() {

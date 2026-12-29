@@ -47,6 +47,7 @@ path = "src/main.rs"
 [[bin]]
 name = "incident-stub-bd"
 path = "src/bin/incident-stub-bd.rs"
+test = false
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

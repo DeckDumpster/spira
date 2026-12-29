@@ -75,8 +75,10 @@ commits (in `<run>/sim-base/<repo>`, bisecting) and returns the member whose mer
 leaves too; the rest are certified again once it passes. A red it cannot tie to one member (a commit that does not build, the round's
 own commit, any failure of the attribution) ends the round `round-unjudged`, so those members at those tips are not cut
 again on that base. If the base fails it too, the round goes on and one
-job is filed for the scenario and promise (`incident.sh file`, its reference `sim-mistake:<scenario>:<promise>`), so a later
-seed breaking the same promise in the same world is a note on the open job. At most `SPIRA_SIM_FILE_MAX` are filed in a
+item is filed for the scenario and promise (`incident.sh file`, its reference `sim-mistake:<scenario>:<promise>`), carrying
+each seed, its detail and the replay command; a later seed breaking the same promise in the same world is a note on the open
+item with that seed, the replay command and the start of its detail. The row's `sim_filed` names each item's id; an answer
+naming no item is a failed filing. At most `SPIRA_SIM_FILE_MAX` are filed in a
 round; the rest are named in the round's `sim-round` row, which also lists the seeds played, those left unplayed (the
 simulator did not build, or `SPIRA_SIM_WALL_SECS` ran out; their seeds are played by a later round), failures the base could not be played for (neither red nor filed) and any filing that
 failed, which never changes the verdict. The round's counts reach `spira_sim_seeded_runs` and `spira_sim_failed_runs`

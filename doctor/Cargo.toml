@@ -21,12 +21,13 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-config/integration", "system-paths/integration", "runtime/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "file-watch/integration"]
+integration = ["install/integration", "spira-config/integration", "system-paths/integration", "runtime/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "file-watch/integration"]
 [package.metadata.spira]
 test-bins = ["spira-config", "gate"]
 
 [dependencies]
 spira-config = { path = "../spira-config" }
+install = { path = "../install" }
 system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }
 runtime = { path = "../runtime" }
