@@ -2,13 +2,28 @@
 
 Which open GitHub issues of each registered repository become work, which are recorded as
 untrusted and told to the operator, which tracked ones are noted, and which promoted records are
-closed. A woken turn is given the store's GitHub refs, and the lifecycle rows of a reopened
-issue's beads, as facts and asks the observe (`intake.gh.observe`, a request the group's runner
-answers from GitHub, the page cache on disk, git config and the registry) about every target,
-handing it the refs and what the carry holds of each slug. From the answer it asks for each
+closed. A woken turn is given the lifecycle rows of a reopened issue's beads as a fact and asks
+the observe (`intake.gh.observe`, a request the group's runner answers from GitHub, the page cache
+on disk, git config, the registry and the store) about every target, handing it those rows and what
+the carry holds of each slug. The store is asked by exact reference (`content ref`), and only about
+open issues not yet settled, so no item's text is read and a closed item costs nothing. From the
+answer it asks for each
 filing, note, close, digest, unverifiable-author mail and issue-topic publish, and holds the
 refusals and waits as conditions. `src/judge.rs` is the decision over one answer; `src/wake.rs`
 is the turn around it.
+
+## What wakes it
+
+An issue delivery, a due it armed, and only the changes that can alter its answer:
+`github-refs/watermark` (a write to an item's GitHub reference, or to the labels or settling of an
+item carrying one), `gh-closeout/`, `world/state`, the repository map and config files, the
+observe's start file, and a filing refusal newly held, so that the next pass says it. A lifecycle
+change such as a lease renewal wakes nothing.
+
+`gh-closeout/` is written in the same transaction that settles a GitHub item, so a reopen is never
+judged before the settling is visible. The closeout drain's own writes to it wake intake too, and
+those passes change nothing. A settling to `DONE` writes no closeout: its store close moves
+`github-refs/`.
 
 ## What reads GitHub
 
@@ -35,8 +50,7 @@ again.
 
 ## Dues
 
-The rate limit's reset, the 3 h rate-limit alarm, and the retries of a failed read: the refs
-fact, the observe, a repository's pages, the lifecycle rows of a reopened issue's beads, or a
+The rate limit's reset, the 3 h rate-limit alarm, and the retries of a failed read: the observe, a repository's pages, the lifecycle rows of a reopened issue's beads, or a
 departed issue no answer settled. A failing read is retried 60, 120, 240, 480 and 960 s after
 each successive failure. After the fifth retry fails no due is armed, the read waits for the next
 delivery, and a condition on `watch/intake.gh/<bead repo>` (`all` when it is no one repository's)

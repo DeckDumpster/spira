@@ -397,6 +397,7 @@ pub const BASE_RELATIVE: &[&str] = &[
     "persona-prompt-refs",
     "published-command-refs",
     "new-shell-suite",
+    "test-bins",
 ];
 
 /// What a branch changed relative to `git merge-base <base> HEAD`: per touched file, the
@@ -999,6 +1000,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/one_runtime.rs", r)),
     );
     all.extend(
+        rules::outside_door::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/outside_door.rs", r)),
+    );
+    all.extend(
         rules::otel_binaries::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/otel_binaries.rs", r)),
@@ -1087,6 +1093,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
         rules::store_door::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/store_door.rs", r)),
+    );
+    all.extend(
+        rules::test_bins::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/test_bins.rs", r)),
     );
     all.extend(
         rules::test_id_duplicate::rules()

@@ -1155,6 +1155,15 @@ pub fn bead(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<Bead>> {
     Ok(fill(sql, db, &issues, Shape::Full)?.into_iter().next())
 }
 
+/// `id`'s external reference, reading that column alone.
+pub fn external_ref(sql: &dyn Sql, db: &str, id: &str) -> Res<Option<String>> {
+    let rows = sql.rows(&format!(
+        "SELECT external_ref FROM {db}.issues WHERE id = '{}'",
+        escape(id)
+    ))?;
+    Ok(rows.first().and_then(|r| present(r, "external_ref")))
+}
+
 /// The rows of `ids` the store holds, any status, without labels or edges.
 pub fn statuses(sql: &dyn Sql, db: &str, ids: &[String]) -> Res<Vec<Bead>> {
     let mut found = Vec::new();

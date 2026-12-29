@@ -87,7 +87,7 @@ const DUCKDB_VERSION: &str = "1.5.5";
 /// tarball's binary already has the backend doctor::check_sccache requires. (The
 /// `--no-default-features --features=dist-server` row in that matrix builds a DIFFERENT
 /// binary, `sccache-dist`, not this one.)
-const SCCACHE_VERSION: &str = "0.18.0";
+const SCCACHE_VERSION: &str = "0.21.0";
 
 /// The pinned inotify-tools release (sp-x6v17). inotify-tools is normally a distro package
 /// (`apt install inotify-tools`) and install carries no sudo, so apt cannot be the
@@ -372,9 +372,16 @@ fn fetch_duckdb(dry: bool, bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Fetch sccache into ~/.local/bin unless the sccache already resolvable on PATH already
-/// reports the webdav backend (doctor::check_sccache's own bar — not a version comparison,
-/// since that is the actual property both doctor and every build need). No `cargo` is
+/// Whether `sccache --version` names [`SCCACHE_VERSION`] or later: an older one ignores the
+/// base folders for Rust, so no build would share the cache across folders.
+fn sccache_is_new_enough(version: &str) -> bool {
+    let parse = |v: &str| -> Option<Vec<u64>> { v.split('.').map(|n| n.parse().ok()).collect() };
+    let found = version.split_whitespace().nth(1).and_then(parse);
+    found.is_some() && found >= parse(SCCACHE_VERSION)
+}
+
+/// Fetch sccache into ~/.local/bin unless the sccache already resolvable on PATH is new enough
+/// and reports the webdav backend (doctor::check_sccache's own bar). No `cargo` is
 /// guaranteed present on a fresh box (acceptance run 37222619835 had neither cargo nor
 /// sccache on PATH), so `cargo install sccache --features webdav` cannot be the
 /// provisioning path install itself takes; fetch mozilla/sccache's own prebuilt release
@@ -386,7 +393,16 @@ fn fetch_sccache(dry: bool, bin: &Path) -> Result<(), String> {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    if current_help.as_deref().is_some_and(sccache_help_has_webdav) {
+    let current_version = Command::new("timeout")
+        .args([FIRST_RUN_SECS, "sccache", "--version"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    if current_help.as_deref().is_some_and(sccache_help_has_webdav)
+        && current_version
+            .as_deref()
+            .is_some_and(sccache_is_new_enough)
+    {
         skip("sccache on PATH with webdav backend");
         return Ok(());
     }
@@ -2789,7 +2805,7 @@ mod dependency_fetch_tests {
     #[test]
     fn sccache_url_names_the_pinned_version_and_asset() {
         let url = sccache_url("x86_64-unknown-linux-musl");
-        assert_eq!(url, "https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-x86_64-unknown-linux-musl.tar.gz");
+        assert_eq!(url, "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz");
     }
 
     #[test_id(t3k2q6d)]
@@ -2807,8 +2823,17 @@ mod dependency_fetch_tests {
         // from — not just "sccache" at the tarball root.
         assert_eq!(
             sccache_tar_member("x86_64-unknown-linux-musl"),
-            "sccache-v0.18.0-x86_64-unknown-linux-musl/sccache"
+            "sccache-v0.21.0-x86_64-unknown-linux-musl/sccache"
         );
+    }
+
+    #[test_id(tn3v8sc)]
+    #[test]
+    fn sccache_is_new_enough_from_the_pinned_version_on() {
+        assert!(sccache_is_new_enough("sccache 0.21.0\n"));
+        assert!(sccache_is_new_enough("sccache 1.0.0\n"));
+        assert!(!sccache_is_new_enough("sccache 0.18.0\n"));
+        assert!(!sccache_is_new_enough(""));
     }
 
     /// The exact text of sccache 0.18.0's own "Enabled features" block (captured live,

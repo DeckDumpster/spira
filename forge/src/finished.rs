@@ -120,6 +120,12 @@ impl Gh for Witness<'_> {
     fn call_merged(&self, repo: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> GhOut {
         self.saw(self.gh.call_merged(repo, args, input))
     }
+    fn change(&self, repo: Option<&Path>, args: &[&str]) -> GhOut {
+        self.saw(self.gh.change(repo, args))
+    }
+    fn change_merged(&self, repo: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> GhOut {
+        self.saw(self.gh.change_merged(repo, args, input))
+    }
 }
 
 impl Proc for Witness<'_> {

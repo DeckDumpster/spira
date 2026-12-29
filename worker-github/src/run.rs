@@ -28,6 +28,10 @@ pub const TABLE: &[(&str, Runner)] = &[
         let http = (env.gh_http)();
         let now_secs = || env.clock.now_ms() / 1000;
         let repos = || Ok(((env.home)()?, (env.held_registry)(intake_gh::NAME)?));
+        let by_ref = |r: &str| {
+            let lc = spira_store::lc_call::LcClient::socket(&env.lc_socket);
+            gh_intake::real::by_ref_on(&lc, r)
+        };
         let said = crate::intake_gh::observe(
             &crate::intake_gh::ObservePorts {
                 run: &env.run_dir,
@@ -36,6 +40,7 @@ pub const TABLE: &[(&str, Runner)] = &[
                 http: &*http,
                 tally: count_api_call,
                 now_secs: &now_secs,
+                by_ref: &by_ref,
                 record: &env.intake_read,
             },
             input,

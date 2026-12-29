@@ -481,6 +481,12 @@ pub trait UnitChanges: Send + Sync {
     /// Drains the signals held now, reading no unit: true when one reports a change. A service or
     /// timer saying what it last said is none: loading any unit makes the manager say it again.
     fn drain_changes(&self) -> Result<bool>;
+
+    /// [`drain_changes`](Self::drain_changes), counting a unit's own signals only when `wanted`
+    /// takes its name. A backend whose signals name no unit counts every one.
+    fn drain_matching(&self, _wanted: &dyn Fn(&str) -> bool) -> Result<bool> {
+        self.drain_changes()
+    }
 }
 
 /// The `topic.changed` a unit's end arrives as, for a test or the simulator.
@@ -501,6 +507,31 @@ pub fn scripted_end(unit: &str, result: &str) -> crate::EventKind {
 }
 
 pub use spira_config::reach::glob_match;
+
+/// The longest one unit is waited on, and so the longest a caller that must have systemd's answer
+/// waits for it.
+pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// Whether a call failed for want of a reply, which says nothing of the unit.
+pub fn unanswered(e: &str) -> bool {
+    e.contains("no reply within")
+}
+
+/// How often [`asked_again`] asks before the silence is returned.
+pub const ASKS: u32 = 24;
+
+/// `ask`, asked again while it gets no reply. For a question, never for a command.
+pub fn asked_again<T>(
+    mut ask: impl FnMut() -> std::result::Result<T, String>,
+) -> std::result::Result<T, String> {
+    for _ in 1..ASKS {
+        match ask() {
+            Err(e) if unanswered(&e) => eprintln!("{e}; asking again"),
+            got => return got,
+        }
+    }
+    ask()
+}
 
 pub const UNIT_START: &str = "unit.start";
 pub const UNIT_RESTART: &str = "unit.restart";
@@ -2800,6 +2831,26 @@ mod systemd {
         d.iter().find(|(n, _)| n == k).map(|(_, v)| v)
     }
 
+    /// [`get_all`], keeping a missing reply apart from a unit that states nothing.
+    fn answered_all(bus: &mut impl Bus, path: &str, iface: &str) -> Result<Vec<(String, Val)>> {
+        match try_get_all(bus, path, iface) {
+            Err(e) if super::unanswered(&e) => Err(fault(e)),
+            got => Ok(got.unwrap_or_default()),
+        }
+    }
+
+    /// A start that was sent and not yet answered is still in the manager's queue and will be
+    /// carried out: the unit's own facts say how it went.
+    fn sent(name: &str, got: Result<Vec<Val>>) -> Result<()> {
+        match got {
+            Err(e) if super::unanswered(&e.0) => {
+                eprintln!("{name}: start sent, no reply yet: {}", e.0);
+                Ok(())
+            }
+            got => got.map(drop),
+        }
+    }
+
     /// The facts a unit's `Unit` and `Service` property sets state.
     pub(super) fn facts_from(unit: &[(String, Val)], service: &[(String, Val)]) -> UnitFacts {
         if find(unit, "LoadState")
@@ -2914,7 +2965,8 @@ mod systemd {
 
     impl UnitWatch<Conn> {
         pub fn open() -> std::result::Result<Self, String> {
-            Self::over(Conn::connect(&unit_run::dbus::bus_path()?)?)
+            let path = unit_run::dbus::bus_path()?;
+            Self::over(Conn::connect_waiting(&path, super::MAX_UNIT_WAIT)?)
         }
     }
 
@@ -2944,7 +2996,7 @@ mod systemd {
             &mut self,
             read: impl FnOnce(&mut B) -> std::result::Result<T, String>,
         ) -> std::result::Result<T, String> {
-            self.bus.bound(Some(unit_run::dbus::CALL_DEADLINE));
+            self.bus.bound(Some(super::MAX_UNIT_WAIT));
             let got = read(&mut self.bus);
             self.bus.bound(None);
             got
@@ -3046,8 +3098,9 @@ mod systemd {
 
         fn start_with(&self, spec: &UnitSpec, props: &UnitProps) -> Result<UnitHandle> {
             let args = start_transient_args_with(spec, props)?;
-            self.manager("StartTransientUnit", &args)?;
-            Ok(UnitHandle::of(&spec.task, &spec.key)?)
+            let h = UnitHandle::of(&spec.task, &spec.key)?;
+            sent(&h.name, self.manager("StartTransientUnit", &args))?;
+            Ok(h)
         }
 
         fn stop(&self, h: &UnitHandle) -> Result<()> {
@@ -3065,8 +3118,8 @@ mod systemd {
         fn detail(&self, h: &UnitHandle) -> Result<UnitDetail> {
             let mut bus = lock(&self.bus);
             let path = Self::unit_path(&mut bus, &h.name)?;
-            let unit = get_all(&mut *bus, &path, UNIT_IFACE);
-            let ty = get_all(&mut *bus, &path, &type_iface(&h.name));
+            let unit = answered_all(&mut *bus, &path, UNIT_IFACE)?;
+            let ty = answered_all(&mut *bus, &path, &type_iface(&h.name))?;
             Ok(detail_from(&h.name, &unit, &ty))
         }
 
@@ -3076,8 +3129,8 @@ mod systemd {
             let mut bus = lock(&self.bus);
             let mut out = BTreeMap::new();
             for (name, _, path) in Self::loaded(&mut bus, glob)? {
-                let unit = get_all(&mut *bus, &path, UNIT_IFACE);
-                let ty = get_all(&mut *bus, &path, &type_iface(&name));
+                let unit = answered_all(&mut *bus, &path, UNIT_IFACE)?;
+                let ty = answered_all(&mut *bus, &path, &type_iface(&name))?;
                 out.insert(name.clone(), detail_from(&name, &unit, &ty));
             }
             let files = bus
@@ -3173,7 +3226,7 @@ mod systemd {
             let group = {
                 let mut bus = lock(&self.bus);
                 let path = Self::unit_path(&mut bus, &h.name)?;
-                let props = get_all(&mut *bus, &path, &type_iface(&h.name));
+                let props = answered_all(&mut *bus, &path, &type_iface(&h.name))?;
                 find(&props, "ControlGroup")
                     .and_then(Val::as_str)
                     .filter(|g| !g.is_empty())
@@ -3223,8 +3276,8 @@ mod systemd {
             }
             // Registered before the start, so an end read on another thread finds its files.
             lock(&self.scopes).insert(h.name.clone(), (o.clone(), e.clone()));
-            let started =
-                scope_args(spec, &o, &e).and_then(|args| self.manager("StartTransientUnit", &args));
+            let started = scope_args(spec, &o, &e)
+                .and_then(|args| sent(&h.name, self.manager("StartTransientUnit", &args)));
             if let Err(err) = started {
                 lock(&self.scopes).remove(&h.name);
                 let _ = std::fs::remove_file(&o);
@@ -3277,6 +3330,10 @@ mod systemd {
         }
 
         fn drain_changes(&self) -> Result<bool> {
+            self.drain_matching(&|_| true)
+        }
+
+        fn drain_matching(&self, wanted: &dyn Fn(&str) -> bool) -> Result<bool> {
             let mut bus = lock(&self.bus);
             let mut said = lock(&self.said);
             let mut changed = false;
@@ -3295,8 +3352,16 @@ mod systemd {
                         .body
                         .get(2)
                         .and_then(Val::as_str)
-                        .is_some_and(service_or_timer),
-                    Some("PropertiesChanged") => news(&mut said, &m),
+                        .is_some_and(|n| service_or_timer(n) && wanted(n)),
+                    Some("PropertiesChanged") => {
+                        let ours = m
+                            .path
+                            .as_deref()
+                            .and_then(unit_run::watch::unit_name)
+                            .is_some_and(|n| wanted(&n));
+                        // Heard either way, so a later repeat is still a repeat.
+                        news(&mut said, &m) && ours
+                    }
                     _ => false,
                 };
             }
@@ -3532,6 +3597,14 @@ impl Backend {
             Backend::Process(u) => u.clone(),
             Backend::Systemctl(u) => u.clone(),
             Backend::Session(u) => u.clone(),
+        }
+    }
+
+    /// The manager's signals of unit changes; `None` for a backend that sends none.
+    pub fn changes(&self) -> Option<Arc<dyn UnitChanges>> {
+        match self {
+            Backend::Session(u) => Some(u.clone()),
+            _ => None,
         }
     }
 
@@ -5792,7 +5865,7 @@ mod tests {
                     kind: "oneshot".into(),
                 }))
             );
-            assert_eq!(*f.bounds.lock().unwrap(), [unit_run::dbus::CALL_DEADLINE]);
+            assert_eq!(*f.bounds.lock().unwrap(), [super::super::MAX_UNIT_WAIT]);
             assert_eq!(
                 f.calls()[before..],
                 [
@@ -5873,6 +5946,71 @@ mod tests {
                 "LoadUnit: org.freedesktop.systemd1.NoSuchUnit".into(),
             );
             assert_eq!(w.state("gone.service"), Ok(None));
+        }
+
+        const SILENT: &str = "GetAll: no reply within 5s";
+
+        #[test_id(tn6k2vr)]
+        #[test]
+        fn a_unit_whose_read_gets_no_reply_is_unknown_and_not_absent() {
+            let f = Fake::default();
+            let key = format!("GetAll {PATH_X} org.freedesktop.systemd1.Unit");
+            f.errors.lock().unwrap().insert(key.clone(), SILENT.into());
+            let u = f.units();
+            let h = UnitHandle::named("web.service");
+            let e = u.facts(&h).unwrap_err();
+            assert!(super::super::unanswered(&e.0), "{e:?}");
+            f.errors.lock().unwrap().insert(
+                key,
+                "GetAll: org.freedesktop.DBus.Error.UnknownObject".into(),
+            );
+            assert_eq!(u.facts(&h).unwrap().state, UnitState::Absent);
+        }
+
+        #[test_id(tx4p9cm)]
+        #[test]
+        fn a_start_with_no_reply_was_sent_and_a_refused_one_fails() {
+            let f = Fake::default();
+            let u = f.units();
+            let spec = UnitSpec {
+                task: "t".into(),
+                key: "k".into(),
+                argv: vec!["true".into()],
+                env: vec![],
+                cwd: None,
+            };
+            let h = UnitHandle::of("t", "k").unwrap();
+            let key = format!("StartTransientUnit /org/freedesktop/systemd1 {}", h.name);
+            f.errors
+                .lock()
+                .unwrap()
+                .insert(key.clone(), "StartTransientUnit: no reply within 5s".into());
+            assert_eq!(u.start(&spec).unwrap(), h);
+            f.errors.lock().unwrap().insert(
+                key,
+                "StartTransientUnit: org.freedesktop.DBus.Error.InvalidArgs".into(),
+            );
+            assert!(u.start(&spec).is_err());
+        }
+
+        #[test_id(tj8w3fb)]
+        #[test]
+        fn a_question_with_no_reply_is_asked_again_and_a_refusal_is_not() {
+            let asks = |first: &str, silent: u32| {
+                let mut n = 0;
+                let got = super::super::asked_again(|| {
+                    n += 1;
+                    if n <= silent {
+                        Err(first.to_string())
+                    } else {
+                        Ok(())
+                    }
+                });
+                (got.is_ok(), n)
+            };
+            assert_eq!(asks(SILENT, 2), (true, 3));
+            assert_eq!(asks("GetAll: NoSuchUnit", 2), (false, 1));
+            assert_eq!(asks(SILENT, u32::MAX), (false, super::super::ASKS));
         }
 
         #[test_id(tuo6dtt)]
@@ -6482,6 +6620,31 @@ mod tests {
                 ],
                 ..manager_signal("NameOwnerChanged")
             }
+        }
+
+        #[test_id(tw8nc3q)]
+        #[test]
+        fn a_matching_drain_counts_the_wanted_units_and_every_change_of_the_manager_itself() {
+            let f = Fake::default();
+            let u = f.units();
+            u.follow_changes().unwrap();
+            let said = |name: &str, state: &str| {
+                changed(
+                    &unit_run::dbus::unit_object_path(name),
+                    d(&[("ActiveState", Val::S(state.into()))]),
+                )
+            };
+            let drain = |m: Msg| {
+                f.signal(m);
+                u.drain_matching(&|n| n.starts_with("spira-dwarf-"))
+                    .unwrap()
+            };
+            assert!(drain(said("spira-dwarf-a.service", "active")));
+            assert!(drain(said("spira-dwarf-a.service", "inactive")));
+            assert!(drain(job_removed("spira-dwarf-a.service", "done")));
+            assert!(!drain(said("cron.service", "active")));
+            assert!(!drain(job_removed("cron.service", "done")));
+            assert!(drain(manager_signal("Reloading")));
         }
 
         #[test_id(tmdw3wm)]

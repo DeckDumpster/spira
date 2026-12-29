@@ -461,8 +461,20 @@ fn read_peaks(path: &Path) -> Result<Option<Peaks>, String> {
 fn leased_count(bases: &[PathBuf], repo: &str) -> usize {
     repo_folders(bases, repo)
         .iter()
-        .filter(|d| matches!(probe(d), Probe::Leased))
+        .filter(|d| is_leased(d))
         .count()
+}
+
+fn is_leased(dir: &Path) -> bool {
+    taken(dir) && !holder_of(dir).is_empty()
+}
+
+/// Whether the folder's lock is held, asked through a read-only open: a watcher of the lock files
+/// hears nothing of the asking.
+fn taken(dir: &Path) -> bool {
+    let mut read = std::fs::OpenOptions::new();
+    read.read(true);
+    try_lock_opened(dir, &read).is_none()
 }
 
 /// What a folder is to a lease. A deletion holds an unnamed lock: that folder is not a build's.
@@ -911,7 +923,7 @@ pub fn held(bases: &[PathBuf]) -> Vec<HeldLease> {
             let leased: Vec<PathBuf> = numbers
                 .iter()
                 .map(|n| repo_dir.join(n.to_string()))
-                .filter(|d| try_lock(d).is_none())
+                .filter(|d| taken(d))
                 .collect();
             for dir in leased {
                 let Ok(bytes) = std::fs::read(side(&dir, "holder")) else {
@@ -1117,10 +1129,13 @@ fn repo_folders(bases: &[PathBuf], repo: &str) -> Vec<PathBuf> {
 
 /// Try the folder's lock without waiting: Some(guard holding it) when it was idle.
 fn try_lock(dir: &Path) -> Option<SlotLock> {
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(side(dir, "lock"))
-        .ok()?;
+    let mut write = std::fs::OpenOptions::new();
+    write.write(true);
+    try_lock_opened(dir, &write)
+}
+
+fn try_lock_opened(dir: &Path, how: &std::fs::OpenOptions) -> Option<SlotLock> {
+    let f = how.open(side(dir, "lock")).ok()?;
     // SAFETY: flock on a descriptor we own; the lock lives as long as the guard.
     (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then(|| SlotLock(f))
 }

@@ -104,10 +104,23 @@ pub fn pidfd(pid: u32) -> Option<OwnedFd> {
     match exit_fd(pid) {
         Ok(fd) => Some(fd),
         Err(e) => {
-            assert_eq!(e.raw_os_error(), Some(libc::ESRCH), "watch {pid}: {e}");
+            let gone = match e.raw_os_error() {
+                Some(libc::ESRCH) => true,
+                // A reaped leader whose group lives on answers EINVAL, as a thread's number does.
+                Some(libc::EINVAL) => no_process(pid),
+                _ => false,
+            };
+            assert!(gone, "watch {pid}: {e}");
             None
         }
     }
+}
+
+fn no_process(pid: u32) -> bool {
+    // SAFETY: signal 0 to one positive pid only asks whether it is there.
+    pid as libc::pid_t > 0
+        && unsafe { libc::kill(pid as libc::pid_t, 0) } != 0
+        && Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// Blocks until `probe` of the marker `path` answers, asking when a file is made, written or

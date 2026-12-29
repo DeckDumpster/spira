@@ -107,6 +107,22 @@ fn lifecycle_wait(d: &Drill) {
             false => set.fires(STALLED, &labels(edge), RUNBOOK),
         }
     }
+    // The gate gave way: held is the times the store tells while a round holds the host, then 0.
+    // The drill renders three as the most that excuses.
+    let gave = [("repo", "spira"), ("edge", edge), ("item", "sp-a"), ("round", "b-1")];
+    for (held, excused) in [(1.0, true), (3.0, true), (4.0, false), (0.0, false)] {
+        let set = d.set();
+        for back in [30, EVERY + 30] {
+            let since = (set.at - old) as f64;
+            set.sample(back, "spira_lifecycle_wait_since", since, &gave);
+        }
+        told(&set, "spira_lifecycle_gave_way", held, &[("item", "sp-a")]);
+        match excused {
+            true => set.quiet(STALLED, "its gate gave way and the round holds the host"),
+            false => set.fires(STALLED, &gave, RUNBOOK),
+        }
+    }
+
     let set = waiting(edge, old);
     set.sample(10, "spira_lifecycle_wait_since", 0.0, &labels(edge));
     set.quiet(STALLED, "the store told the wait over");

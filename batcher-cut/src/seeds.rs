@@ -3,7 +3,9 @@
 //! means the members caused it and the round is red; failing there too means the mistake is older,
 //! and the round goes on while one job is filed for it.
 
+use spira_config::scratch_tree;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -266,35 +268,30 @@ impl<'a> Live<'a> {
             return Ok(dir.clone());
         }
         let dir = self.env.run.join("sim-base").join(&self.repo.name);
-        let at = dir.display().to_string();
-        let git = |args: &[&str]| {
-            crate::gitport::output(
+        let mut git = |args: &[&OsStr]| {
+            scratch_tree::answer(crate::gitport::output(
                 Command::new("git")
                     .arg("-C")
                     .arg(&self.repo.path)
                     .args(args),
-            )
+            ))
         };
-        let _ = git(&["worktree", "prune"]);
-        let moved = dir.join(".git").exists().then(|| {
-            crate::gitport::output(
+        let _ = git(&["worktree", "prune"].map(OsStr::new));
+        if scratch_tree::half_made(&dir) {
+            scratch_tree::clear_broken(&mut git, &dir)?;
+        }
+        if dir.join(".git").exists() {
+            scratch_tree::answer(crate::gitport::output(
                 Command::new("git")
                     .arg("-C")
                     .arg(&dir)
                     .args(["checkout", "--detach", "--force", self.base]),
-            )
-        });
-        let made = match moved {
-            Some(done) => done,
-            None => git(&["worktree", "add", "--detach", &at, self.base]),
+            ))
+            .map(drop)
+        } else {
+            scratch_tree::add(&mut git, &["--detach"], &dir, self.base)
         }
-        .map_err(|e| e.to_string())?;
-        if !made.status.success() {
-            return Err(format!(
-                "no tree at the base: {}",
-                String::from_utf8_lossy(&made.stderr).trim()
-            ));
-        }
+        .map_err(|why| format!("no tree at the base: {why}"))?;
         self.base_tree = Some(dir.clone());
         Ok(dir)
     }

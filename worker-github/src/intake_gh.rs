@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
+use deciders::intake_gh::text::{in_flight, BeadFact};
 use deciders::intake_gh::*;
 use gh_intake::logic as gh;
 use gh_intake::ports::ExistingIssues as Registered;
@@ -197,6 +198,9 @@ pub fn join(run: &Path, owner: u32) -> std::io::Result<std::fs::File> {
             ..ReadRecord::default()
         }
         .keep(run);
+        if let Err(e) = std::fs::write(run.join(STARTED_FILE), owner.to_string()) {
+            eprintln!("{NAME}: the start is not marked: {e}");
+        }
     }
     if alone {
         lock.unlock()?;
@@ -222,11 +226,13 @@ pub struct ObservePorts<'a> {
     pub tally: fn(&str, Option<u16>),
     /// Epoch seconds.
     pub now_secs: &'a dyn Fn() -> u64,
+    /// The store's beads carrying exactly one reference.
+    pub by_ref: &'a dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>,
     /// Which targets an offline ask still owes their first read.
     pub record: &'a Mutex<ReadRecord>,
 }
 
-/// `intake.gh.observe`: the targets, the store's refs, every open issue page and, for each
+/// `intake.gh.observe`: the targets, the store's beads for the issues it asks about, every open issue page and, for each
 /// issue not yet handled, GitHub's trust answer. Asked offline it reads the held pages and makes
 /// no request, saying whether it owes a read; a catch-up makes the owed reads.
 pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
@@ -272,24 +278,12 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
         tally: p.tally,
     };
     let held = DiskPages(p.run.join(PAGES_DIR));
-    let by_ref = |r: &str| {
-        Ok(input
-            .refs
-            .iter()
-            .filter(|k| k.ext_ref == r)
-            .map(|k| gh_intake::store::KnownRef {
-                id: k.id.clone(),
-                ext_ref: k.ext_ref.clone(),
-                labels: k.labels.clone(),
-            })
-            .collect())
-    };
     let mut record = p.record.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(shared) = ReadRecord::held(p.run) {
         *record = shared;
     }
     let probed = probe(
-        &targets, &http, &held, &api, &input, &record, now, p.now_secs, &by_ref,
+        &targets, &http, &held, &api, &input, &record, now, p.now_secs, p.by_ref,
     )?;
     // Recorded only once the whole answer is made, so a read that did not finish is asked again.
     let (answered, limited) = (probed.answered.clone(), probed.limited());
@@ -495,13 +489,10 @@ fn probe(
                         &mut lookups,
                     ));
                 }
-                let settled: Vec<Settled> = input
-                    .settled
+                let (seen, untrusted) = (input.seen.get(&t.slug), input.untrusted.get(&t.slug));
+                let store = known_for(&t.slug, &issues, seen, untrusted, by_ref)?;
+                let settled: Vec<Settled> = settled_reopens(&t.slug, &issues, &store, &input.rows)
                     .iter()
-                    .filter(|s| {
-                        s.slug == t.slug
-                            && issues.iter().any(|i| i.reopened && i.number == s.number)
-                    })
                     .filter(|s| {
                         whole
                             || !record
@@ -521,7 +512,7 @@ fn probe(
                         .iter()
                         .map(|s| (s.slug.clone(), s.number, s.last_write)),
                 );
-                let read = read_slug(http, api, &t.slug, issues, input, &settled, whole, by_ref)?;
+                let read = read_slug(http, api, &t.slug, issues, input, &settled, whole, store)?;
                 if whole {
                     out.answered.push(t.slug.clone());
                 }
@@ -726,10 +717,9 @@ fn read_slug(
     input: &ObserveIn,
     settled: &[Settled],
     whole: bool,
-    by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>,
+    store: Vec<KnownRef>,
 ) -> Result<SlugRead, String> {
     let (seen, untrusted) = (input.seen.get(slug), input.untrusted.get(slug));
-    let store = known_for(slug, &issues, seen, untrusted, by_ref)?;
     let reopens = reopen_answers(http, api, slug, &issues, settled)?;
     let (accept, contributor_hidden) = if !whole {
         (vec![], vec![])
@@ -807,7 +797,36 @@ pub fn known_for(
     Ok(out)
 }
 
-/// For each reopened issue the decider names as having every work bead settled: answers its last
+/// The reopened issues whose work beads, among `store`, the lifecycle `rows` show all terminal.
+fn settled_reopens(
+    slug: &str,
+    issues: &[gh_intake::model::GhIssue],
+    store: &[KnownRef],
+    rows: &[BeadFact],
+) -> Vec<Settled> {
+    issues
+        .iter()
+        .filter(|i| i.reopened)
+        .filter_map(|i| {
+            let ext_ref = format!("github:{slug}#{}", i.number);
+            let facts: Vec<BeadFact> = store
+                .iter()
+                .filter(|k| k.ext_ref == ext_ref)
+                .map(|k| {
+                    let row = rows.iter().find(|(id, ..)| *id == k.id);
+                    row.cloned().unwrap_or((k.id.clone(), String::new(), 0))
+                })
+                .collect();
+            (!facts.is_empty() && in_flight(&facts).is_none()).then(|| Settled {
+                slug: slug.to_string(),
+                number: i.number,
+                last_write: facts.iter().map(|b| b.2).max().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// For each reopened issue with every work bead settled: answers its last
 /// reopen; access and the comments since the close are read only when that reopen makes the issue
 /// new work. An issue GitHub would not answer for is left out, and `decide` leaves it as it was.
 pub fn reopen_answers(
@@ -1049,6 +1068,33 @@ mod tests {
             association: String::new(),
             reopened: true,
         }
+    }
+
+    #[test_id(tq3m9vh)]
+    #[test]
+    fn a_reopen_is_settled_only_when_the_rows_show_every_bead_of_it_terminal() {
+        let bead = |id: &str| KnownRef {
+            id: id.into(),
+            ext_ref: "github:o/r#7".into(),
+            labels: vec![],
+            state: String::new(),
+            updated_at: 0,
+        };
+        let row = |id: &str, state: &str, at: u64| (id.to_string(), state.to_string(), at);
+        let store = [bead("b-9"), bead("b-8")];
+        let settled = |rows: &[BeadFact]| settled_reopens("o/r", &[reopened(7)], &store, rows);
+        let whole = Settled {
+            slug: "o/r".into(),
+            number: 7,
+            last_write: 200,
+        };
+        assert_eq!(
+            settled(&[row("b-9", "LANDED", 200), row("b-8", "DONE", 100)]),
+            [whole]
+        );
+        assert!(settled(&[row("b-9", "LANDED", 200), row("b-8", "WORKING", 100)]).is_empty());
+        assert!(settled(&[row("b-9", "LANDED", 200)]).is_empty());
+        assert!(settled_reopens("o/r", &[reopened(7)], &[], &[]).is_empty());
     }
 
     #[test_id(tn2f6hy)]

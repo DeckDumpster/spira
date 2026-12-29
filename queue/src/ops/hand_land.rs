@@ -210,8 +210,10 @@ pub(super) fn build_tip<'a>(
     if let Some(p) = wt.parent() {
         let _ = std::fs::create_dir_all(p);
     }
-    if !w.git.worktree_add_detached(path, &wt, tip) {
-        return Err(format!("cannot create a worktree at {tip} for the build"));
+    if let Err(why) = w.git.worktree_add_detached(path, &wt, tip) {
+        return Err(format!(
+            "cannot create a worktree at {tip} for the build: {why}"
+        ));
     }
     let started = w.clock.now();
     match w.scripts.build_release(&wt, bead, &c.r.name) {

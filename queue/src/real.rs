@@ -17,6 +17,7 @@ pub(crate) fn hang_guard_secs(cap: u64, preflight_limit: u64) -> u64 {
 const HANG_GUARD_FENCE_CLEANUP_SECS: u64 = 30;
 
 use spira_config::bounded::Counted as _;
+use spira_config::scratch_tree;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
@@ -37,6 +38,25 @@ use spira_config::fact_kind::FactKind;
 use spira_provider_sdk::host::Raised;
 use spira_store::lc_call::LcClient;
 use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
+
+/// Runs a push; a failure names what was pushed where and what git, or the door, said.
+fn reported(
+    push: &mut spira_config::outside::Change,
+    remote: &str,
+    refspec: &str,
+) -> Result<(), String> {
+    let o = push
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if o.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "push {refspec} to {remote}: {}",
+        String::from_utf8_lossy(&o.stderr).trim()
+    ))
+}
 
 /// Close every fd >= 3 in the child before it execs. This process's own fds are already
 /// close-on-exec (Rust's std opens them that way), but a caller's lock fd this process
@@ -181,6 +201,15 @@ fn git(repo: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(repo);
     c
+}
+
+fn scratch_git(repo: &Path) -> impl FnMut(&[&OsStr]) -> Result<String, String> + '_ {
+    move |args| {
+        let mut c = git(repo);
+        c.args(args).stdin(Stdio::null());
+        close_inherited_fds(&mut c);
+        scratch_tree::answer(c.counted().output())
+    }
 }
 
 /// The queue's ref writes are the sanctioned ones: they pass the reference-transaction hook's
@@ -557,13 +586,8 @@ impl Git for RealGit {
     fn worktree_prune(&self, repo: &Path) {
         let _ = ok(git(repo).args(["worktree", "prune"]).stderr(Stdio::null()));
     }
-    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> bool {
-        ok(git(repo)
-            .args(["worktree", "add", "-q", "--detach"])
-            .arg(path)
-            .arg(sha)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()))
+    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> Result<(), String> {
+        scratch_tree::add(&mut scratch_git(repo), &["-q", "--detach"], path, sha)
     }
     fn worktree_remove(&self, repo: &Path, path: &Path) {
         let _ = ok(git(repo)
@@ -572,6 +596,9 @@ impl Git for RealGit {
             .stderr(Stdio::null()));
     }
     fn worktree_reset(&self, repo: &Path, wt: &Path, sha: &str) -> Result<(), String> {
+        if scratch_tree::half_made(wt) {
+            scratch_tree::clear_broken(&mut scratch_git(repo), wt)?;
+        }
         if wt.join(".git").exists() {
             git_checked(git(wt).args(["reset", "-q", "--hard", sha]))?;
             let _ = ok(git(wt).args(["clean", "-qfd"]).stderr(Stdio::null()));
@@ -581,12 +608,7 @@ impl Git for RealGit {
         if let Some(p) = wt.parent() {
             let _ = fs::create_dir_all(p);
         }
-        git_checked(
-            git(repo)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(wt)
-                .arg(sha),
-        )
+        self.worktree_add_detached(repo, wt, sha)
     }
     fn merge_no_ff(
         &self,
@@ -634,7 +656,8 @@ impl Git for RealGit {
     ) -> Result<String, Vec<String>> {
         self.worktree_prune(repo);
         self.worktree_remove(repo, scratch);
-        if !self.worktree_add_detached(repo, scratch, tip) {
+        if let Err(why) = self.worktree_add_detached(repo, scratch, tip) {
+            eprintln!("queue: cannot create {}: {why}", scratch.display());
             return Err(Vec::new());
         }
         let done = ok(git(scratch)
@@ -1234,11 +1257,15 @@ impl Lib for RealLib {
         // (`spira_git_push ... 2>/dev/null`) did for this call site specifically —
         // spira_git_push itself never redirected anything; that stays the caller's choice,
         // which is why the CLI shim for bash callers (below, in main.rs) does not.
-        ok(crate::ops::helpers::git_push_cmd(
+        // A timeout is still said, on this process's own stderr, by the door.
+        crate::ops::helpers::git_push_cmd(
             path,
             &["-q".to_string(), remote.to_string(), refspec.to_string()],
         )
-        .stderr(Stdio::null()))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
     }
     fn push_leased(
         &self,
@@ -1248,7 +1275,7 @@ impl Lib for RealLib {
         branch: &str,
         expect: &str,
     ) -> Result<(), String> {
-        let o = crate::ops::helpers::git_push_cmd(
+        let mut push = crate::ops::helpers::git_push_cmd(
             path,
             &[
                 "-q".to_string(),
@@ -1256,18 +1283,8 @@ impl Lib for RealLib {
                 remote.to_string(),
                 refspec.to_string(),
             ],
-        )
-        .stdin(Stdio::null())
-        .counted()
-        .output()
-        .map_err(|e| e.to_string())?;
-        if o.status.success() {
-            return Ok(());
-        }
-        Err(format!(
-            "push {refspec} to {remote}: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
+        );
+        reported(&mut push, remote, refspec)
     }
     fn rebase(&self, branch: &str, onto: &str, path: &Path, name: &str) -> Result<(), String> {
         let (rc, why) = self.answer(
@@ -1437,12 +1454,12 @@ fn suite_run_command(
     c
 }
 
-/// `systemctl --user show -p ActiveState --value`'s word for a unit's facts; empty when they
-/// could not be read, as the command printed nothing then.
+/// `systemctl --user show -p ActiveState --value`'s word for a unit's facts; `unknown` when they
+/// could not be read, which is not yet settled.
 pub fn active_state_of(facts: Option<runtime::units::UnitFacts>) -> String {
     use runtime::units::UnitState::*;
     match facts.map(|f| f.state) {
-        None => "",
+        None => "unknown",
         Some(Active) => "active",
         Some(Activating) => "activating",
         Some(Deactivating) => "deactivating",
@@ -1664,6 +1681,7 @@ impl Scripts for RealScripts {
                 .args(["build", "-q", "--profile", "release", "--workspace"])
                 .args(spira_config::build::one_shot("release"))
                 .envs(spira_config::build::cargo_home_env_from_process())
+                .envs(spira_config::build::base_dirs(wt, Some(&dir)))
                 .current_dir(wt)
                 .env("CARGO_TARGET_DIR", &dir),
         );
@@ -1730,12 +1748,11 @@ impl Scripts for RealScripts {
     ) -> Detached {
         use runtime::units::{UnitHandle, UnitProps, UnitSpec};
         let fail = |why: String| Detached::Ended(cannot_run(why));
-        let units = match runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock)) {
+        let units = match asked_session() {
             Ok(u) => u,
             Err(e) => {
                 return fail(format!(
-                    "cannot reach systemd to start the release in a unit of its own: {}",
-                    e.0
+                    "cannot reach systemd to start the release in a unit of its own: {e}"
                 ))
             }
         };
@@ -1775,10 +1792,12 @@ impl Scripts for RealScripts {
         )
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
-            .map_err(|e| e.0)?;
+        let units = asked_session()?;
         let cgroup = runtime::units::cgroup_of(std::process::id());
-        runtime::units::stop_round_legs(&*units, repo, batch, &|name| cgroup.contains(name))
+        // Stopping a stopped unit does nothing, so the whole stop may be asked again.
+        runtime::units::asked_again(|| {
+            runtime::units::stop_round_legs(&*units, repo, batch, &|name| cgroup.contains(name))
+        })
     }
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {
         runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
@@ -1787,9 +1806,8 @@ impl Scripts for RealScripts {
             .map_or(true, |live| !live.is_empty())
     }
     fn stop_pass_scopes(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
-            .map_err(|e| e.0)?;
-        runtime::units::stop_pass_scopes(&*units, repo, batch)
+        let units = asked_session()?;
+        runtime::units::asked_again(|| runtime::units::stop_pass_scopes(&*units, repo, batch))
     }
     fn unit_active_state(&self, unit: &str) -> String {
         let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock));
@@ -2126,8 +2144,7 @@ impl Scripts for RealScripts {
     }
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
-            .map_err(|e| e.0)?;
+        let units = asked_session()?;
         let spec = prebuild_spec(&exe, repo, head, std::env::vars().collect());
         let props = prebuild_props(log)?;
         units.start_with(&spec, &props).map(drop).map_err(|e| e.0)
@@ -3719,11 +3736,11 @@ impl Env for SysEnv {
         let ambient: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         let instance = spira_config::resolve::resolve_instance(&ambient, &home)?;
         let unit = format!("spira-runtime-{instance}.service");
-        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
-            .map_err(|e| format!("cannot reach systemd to read {unit}: {}", e.0))?;
-        let facts = units
-            .facts(&runtime::units::UnitHandle::named(&unit))
-            .map_err(|e| format!("cannot read {unit}: {}", e.0))?;
+        let units =
+            asked_session().map_err(|e| format!("cannot reach systemd to read {unit}: {e}"))?;
+        let handle = runtime::units::UnitHandle::named(&unit);
+        let facts = runtime::units::asked_again(|| units.facts(&handle).map_err(|e| e.0))
+            .map_err(|e| format!("cannot read {unit}: {e}"))?;
         let pid = facts
             .main_pid
             .ok_or_else(|| format!("{unit} has no running process"))?;
@@ -4852,6 +4869,24 @@ mod tests {
     // prove RealLib's own implementation against real git, a fake `mail` and a fake forge
     // binary — not the TestLib fakes ops.rs tests use elsewhere.
 
+    #[test_id(tzzu23z)]
+    #[test]
+    fn a_push_to_a_remote_that_accepts_and_hangs_is_stopped_and_reported() {
+        let dir = testkit::TempDir::new("push-hang");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        // Listening and never accepting: the kernel completes the connection, nothing answers.
+        let remote = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r.git", remote.local_addr().unwrap());
+        let args = [url.clone(), "main".to_string()];
+        let mut push = crate::ops::helpers::push_command(&repo, &args, false);
+        push.at_most(std::time::Duration::from_secs(1));
+        let why = reported(&mut push, &url, "main").unwrap_err();
+        assert!(why.contains("git was killed at its 1s deadline"), "{why}");
+    }
+
     #[test_id(tm10b3t)]
     #[test]
     fn push_adds_app_credentials_only_when_configured() {
@@ -5540,6 +5575,13 @@ fn cannot_run(why: String) -> RunOut {
         out: String::new(),
         err: why,
     }
+}
+
+/// The host's units, the connection asked for again while the bus is silent.
+fn asked_session() -> Result<std::sync::Arc<dyn runtime::units::Units>, String> {
+    runtime::units::asked_again(|| {
+        runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)
+    })
 }
 
 /// Poll the unit until its own end, collecting it if the manager still holds it. A failed read

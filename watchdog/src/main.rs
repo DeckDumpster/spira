@@ -24,7 +24,7 @@ fn run_pass() -> Result<(String, bool), String> {
     )?;
     let pager = TopicPager(Reporter::new("spira-watchdog"));
     let clock: Arc<dyn Clock> = Arc::new(WallClock);
-    let units = units(clock.clone())?;
+    let units = units(clock.clone()).map_err(|e| watchdog::unread(&cfg.unit, &e))?;
     let deps = Deps {
         clock: &*clock,
         units: &*units,
