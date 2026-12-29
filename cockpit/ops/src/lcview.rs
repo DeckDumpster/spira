@@ -13,8 +13,9 @@
 
 use saga::{Body, Entry, Sort, Speaker};
 use serde::{Deserialize, Serialize};
+use spira_config::scoped_stop::{RepoStop, Reservation};
 use spira_store::asks::Lookup;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Every running unit of work as the collector's `inflight` probe composed it: the headline
 /// segment and one `kind|subject|detail|started|done|total` row per unit. An empty `seg` is a
@@ -830,6 +831,17 @@ pub struct Snapshot {
     /// The ids whose claim view says it cannot tell.
     #[serde(default)]
     pub cannot_tell: Vec<String>,
+    /// The scoped stops and reservations on record.
+    #[serde(default)]
+    pub stops: Vec<RepoStop>,
+    #[serde(default)]
+    pub reservations: Vec<Reservation>,
+    /// The READY and REWORK ids whose worktree is in use.
+    #[serde(default)]
+    pub occupied: BTreeSet<String>,
+    /// The stop owner that means the operator reading this (SPIRA_OPERATOR_ACTOR).
+    #[serde(default)]
+    pub operator: String,
     /// The operator's bias and the content its groups are read from; `None` with no bias set.
     #[serde(default)]
     pub bias: Option<crate::biasview::BiasRead>,
@@ -3057,7 +3069,8 @@ pub fn view(s: &Snapshot) -> View {
         if let Some(p) = crate::blockers::paused(s, r) {
             return p;
         }
-        if let Some(b) = r.blocker.as_deref().filter(|b| !b.is_empty()) {
+        let carried = r.claim.as_ref().is_some_and(|c| c.verdict == Kind::Carried);
+        if let Some(b) = r.blocker.as_deref().filter(|b| !b.is_empty() && !carried) {
             return format!("blocked: {b} ({})", crate::blockers::state_words(s, b));
         }
         if r.holds.iter().any(|h| h == "wait") {
@@ -3078,11 +3091,16 @@ pub fn view(s: &Snapshot) -> View {
         if s.on_base.contains_key(&r.id) {
             return "drift: already on the base".into();
         }
-        match (&s.claimable, nx.iter().position(|n| n.id == r.id)) {
-            (None, _) => "?".into(),
-            (Some(_), Some(k)) => format!("#{}", k + 1),
-            (Some(_), None) => "no persona lane".into(),
+        if s.claimable.is_none() {
+            return "?".into();
         }
+        if let Some(why) = crate::blockers::kept_out(s, r) {
+            return why;
+        }
+        nx.iter()
+            .filter(|n| !s.occupied.contains(&n.id))
+            .position(|n| n.id == r.id)
+            .map_or_else(|| "?".into(), |k| format!("#{}", k + 1))
     };
     for st in v
         .machine
@@ -3838,7 +3856,150 @@ mod tests {
             },
         );
         s.claimable = Some(vec!["sp-second".into(), "sp-first".into()]);
+        s.rows[4].claim = Some(ClaimView {
+            verdict: spira_claim::verdicts::Kind::Claimable,
+            blocker: None,
+            runes: Vec::new(),
+        });
         s
+    }
+
+    fn claims_of(s: &Snapshot) -> BTreeMap<String, String> {
+        view(s)
+            .machine
+            .iter()
+            .filter(|m| matches!(m.name.as_str(), "READY" | "REWORK"))
+            .flat_map(|m| &m.beads)
+            .map(|b| (b.id.clone(), b.claim.clone()))
+            .collect()
+    }
+
+    fn stop(lanes: &[&str], owner: &str) -> RepoStop {
+        RepoStop {
+            repo: "spira".into(),
+            lanes: lanes.iter().map(|l| l.to_string()).collect(),
+            owner: owner.into(),
+            reason: "moved from the Mac".into(),
+            until: "the operator says so".into(),
+            since: 1,
+        }
+    }
+
+    /// One row per way the claim view leaves a row out, and the words the pane has for it.
+    type KeptOut = (
+        &'static str,
+        spira_claim::verdicts::Kind,
+        Option<&'static str>,
+        &'static [&'static str],
+        &'static str,
+    );
+
+    fn kept_out_fixture() -> (Snapshot, Vec<(&'static str, &'static str)>) {
+        use spira_claim::verdicts::Kind;
+        let cases: [KeptOut; 11] = [
+            (
+                "sp-free",
+                Kind::Stopped,
+                None,
+                &["builder"],
+                "stopped by you: moved from the Mac",
+            ),
+            ("sp-nolane", Kind::Stopped, None, &[], "no persona lane"),
+            (
+                "sp-resv",
+                Kind::Stopped,
+                None,
+                &["builder"],
+                "reserved by pat: by hand",
+            ),
+            (
+                "sp-busy",
+                Kind::Stopped,
+                None,
+                &["builder"],
+                "in use: its worktree is open",
+            ),
+            (
+                "sp-carried",
+                Kind::Carried,
+                Some("sp-int"),
+                &[],
+                "carried by sp-int",
+            ),
+            ("sp-taken", Kind::TakenOver, None, &[], "taken over"),
+            ("sp-deep", Kind::TooDeep, None, &[], "stacked too deep"),
+            (
+                "sp-same",
+                Kind::StackUnchanged,
+                None,
+                &[],
+                "waiting for its stack to change",
+            ),
+            ("sp-scope", Kind::OutOfScope, None, &[], "not in the loop"),
+            ("sp-unsure", Kind::CannotTell, None, &[], "cannot tell"),
+            (
+                "sp-blk",
+                Kind::Blocked,
+                Some("sp-dep"),
+                &[],
+                "blocked: sp-dep (not in the lifecycle)",
+            ),
+        ];
+        let mut s = snap(cases.iter().map(|c| row(c.0, "READY", 10)).collect());
+        for r in &mut s.rows {
+            r.repo = "spira".into();
+        }
+        claim_views_say(&mut s, &cases.map(|c| (c.0, c.1, c.2, c.3)));
+        s.operator = "Sam".into();
+        s.stops = vec![stop(&["claims"], "sam")];
+        s.reservations = vec![Reservation {
+            bead: "sp-resv".into(),
+            owner: "pat".into(),
+            reason: "by hand".into(),
+            until: String::new(),
+            since: 1,
+        }];
+        s.occupied = BTreeSet::from(["sp-busy".to_string()]);
+        (s, cases.iter().map(|c| (c.0, c.4)).collect())
+    }
+
+    #[test_id(tatop4p)]
+    #[test]
+    fn a_row_kept_out_of_the_queue_says_why_also_in_a_stopped_repository() {
+        let (s, want) = kept_out_fixture();
+        let got = claims_of(&s);
+        for (id, words) in want {
+            assert_eq!(got[id], words, "{id}");
+        }
+    }
+
+    #[test_id(t1squyn)]
+    #[test]
+    fn the_stop_names_its_owner_and_yields_to_holds_and_a_lifted_stop_gives_the_place_back() {
+        use spira_claim::verdicts::Kind;
+        let mut s = snap(vec![row("sp-a", "REWORK", 10), row("sp-held", "READY", 11)]);
+        for r in &mut s.rows {
+            r.repo = "spira".into();
+        }
+        s.rows[1].holds = vec!["deferred".into()];
+        let views = |s: &mut Snapshot, v: Kind| {
+            claim_views_say(
+                s,
+                &[
+                    ("sp-a", v, None, &["builder"]),
+                    ("sp-held", v, None, &["builder"]),
+                ],
+            )
+        };
+        views(&mut s, Kind::Stopped);
+        s.stops = vec![stop(&["claims"], "concierge")];
+        let got = claims_of(&s);
+        assert_eq!(got["sp-a"], "stopped by concierge: moved from the Mac");
+        assert_eq!(got["sp-held"], "held: deferred");
+
+        views(&mut s, Kind::Claimable);
+        s.stops = vec![stop(&["rounds", "publish"], "concierge")];
+        assert_eq!(claims_of(&s)["sp-a"], "#1");
     }
 
     fn ready_pane(v: &View) -> Vec<String> {

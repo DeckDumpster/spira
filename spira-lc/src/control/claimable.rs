@@ -246,15 +246,15 @@ pub fn judge(
         j.verdict = Verdict::StackUnchanged;
         return j;
     }
-    if ctx.reserved.contains(&own.bead_id) || ctx.stopped_repos.contains(own_repo) {
-        j.verdict = Verdict::Stopped;
-        return j;
-    }
     if let Some(carrier) = &cand.carried_by {
         if rows.get(carrier).is_none_or(|r| !r.row.state.is_terminal()) {
             j.verdict = Verdict::Carried;
             j.blocker = Some(carrier.clone());
+            return j;
         }
+    }
+    if ctx.reserved.contains(&own.bead_id) || ctx.stopped_repos.contains(own_repo) {
+        j.verdict = Verdict::Stopped;
     }
     j
 }
@@ -677,7 +677,9 @@ pub fn view<B: Backend>(
         .iter()
         .map(|id| (id.clone(), judge(&rows[id], &rows, &rowless, &ctx)))
         .collect();
-    let parts = if judged.iter().any(|(_, j)| j.verdict == Verdict::Claimable) {
+    // A stopped item keeps its runes: a reader says whether any would take it once lifted.
+    let takeable = |v| matches!(v, Verdict::Claimable | Verdict::Stopped);
+    let parts = if judged.iter().any(|(_, j)| takeable(j.verdict)) {
         inputs.partitions(&config)?
     } else {
         Vec::new()
@@ -685,8 +687,8 @@ pub fn view<B: Backend>(
     let views = judged
         .into_iter()
         .map(|(id, j)| {
-            let runes = match (j.verdict, &rows[&id].claim) {
-                (Verdict::Claimable, Some(c)) => {
+            let runes = match &rows[&id].claim {
+                Some(c) if takeable(j.verdict) => {
                     runes::taking(&c.labels, &parts, &config.queue_wait)
                 }
                 _ => Vec::new(),

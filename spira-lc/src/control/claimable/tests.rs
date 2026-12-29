@@ -439,6 +439,9 @@ fn a_reserved_id_or_a_stopped_repo_is_stopped_but_a_blocked_record_there_stays_b
         ..ctx()
     };
     assert_eq!(verdict(&r, &[], &stopped).verdict, Verdict::Stopped);
+    let mut member = rec("A", BeadState::Ready);
+    member.carried_by = Some("I".into());
+    assert_eq!(verdict(&member, &[], &stopped).verdict, Verdict::Carried);
     let b = blocked_on("B", BeadState::Ready, "A");
     assert_eq!(
         seen(&verdict(&b, &[&rec("A", BeadState::Working)], &stopped)),
@@ -727,7 +730,7 @@ mod shipped_runes {
             FIXED.claim_items(None, ids)
         }
         fn run_dir(&self) -> Result<PathBuf, String> {
-            FIXED.run_dir()
+            Ok(self.0.to_path_buf())
         }
         fn partitions(&self, config: &Config) -> Result<Vec<Partition>, String> {
             runes::partitions(self.0, None, &config.queue_wait, "")
@@ -806,7 +809,7 @@ mod shipped_runes {
         );
 
         let s = super::pinned::store();
-        let (_, views) = view::<MemBackend>(&s, 1, cands, &Discovered(&ws), 1_000).unwrap();
+        let (_, views) = view::<MemBackend>(&s, 1, cands.clone(), &Discovered(&ws), 1_000).unwrap();
         let seen: Vec<(&str, Verdict, Vec<String>)> =
             ["spike", "plan", "partial", "asked", "poisoned"]
                 .into_iter()
@@ -823,6 +826,15 @@ mod shipped_runes {
                 ("poisoned", Verdict::Held, want(&[])),
             ]
         );
+
+        spira_config::scoped_stop::pause_repo(&ws, "spira", &["claims".into()], "o", "r", "u", 1)
+            .unwrap();
+        let (_, views) = view::<MemBackend>(&s, 1, cands, &Discovered(&ws), 1_000).unwrap();
+        assert_eq!(
+            (views["spike"].verdict, views["spike"].runes.clone()),
+            (Verdict::Stopped, want(&["spike"]))
+        );
+        assert!(views["partial"].runes.is_empty());
     }
 }
 

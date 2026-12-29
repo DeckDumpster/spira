@@ -63,6 +63,7 @@ struct ConfigRead {
     digest: u64,
     release: String,
     ask_label: String,
+    operator: String,
     trace_mark: String,
     forge_base: String,
     loom_base: Option<String>,
@@ -681,6 +682,19 @@ fn gather_menders(env: &Env, s: &mut Snapshot) {
     }
 }
 
+/// What keeps a claimable row from a dwarf besides the lifecycle row itself.
+fn gather_kept_out(env: &Env, s: &mut Snapshot) {
+    s.stops = spira_config::scoped_stop::repo_stops(env.run_dir);
+    s.reservations = spira_config::scoped_stop::reservations(env.run_dir);
+    let ids: Vec<String> = s
+        .rows
+        .iter()
+        .filter(|r| r.claim.is_some())
+        .map(|r| r.id.clone())
+        .collect();
+    s.occupied = spira_claim::cli::occupied_worktrees(env.run_dir, &ids);
+}
+
 fn gather_bias(env: &Env, s: &mut Snapshot) {
     let read = (env.lc)(&["bias", "show"])
         .map_err(|e| e.to_string())
@@ -730,6 +744,7 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
                 s.rows.push(row);
             }
             if read {
+                gather_kept_out(env, s);
                 apply_claim_views(s);
                 gather_bias(env, s);
             }
@@ -973,6 +988,7 @@ fn gather_config(env: &Env, s: &mut Snapshot, held: &mut Option<ConfigRead>) {
     if let Some(h) = held.as_ref() {
         s.release = h.release.clone();
         s.ask_label = h.ask_label.clone();
+        s.operator = h.operator.clone();
         s.forge_base = h.forge_base.clone();
         s.loom_base = h.loom_base.clone();
         s.ceiling = h.ceiling;
@@ -1003,6 +1019,7 @@ fn read_config(env: &Env) -> ConfigRead {
         digest: env.config_digest.unwrap_or_default(),
         release,
         ask_label: cfg("SPIRA_ASK_LABEL").unwrap_or_default(),
+        operator: cfg("SPIRA_OPERATOR_ACTOR").unwrap_or_default(),
         trace_mark: cfg("SPIRA_TRACE_MARK")
             .ok()
             .filter(|m| !m.is_empty())
@@ -1786,6 +1803,47 @@ mod tests {
             "{:?}",
             doc.failed
         );
+
+        spira_config::scoped_stop::pause_repo(
+            dir.path(),
+            "spira",
+            &["claims".into()],
+            "pat",
+            "moved",
+            "u",
+            1,
+        )
+        .unwrap();
+        let tree = dir.path().join("worktree/sp-other");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(hel::terminal::KEEP_MARKER), "").unwrap();
+        let stopped = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list", "--live"] => r#"[{"bead_id":"sp-seed","state":"READY","repo":"spira","claim_view":{"verdict":"stopped","blocker":null,"runes":["builder"]}},{"bead_id":"sp-other","state":"READY","repo":"spira","claim_view":{"verdict":"claimable","blocker":null,"runes":["builder"]}}]"#.into(),
+                _ => "[]".into(),
+            })
+        };
+        let cfg = |key: &str| match key {
+            "SPIRA_OPERATOR_ACTOR" => Ok("pat".to_string()),
+            other => undeclared(other),
+        };
+        let asked = Env {
+            cfg: &cfg,
+            ..env(dir.path(), &stopped)
+        };
+        publish_once(&asked, 1_001, &view).unwrap();
+        let (doc, _) = crate::lcview::read_document(&view, 1_001).unwrap();
+        let shown = crate::lcview::view(&doc);
+        let claim = |id: &str| {
+            shown
+                .machine
+                .iter()
+                .flat_map(|m| &m.beads)
+                .find(|b| b.id == id)
+                .map(|b| b.claim.as_str())
+        };
+        assert_eq!(claim("sp-seed"), Some("stopped by you: moved"));
+        assert_eq!(claim("sp-other"), Some("in use: its worktree is open"));
     }
 
     #[test_id(tnxvcrf)]
