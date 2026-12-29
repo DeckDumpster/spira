@@ -1683,8 +1683,13 @@ mod tests {
     #[test]
     fn the_script_path_takes_spira_env_by_its_store_name_too_and_is_the_system_s_without_one() {
         let system = system_paths::SYSTEM_PATH_MIN;
-        let linked = script_path_from("a/bin:store/0a-spira-env/bin".as_ref());
-        assert_eq!(linked, format!("store/0a-spira-env/bin:{system}"));
+        let dir = TempDir::new("testkit-spira-env");
+        let absent = dir.join(".local/lib/spira-env/bin");
+        let store = dir.join("0a-spira-env/bin");
+        std::fs::create_dir_all(&store).unwrap();
+        let path = std::env::join_paths([Path::new("a/bin"), &absent, &store]).unwrap();
+        let linked = script_path_from(&path);
+        assert_eq!(linked, format!("{}:{system}", store.display()));
         assert_eq!(script_path_from("a/bin:b/spira-env".as_ref()), system);
     }
 }
@@ -1758,9 +1763,11 @@ fn script_path_from(path: &std::ffi::OsStr) -> String {
     }
 }
 
-/// An installation's or a round's `spira-env/bin`, or the store folder either links to.
+/// An installation's or a round's `spira-env/bin`, or the store folder either links to. The test
+/// sandbox names the installation's on PATH even where only the round's exists.
 fn is_spira_env_bin(dir: &Path) -> bool {
     dir.ends_with("bin")
+        && dir.is_dir()
         && dir
             .parent()
             .and_then(Path::file_name)
