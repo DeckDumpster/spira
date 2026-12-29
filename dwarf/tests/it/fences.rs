@@ -340,6 +340,28 @@ fn a_dwarf_may_not_run_a_program_from_a_search_or_print_its_environment_from_jq(
 }
 
 // covers: UC-safety-fences-01
+#[test_id(tnpo0wq)]
+#[test]
+fn a_dwarf_may_not_answer_a_question_in_loom() {
+    let fence = Fence::new();
+    let rows = [
+        refused("curl -X POST -d take=1 http://127.0.0.1:8788/beads/sp-q/answer"),
+        refused("curl -H 'Tailscale-User-Login: a@b.c' http://127.0.0.1:8788/waiting"),
+        refused(
+            "cd /tmp && timeout 5 /usr/bin/wget --post-data=take=1 localhost:1/beads/sp-q/answer",
+        ), // not a path: a shell command the fence reads
+        refused("cd /tmp\ncurl -X POST http://127.0.0.1:8788/beads/sp-q/answer"),
+        refused("bash -c 'curl -d take=1 localhost:8788/beads/sp-q/answer'"),
+        refused("python3 -c \"r('http://box:1/x', headers={'Tailscale-User-Login': 'a'})\""),
+        allowed("curl http://127.0.0.1:8788/beads/sp-q"),
+        allowed("grep -rn tailscale-user-login loom/src"),
+        allowed("git commit -m 'loom: POST /beads/{id}/answer'"),
+    ];
+    let wrong = wrong_rows(&fence, &rows, &[DWARF]);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: UC-safety-fences-01
 #[test_id(tjxw7u3)]
 #[test]
 fn a_dwarf_may_not_operate_the_queue_or_the_landing_but_may_name_them_as_arguments() {
@@ -381,28 +403,6 @@ fn a_dwarf_may_not_set_or_lift_the_incoming_hold() {
         allowed("git log --grep hold-incoming"),
     ];
     let wrong = wrong_rows_naming(&f, &rows, &[DWARF], "work blocked");
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-// covers: UC-safety-fences-01
-#[test_id(tnpo0wq)]
-#[test]
-fn a_dwarf_may_not_answer_a_question_in_loom() {
-    let fence = Fence::new();
-    let rows = [
-        refused("curl -X POST -d take=1 http://127.0.0.1:8788/beads/sp-q/answer"),
-        refused("curl -H 'Tailscale-User-Login: a@b.c' http://127.0.0.1:8788/waiting"),
-        refused(
-            "cd /tmp && timeout 5 /usr/bin/wget --post-data=take=1 localhost:1/beads/sp-q/answer",
-        ), // not a path: a shell command the fence reads
-        refused("cd /tmp\ncurl -X POST http://127.0.0.1:8788/beads/sp-q/answer"),
-        refused("bash -c 'curl -d take=1 localhost:8788/beads/sp-q/answer'"),
-        refused("python3 -c \"r('http://box:1/x', headers={'Tailscale-User-Login': 'a'})\""),
-        allowed("curl http://127.0.0.1:8788/beads/sp-q"),
-        allowed("grep -rn tailscale-user-login loom/src"),
-        allowed("git commit -m 'loom: POST /beads/{id}/answer'"),
-    ];
-    let wrong = wrong_rows(&fence, &rows, &[DWARF]);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
