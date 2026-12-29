@@ -313,7 +313,9 @@ downloaded package's: such a package reads nothing of a tree, though its `OUT_DI
 packages the paths their fingerprint, dep-info and build-script record name under the other tree are rewritten to
 the gate's own, so the first compile does not rebuild them for a missing `OUT_DIR` file. The
 repository's last pooled directory is cloned rather than moved, so gates running at once all start warm. A gate
-that built in its builder's directory clones it into the pool when the pool has nothing newer than an hour.
+that built in its builder's directory copies it into the pool when the pool has nothing newer than an hour:
+bytes of its own for every file, since the builder can write into what is only linked, and in `builder-copied`
+the SHA-256 of each compiled file. A gate that links over one drops its line.
 
 A clone shares the build output instead of copying it. The libraries, metadata and programs, which cargo, rustc
 and the linker only ever replace with new files, are hard links. Whatever they write into (dep-info, split debug
@@ -336,6 +338,13 @@ id and the record are what show it is of the landed bytes. With nothing to take 
 executor, no record, another filesystem, another `rustc`, or no round built the tree) the prebuild logs that
 reason and compiles. It reads the landing ref under its lock, so landings that queue behind one are one build,
 of the newest.
+
+A round on this host takes from the pool in the other direction (`round-vm take-programs`, after its release
+build and before its test build): the entry nearest its checkout is shared into a staging directory, each
+`builder-copied` file whose bytes no longer match its hash is removed, and the directory is aged and cleaned
+as a gate's adoption is. It then replaces the round's `debug` and `spawn-tally`, so cargo links only what
+differs. The entry stays pooled, and a builder's folder is never read. With nothing to take (an empty pool,
+a commit the round cannot fetch, a failed clean, a VM or executor round) the round links as without one.
 
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
 directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to

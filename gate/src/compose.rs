@@ -2727,8 +2727,12 @@ mod tests {
             out.status.code()
         };
         assert_eq!(run("no-such-word", "9"), Some(0), "all green");
-        assert_eq!(run("--lib", "100"), Some(100), "a red unit tier");
-        assert_eq!(run("--test", "101"), Some(101), "a red integration tier");
+        assert_eq!(run("not kind(test)", "100"), Some(100), "a red unit tier");
+        assert_eq!(
+            run("-E kind(test)", "101"),
+            Some(101),
+            "a red integration tier"
+        );
     }
 
     #[test_id(t0sawtx)]

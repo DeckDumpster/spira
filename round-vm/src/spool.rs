@@ -1207,7 +1207,7 @@ mod tests {
         );
         assert!(
             args.contains("-p spira-runtime -p gate")
-                && args.contains("--test *")
+                && args.contains("--tests -E kind(test)")
                 && args.contains("--features integration"),
             "{args}"
         );
@@ -1387,7 +1387,7 @@ mod tests {
         let (_, _, args) = attr_job("unit", "loom=a::b", 0, "unit-tests.result");
         assert!(
             args.contains("-p loom")
-                && args.contains("--tests -E 'not kind(test)'")
+                && args.contains("--tests -E not kind(test)")
                 && args.contains("-- --exact a::b"),
             "{args}"
         );

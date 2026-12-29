@@ -369,6 +369,10 @@ artifact the build no longer names (files in `deps/`; since cargo 1.100, whole u
 build scripts' excepted), because cargo never removes a superseded artifact itself; a listing
 that fails or is empty deletes nothing and never changes the verdict.
 
+Before its test build a host round takes the gates' pooled build nearest its checkout, so it links only the
+programs that differ (`take-programs`, run from the command the host writes to `<run>/host-round/round-take`;
+the trust rule is in `gate/README.md`, Builds). A VM or executor round has no pool and links every program.
+
 A foreign repository's pass uses `<run>/host-round-foreign`, because its script removes `~/round-work`.
 Its entry builds in the repository's warm cache, the one `testenv` uses for that repository's gates, and
 holds that cache's exclusive lock for the whole entry. It waits for running gates within the run's wall,

@@ -3,9 +3,11 @@
 //! per tree it judged green, and `gate prebuild` promotes the copy of the landed tree.
 
 use crate::warm;
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// The round's directory under the target root. No gate tree has this name.
 pub const DIR: &str = "host-round";
@@ -86,6 +88,122 @@ pub fn refuse(root: &Path, tree: &str, why: &str) {
         let _ = fs::write(at.join(WHY), why);
     }
     prune(root);
+}
+
+const TAKE: &str = "take";
+
+/// Whether `work` holds `commit`, fetching it from `from` when it does not.
+fn holds(work: &Path, from: &Path, commit: &str) -> bool {
+    let git = |args: &[&std::ffi::OsStr]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(work)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .counted()
+            .status() // batch-job: local git between the gates' repository and the round's checkout
+            .is_ok_and(|s| s.success())
+    };
+    let object = format!("{commit}^{{commit}}");
+    !commit.is_empty()
+        && (git(&["cat-file".as_ref(), "-e".as_ref(), object.as_ref()])
+            || git(&[
+                "fetch".as_ref(),
+                "--quiet".as_ref(),
+                "--no-tags".as_ref(),
+                from.as_os_str(),
+                commit.as_ref(),
+            ]))
+}
+
+/// Give the round's checkout `work` the pooled build of `repo` nearest it, judged as a gate judges
+/// one it adopts, so cargo links only what differs. The line for the round's log; Err is why
+/// nothing was taken, and then the round's directories are as they were or empty.
+pub fn take(root: &Path, repo: &str, from: &Path, work: &Path) -> Result<String, String> {
+    link(root, work)?;
+    let stage = root.join(DIR).join(TAKE);
+    let _ = fs::remove_dir_all(&stage);
+    let taken = take_into(root, repo, from, work, &stage);
+    let _ = fs::remove_dir_all(&stage);
+    taken
+}
+
+fn take_into(
+    root: &Path,
+    repo: &str,
+    from: &Path,
+    work: &Path,
+    stage: &Path,
+) -> Result<String, String> {
+    let named = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let dest = stage.join(warm::BUILD_DIR);
+    fs::create_dir_all(&dest).map_err(|e| named(&dest, e))?;
+    let altered = std::cell::Cell::new(0);
+    let clean = |beside: &Path| {
+        altered.set(warm::remove_altered_copies(beside).map_err(|e| named(beside, e))?);
+        let done = Command::new("bash")
+            .arg(
+                work.join("spira")
+                    .join(spira_config::build_dir::CLEAN_SCRIPT),
+            )
+            .arg(work)
+            .env("CARGO_TARGET_DIR", beside)
+            .stdout(Stdio::null())
+            .counted()
+            .status() // batch-job: the selective clean, under the round's own cap
+            .map_err(|e| format!("the selective clean: {e}"))?;
+        done.success()
+            .then_some(())
+            .ok_or_else(|| format!("the selective clean failed ({done})"))
+    };
+    let usable = |commit: &str| holds(work, from, commit);
+    match warm::warm_start_keeping(root, repo, &dest, work, &clean, &usable) {
+        Some((warm::Adopted::From(commit), _)) => {
+            install(root, work, stage)?;
+            Ok(format!(
+                "took the warm build of {commit} ({} builder-copied files no longer matched their hash and are linked again)",
+                altered.get()
+            ))
+        }
+        Some((_, why)) => Err(why),
+        None => Err("the pool holds no build this checkout can be compared with".into()),
+    }
+}
+
+/// Swap the staged build in for the round's own. Everything else kept under `target` goes, but
+/// for the release build just made: the adoption aged the sources, and an older output would pass
+/// for fresh.
+fn install(root: &Path, work: &Path, stage: &Path) -> Result<(), String> {
+    let named = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let target = work.join("target");
+    for d in SHARED {
+        let (to, staged) = (root.join(DIR).join(d), stage.join(d));
+        fs::remove_dir_all(&to).map_err(|e| named(&to, e))?;
+        if staged.is_dir() {
+            fs::rename(&staged, &to).map_err(|e| named(&to, e))?;
+        } else {
+            fs::create_dir(&to).map_err(|e| named(&to, e))?;
+        }
+    }
+    for e in fs::read_dir(&target).map_err(|e| named(&target, e))? {
+        let e = e.map_err(|e| named(&target, e))?;
+        let name = e.file_name();
+        let hidden = name.to_string_lossy().starts_with('.');
+        if !hidden && name != "release" && !SHARED.iter().any(|d| name == *d) {
+            let path = e.path();
+            fs::remove_dir_all(&path)
+                .or_else(|_| fs::remove_file(&path))
+                .map_err(|e| named(&path, e))?;
+        }
+    }
+    for f in warm::RECORD {
+        let _ = fs::remove_file(target.join(f));
+        if stage.join(f).is_file() {
+            fs::rename(stage.join(f), target.join(f)).map_err(|e| named(&target, e))?;
+        }
+    }
+    Ok(())
 }
 
 /// Keep what the round in `work` built of `commit` (whose tree is `tree`). The selective clean's
@@ -257,6 +375,69 @@ mod tests {
         let why = keep(&root, &work, "c", "t1").unwrap_err();
         assert!(why.contains("stopped building under"), "{why}");
         assert!(promote(&root, "r", "c", "t1", "1.0 abc").is_err());
+    }
+
+    #[test_id(tw6k1zr)]
+    #[test]
+    fn a_round_takes_the_pooled_build_and_links_again_a_copy_whose_bytes_changed() {
+        let t = testkit::TempDir::new("gate-round-take");
+        let git = |dir: &Path, args: &[&str]| {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        let (repo, work, root) = (
+            t.path().join("repo"),
+            t.path().join("round-work"),
+            t.path().join("root"),
+        );
+        fs::create_dir_all(repo.join("spira")).unwrap();
+        fs::write(repo.join("spira/target-clean.sh"), "exit 0\n").unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(t.path(), &["clone", "-q", "repo", "round-work"]);
+        // The gate's commit is one the round's clone never fetched.
+        fs::write(repo.join("f"), "1").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "gated"]);
+
+        let folder = t.path().join("builder");
+        fs::create_dir_all(folder.join("debug/deps")).unwrap();
+        fs::write(folder.join("debug/deps/kept.rlib"), "kept").unwrap();
+        fs::write(folder.join("debug/deps/altered.rlib"), "altered").unwrap();
+        warm::donate_shared(&root, "r", &folder, &repo, 1 << 20).unwrap();
+        let pooled = |root: &Path| {
+            fs::read_dir(root.join(warm::POOL).join("r"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.is_dir())
+                .unwrap()
+        };
+        fs::write(pooled(&root).join("debug/deps/altered.rlib"), "tampered").unwrap();
+        fs::create_dir_all(work.join("target/release")).unwrap();
+        fs::create_dir_all(work.join("target/unittest")).unwrap();
+
+        let line = take(&root, "r", &repo, &work).unwrap();
+
+        assert!(line.contains("(1 builder-copied files"), "{line}");
+        let debug = work.join("target/debug");
+        assert_eq!(
+            fs::read_to_string(debug.join("deps/kept.rlib")).unwrap(),
+            "kept"
+        );
+        assert!(!debug.join("deps/altered.rlib").exists());
+        assert!(pooled(&root).join("debug/deps/kept.rlib").is_file());
+        assert!(work.join("target/release").is_dir());
+        assert!(!work.join("target/unittest").exists());
+        assert!(take(&root, "other", &repo, &work).is_err());
     }
 
     #[test_id(tiwpy34)]

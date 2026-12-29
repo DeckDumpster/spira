@@ -1362,6 +1362,11 @@ unit_nextest() {
 unit_build_secs=0
 if [ -z "$setup_only" ]; then
 phase unit-build
+# A host round takes the gates' build first, so it links only what differs from it.
+if [ -s ~/round-take ]; then
+    mapfile -t take < ~/round-take
+    "${take[@]}" >&2 || echo "round-vm: nothing taken from the gates: every test program that differs from this round's own directory is linked here" >&2
+fi
 unit_build_mark="$HOME/round-work/.runtime/spira/batch-results/unit-build"
 mkdir -p "$(dirname "$unit_build_mark")"
 echo building > "$unit_build_mark"
@@ -4663,6 +4668,7 @@ fn run_pass_in(
                 }
                 linked.is_ok()
             });
+        write_take(&plan.home, keeps, args, &work);
         let code = on_vm(
             &henv,
             args,
@@ -4796,6 +4802,33 @@ fn on_executor(
         &keep,
         facts,
     )
+}
+
+/// The command [`REMOTE_SCRIPT`] runs at `~/round-take` before its test build, one word a line;
+/// no file, nothing to take.
+fn write_take(home: &Path, root: Option<&Path>, args: &RunArgs, work: &Path) {
+    let file = home.join("round-take");
+    let _ = fs::remove_file(&file);
+    let (Some(root), Some(repo), Ok(me)) =
+        (root, args.round_repo.as_deref(), std::env::current_exe())
+    else {
+        return;
+    };
+    let words = [
+        me.as_path(),
+        Path::new("take-programs"),
+        root,
+        Path::new(repo),
+        &args.tree_dir,
+        work,
+    ];
+    let text: String = words.iter().map(|w| format!("{}\n", w.display())).collect();
+    if let Err(e) = fs::write(&file, text) {
+        eprintln!(
+            "round-vm run: the round takes nothing from the gates: {}: {e}",
+            file.display()
+        );
+    }
 }
 
 /// The round is judged against a landing ref, so it runs the lint and the tree's fences.
@@ -11032,7 +11065,7 @@ sleep() {{ :; }}
             "--workspace",
             None,
         )
-        .replace("'*'", "*");
+        .replace('\'', "");
         let home = std::env::var("HOME").unwrap();
         assert_eq!(
             first,
@@ -13830,6 +13863,34 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .find("bash spira/target-clean.sh --stamp")
             .expect("stamps");
         assert!(clean < build && unit < stamp);
+    }
+
+    #[test_id(tn4d7ha)]
+    #[test]
+    fn a_host_round_takes_the_gates_build_between_its_release_and_test_builds() {
+        let at = |needle: &str| REMOTE_SCRIPT.find(needle).expect(needle);
+        let take = at("\"${take[@]}\"");
+        assert!(at("cargo build -j") < take && take < at("if ! unit_cargo"));
+
+        let home = testkit::TempDir::new("round-take");
+        let file = home.path().join("round-take");
+        let args = parse_run_args(&["t".into(), "--round-repo".into(), "r".into()]).unwrap();
+        write_take(
+            home.path(),
+            Some(Path::new("root")),
+            &args,
+            Path::new("work"),
+        );
+        let words = fs::read_to_string(&file).unwrap();
+        assert!(
+            words.ends_with("\ntake-programs\nroot\nr\nt\nwork\n"),
+            "{words}"
+        );
+        write_take(home.path(), None, &args, Path::new("work"));
+        assert!(
+            !file.exists(),
+            "a round with nothing to take keeps no stale command"
+        );
     }
 
     fn go_with_host(
