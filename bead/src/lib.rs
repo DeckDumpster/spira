@@ -626,11 +626,31 @@ pub fn replaced_body_summary(old: &str) -> String {
 }
 
 /// The old body with `addition` kept beneath a dated separator.
-pub fn appended_body(old: &str, addition: &str, date: &str) -> String {
+pub fn appended_body(old: &str, addition: &str, who: &str, at: i64) -> String {
     format!(
-        "{}\n\n--- appended {date} ---\n\n{}\n",
+        "{}\n\n{}\n",
         old.trim_end(),
-        addition.trim_end()
+        marked("appended", who, at, addition.trim_end())
+    )
+}
+
+/// `SPIRA_NOW` when set, else the clock.
+pub fn now_epoch() -> i64 {
+    std::env::var("SPIRA_NOW")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64)
+        })
+}
+
+/// Words added to a filed item, under a line saying who added them and when.
+pub fn marked(how: &str, who: &str, at: i64, words: &str) -> String {
+    format!(
+        "--- {how} {} by {who} ---\n\n{words}",
+        claimdesc::iso_of(at)
     )
 }
 
@@ -1302,8 +1322,11 @@ mod tests {
     #[test_id(tb5yyjq)]
     #[test]
     fn appended_body_keeps_old_text_under_a_dated_separator() {
-        let got = appended_body("old text\n", "new text\n", "2026-10-11");
-        assert_eq!(got, "old text\n\n--- appended 2026-10-11 ---\n\nnew text\n");
+        let got = appended_body("old text\n", "new text\n", "op", 0);
+        assert_eq!(
+            got,
+            "old text\n\n--- appended 1970-01-01T00:00:00Z by op ---\n\nnew text\n"
+        );
     }
 
     #[test_id(tsvtbkb)]

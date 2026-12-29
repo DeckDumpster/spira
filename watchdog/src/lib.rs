@@ -433,6 +433,15 @@ fn kick(units: &dyn Units, h: &UnitHandle, state: UnitState) -> Result<(), Strin
     }
 }
 
+/// Why the unit's facts could not be read. Silence is its own answer, never an absent scheduler.
+pub fn unread(unit: &str, e: &str) -> String {
+    if runtime::units::unanswered(e) {
+        format!("systemd is not answering: whether {unit} runs is not known ({e})")
+    } else {
+        format!("{unit}: facts: {e}")
+    }
+}
+
 /// One pass. `Err` is a pass that could not look (the unit's facts unreadable, the incident file
 /// unwritable); it changes nothing.
 ///
@@ -443,10 +452,7 @@ fn kick(units: &dyn Units, h: &UnitHandle, state: UnitState) -> Result<(), Strin
 pub fn pass(cfg: &Config, d: &Deps) -> Result<Outcome, String> {
     let now = d.clock.now_ms();
     let h = UnitHandle::named(&cfg.unit);
-    let detail = d
-        .units
-        .detail(&h)
-        .map_err(|e| format!("{}: facts: {e}", cfg.unit))?;
+    let detail = d.units.detail(&h).map_err(|e| unread(&cfg.unit, &e.0))?;
     let facts = detail.facts();
     let open = load(&cfg.incident)?;
     let seen_file = restarts_file(cfg);
@@ -1149,6 +1155,45 @@ mod tests {
                 .store(false, std::sync::atomic::Ordering::SeqCst);
             self.inner.reset_failed(h)
         }
+    }
+
+    struct Silent;
+    impl Units for Silent {
+        fn start(&self, _: &runtime::units::UnitSpec) -> runtime::Result<UnitHandle> {
+            panic!("a silent manager is told to start nothing")
+        }
+        fn stop(&self, _: &UnitHandle) -> runtime::Result<()> {
+            panic!("a silent manager is told to stop nothing")
+        }
+        fn restart(&self, _: &UnitHandle) -> runtime::Result<()> {
+            panic!("a silent manager is told to restart nothing")
+        }
+        fn facts(&self, _: &UnitHandle) -> runtime::Result<UnitFacts> {
+            Err(runtime::RuntimeError::new(
+                "systemd: GetAll: no reply within 5s",
+            ))
+        }
+    }
+
+    #[test_id(tv5m1qz)]
+    #[test]
+    fn a_manager_that_does_not_reply_is_said_to_be_silent_and_opens_no_incident() {
+        let tmp = testkit::TempDir::new("watchdog");
+        let c = cfg(tmp.path());
+        let clock = VirtualClock::new(1_000_000);
+        let e = pass(
+            &c,
+            &Deps {
+                clock: &clock,
+                units: &Silent,
+                status: &Fixed(RefCell::new(Reading::Unreachable("refused".into()))),
+                marker: &Marker(None),
+                pager: &Bodies::default(),
+            },
+        )
+        .unwrap_err();
+        assert!(e.starts_with("systemd is not answering"), "{e}");
+        assert!(!c.incident.exists());
     }
 
     #[derive(Default)]

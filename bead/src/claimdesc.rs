@@ -358,7 +358,7 @@ fn unheld_line(id: &str, claimants: &Claimants) -> String {
             let rune = &c.rune;
             match (c.instead.as_str(), c.pass) {
                 ("", true) => format!("and reaches the next {rune} pass"),
-                ("", false) => format!("and reaches the next {rune} that claims it"),
+                ("", false) => format!("and the next {rune} reads it"),
                 (instead, _) => {
                     format!("but the note does not reach the {rune} session: {instead}")
                 }
@@ -572,7 +572,7 @@ mod tests {
     #[test_id(txlnvt9)]
     #[test]
     fn the_unheld_line_names_the_session_the_note_reaches() {
-        assert!(unheld(builder()).ends_with("and reaches the next builder that claims it"));
+        assert!(unheld(builder()).ends_with("and the next builder reads it"));
         let pass = unheld(Ok(vec![claimant("issue-match", true, "")]));
         assert!(
             pass.ends_with("and reaches the next issue-match pass"),

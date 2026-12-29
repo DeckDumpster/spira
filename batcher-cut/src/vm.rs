@@ -1004,6 +1004,7 @@ impl<'a> VmRunner<'a> {
                 .args(["fence-run", fence, "--repo"])
                 .arg(&self.repo.path)
                 .args(["--tip", &branch, "--base", &self.base_sha])
+                .envs(spira_config::shares::configured().into_iter().flatten())
                 .stdin(Stdio::null()),
         );
         let out = match out {

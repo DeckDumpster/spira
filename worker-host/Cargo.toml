@@ -24,13 +24,21 @@ name = "it"
 path = "tests/it/main.rs"
 required-features = ["integration"]
 
+# one-test-program: it sets the process environment
+[[test]]
+name = "observed"
+path = "tests/observed.rs"
+required-features = ["integration"]
+
 [features]
-integration = ["unit-model/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "bead/integration", "queue/integration", "watchtower/integration", "cockpit-collect/integration", "sentinel/integration", "spira-claim/integration", "store-view/integration", "incident/integration", "state-store-sqlite/integration", "tsd/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration", "spira-world/integration"]
+integration = ["unit-model/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "bead/integration", "queue/integration", "watchtower/integration", "cockpit-collect/integration", "sentinel/integration", "spira-claim/integration", "hel/integration", "file-watch/integration", "store-view/integration", "incident/integration", "state-store-sqlite/integration", "tsd/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration", "spira-world/integration"]
 
 [dependencies]
 mail = { path = "../mail" }
 deciders = { path = "../deciders" }
 dwarf = { path = "../dwarf" }
+file-watch = { path = "../file-watch" }
+hel = { path = "../hel" }
 filings-collect = { path = "../filings-collect" }
 release = { path = "../release" }
 runtime = { path = "../runtime" }

@@ -118,6 +118,15 @@ pub fn handed(name: &str, value: Option<&str>) -> Result<u32, String> {
         })
 }
 
+/// [`handed`], for a tree the release in force runs while handing it nothing: absent is `until`,
+/// which is never measured. Removed with its callers once a release that hands over is in force.
+pub fn handed_or(name: &str, value: Option<&str>, until: u32) -> Result<u32, String> {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(until),
+        given => handed(name, given),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +170,14 @@ mod tests {
             assert!(why.contains(TESTS_ENV), "{why}");
         }
         assert_eq!(handed(JOBS_ENV, Some("6")), Ok(6));
+    }
+
+    #[test_id(tq7m2kd)]
+    #[test]
+    fn until_every_caller_hands_over_only_an_absent_number_is_stood_in_for() {
+        assert_eq!(handed_or(TESTS_ENV, None, 7), Ok(7));
+        assert_eq!(handed_or(TESTS_ENV, Some(""), 7), Ok(7));
+        assert_eq!(handed_or(TESTS_ENV, Some("3"), 7), Ok(3));
+        assert!(handed_or(TESTS_ENV, Some("many"), 7).is_err());
     }
 }

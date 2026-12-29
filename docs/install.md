@@ -339,7 +339,7 @@ names them as clauses:
 one is not and 2 when it could not tell. `repo-contract scaffold <name> --into <worktree>` writes the files
 the tree lacks and never overwrites one; it refuses to write into the registered checkout itself. A
 repository with Rust code must also list `step bash spira/build-fence.sh` in its `gate.steps`, which
-`doctor` checks.
+`doctor` checks: a failure for the home repository, a warning for any other.
 
 ## Getting a release onto the machine
 

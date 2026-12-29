@@ -113,7 +113,8 @@ Launches and manages the Concierge: the single interactive agent session the ope
 terminal-multiplexer server. The script is a shim over the [`concierge`](../../concierge/README.md)
 program. It renders the session's system prompt from the Concierge rune and the statute
 book, writes the session settings that register two pre-tool hooks
-(`spira/hooks/concierge-raw-pr-fence.sh` and `spira/hooks/statute-check-hook.sh`) and enable the
+(`spira/hooks/concierge-raw-pr-fence.sh` and `spira/hooks/statute-check-hook.sh`, which is also the
+post-compact and stop hook) and enable the
 `spira-sub` channel plugin, and starts the agent client.
 
 | Verb | Effect |

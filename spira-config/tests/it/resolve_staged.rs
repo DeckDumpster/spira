@@ -73,8 +73,6 @@ impl World {
 
     fn active_release(&self) -> PathBuf {
         let rel = self.dir.path().join("active");
-        std::fs::create_dir_all(rel.join("bin")).unwrap();
-        std::os::unix::fs::symlink(testkit::bin_exe("release"), rel.join("bin/release")).unwrap();
         rel
     }
 
@@ -174,8 +172,6 @@ fn a_tree_whose_delta_does_not_apply_fails_with_the_stage_error_and_never_reads_
 fn the_active_release_resolving_the_production_config_without_a_key_it_declares_is_counted() {
     let w = World::new("staged-active");
     let active = w.tree("active", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
-    std::fs::create_dir_all(active.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("release"), active.join("bin/release")).unwrap();
     let sink = Sink::start();
     let (code, _, stderr) = w.resolve(&sink, &active, &active);
     assert_eq!(code, Some(1), "{stderr}");
@@ -206,8 +202,7 @@ fn a_registry_override_that_is_not_a_trees_conf_d_resolves_unstaged_and_is_count
 fn with_older_current(w: &World) -> PathBuf {
     let releases = w.dir.path().join("releases");
     let older = releases.join("older");
-    std::fs::create_dir_all(older.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("release"), older.join("bin/release")).unwrap();
+    std::fs::create_dir_all(&older).unwrap();
     std::os::unix::fs::symlink(&older, releases.join("current")).unwrap();
     let text = std::fs::read_to_string(&w.production).unwrap();
     let text = text
@@ -232,8 +227,6 @@ fn the_new_release_resolving_before_its_delta_is_written_reads_the_staged_config
     let w = World::new("staged-new-release");
     let older = with_older_current(&w);
     let new = w.tree("new", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
-    std::fs::create_dir_all(new.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("release"), new.join("bin/release")).unwrap();
     assert_ne!(older, new);
     let sink = Sink::start();
     let (code, stdout, stderr) = w.resolve(&sink, &new, &new);
@@ -251,8 +244,6 @@ fn the_new_release_whose_delta_does_not_apply_fails_with_the_stage_error_not_the
     let w = World::new("staged-new-refuses");
     with_older_current(&w);
     let new = w.tree("new", "[spira\nstaged_probe_sec = 1\n");
-    std::fs::create_dir_all(new.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("release"), new.join("bin/release")).unwrap();
     let sink = Sink::start();
     let (code, stdout, stderr) = w.resolve(&sink, &new, &new);
     assert_eq!(code, Some(1), "{stderr}");
@@ -289,8 +280,6 @@ fn a_superseded_release_whose_delta_is_already_written_resolves_the_production_c
     let w = World::new("staged-superseded");
     with_older_current(&w);
     let old = w.tree("old", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
-    std::fs::create_dir_all(old.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("release"), old.join("bin/release")).unwrap();
     let text = std::fs::read_to_string(&w.production).unwrap();
     std::fs::write(
         &w.production,
@@ -336,35 +325,22 @@ fn a_tree_with_a_directory_the_stage_cannot_enter_resolves_because_the_stage_doe
 
 #[test_id(txql18f)]
 #[test]
-fn a_stage_killed_at_the_deadline_without_a_word_is_counted_as_killed_at_the_deadline() {
-    let w = World::new("staged-deadline");
+fn a_resolve_stages_without_the_release_binary_so_one_that_never_answers_cannot_fail_it() {
+    let w = World::new("staged-in-process");
     let tree = w.tree("tree", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
     let release = w.release_that("#!/bin/sh\nexec sleep 600\n");
     let sink = Sink::start();
     let (code, stdout, stderr) = w.resolve(&sink, &release, &tree);
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(stdout.is_empty(), "{stdout}");
-    assert!(stderr.contains("killed at its 5s deadline"), "{stderr}");
-    let text = sink.expect(&[POINT], Duration::from_secs(30));
-    assert_eq!(text.matches(POINT).count(), 1);
-    assert!(text.contains("killed at its 5s deadline"), "{text:?}");
-}
-
-#[test_id(tij7v0i)]
-#[test]
-fn a_stage_exiting_non_zero_without_a_word_is_counted_with_its_exit_code() {
-    let w = World::new("staged-exit");
-    let tree = w.tree("tree", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
-    let release = w.release_that("#!/bin/sh\nexit 3\n");
-    let sink = Sink::start();
-    let (code, stdout, stderr) = w.resolve(&sink, &release, &tree);
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(stdout.is_empty(), "{stdout}");
-    assert!(stderr.contains("exited 3 with no message"), "{stderr}");
-    assert!(!stderr.contains("is not declared"), "{stderr}");
-    let text = sink.expect(&[POINT], Duration::from_secs(30));
-    assert_eq!(text.matches(POINT).count(), 1);
-    assert!(text.contains("exited 3 with no message"), "{text:?}");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(VALUE), "{stdout}");
+    assert!(!pushed(&sink).contains(POINT));
+    let left: Vec<_> = std::fs::read_dir(w.dir.path().join("tmp"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().starts_with("release-config-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test_id(t7k5j06)]
@@ -390,8 +366,6 @@ fn a_resolve_whose_home_lacks_a_key_the_conf_d_tree_declares_checks_against_the_
         copy_dir(&home().join(dir), &older.join("spira").join(dir));
     }
     let new = w.tree("new", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
-    std::fs::create_dir_all(new.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("release"), new.join("bin/release")).unwrap();
     let text = std::fs::read_to_string(&w.production).unwrap();
     std::fs::write(
         &w.production,
@@ -422,8 +396,6 @@ fn a_failed_resolve_for_a_tree_that_is_not_current_is_counted_as_not_the_active_
     for dir in ["conf.d", "conf.toml.d"] {
         copy_dir(&home().join(dir), &other.join("spira").join(dir));
     }
-    std::fs::create_dir_all(other.join("bin")).unwrap();
-    std::os::unix::fs::symlink(testkit::bin_exe("release"), other.join("bin/release")).unwrap();
     let text = std::fs::read_to_string(&w.production).unwrap();
     std::fs::write(
         &w.production,

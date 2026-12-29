@@ -594,6 +594,7 @@ fn rust_repo(f: &Fake, name: &str, checkout_ref: &str, gate: DefinitionAnswer) {
     f.cargo_dirs
         .borrow_mut()
         .push((PathBuf::from(format!("r/{name}")), checkout_ref.into()));
+    f.dirs.borrow_mut().push(PathBuf::from(format!("r/{name}")));
     f.gate_defs.borrow_mut().insert(name.into(), Ok(gate));
 }
 
@@ -657,7 +658,7 @@ fn gate_compile_check_testenv_build_tier_is_ok() {
 
 #[test_id(ti4emoq)]
 #[test]
-fn gate_compile_check_testenv_without_build_tier_fails() {
+fn gate_compile_check_testenv_without_build_tier_is_ok() {
     let f = Fake::default();
     rust_repo(
         &f,
@@ -666,12 +667,7 @@ fn gate_compile_check_testenv_without_build_tier_fails() {
         answer("queue.local", DefinitionSource::Testenv, "testenv x", false),
     );
     let out = check_gate_compile_check(&f);
-    assert_eq!(out[0].level, Level::Fail);
-    assert!(
-        out[0].msg.contains("declares no build tier"),
-        "{}",
-        out[0].msg
-    );
+    assert_eq!(out[0].level, Level::Ok, "{}", out[0].msg);
 }
 
 #[test_id(t3h90da)]
@@ -829,7 +825,26 @@ fn gate_compile_check_unresolved_gate_fails() {
         .detail
         .as_deref()
         .unwrap_or("")
-        .contains("<unresolved: no gate.steps>"));
+        .contains("no gate.steps"));
+}
+
+#[test_id(tqlqipj)]
+#[test]
+fn a_gate_finding_is_fatal_for_the_home_repository_and_a_warning_for_any_other() {
+    let f = Fake::default();
+    f.set("SPIRA_HOME_REPO", "harness");
+    for name in ["harness", "product"] {
+        rust_repo(
+            &f,
+            name,
+            "local/main",
+            answer("queue.local", DefinitionSource::Column, "", false),
+        );
+    }
+    assert_eq!(
+        levels(&check_gate_compile_check(&f)),
+        vec![Level::Fail, Level::Warn]
+    );
 }
 
 // ============================================================================ store

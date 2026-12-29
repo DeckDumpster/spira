@@ -122,17 +122,18 @@ RUNE_MODEL=claude-opus-5-5
 # branch touches a workflow file and no valid run URL is in the close reason, it mails the
 # operator asking for a dispatch. The subject is "dispatch <workflow-file> on <branch>".
 #
-# Three steps, in order:
+# Three steps, in order. A change outside Spira (a push, a gh write) goes through
+# `spira-config outside`, which ends it at 60 seconds.
 #
 # 1. PUSH THE BRANCH. The dwarf's branch must be on the forge before gh workflow run resolves
 #    it. Dwarf branches are not pushed until certification, so the concierge pushes first.
 #    A rebased branch needs --force-with-lease:
 #
-#      git push origin <branch>:<branch> --force-with-lease
+#      spira-config outside git push origin <branch>:<branch> --force-with-lease
 #
 # 2. DISPATCH THE WORKFLOW. Use gh workflow run targeting the branch pushed in step 1:
 #
-#      gh workflow run <workflow-file> --ref <branch> [--field key=value ...]
+#      spira-config outside gh workflow run <workflow-file> --ref <branch> [--field key=value ...]
 #
 #    Wait for the run to start (gh run list --branch <branch> --workflow <file> --limit 1),
 #    then record the run URL from the output.

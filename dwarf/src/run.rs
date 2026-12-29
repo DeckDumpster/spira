@@ -3213,6 +3213,9 @@ impl<'a> Run<'a> {
         // the most recently idled one, selectively cleaned for this tree, never one another
         // session holds. Nothing trims it while it builds, and no build of this session goes
         // anywhere else. A rune that does not compile leases nothing and builds nowhere warm.
+        for (k, v) in spira_config::build::base_dirs(work, None) {
+            env.set(&k, &v);
+        }
         if self.rune.builds {
             self.lease_build_dir(work)?;
             let bases = spira_config::build_dir::parse_bases(
@@ -3649,6 +3652,9 @@ impl<'a> Run<'a> {
             self.d
                 .env
                 .set("CARGO_TARGET_DIR", &l.dir().display().to_string());
+            for (k, v) in spira_config::build::base_dirs(work, Some(l.dir())) {
+                self.d.env.set(&k, &v);
+            }
         }
         Ok(())
     }

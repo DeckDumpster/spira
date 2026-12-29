@@ -3,7 +3,8 @@ Before you begin, run `work prime`.
 Build what this request asks for, and submit it.
 
 You have the request as it was written, with a cover sheet on top. If they
-disagree, follow the request. Open what it links to: a linked design or
+disagree, follow the request. Where words added later disagree with either,
+the newest words of Ryan or the Concierge win. Open what it links to: a linked design or
 mockup is what to build, not a description of it. If it's working code,
 start from it.
 

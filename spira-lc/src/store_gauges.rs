@@ -280,11 +280,23 @@ pub fn ask_case_series(memories: &str, at: SystemTime) -> Result<Vec<Series>, St
         .into())
 }
 
+/// The replies of the seven days up to `at` that put a decision to him with no filed question.
+pub fn chat_decision_series(run: &std::path::Path, at: SystemTime) -> Result<Series, String> {
+    let since = at - std::time::Duration::from_secs(WEEK_S as u64);
+    Ok(Series {
+        name: ASK_WEEK_GAUGE.into(),
+        value: statute_check::chat::count_since(run, since)? as f64,
+        labels: vec![("figure".into(), "decisions_in_chat".into())],
+        at,
+    })
+}
+
 /// Holds the week's question gauges. A read that fails holds nothing, so its figures read as
 /// missing rather than 0.
 pub fn hold_ask_week<B: Backend>(
     store: &crate::control::store::Store<B>,
     memories: Result<String, String>,
+    run: Result<String, String>,
     now: SystemTime,
 ) {
     match store.asks() {
@@ -294,6 +306,10 @@ pub fn hold_ask_week<B: Backend>(
     match memories.and_then(|m| ask_case_series(&m, now)) {
         Ok(series) => crate::slow::hold_gauges(series),
         Err(e) => eprintln!("spira-lc serve: case recall gauges: {e}"),
+    }
+    match run.and_then(|r| chat_decision_series(r.as_ref(), now)) {
+        Ok(series) => crate::slow::hold_gauges(vec![series]),
+        Err(e) => eprintln!("spira-lc serve: chat decision gauge: {e}"),
     }
 }
 
@@ -384,6 +400,10 @@ mod tests {
         ] {
             assert!(board.contains(want), "{want}");
         }
+        assert!(
+            board.contains(r#"spira_ask_week{figure!=\"decisions_in_chat\"}"#),
+            "the chat figure is shown once"
+        );
     }
     use state_store::{MemBackend, Rev, Write};
     use std::time::Duration;

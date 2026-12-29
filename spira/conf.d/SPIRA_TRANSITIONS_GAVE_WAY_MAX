@@ -1,0 +1,6 @@
+TYPE=u32
+GROUP=runtime
+DOC=How often one tip's gate may give way to a host round and still be excused by the stall rule while a round holds the host; one more and it pages.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_TRANSITIONS_GAVE_WAY_MAX:=2}"
+SPIRA_CONF_DEFAULT_EOF

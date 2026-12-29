@@ -6,6 +6,7 @@
 //! given the time the clean began: any later edit is newer. A unit that cannot be shown to match
 //! is removed.
 
+use crate::cargo_layout::Unit;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
@@ -124,7 +125,7 @@ fn normalize(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// What rustc's own dep-info (`<profile>/deps/*-<hash>.d`) says the unit read.
+/// What rustc's own dep-info ([`Unit::rustc_dep_infos`]) says the unit read.
 #[derive(Default)]
 struct Rustc {
     /// The paths it wrote relative to the workspace root.
@@ -132,32 +133,24 @@ struct Rustc {
     env: Vec<(String, String)>,
 }
 
-fn rustc_dep_info(unit: &Path) -> Option<Rustc> {
-    let name = unit.file_name()?.to_str()?;
-    let suffix = format!("-{}.d", name.rsplit_once('-')?.1);
-    let profile = unit.parent()?.parent()?;
+fn rustc_dep_info(unit: &Unit) -> Option<Rustc> {
     let mut out = Rustc::default();
     let mut found = false;
-    for dir in [profile.join("deps"), profile.join("build").join(name)] {
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            if !e.file_name().to_string_lossy().ends_with(&suffix) {
-                continue;
-            }
-            let text = std::fs::read_to_string(e.path()).ok()?;
-            found = true;
-            for line in text.lines() {
-                if let Some(var) = line.strip_prefix("# env-dep:") {
-                    if let Some((k, v)) = var.split_once('=') {
-                        out.env.push((k.to_string(), v.to_string()));
-                    }
-                } else if let Some((_, read)) = line.split_once(": ") {
-                    out.relative.extend(
-                        read.replace("\\ ", "\0")
-                            .split(' ')
-                            .map(|p| PathBuf::from(p.replace('\0', " ")))
-                            .filter(|p| p.is_relative() && !p.as_os_str().is_empty()),
-                    );
+    for dep_info in unit.rustc_dep_infos() {
+        let text = std::fs::read_to_string(dep_info).ok()?;
+        found = true;
+        for line in text.lines() {
+            if let Some(var) = line.strip_prefix("# env-dep:") {
+                if let Some((k, v)) = var.split_once('=') {
+                    out.env.push((k.to_string(), v.to_string()));
                 }
+            } else if let Some((_, read)) = line.split_once(": ") {
+                out.relative.extend(
+                    read.replace("\\ ", "\0")
+                        .split(' ')
+                        .map(|p| PathBuf::from(p.replace('\0', " ")))
+                        .filter(|p| p.is_relative() && !p.as_os_str().is_empty()),
+                );
             }
         }
     }
@@ -205,7 +198,7 @@ impl Judge<'_> {
 
     /// The dep-info re-pointed at the root, and whether that changed it; None when the unit
     /// cannot be shown to match.
-    fn judge(&mut self, unit: &Path, member: &Path, bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
+    fn judge(&mut self, unit: &Unit, member: &Path, bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
         let mut info = parse(bytes)?;
         let mut rustc = None;
         let mut moved = false;
@@ -268,6 +261,18 @@ fn has_build_script(root: &Path, member: &Path) -> bool {
     }
 }
 
+fn files_in(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => files_in(&e.path()),
+            _ => 1,
+        })
+        .sum()
+}
+
 fn set_modified(path: &Path, at: SystemTime) -> std::io::Result<()> {
     std::fs::File::options()
         .write(true)
@@ -298,7 +303,7 @@ pub(super) fn read_record(text: &str) -> HashMap<PathBuf, String> {
 pub(super) fn repoint(
     root: &Path,
     target: &Path,
-    units: &[PathBuf],
+    units: &[Unit],
     members: &[Member],
     record: HashMap<PathBuf, String>,
     began: SystemTime,
@@ -312,16 +317,12 @@ pub(super) fn repoint(
     let owners: BTreeMap<&str, &Member> = members.iter().map(|m| (m.name.as_str(), m)).collect();
     let mut removed = Removed::default();
     for unit in units {
-        let Some(member) = unit
-            .file_name()
-            .and_then(|n| n.to_str()?.rsplit_once('-'))
-            .and_then(|(package, _)| owners.get(package))
-        else {
+        let Some(member) = owners.get(unit.package.as_str()) else {
             continue;
         };
         // A build script's rerun paths are not judged here, so cargo's own mtime rule stays.
         let freshen = !has_build_script(root, &member.dir);
-        let dep_infos = std::fs::read_dir(unit)
+        let dep_infos = std::fs::read_dir(&unit.fingerprint)
             .into_iter()
             .flatten()
             .flatten()
@@ -349,10 +350,11 @@ pub(super) fn repoint(
                 None => false,
             };
             if !kept {
-                let bytes = crate::build::size_of(unit);
-                let files = std::fs::read_dir(unit).map_or(0, |d| d.count() as u64);
-                std::fs::remove_dir_all(unit)
-                    .map_err(|e| format!("cannot remove {}: {e}", unit.display()))?;
+                let gone = unit.discard_dir();
+                let bytes = crate::build::size_of(gone);
+                let files = files_in(gone);
+                std::fs::remove_dir_all(gone)
+                    .map_err(|e| format!("cannot remove {}: {e}", gone.display()))?;
                 removed.crates.insert(member.name.clone());
                 removed.bytes += bytes;
                 removed.files += files;
@@ -461,7 +463,7 @@ mod tests {
         repoint(
             &f.root,
             &f.target,
-            std::slice::from_ref(&f.unit),
+            &crate::cargo_layout::profile_units(&f.target.join("debug")),
             &members,
             record,
             SystemTime::UNIX_EPOCH,

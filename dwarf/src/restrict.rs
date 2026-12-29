@@ -166,9 +166,12 @@ const CONDITIONAL: &[&str] = &[
     spira_config::shares::TESTS_ENV,
     "TF_PLUGIN_CACHE_DIR",
     "RUSTC_WRAPPER",
+    "RUSTC",
     "SCCACHE_IGNORE_SERVER_IO_ERROR",
     "SCCACHE_WEBDAV_ENDPOINT",
     "SCCACHE_WEBDAV_KEY_PREFIX",
+    spira_config::build::BASEDIRS_ENV,
+    spira_config::build::VERBATIM_KEY,
     // Fences, not credentials: each value only refuses.
     "GH_CONFIG_DIR",
     "GIT_SSH_COMMAND",

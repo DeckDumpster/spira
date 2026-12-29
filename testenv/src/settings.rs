@@ -143,6 +143,19 @@ pub fn required_path(key: &str, declared: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+/// Empty is the registered default: the release in force still declares the key empty, and runs
+/// this tree. Require it once a release declaring a number is in force.
+fn max_runs(raw: &str) -> Result<u64, String> {
+    match raw.trim() {
+        "" => Ok(4),
+        v => v
+            .parse()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("SPIRA_TESTENV_MAX_RUNS={v:?} is not a positive number")),
+    }
+}
+
 /// Names the round a run belongs to.
 pub const ROUND_BATCH_ID_ENV: &str = "SPIRA_ROUND_BATCH_ID";
 
@@ -180,7 +193,7 @@ impl Settings {
                 "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS",
             )?,
             gate_cap: cfg_parse("SPIRA_TESTENV_GATE_CAP")?,
-            max_runs: cfg_parse::<u64>("SPIRA_TESTENV_MAX_RUNS")?.max(1),
+            max_runs: max_runs(&cfg("SPIRA_TESTENV_MAX_RUNS")?)?,
             slot_wait: cfg_parse("SPIRA_TESTENV_SLOT_WAIT")?,
             run_scope: matches!(cfg("SPIRA_TESTENV_RUN_SCOPE")?.as_str(), "1" | "true"),
             mem_per_suite_mib: cfg_parse("SPIRA_BATCH_MEM_PER_SUITE_MIB")?,

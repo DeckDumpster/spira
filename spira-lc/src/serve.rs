@@ -94,7 +94,12 @@ fn hold_waits(
         .filter(|r| registry.land(r) == "pr")
         .cloned()
         .collect();
-    match store.waits(&pr) {
+    let (open, round_repo) = spira_config::process::cfg("SPIRA_ROUND_VM_STATE_DIR")
+        .map(|dir| spira_config::host_slot::state(std::path::Path::new(&dir)))
+        .unwrap_or_default();
+    // As the gate worker holds gates back: a round that named no repository holds them all.
+    let host_held = |repo: &str| open && round_repo.as_deref().is_none_or(|r| r == repo);
+    match store.waits(&pr, &host_held) {
         Ok(waits) => crate::slow::hold_gauges(crate::control::waits::series(
             &waits,
             &repos,
@@ -138,7 +143,8 @@ fn metrics_pass(
             r.read(&["memories".into(), "--json".into()])
                 .map_err(|e| crate::composed::ReadError::from(e).text)
         });
-        crate::store_gauges::hold_ask_week(store, memories, SystemTime::now());
+        let run = spira_config::process::cfg("SPIRA_RUN");
+        crate::store_gauges::hold_ask_week(store, memories, run, SystemTime::now());
         match store.open_attempts() {
             Ok(open) => {
                 let states: Vec<_> = open.iter().map(|a| a.row.state).collect();

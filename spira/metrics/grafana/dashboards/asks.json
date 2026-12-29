@@ -103,7 +103,7 @@
       "type": "prometheus",
       "uid": "${DS_VM}"
      },
-     "expr": "spira_ask_week",
+     "expr": "spira_ask_week{figure!=\"decisions_in_chat\"}",
      "legendFormat": "{{figure}}",
      "refId": "A",
      "instant": true

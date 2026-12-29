@@ -3,11 +3,9 @@
 //! incremental cache. Every build tool (gate, testenv, release) asks here; none spells the
 //! wrapper or the switch itself.
 //!
-//! No `SCCACHE_BASEDIRS` or `--remap-path-prefix` knob lives here (sp-283wz,
-//! DESIGN-build-cache.md §2.5): sccache 0.18.0's Rust frontend never consults basedirs (that
-//! wiring exists only for its C/C++ frontend), and adding `--remap-path-prefix` would hash
-//! literally, regressing the dependency-crate cache hits this module already gets right.
-//! Read §2.5 before reaching for either on a workspace-crate cross-tree miss.
+//! ACROSS FOLDERS: every build names its checkout and build directory as sccache base folders
+//! ([`base_dirs`]), so the same code in another folder is a hit. A crate that bakes its own folder in
+//! with `env!` is keyed by that folder instead, or a hit would hand it another checkout's path.
 //!
 //! THE SHARED STORE (sp-xtdqi, reversing sccache-dav/DESIGN.md §5's earlier call): a box
 //! that runs `sccache-dav` (sp-xjnzl) names it with `SPIRA_SCCACHE_DAV_ADDR` — resolved
@@ -167,6 +165,58 @@ pub fn server_unit_args(sccache_bin: &Path, store: &Store, tmp: &Path) -> Vec<St
     args
 }
 
+/// Read with `env!`, these are hashed as written rather than relative to the base folders.
+const VERBATIM_ENV_DEPS: &str = crate::verbatim_env_deps!();
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! verbatim_env_deps {
+    () => {
+        "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH,SPIRA_HOME"
+    };
+}
+
+/// The settings that let a build in `checkout`, writing to `build`, share the cache with the
+/// same code in any other folder. sccache reads them from each compile's environment. A folder
+/// reached through a link is named both ways, since the compiler may see either.
+pub fn base_dirs(checkout: &Path, build: Option<&Path>) -> Vec<(String, String)> {
+    let mut dirs: Vec<String> = Vec::new();
+    for d in std::iter::once(checkout).chain(build) {
+        for d in [Some(d.to_path_buf()), std::fs::canonicalize(d).ok()]
+            .into_iter()
+            .flatten()
+        {
+            let d = d.display().to_string();
+            // sccache ignores the whole list for one relative entry.
+            if d.starts_with('/') && !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    vec![
+        (BASEDIRS_ENV.into(), dirs.join(":")),
+        (VERBATIM_KEY.into(), VERBATIM_ENV_DEPS.into()),
+    ]
+}
+
+pub const BASEDIRS_ENV: &str = "SCCACHE_BASEDIRS";
+pub const VERBATIM_KEY: &str = "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS";
+
+/// [`base_dirs`] as shell words, for a script that builds in `$checkout` into `$build`.
+#[macro_export]
+macro_rules! base_dirs_words {
+    ($checkout:literal, $build:literal) => {
+        concat!(
+            "SCCACHE_BASEDIRS=\"",
+            $checkout,
+            ":",
+            $build,
+            "\" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=",
+            $crate::verbatim_env_deps!()
+        )
+    };
+}
+
 /// What the server-unit start does to the machine, behind a seam so a unit test spawns nothing.
 trait ServerEffectors {
     fn start_unit(&self, args: &[String]);
@@ -253,6 +303,9 @@ impl Wrapper {
                     ("RUSTC_WRAPPER".into(), p.display().to_string()),
                     // A compile whose server vanished runs rustc locally instead of failing.
                     ("SCCACHE_IGNORE_SERVER_IO_ERROR".into(), "1".into()),
+                    // sccache caches a clippy run only when the compiler cargo names to
+                    // clippy-driver is the bare word; a path reads as a second input file.
+                    ("RUSTC".into(), "rustc".into()),
                 ];
                 if let Some(s) = store {
                     match tmp.unwrap_or_else(|| Err("no scratch directory".into())) {
@@ -273,9 +326,8 @@ impl Wrapper {
     pub fn describe(&self) -> String {
         match self {
             Wrapper::Sccache(p) => format!(
-                "build cache: sccache ({}) — dependency crates only, cross-tree; a workspace \
-                 crate's own build and every binary's link/codegen are per-tree (sp-283wz, \
-                 DESIGN-build-cache.md §2.5)",
+                "build cache: sccache ({}) — libraries are shared across folders; every binary's \
+                 link and codegen are per-tree",
                 p.display()
             ),
             Wrapper::Off => {

@@ -232,7 +232,7 @@ fn with_config_dir<T>(
 }
 
 pub const HOST_HANDLE: &str = "host";
-pub const SLOT_FILE: &str = "host-round.lock";
+pub const SLOT_FILE: &str = spira_config::host_slot::FILE;
 pub const PASS_GROUP_FILE: &str = "round-pass.group";
 /// The prefix of a foreign entry's records under its home: `<record>.cid` is the container's id,
 /// `<record>` the daemon that started it. Each launch takes a name of its own: podman deletes a
@@ -321,25 +321,14 @@ impl HostSlot {
         }))
     }
 
-    /// Whether a host round holds the slot now. Holds nothing past the call and writes nothing; an
-    /// unreadable slot reads as free.
+    /// [`spira_config::host_slot::is_held`].
     pub fn is_held(state_dir: &Path) -> bool {
-        let path = state_dir.join(SLOT_FILE);
-        path.exists() && matches!(FileLock::try_exclusive(&path), Ok(None))
+        spira_config::host_slot::is_held(state_dir)
     }
 
-    /// Whether a round holds the slot, and the repository it recorded; `None` there is a holder
-    /// that named none, which holds back every repository.
+    /// [`spira_config::host_slot::state`].
     pub fn state(state_dir: &Path) -> (bool, Option<String>) {
-        if !Self::is_held(state_dir) {
-            return (false, None);
-        }
-        let text = fs::read_to_string(state_dir.join(SLOT_FILE)).unwrap_or_default();
-        let repo = text
-            .split_once(" repo ")
-            .map(|(_, r)| r.trim().to_string())
-            .filter(|r| !r.is_empty());
-        (true, repo)
+        spira_config::host_slot::state(state_dir)
     }
 
     /// Who holds the slot, as its holder recorded it.

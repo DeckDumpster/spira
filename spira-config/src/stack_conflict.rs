@@ -32,6 +32,12 @@ pub fn age(run: &Path, prereq: &str) -> Option<Duration> {
     )
 }
 
+/// When a marker stops blocking.
+pub fn ends(run: &Path, prereq: &str) -> Option<SystemTime> {
+    let m = std::fs::metadata(marker(run, prereq)).ok()?;
+    Some(m.modified().ok()? + MAX_AGE)
+}
+
 /// The tip a marker was recorded against, and how old it is.
 pub fn recorded(run: &Path, prereq: &str) -> Option<(String, Duration)> {
     let tip = std::fs::read_to_string(marker(run, prereq)).ok()?;

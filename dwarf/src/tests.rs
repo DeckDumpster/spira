@@ -2725,6 +2725,12 @@ pub(crate) mod verdict_run {
             env.get("TESTENV_SUITES_AT_ONCE").map(String::as_str),
             Some("3")
         );
+        let build = env.get("CARGO_TARGET_DIR").expect("a leased directory");
+        let bases = env.get("SCCACHE_BASEDIRS").expect("base folders");
+        assert!(
+            bases.split(':').any(|d| d == build),
+            "{bases} lacks {build}"
+        );
         assert!(
             !env.contains_key("CARGO_INCREMENTAL") && !env.contains_key("CARGO_BUILD_INCREMENTAL"),
             "{env:?}"

@@ -376,6 +376,7 @@ fn run_fast_tier(args: &[String]) -> i32 {
         base,
         branch.strip_prefix("spira/").unwrap_or_default(),
         true,
+        &spira_config::shares::configured().map_or(Vec::new(), Vec::from),
     ) {
         Some(red) => {
             println!("{}", red.text);

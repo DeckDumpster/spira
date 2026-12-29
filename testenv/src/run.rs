@@ -681,7 +681,11 @@ fn run_foreign(
     let pending = std::sync::Mutex::new(Vec::<String>::new());
     let waited_for = std::sync::Mutex::new(None::<String>);
     let owner = session_owner(deps);
-    let jobs = match shares::handed(shares::JOBS_ENV, (deps.env)(shares::JOBS_ENV).as_deref()) {
+    let jobs = match shares::handed_or(
+        shares::JOBS_ENV,
+        (deps.env)(shares::JOBS_ENV).as_deref(),
+        admission::RUN_CARGO_JOBS as u32,
+    ) {
         Ok(n) => n as usize,
         Err(e) => {
             stderr(&format!("batch: {e}"));
@@ -1423,7 +1427,9 @@ fn run_recorded(
             admission::size_in(
                 pool,
                 admission::doc_size_now(pool),
-                (deps.env)(pool.size_env()).as_deref(),
+                (deps.env)(pool.size_env())
+                    .or_else(|| spira_config::process::cfg(pool.size_env()).ok())
+                    .as_deref(),
             )
         };
         let first = match read() {
@@ -2765,7 +2771,17 @@ fn run_recorded(
     // How many suites at once is the caller's to say (`shares`).
     let maxpar = match args.mode {
         Mode::Parallel => {
-            match shares::handed(shares::TESTS_ENV, (deps.env)(shares::TESTS_ENV).as_deref()) {
+            // The release in force states this as SPIRA_BATCH_MAXPAR (`shares::handed_or`).
+            let stated = spira_config::process::cfg("SPIRA_BATCH_MAXPAR")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(2);
+            match shares::handed_or(
+                shares::TESTS_ENV,
+                (deps.env)(shares::TESTS_ENV).as_deref(),
+                stated,
+            ) {
                 Ok(n) => n,
                 Err(e) => {
                     stderr(&format!("batch: {e}"));

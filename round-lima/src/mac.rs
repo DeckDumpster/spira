@@ -174,6 +174,7 @@ fn push(tree: &Path, refs: &[String]) -> Result<Output, String> {
             .env("GIT_SSH_COMMAND", ssh)
             .arg("-C")
             .arg(tree)
+            // outside-door: into this run's own VM.
             .args(["push", "-q", "--force", "--no-verify"])
             .arg("--receive-pack=sudo -H git-receive-pack")
             .arg(format!("{}:{}", address(), in_vm("store.git")))

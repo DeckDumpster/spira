@@ -191,7 +191,7 @@ fn unit_facts_read_as_the_active_state_word() {
     assert_eq!(real::active_state_of(f(UnitState::Active)), "active");
     assert_eq!(real::active_state_of(f(UnitState::Absent)), "inactive");
     assert_eq!(real::active_state_of(f(UnitState::Failed)), "failed");
-    assert_eq!(real::active_state_of(None), "");
+    assert_eq!(real::active_state_of(None), "unknown");
 }
 
 #[test_id(tzybqbr)]

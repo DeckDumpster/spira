@@ -56,12 +56,15 @@ pub(super) fn mark_released(dir: &Path, started: SystemTime) -> std::io::Result<
     };
     let (base, repo, n) = parts().ok_or_else(|| std::io::Error::other("not a pool folder"))?;
     let marks = base.join(RELEASED_DIR);
-    std::fs::create_dir_all(&marks)?;
     let text = serde_json::to_string(&Released {
         dir: dir.to_path_buf(),
         started,
     })?;
-    crate::write_atomic(&marks.join(format!("{repo}.{n}")), &text)
+    let mark = marks.join(format!("{repo}.{n}"));
+    crate::write_atomic(&mark, &text).or_else(|_| {
+        std::fs::create_dir_all(&marks)?;
+        crate::write_atomic(&mark, &text)
+    })
 }
 
 /// The service's statement, beside a folder it has locked, that it is trimming it: a lease waits
@@ -207,6 +210,16 @@ pub fn sweep(
     for b in bases {
         let _ = std::fs::create_dir_all(b.join(RELEASED_DIR));
     }
+    let repos: BTreeSet<String> = bases
+        .iter()
+        .flat_map(|b| repo_dirs(b))
+        .filter_map(|d| d.file_name()?.to_str().map(str::to_string))
+        .collect();
+    for repo in &repos {
+        if let Ok(_alloc) = alloc_lock(bases, repo) {
+            reindex(bases, repo);
+        }
+    }
     if stop() {
         pass.deferred = true;
         return pass;
@@ -327,7 +340,6 @@ pub fn sweep(
         .0
         .iter()
         .any(|d| !ledger.sizes.contains_key(d) && holder_of(d).is_empty());
-    let mut over = None;
     if !complete || unsized_release || shortfall > 0 || recorded + growth > limits.budget_bytes {
         let ledger_cell = std::cell::RefCell::new(&mut ledger);
         let walked = std::cell::RefCell::new(BTreeMap::<PathBuf, u64>::new());
@@ -344,6 +356,10 @@ pub fn sweep(
                 .filter(|s| used_at.is_some_and(|u| s.at >= u) && holder_of(p).is_empty());
             if let Some(s) = fresh {
                 return s.bytes;
+            }
+            // The walk is the disk load a round must not meet; nothing is removed once stopped.
+            if stop() {
+                return 0;
             }
             let bytes = size(p);
             walked.borrow_mut().insert(p.to_path_buf(), bytes);
@@ -389,36 +405,37 @@ pub fn sweep(
         }
         ledger.sizes.retain(|d, _| d.is_dir());
         let left = total.saturating_sub(freed);
-        if left > limits.budget_bytes {
-            over = Some(format!(
-                "the pool holds {left} bytes of a {} byte budget and nothing idle is left to delete",
-                limits.budget_bytes
-            ));
-        }
         for (b, d, _) in &disks {
+            // Zero after a walk cut short: the next pass reads it as growth and walks again.
             if let Some(k) = disk(b) {
-                ledger.used.insert(*d, k.used);
+                let used = if stopped.get() { 0 } else { k.used };
+                ledger.used.insert(*d, used);
             }
         }
-        pass.samples.extend([
-            sample("build_dir_reap_bytes", waiting, None),
-            sample("build_dir_base_bytes", total.saturating_sub(freed), None),
-        ]);
+        if !stopped.get() {
+            if left > limits.budget_bytes {
+                pass.notes.push(format!(
+                    "the pool holds {left} bytes of a {} byte budget and nothing idle is left to delete",
+                    limits.budget_bytes
+                ));
+            }
+            pass.samples.extend([
+                sample("build_dir_reap_bytes", waiting, None),
+                sample("build_dir_base_bytes", left, None),
+            ]);
+        }
     }
 
     pass.deferred = stopped.get();
     // A pass cut short cannot say that nothing idle is left.
     for base in bases.iter().filter(|_| !pass.deferred) {
-        let said = over.clone().or_else(|| {
-            let k = disk(base)?;
-            (wanted(&k) > 0).then(|| {
-                format!(
-                    "{} has {} bytes free, under the {}% floor, and nothing idle is left to delete",
-                    base.display(),
-                    k.free,
-                    limits.floor_pct
-                )
-            })
+        let said = disk(base).filter(|k| wanted(k) > 0).map(|k| {
+            format!(
+                "{} has {} bytes free, under the {}% floor, and nothing idle is left to delete",
+                base.display(),
+                k.free,
+                limits.floor_pct
+            )
         });
         match said {
             Some(why) => {
@@ -578,6 +595,113 @@ mod tests {
             });
             assert_eq!(lease(&base, "b").dir(), dir);
         });
+    }
+
+    #[test_id(ti6w2kp)]
+    #[test]
+    fn a_pass_makes_a_dead_holders_folder_and_an_unmarked_one_leasable_again() {
+        let d = testkit::TempDir::new("pool-reindex");
+        let base = d.path().join("base");
+        let folders = [lease(&base, "a"), lease(&base, "b")];
+        let dirs = [
+            folders[0].dir().to_path_buf(),
+            folders[1].dir().to_path_buf(),
+        ];
+        folders.into_iter().for_each(Lease::release);
+        let repo = base.join("spira");
+        unmark(&Index::read(&repo), &dirs[0]);
+        unmark(&Index::read(&repo), &dirs[1]);
+        std::fs::write(side(&dirs[1], "live"), "").unwrap();
+        pass(&base, 1000, false, &ten, &roomy);
+        let again = [lease(&base, "c"), lease(&base, "e")];
+        assert!(again.iter().all(|l| dirs.iter().any(|d| d == l.dir())));
+    }
+
+    #[test_id(tu3m8sb)]
+    #[test]
+    fn a_pass_deletes_unregistered_and_surplus_folders_and_reports_what_it_did() {
+        let d = testkit::TempDir::new("pool-gone");
+        let base = d.path().join("base");
+        let bases = [base.clone()];
+        let one = lease(&base, "a");
+        let two = lease(&base, "b");
+        let other = lease_for(&bases, "c", "gone", 9, HolderKind::Hand).unwrap();
+        let stranger = other.dir().to_path_buf();
+        other.release();
+        let surplus = two.dir().to_path_buf();
+        two.release();
+        one.release();
+        let repo = base.join("spira");
+        let peaks = r#"{"version":1,"peaks":[{"at":"2026-01-01T00:00:00.000000000Z","live":1}]}"#;
+        std::fs::write(repo.join(PEAKS_FILE), peaks).unwrap();
+        let done = pass(&base, 1000, false, &ten, &roomy);
+        let why: Vec<_> = done
+            .deleted
+            .iter()
+            .map(|g| (g.dir.clone(), g.why_label()))
+            .collect();
+        assert_eq!(why.len(), 2, "{why:?}");
+        assert!(why.contains(&(stranger, "unregistered")), "{why:?}");
+        assert!(why.contains(&(surplus, "surplus")), "{why:?}");
+        let named: BTreeSet<&str> = done.samples.iter().map(|s| s.name).collect();
+        for name in [
+            "build_dir_pool_bytes",
+            "build_dir_budget_bytes",
+            "build_dir_base_bytes",
+            "build_dir_reap_bytes",
+            "build_dir_evicted",
+        ] {
+            assert!(named.contains(name), "{name}: {named:?}");
+        }
+    }
+
+    #[test_id(tg5r1cz)]
+    #[test]
+    fn a_round_starting_during_the_walk_stops_it_and_the_next_pass_walks_again() {
+        let d = testkit::TempDir::new("pool-walk-stops");
+        let base = d.path().join("base");
+        let leases = [lease(&base, "a"), lease(&base, "b")];
+        leases.into_iter().for_each(Lease::release);
+        let walks = std::cell::Cell::new(0);
+        let size = |p: &Path| {
+            walks.set(walks.get() + 1);
+            ten(p)
+        };
+        let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), "spira".to_string())]);
+        let registry = crate::repos::Registry::new(Some("spira|x\n"), &env, Path::new("x"));
+        let limits = Limits {
+            budget_bytes: 1000,
+            floor_pct: 10,
+            registry: &registry,
+        };
+        let building = || walks.get() > 0;
+        let bases = std::slice::from_ref(&base);
+        let now = SystemTime::now();
+        let used = |_: &Path| {
+            Some(Disk {
+                used: 50,
+                free: 50,
+                total: 100,
+            })
+        };
+        let cut = sweep(bases, &limits, &building, now, &used, &size);
+        assert!(cut.deferred && cut.deleted.is_empty(), "{cut:?}");
+        assert_eq!(walks.get(), 1);
+        pass(&base, 40, false, &size, &used);
+        assert!(walks.get() > 1, "the folder left unsized is walked");
+    }
+
+    #[test_id(to9b4hn)]
+    #[test]
+    fn a_pool_over_budget_on_a_roomy_disk_refuses_no_folder() {
+        let d = testkit::TempDir::new("pool-over");
+        let base = d.path().join("base");
+        let held = lease(&base, "a");
+        let done = pass(&base, 1, false, &ten, &roomy);
+        assert!(done.no_room.is_none(), "{done:?}");
+        assert!(done.notes.iter().any(|n| n.contains("budget")), "{done:?}");
+        lease(&base, "b");
+        drop(held);
     }
 
     #[test_id(tk8d3rv)]

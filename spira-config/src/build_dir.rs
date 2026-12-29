@@ -4,7 +4,8 @@
 //! The directories live under the bases on the compile disks (`SPIRA_DWARF_BUILD_BASE`, a
 //! whitespace-separated list of directories), as `<base>/<repository>/<n>`: a folder belongs to
 //! one repository for its whole life. Beside folder `<n>` sit `<n>.lock` (its lease), `<n>.json`
-//! (its [`FolderRecord`]) and `<n>.gate` (a gate's reservation). `<n>` counts from 1 per
+//! (its [`FolderRecord`]), `<n>.gate` (a gate's reservation) and `<n>.live` or `<n>.idle.<nanos>`
+//! (the [`Index`] a lease reads in one listing, so that it opens no folder it does not take). `<n>` counts from 1 per
 //! repository and is unique across the bases. A new folder is made on the base holding the fewest;
 //! an existing one stays where it is. A lease is a non-blocking exclusive `flock` on the lock
 //! file, held by the dwarf process from the session's start to its teardown; the kernel drops it
@@ -30,7 +31,7 @@
 //!   (`<n>.gate`, naming the bead) for that bead's gate: for [`RESERVATION_HOLDS`] no
 //!   [`lease_for`] takes it and no release cuts or counts it as surplus, after which it is taken only when
 //!   no unreserved one is idle; any take or deletion removes the reservation. A release
-//!   judges every crate changed since that record by unit: a `.fingerprint` unit stamped after the
+//!   judges every crate changed since that record by unit: a unit stamped after the
 //!   newest mtime and ctime of the crate's changed files is kept, any other is removed, and a crate
 //!   left with no kept unit (or with a deleted file) is cleaned, before the new record is written,
 //!   so the record never names bytes the artifacts were not built from. First it removes each
@@ -49,6 +50,7 @@
 pub mod pool;
 mod repoint;
 
+use crate::cargo_layout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -136,6 +138,14 @@ impl std::fmt::Debug for Lease {
             .field("dir", &self.dir)
             .field("reused", &self.reused)
             .finish()
+    }
+}
+
+/// A lease that ends any way short of its process dying leaves its folder marked idle, while the
+/// lock is still held.
+impl Drop for Lease {
+    fn drop(&mut self) {
+        mark_idle(&self.dir, SystemTime::now());
     }
 }
 
@@ -244,10 +254,10 @@ impl Lease {
         if names.is_empty() {
             return false;
         }
-        let mut all = fingerprint_dirs(&self.dir)
+        let mut all = cargo_layout::folder_units(&self.dir)
             .into_iter()
-            .filter(|d| names.iter().any(|n| is_unit_of(d, n)))
-            .all(|d| std::fs::remove_dir_all(d).is_ok());
+            .filter(|u| names.contains(&u.package))
+            .all(|u| std::fs::remove_dir_all(u.discard_dir()).is_ok());
         for f in [BUILT_RECORD, BUILT_STAMP] {
             all &= std::fs::remove_file(self.dir.join(f)).is_ok() || !self.dir.join(f).exists();
         }
@@ -315,12 +325,10 @@ impl Lease {
                 SystemTime::now(),
             ),
         );
-        let Lease {
-            lock, dir, started, ..
-        } = self;
+        let (dir, started) = (self.dir.clone(), self.started);
         let _ = std::fs::remove_file(side(&dir, "holder"));
-        let _ = lock.0.set_len(0);
-        drop(lock);
+        let _ = self.lock.0.set_len(0);
+        drop(self);
         if let Err(e) = pool::mark_released(&dir, started) {
             eprintln!(
                 "cannot mark {} released ({e}): it is not trimmed until its next release",
@@ -420,18 +428,31 @@ fn peaks_path(bases: &[PathBuf], repo: &str) -> Option<PathBuf> {
 
 /// The record; None when there is none, Err when it cannot be trusted.
 fn read_peaks(path: &Path) -> Result<Option<Peaks>, String> {
-    if matches!(path.try_exists(), Ok(false)) {
-        return Ok(None);
+    match read_versioned(path, PEAKS_VERSION) {
+        Ok(peaks) => Ok(Some(peaks)),
+        Err(_) if matches!(path.try_exists(), Ok(false)) => Ok(None),
+        Err(why) => Err(why),
     }
-    read_versioned(path, PEAKS_VERSION).map(Some)
 }
 
 /// How many of the repository's folders a lease holds. The caller holds the allocation lock.
 fn leased_count(bases: &[PathBuf], repo: &str) -> usize {
     repo_folders(bases, repo)
         .iter()
-        .filter(|d| matches!(probe(d), Probe::Leased))
+        .filter(|d| is_leased(d))
         .count()
+}
+
+fn is_leased(dir: &Path) -> bool {
+    taken(dir) && !holder_of(dir).is_empty()
+}
+
+/// Whether the folder's lock is held, asked through a read-only open: a watcher of the lock files
+/// hears nothing of the asking.
+fn taken(dir: &Path) -> bool {
+    let mut read = std::fs::OpenOptions::new();
+    read.read(true);
+    try_lock_opened(dir, &read).is_none()
 }
 
 /// What a folder is to a lease. A deletion holds an unnamed lock: that folder is not a build's.
@@ -572,6 +593,7 @@ fn discard(dir: &Path, held: SlotLock) -> bool {
     for ext in ["json", "gate"] {
         let _ = std::fs::rename(side(dir, ext), side(&to, ext));
     }
+    unmark(&Index::read(&base.join(repo)), dir);
     let _ = std::fs::remove_file(side(dir, "lock"));
     drop(held);
     true
@@ -863,7 +885,7 @@ pub fn held(bases: &[PathBuf]) -> Vec<HeldLease> {
             let leased: Vec<PathBuf> = numbers
                 .iter()
                 .map(|n| repo_dir.join(n.to_string()))
-                .filter(|d| try_lock(d).is_none())
+                .filter(|d| taken(d))
                 .collect();
             for dir in leased {
                 let Ok(bytes) = std::fs::read(side(&dir, "holder")) else {
@@ -932,7 +954,11 @@ pub fn read_record(dir: &Path) -> Result<FolderRecord, String> {
 /// A typed record whose `version` is `want`; the error names the file and what is wrong with it.
 fn read_versioned<T: serde::de::DeserializeOwned>(path: &Path, want: u32) -> Result<T, String> {
     let fail = |why: String| format!("{}: {why}", path.display());
-    let bytes = std::fs::read(path).map_err(|e| fail(e.to_string()))?;
+    // `take` drops the size hint `fs::read` asks for with a stat of its own.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, u64::MAX), &mut bytes))
+        .map_err(|e| fail(e.to_string()))?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))?;
     match value.get("version").and_then(serde_json::Value::as_u64) {
@@ -1000,6 +1026,130 @@ pub fn is_slot(dir: &Path) -> bool {
     dir.file_name().is_some() && side(dir, "lock").is_file()
 }
 
+/// What one repository directory's names say, without opening anything under it. A folder with no
+/// marker is unknown to a lease until the pool's service marks it ([`pool::sweep`]).
+#[derive(Default)]
+struct Index {
+    slots: BTreeSet<u64>,
+    live: BTreeSet<u64>,
+    gated: BTreeSet<u64>,
+    /// Each idle marker: the folder's number and when it was last used.
+    idle: Vec<(u64, u128)>,
+}
+
+impl Index {
+    fn read(repo_dir: &Path) -> Index {
+        let mut index = Index::default();
+        for name in names(repo_dir) {
+            let Some((n, kind)) = name.split_once('.') else {
+                continue;
+            };
+            let Some(n) = slot_number(n) else {
+                continue;
+            };
+            match kind {
+                "lock" => {
+                    index.slots.insert(n);
+                }
+                "live" => {
+                    index.live.insert(n);
+                }
+                "gate" => {
+                    index.gated.insert(n);
+                }
+                _ => {
+                    if let Some(at) = kind.strip_prefix("idle.").and_then(|s| s.parse().ok()) {
+                        index.idle.push((n, at));
+                    }
+                }
+            }
+        }
+        index
+    }
+}
+
+fn idle_marker(dir: &Path, at: u128) -> PathBuf {
+    side(dir, &format!("idle.{at}"))
+}
+
+/// Remove `dir`'s markers, `index` being its repository directory's.
+fn unmark(index: &Index, dir: &Path) {
+    let Some(n) = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(slot_number)
+    else {
+        return;
+    };
+    let _ = std::fs::remove_file(side(dir, "live"));
+    for (_, at) in index.idle.iter().filter(|(of, _)| *of == n) {
+        let _ = std::fs::remove_file(idle_marker(dir, *at));
+    }
+}
+
+/// Only under the folder's lock.
+fn mark_live(index: &Index, dir: &Path) {
+    unmark(index, dir);
+    let _ = std::fs::write(side(dir, "live"), "");
+}
+
+/// Only under the folder's lock.
+fn mark_idle(dir: &Path, used: SystemTime) {
+    let at = used
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let _ = std::fs::write(idle_marker(dir, at), "");
+    let _ = std::fs::remove_file(side(dir, "live"));
+}
+
+/// Bring the markers of `repo` into line with its locks: a holder that died left its folder
+/// marked live. The caller holds the allocation lock.
+fn reindex(bases: &[PathBuf], repo: &str) {
+    for base in bases {
+        let repo_dir = base.join(repo);
+        let index = Index::read(&repo_dir);
+        let gone = index
+            .live
+            .iter()
+            .chain(index.idle.iter().map(|(n, _)| n))
+            .filter(|n| !index.slots.contains(n));
+        for n in gone {
+            unmark(&index, &repo_dir.join(n.to_string()));
+        }
+        for n in &index.slots {
+            let dir = repo_dir.join(n.to_string());
+            let Some(_held) = try_lock(&dir) else {
+                if !index.live.contains(n) && !holder_of(&dir).is_empty() {
+                    mark_live(&index, &dir);
+                }
+                continue;
+            };
+            let marked = index.idle.iter().any(|(of, _)| of == n);
+            if index.live.contains(n) || !marked {
+                unmark(&index, &dir);
+                mark_idle(&dir, last_used(&dir));
+            }
+        }
+    }
+}
+
+/// How many folders of the repository are marked live.
+fn marked_live(indexes: &[(PathBuf, Index)]) -> usize {
+    indexes
+        .iter()
+        .map(|(_, i)| i.live.intersection(&i.slots).count())
+        .sum()
+}
+
+fn indexes(bases: &[PathBuf], repo: &str) -> Vec<(PathBuf, Index)> {
+    bases
+        .iter()
+        .map(|b| b.join(repo))
+        .map(|d| (d.clone(), Index::read(&d)))
+        .collect()
+}
+
 const ALLOC_LOCK: &str = ".alloc.lock";
 
 /// Whether `repo` can name a repository's directory: one path component, not hidden.
@@ -1042,7 +1192,11 @@ fn repo_dirs(base: &Path) -> Vec<PathBuf> {
                 .and_then(|n| n.to_str())
                 .is_some_and(valid_repo)
         })
-        .filter(|d| d.join(ALLOC_LOCK).is_file() || !slots(d).is_empty())
+        .filter(|d| {
+            names(d)
+                .iter()
+                .any(|n| n == ALLOC_LOCK || n.strip_suffix(".lock").and_then(slot_number).is_some())
+        })
         .collect()
 }
 
@@ -1069,10 +1223,13 @@ fn repo_folders(bases: &[PathBuf], repo: &str) -> Vec<PathBuf> {
 
 /// Try the folder's lock without waiting: Some(guard holding it) when it was idle.
 fn try_lock(dir: &Path) -> Option<SlotLock> {
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(side(dir, "lock"))
-        .ok()?;
+    let mut write = std::fs::OpenOptions::new();
+    write.write(true);
+    try_lock_opened(dir, &write)
+}
+
+fn try_lock_opened(dir: &Path, how: &std::fs::OpenOptions) -> Option<SlotLock> {
+    let f = how.open(side(dir, "lock")).ok()?;
     // SAFETY: flock on a descriptor we own; the lock lives as long as the guard.
     (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then(|| SlotLock(f))
 }
@@ -1107,16 +1264,6 @@ fn holder_of(dir: &Path) -> String {
         .unwrap_or_default()
         .trim()
         .to_string()
-}
-
-/// One idle folder of a repository: not reserved for a gate, when it was last used, its path.
-type Idle = (bool, bool, SystemTime, PathBuf);
-
-/// The order to try idle folders in: unreserved before reserved; within each, those holding the
-/// wanted profile, then most recently used first.
-fn lease_order(mut idle: Vec<(Idle, SlotLock)>) -> Vec<(Idle, SlotLock)> {
-    idle.sort_by(|a, b| b.0.cmp(&a.0));
-    idle
 }
 
 /// Why [`lease_for`] leased nothing.
@@ -1190,34 +1337,21 @@ pub fn lease_for_profile(
         .map(|(from, to)| describe_move(from, to.as_deref()))
         .chain(failed)
         .collect();
-    let (alloc, leased, idle) = loop {
+    let (alloc, leased, found) = loop {
         let alloc = alloc_lock(bases, repo)?;
-        let mut leased = 0;
-        let mut idle = Vec::new();
-        let mut trimming = false;
-        for base in bases {
-            let repo_dir = base.join(repo);
-            for n in slots(&repo_dir) {
-                let dir = repo_dir.join(n.to_string());
-                match probe(&dir) {
-                    Probe::Idle(_) if reserved(&dir, SystemTime::now()) => {}
-                    Probe::Idle(lock) => idle.push((
-                        (
-                            !side(&dir, "gate").exists(),
-                            profile.is_some_and(|p| dir.join(p).is_dir()),
-                            last_used(&dir),
-                            dir,
-                        ),
-                        lock,
-                    )),
-                    Probe::Leased => leased += 1,
-                    Probe::Deleting => {}
-                    Probe::Trimming => trimming = true,
-                }
-            }
+        let mut seen = indexes(bases, repo);
+        // Only at the ceiling is each live folder asked whether its holder is still there.
+        if marked_live(&seen) >= ceiling {
+            reindex(bases, repo);
+            seen = indexes(bases, repo);
         }
-        if !(trimming && idle.is_empty() && leased < ceiling) {
-            break (alloc, leased, idle);
+        let leased = marked_live(&seen);
+        if leased >= ceiling {
+            break (alloc, leased, None);
+        }
+        let (found, trimming) = take_idle(&seen, profile);
+        if found.is_some() || !trimming {
+            break (alloc, leased, found);
         }
         drop(alloc);
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1230,17 +1364,62 @@ pub fn lease_for_profile(
             key: CEILING_ENV,
         });
     }
-    let (dir, mut lock) = match lease_order(idle).into_iter().next() {
-        Some(((_, _, _, dir), lock)) => (dir, lock),
+    let (dir, mut lock) = match found {
+        Some(found) => found,
         None => new_slot(bases, repo)?,
     };
     claim(&mut lock, who);
+    mark_live(&Index::read(dir.parent().unwrap_or(&dir)), &dir);
     notes.extend(record_peak(bases, repo, leased + 1, SystemTime::now()));
     drop(alloc);
-    Ok(Lease {
-        notes,
-        ..take(dir, repo, lock, kind)?
-    })
+    let mut lease = take(dir, repo, lock, kind)?;
+    lease.notes = notes;
+    Ok(lease)
+}
+
+/// Lock the idle folder to lease: one no gate has reserved before one whose reservation expired,
+/// then one holding a `profile` build, then the most recently used. Folders are opened in that
+/// order, only until one is best. Also says whether the pool's service holds one of them.
+fn take_idle(
+    seen: &[(PathBuf, Index)],
+    profile: Option<&str>,
+) -> (Option<(PathBuf, SlotLock)>, bool) {
+    let mut idle: Vec<(u128, bool, PathBuf)> = seen
+        .iter()
+        .flat_map(|(repo_dir, index)| {
+            index
+                .idle
+                .iter()
+                .filter(|(n, _)| index.slots.contains(n))
+                .map(move |(n, at)| (*at, index.gated.contains(n), repo_dir.join(n.to_string())))
+        })
+        .collect();
+    idle.sort_by(|a, b| b.cmp(a));
+    let now = SystemTime::now();
+    let mut trimming = false;
+    let mut best: Option<((bool, bool), PathBuf, SlotLock)> = None;
+    for (_, gated, dir) in idle {
+        if gated && reserved(&dir, now) {
+            continue;
+        }
+        let lock = match probe(&dir) {
+            Probe::Idle(lock) => lock,
+            Probe::Trimming => {
+                trimming = true;
+                continue;
+            }
+            Probe::Leased | Probe::Deleting => continue,
+        };
+        let rank = (!gated, profile.is_some_and(|p| dir.join(p).is_dir()));
+        let unbeatable = rank.0 && (rank.1 || profile.is_none());
+        if best.as_ref().is_none_or(|(of, ..)| rank > *of) {
+            best = Some((rank, dir, lock));
+        }
+        if unbeatable {
+            break;
+        }
+    }
+    (best.map(|(_, dir, lock)| (dir, lock)), trimming)
 }
 
 /// The repositories under `bases` holding at least `ceiling` leased folders: those
@@ -1341,8 +1520,10 @@ pub fn lease_dir_noting(
         }
         if let Some(mut f) = try_lock(dir) {
             claim(&mut f, who);
-            // This one's own lock is held, so the count includes it.
-            let notes = record_peak(bases, repo, leased_count(bases, repo), SystemTime::now());
+            mark_live(&Index::read(dir.parent().unwrap_or(dir)), dir);
+            // Marked first, so the count includes it.
+            let live = marked_live(&indexes(bases, repo));
+            let notes = record_peak(bases, repo, live, SystemTime::now());
             break (f, notes);
         }
         drop(alloc);
@@ -1436,12 +1617,21 @@ fn claim(lock: &mut SlotLock, who: &str) {
 }
 
 fn take(dir: PathBuf, repo: &str, lock: SlotLock, kind: HolderKind) -> std::io::Result<Lease> {
-    std::fs::create_dir_all(&dir)?;
+    match std::fs::create_dir(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
     let _ = std::fs::remove_file(side(&dir, "gate"));
     for profile in TIMED_PROFILES {
         let _ = std::fs::remove_file(dir.join(profile).join(FIRST_BUILD));
     }
-    let trusted = read_record(&dir).and_then(|r| match r.repository == repo {
+    let record = read_record(&dir);
+    let last_built = record
+        .as_ref()
+        .ok()
+        .filter(|r| r.repository == repo)
+        .and_then(|r| r.tree.clone());
+    let trusted = record.and_then(|r| match r.repository == repo {
         true => Ok(()),
         false => Err(format!(
             "{}: names repository {:?}, not {repo:?}",
@@ -1449,10 +1639,6 @@ fn take(dir: PathBuf, repo: &str, lock: SlotLock, kind: HolderKind) -> std::io::
             r.repository
         )),
     });
-    let last_built = read_record(&dir)
-        .ok()
-        .filter(|r| r.repository == repo)
-        .and_then(|r| r.tree);
     let held = holds_anything(&dir);
     let reused = held && trusted.is_ok();
     let unreadable = trusted.err().filter(|_| held);
@@ -1577,6 +1763,7 @@ fn move_flat(bases: &[PathBuf], base: &Path, from: &Path, repo: &str) -> std::io
         return Err(e);
     }
     write_record(&to, &FolderRecord::new(repo, None, None, idle_since));
+    mark_idle(&to, idle_since);
     Ok(to)
 }
 
@@ -1655,6 +1842,20 @@ fn newest_touch(p: &Path, writes_only: bool) -> SystemTime {
         .unwrap_or_else(|| md.modified().unwrap_or(SystemTime::UNIX_EPOCH))
 }
 
+/// [`newest_touch`] of one of cargo's entries: a new-layout unit keeps its files a folder down.
+fn entry_touch(p: &Path, writes_only: bool) -> SystemTime {
+    let parts = if cargo_layout::is_split_unit_dir(p) {
+        children(p)
+    } else {
+        Vec::new()
+    };
+    parts
+        .iter()
+        .map(|c| newest_touch(c, writes_only))
+        .max()
+        .unwrap_or_else(|| newest_touch(p, writes_only))
+}
+
 /// When cargo last wrote in `profile`: the newest write among the unit entries it names.
 fn profile_written(profile: &Path) -> SystemTime {
     let files = children(profile).into_iter().filter(|p| !p.is_dir());
@@ -1667,7 +1868,8 @@ fn profile_written(profile: &Path) -> SystemTime {
     files
         .chain(units)
         .chain(sessions)
-        .map(|p| newest_touch(&p, true))
+        .chain(cargo_layout::split_unit_dirs(profile))
+        .map(|p| entry_touch(&p, true))
         .max()
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
@@ -1698,7 +1900,7 @@ fn remove_any(p: &Path) {
 fn remove_untouched(entries: Vec<PathBuf>, cut: SystemTime) -> u64 {
     let mut bytes = 0;
     for p in entries {
-        if newest_touch(&p, false) < cut {
+        if entry_touch(&p, false) < cut {
             bytes += crate::build::size_of(&p);
             remove_any(&p);
         }
@@ -1713,34 +1915,48 @@ fn children(p: &Path) -> Vec<PathBuf> {
 }
 
 fn dirs(p: &Path) -> Vec<PathBuf> {
-    children(p)
-        .into_iter()
-        .filter(|c| std::fs::symlink_metadata(c).is_ok_and(|m| m.is_dir()))
-        .collect()
+    std::fs::read_dir(p)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-/// Remove each `<profile>/deps` output whose unit hash no `.fingerprint` directory carries: cargo
-/// rebuilds such a unit from nothing, so no build reuses it. Nothing goes unless the whole of
+/// Remove the outputs no fingerprint names, which cargo rebuilds from nothing: each
+/// `<profile>/deps` output whose unit hash no `.fingerprint` directory carries, and each
+/// `build/<package>/<hash>` with no `fingerprint` in it. No `deps` output goes unless the whole of
 /// `.fingerprint` can be listed. Returns the bytes removed.
 fn remove_orphaned(profile: &Path) -> u64 {
+    let mut bytes = 0;
+    let mut remove = |p: &Path| {
+        bytes += crate::build::size_of(p);
+        remove_any(p);
+    };
+    for unit in cargo_layout::split_unit_dirs(profile) {
+        let found = std::fs::symlink_metadata(unit.join("fingerprint"));
+        if found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            remove(&unit);
+        }
+    }
     let listed = std::fs::read_dir(profile.join(".fingerprint")).and_then(|rd| {
         rd.map(|e| e.map(|e| e.file_name()))
             .collect::<std::io::Result<Vec<_>>>()
     });
-    let Ok(listed) = listed else { return 0 };
+    let Ok(listed) = listed else { return bytes };
     let live: BTreeSet<&str> = listed
         .iter()
         .filter_map(|n| unit_hash(n.to_str()?))
         .collect();
-    let mut bytes = 0;
     for p in children(&profile.join("deps")) {
         let stem = p
             .file_name()
             .and_then(|n| n.to_str())
             .and_then(|n| n.split('.').next());
         if stem.and_then(unit_hash).is_some_and(|h| !live.contains(h)) {
-            bytes += crate::build::size_of(&p);
-            remove_any(&p);
+            remove(&p);
         }
     }
     bytes
@@ -1776,10 +1992,24 @@ pub fn trim(dir: &Path, lease_start: SystemTime, now: SystemTime) -> Trimmed {
             .flat_map(|c| children(c))
             .collect();
         t.incremental += remove_untouched(sessions, stale_cut);
-        for sub in ["deps", ".fingerprint", "build"] {
+        for sub in ["deps", ".fingerprint"] {
             t.stale += remove_untouched(children(&profile.join(sub)), stale_cut);
         }
+        // A new-layout package directory is judged unit by unit, not as one entry.
+        let units = cargo_layout::split_unit_dirs(&profile);
+        let packages: BTreeSet<PathBuf> = units
+            .iter()
+            .filter_map(|u| u.parent().map(Path::to_path_buf))
+            .collect();
+        let mut build = children(&profile.join("build"));
+        build.retain(|p| !packages.contains(p));
+        build.extend(units);
+        t.stale += remove_untouched(build, stale_cut);
         t.orphaned += remove_orphaned(&profile);
+        for package in &packages {
+            // Refused while a unit is left in it.
+            let _ = std::fs::remove_dir(package);
+        }
     }
     t
 }
@@ -2131,14 +2361,6 @@ pub fn meter_report(report: &LeaseReport) {
     );
 }
 
-/// Push one event per directory deleted.
-pub fn meter_evictions(gone: &[Deleted]) {
-    push(
-        &crate::process::metrics_sink("build-dir"),
-        &eviction_samples(gone),
-    );
-}
-
 /// The owned build directory a caller's `CARGO_TARGET_DIR` names, when it is one: an absolute
 /// directory strictly under one of `bases`. Any other value is ignored, so an inherited override can
 /// never redirect a build elsewhere.
@@ -2324,10 +2546,11 @@ pub fn note_mounted_units(
 ) -> std::io::Result<()> {
     let tree = tree.canonicalize()?;
     let mark = format!("{}\n{}\n", mount.display(), tree.display());
-    for unit in fingerprint_dirs(dir) {
-        let compiled = std::fs::metadata(unit.join("invoked.timestamp")).and_then(|m| m.modified());
+    for unit in cargo_layout::folder_units(dir) {
+        let at = unit.fingerprint.join("invoked.timestamp");
+        let compiled = std::fs::metadata(at).and_then(|m| m.modified());
         if compiled.is_ok_and(|at| at >= began) {
-            std::fs::write(unit.join(COMPILED_AT_MOUNT), &mark)?;
+            std::fs::write(unit.fingerprint.join(COMPILED_AT_MOUNT), &mark)?;
         }
     }
     Ok(())
@@ -2418,7 +2641,7 @@ fn repoint_after_clean(
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let dir = dir.canonicalize().map_err(|e| e.to_string())?;
         let began = began.ok_or("cannot tell when the clean began")?;
-        let units = fingerprint_dirs(&dir);
+        let units = cargo_layout::folder_units(&dir);
         let record = repoint::read_record(&record);
         let removed = repoint::repoint(&root, &dir, &units, &members, record, began)?;
         if aside {
@@ -2540,41 +2763,6 @@ fn members(root: &Path) -> Vec<repoint::Member> {
         .collect()
 }
 
-/// Every `.fingerprint/<unit>` directory of every profile in the folder, with or without a target triple.
-fn fingerprint_dirs(dir: &Path) -> Vec<PathBuf> {
-    let subdirs = |p: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(p)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.path())
-            .collect()
-    };
-    let profiles = subdirs(dir);
-    let nested = profiles.iter().flat_map(|p| subdirs(p));
-    let all: Vec<PathBuf> = profiles.iter().cloned().chain(nested).collect();
-    all.iter()
-        .map(|p| p.join(".fingerprint"))
-        .flat_map(|f| subdirs(&f))
-        .collect()
-}
-
-/// `unit` is `<package>-<hex>`: a fingerprint directory of that package.
-fn is_unit_of(unit: &Path, package: &str) -> bool {
-    let name = unit
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    name.strip_prefix(package)
-        .and_then(|r| r.strip_prefix('-'))
-        .is_some_and(|h| {
-            !h.is_empty()
-                && h.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2593,6 +2781,11 @@ mod tests {
         let mut r = read_record(dir).unwrap();
         r.last_used = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
         write_record(dir, &r);
+        if side(dir, "live").exists() {
+            return;
+        }
+        unmark(&Index::read(dir.parent().unwrap()), dir);
+        mark_idle(dir, r.last_used);
     }
 
     fn fill(p: &Path, kib: usize) {
@@ -2716,6 +2909,111 @@ mod tests {
             assert!(f.exists(), "{} must stay", f.display());
         }
         assert!(t.orphaned > 0, "{t:?}");
+    }
+
+    #[test_id(tnl7t3k)]
+    #[test]
+    fn in_cargos_new_layout_the_trim_judges_each_unit_and_drops_one_with_no_fingerprint() {
+        let now = epoch_now();
+        let d = testkit::TempDir::new("bdir-trim-split");
+        let p = d.path().join("debug");
+        let unit = |name: &str, hash: &str| p.join(format!("build/{name}/{hash:0>16}"));
+        let (old, used, sole, bare) = (
+            unit("a", "1"),
+            unit("a", "2"),
+            unit("b", "3"),
+            unit("c", "4"),
+        );
+        for u in [&old, &sole] {
+            touch_from(now, &u.join("fingerprint/dep-lib"), 30 * H, 30 * H);
+        }
+        touch_from(now, &used.join("fingerprint/dep-lib"), H, H);
+        touch_from(now, &bare.join("out/libc.rlib"), H, H);
+        // Later than every folder's own stamp, so only the file can say it.
+        let later = SystemTime::now() + std::time::Duration::from_secs(100 * H);
+        touch_from(later, &used.join("fingerprint/dep-lib"), 0, 0);
+        assert_eq!(profile_written(&p), later);
+        let t = trim(d.path(), now - std::time::Duration::from_secs(5 * H), now);
+        assert!(
+            !old.exists() && used.exists(),
+            "judged by unit, not by package"
+        );
+        assert!(!p.join("build/b").exists(), "an emptied package goes");
+        assert!(!bare.exists() && t.stale > 0 && t.orphaned > 0, "{t:?}");
+    }
+
+    #[test_id(tnl2c8s)]
+    #[test]
+    fn the_clean_drops_new_layout_units_for_changed_bytes_and_another_checkouts_outputs() {
+        let d = testkit::TempDir::new("bdir-clean-split");
+        let (tree, dir) = (d.path().join("tree"), d.path().join("target"));
+        let put = |at: PathBuf, text: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        put(
+            tree.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\", \"b\", \"a-b\"]\n",
+        );
+        for name in ["a", "b", "a-b"] {
+            put(
+                tree.join(name).join("Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+            );
+            put(tree.join(name).join("src/lib.rs"), "");
+        }
+        put(tree.join("shared.txt"), "1");
+        let unit = |name: &str| dir.join(format!("debug/build/{name}/00000000000000{name}0"));
+        let units = || {
+            for name in ["a", "b"] {
+                // Cargo's encoded dep-info naming no file and no variable.
+                std::fs::create_dir_all(unit(name).join("fingerprint")).unwrap();
+                let mut bytes = vec![1, 0, 0, 0, 0xff, 1];
+                bytes.extend([0; 8]);
+                std::fs::write(unit(name).join("fingerprint/dep-lib"), bytes).unwrap();
+                put(
+                    unit(name).join(format!("out/{name}.d")),
+                    &format!("x: {name}/src/lib.rs\n"),
+                );
+                put(unit(name).join("fingerprint/invoked.timestamp"), "");
+            }
+            put(unit("b").join("out/b.d"), "x: b/src/lib.rs shared.txt\n");
+        };
+        let script = testkit::manifest_dir().join("../spira/target-clean.sh");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let run = |release: bool| {
+            clean(&script, &tree, &dir, &path, release, "t", None).unwrap();
+        };
+        let left = || [unit("a").exists(), unit("b").exists()];
+        // a's name is a prefix of this one's.
+        let sibling = dir.join("debug/.fingerprint/a-b-00000000000000ab");
+        let stamp = || {
+            let file = std::fs::File::create(dir.join(BUILT_STAMP)).unwrap();
+            file.set_modified(SystemTime::now()).unwrap();
+        };
+        run(false);
+        units();
+        stamp();
+        // The record now names what b's dep-info names.
+        run(false);
+        units();
+        std::fs::create_dir_all(&sibling).unwrap();
+        stamp();
+        run(false);
+        stamp();
+        assert_eq!(left(), [true, true], "nothing changed");
+        std::fs::write(tree.join("a/src/lib.rs"), "// changed").unwrap();
+        run(false);
+        assert_eq!(left(), [false, true]);
+        assert!(sibling.is_dir(), "cleaning a took a-b's unit");
+        std::fs::write(tree.join("shared.txt"), "2").unwrap();
+        run(false);
+        assert_eq!(left(), [false, false], "named only by b's dep-info");
+        run(true);
+        units();
+        put(unit("a").join("out/liba.rlib"), "elsewhere/a/src/lib.rs");
+        run(true);
+        assert_eq!(left(), [false, true], "another checkout compiled a");
     }
 
     #[test_id(t56sjoh)]

@@ -679,7 +679,7 @@ impl Mail for RealMail {
 pub struct RealGh;
 
 impl RealGh {
-    fn cmd(&self) -> Command {
+    fn program_and_timeout() -> (String, String) {
         let gh = spira_config::process::cfg("SPIRA_GH")
             .ok()
             .filter(|g| !g.is_empty())
@@ -688,10 +688,18 @@ impl RealGh {
             .ok()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "120".into());
+        (gh, secs)
+    }
+    fn cmd(&self) -> Command {
+        let (gh, secs) = Self::program_and_timeout();
         // FORK-EDGE: gh stays the child, under timeout
         let mut c = Command::new("timeout");
         c.arg(secs).arg(gh);
         c
+    }
+    fn change(&self) -> spira_config::outside::Change {
+        let (gh, secs) = Self::program_and_timeout();
+        spira_config::outside::change_within(gh, spira_config::outside::limit_named(&secs))
     }
 }
 
@@ -713,23 +721,21 @@ impl Gh for RealGh {
     }
     fn issue_comment(&self, repo: &str, issue_n: &str, body: &str) -> bool {
         let status = self
-            .cmd()
+            .change()
             .args(["issue", "comment", issue_n, "--repo", repo, "--body", body])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted()
             .status();
         matches!(status, Ok(s) if s.success())
     }
     fn issue_close(&self, repo: &str, issue_n: &str) -> bool {
         let status = self
-            .cmd()
+            .change()
             .args(["issue", "close", issue_n, "--repo", repo])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .counted()
             .status();
         matches!(status, Ok(s) if s.success())
     }
