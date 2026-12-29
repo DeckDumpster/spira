@@ -61,6 +61,20 @@ fn answer(argv: &[String]) -> Option<Result<Reply, LcError>> {
     ))))
 }
 
+/// The beads the claim view names: the only ones whose worktree can decide a claim.
+pub fn beads_of(view: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(view)
+        .ok()
+        .and_then(|v| {
+            v.get("beads")?
+                .as_array()?
+                .iter()
+                .map(|b| Some(b.get("bead_id")?.as_str()?.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The revision the claim view was read at.
 pub fn rev_of(view: &str) -> Option<u64> {
     serde_json::from_str::<serde_json::Value>(view)
@@ -111,5 +125,10 @@ mod tests {
         assert_eq!(rev_of(r#"{"rev":9,"beads":[]}"#), Some(9));
         assert_eq!(rev_of(r#"{"beads":[]}"#), None);
         assert_eq!(rev_of("not json"), None);
+        assert_eq!(
+            beads_of(r#"{"rev":9,"beads":[{"bead_id":"sp-a"}]}"#),
+            ["sp-a"]
+        );
+        assert!(beads_of("not json").is_empty());
     }
 }
