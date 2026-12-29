@@ -558,6 +558,8 @@ pub struct Engine {
     local_seq: u64,
     halted: bool,
     halt_note: Option<HaltNote>,
+    /// The lease is not held. Never stored: a start learns it anew, and the halt is the operator's.
+    standby: bool,
     /// The writes held since the halt, each an [`EFFECT_HELD`] event, in the order they were held.
     held: Vec<Event>,
     tracks: BTreeMap<String, Track>,
@@ -996,6 +998,7 @@ impl Engine {
             local_seq: 0,
             halted: false,
             halt_note: None,
+            standby: false,
             held: vec![],
             tracks: BTreeMap::new(),
             owners: BTreeMap::new(),
@@ -1905,13 +1908,31 @@ impl Engine {
             SCHEDULER_RESUMED => {
                 self.halted = false;
                 self.dirty_halt = true;
-                for h in std::mem::take(&mut self.held) {
-                    self.release(&h, ev.at)?;
-                }
+                self.release_held(ev.at)?;
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn holding(&self) -> bool {
+        self.halted || self.standby
+    }
+
+    fn release_held(&mut self, at: u64) -> Result<()> {
+        if self.holding() || self.held.is_empty() {
+            return Ok(());
+        }
+        self.dirty_halt = true;
+        for h in std::mem::take(&mut self.held) {
+            self.release(&h, at)?;
+        }
+        Ok(())
+    }
+
+    /// Holds Work effects from before the first one, until a [`SCHEDULER_LEASE`] event lifts it.
+    pub fn stand_by_at_boot(&mut self) {
+        self.standby = true;
     }
 
     /// Hands the boot tick again to the named task, or to every task, as a run begun by a look.
@@ -2314,7 +2335,7 @@ impl Engine {
                 // An oversize write is not held either: the held list is journaled.
                 Command::Effect(spec)
                     if mode == Mode::Act
-                        && self.halted
+                        && self.holding()
                         && reg.plane_of(&spec.name) == Plane::Work
                         && spec.input.len() <= EFFECT_INPUT_MAX =>
                 {
@@ -2391,7 +2412,7 @@ impl Engine {
                 }
                 Command::Quiet(spec)
                     if mode != Mode::Act
-                        || (self.halted && reg.plane_of(&spec.name) == Plane::Work) =>
+                        || (self.holding() && reg.plane_of(&spec.name) == Plane::Work) =>
                 {
                     *admitted -= 1
                 }
@@ -3107,6 +3128,10 @@ impl Engine {
         }
         if ev.kind.tag == SCHEDULER_LOOK {
             self.look(ev);
+        }
+        if ev.kind.tag == SCHEDULER_LEASE {
+            self.standby = !ev.kind.body.is_empty();
+            self.release_held(ev.at)?;
         }
         if ev.kind.tag == STORE_CHANGED {
             self.wake_on_change(ev);

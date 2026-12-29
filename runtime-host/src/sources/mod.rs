@@ -12,6 +12,7 @@
 //! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty; reads GitHub's delivery log on start and when Funnel returns ([`forge_catchup`]); publishes a dispatched run's finish on `run/<repo>/<workflow>` ([`forge_runs`]) | [`forge_hook`] |
 //! | `funnel.state` | `tailscaled`'s LocalAPI notification stream, judged for whether Funnel forwards `/github` to the listener; dormant with the listener; a task holds the condition ([`funnel`]) | [`funnel`] |
 //! | `margin.changed` | a long-poll held open on the Margin reader's change feed; dormant while `SPIRA_MARGIN_URL` is empty | [`margin_changed`] |
+//! | `lease.held` | a poll of lc-serve's `lease status`; registered only while `SPIRA_LEASE_URL` is set, with the scheduler standing by until it first answers yes | [`lease`] |
 //! | `topic.changed` | one MQTT subscription to the broker for every filter a task row declares; dormant while none does | [`topic`] |
 
 use std::path::PathBuf;
@@ -30,6 +31,7 @@ pub mod forge_release;
 pub mod forge_runs;
 pub mod forge_timings;
 pub mod funnel;
+pub mod lease;
 pub mod mail;
 pub mod margin_changed;
 pub mod store_changed;

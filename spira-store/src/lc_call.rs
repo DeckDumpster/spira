@@ -102,9 +102,14 @@ pub fn call_wait(argv: &[String]) -> Duration {
                 + WATCH_ANSWER
         }
         Some(v) if SWEEPS.contains(&v) => SWEEP_DEADLINE,
+        Some("lease") if argv.get(1).is_none_or(|v| v != "status") => LEASE_DEADLINE + WATCH_ANSWER,
         _ => DEADLINE,
     }
 }
+
+/// What the service gives a `lease` verb that asks S3.
+// batch-job: an exchange or three with S3, off the common request path.
+pub const LEASE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The hold a watch or a [`STORE_AWAIT_VERB`] call asks for, if it names one.
 pub fn wait_ms(argv: &[String]) -> Option<u64> {

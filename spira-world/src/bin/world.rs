@@ -597,6 +597,25 @@ fn cmd_stop(args: &[String]) -> i32 {
     0
 }
 
+/// Nothing where no lease is configured.
+fn take_lease() -> Result<(), String> {
+    if spira_config::process::cfg("SPIRA_LEASE_URL")?.is_empty() {
+        return Ok(());
+    }
+    let client =
+        spira_store::lc_call::LcClient::socket(spira_config::process::cfg("SPIRA_LC_SOCKET")?);
+    spira_world::lease::take(
+        || {
+            client
+                .call(&["lease", "acquire"])
+                .map(|r| (r.code, r.out))
+                .map_err(|e| e.to_string())
+        },
+        std::thread::sleep,
+        |line| println!("spira: {line}"),
+    )
+}
+
 fn cmd_start(args: &[String]) -> i32 {
     let planes = selected_planes(args, &[Plane::Work, Plane::Observability]);
     match spira_world::cutover::read(&run_or_die()) {
@@ -607,6 +626,12 @@ fn cmd_start(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("spira: REFUSING to start — the cutover-mode record cannot be read: {e}");
+            return 1;
+        }
+    }
+    if planes.contains(&Plane::Work) {
+        if let Err(why) = take_lease() {
+            eprintln!("spira: REFUSING to start — the active-installation lease: {why}");
             return 1;
         }
     }

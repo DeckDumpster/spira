@@ -1,8 +1,9 @@
 //! The one door for every change Spira makes outside itself: a push, a GitHub write, a wiki push.
-//! Nothing gets longer than [`LIMIT`]. Shell reaches it as `spira-config outside`.
+//! Nothing gets longer than [`LIMIT`], and with a lease nothing runs that lc-serve has not just
+//! let through. Shell reaches it as `spira-config outside`.
 
 use std::ffi::OsStr;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{ExitStatus, Output, Stdio};
@@ -36,61 +37,54 @@ pub fn limit_named(asked: &str) -> Duration {
         .map_or(LIMIT, limit)
 }
 
-/// How long the door waits for lc-serve to take note; it answers before it asks S3.
-const NOTE_WAIT: Duration = Duration::from_millis(500);
+/// How long the door waits for lc-serve, which asks S3 before it answers.
+// batch-job: past the ten seconds lc-serve gives a lease verb.
+const ASK_WAIT: Duration = Duration::from_secs(12);
 
-/// Tells lc-serve, which holds the lease, of a change about to be made outside. It only
-/// watches: nothing here stops or fails the change. Without lc-serve the lease's answer is no,
-/// and nobody else is there to log it.
-fn announce(what: &str) {
+/// Asks lc-serve, which holds the lease, to let a change outside through. No answer is no.
+fn admit(what: &str) -> io::Result<()> {
     let cfg = crate::process::cfg;
     if !cfg("SPIRA_LEASE_URL").is_ok_and(|u| !u.is_empty()) {
-        return;
+        return Ok(());
     }
     let what = crate::redact::redact_line(&what.replace('\n', " "))
         .chars()
         .take(200)
         .collect::<String>();
-    let Err(why) = cfg("SPIRA_LC_SOCKET").and_then(|socket| tell(&socket, &what)) else {
-        return;
-    };
-    let at = crate::vtime::now_epoch();
-    let line = format!("t={at} would refuse outside change: {what}: lc-serve is down ({why})\n");
-    let kept = cfg("SPIRA_RUN").and_then(|run| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(Path::new(&run).join("lease.log"))
-            .and_then(|mut f| f.write_all(line.as_bytes()))
-            .map_err(|e| e.to_string())
-    });
-    if let Err(e) = kept {
-        eprintln!("lease.log is not written ({e}): {line}");
-    }
+    cfg("SPIRA_LC_SOCKET")
+        .and_then(|socket| ask(&socket, &what).map_err(|e| format!("lc-serve at {socket}: {e}")))
+        .map_err(|why| {
+            io::Error::other(format!(
+                "outside change not made, the active-installation lease does not allow it: {why}"
+            ))
+        })
 }
 
-fn tell(socket: &str, what: &str) -> Result<(), String> {
-    let io = |e: io::Error| format!("{socket}: {e}");
+fn ask(socket: &str, what: &str) -> Result<(), String> {
+    let io = |e: io::Error| e.to_string();
     let mut stream = UnixStream::connect(socket).map_err(io)?;
-    stream.set_write_timeout(Some(NOTE_WAIT)).map_err(io)?;
-    stream.set_read_timeout(Some(NOTE_WAIT)).map_err(io)?;
+    stream.set_write_timeout(Some(ASK_WAIT)).map_err(io)?;
+    stream.set_read_timeout(Some(ASK_WAIT)).map_err(io)?;
     let request = serde_json::json!(["lease", "outside", what]);
     writeln!(stream, "{request}").map_err(io)?;
-    let mut answer = String::new();
-    io::BufReader::new(stream)
-        .read_line(&mut answer)
-        .map_err(io)?;
-    match answer.is_empty() {
-        true => Err(format!("{socket}: closed with no answer")),
-        false => Ok(()),
+    let mut answer = io::BufReader::new(stream);
+    let mut head = String::new();
+    answer.read_line(&mut head).map_err(io)?;
+    let head: serde_json::Value =
+        serde_json::from_str(&head).map_err(|_| "closed with no answer".to_string())?;
+    if head["exit_code"].as_i64() == Some(0) {
+        return Ok(());
     }
+    let mut said = String::new();
+    let _ = answer.read_to_string(&mut said);
+    Err(said.trim().to_string())
 }
 
 /// A change its caller runs itself (an HTTP request, a `Proc` port): `run` must end it, and
 /// whatever it started, within the time it is handed.
-pub fn within<T>(what: &str, asked: Duration, run: impl FnOnce(Duration) -> T) -> T {
-    announce(what);
-    run(limit(asked))
+pub fn within<T>(what: &str, asked: Duration, run: impl FnOnce(Duration) -> T) -> io::Result<T> {
+    admit(what)?;
+    Ok(run(limit(asked)))
 }
 
 /// A command that changes something outside Spira.
@@ -167,12 +161,12 @@ impl Change {
         self.cmd.get_args()
     }
 
-    fn announce(&self) {
+    fn admit(&self) -> io::Result<()> {
         let words: Vec<_> = std::iter::once(self.cmd.get_program())
             .chain(self.cmd.get_args())
             .map(OsStr::to_string_lossy)
             .collect();
-        announce(&words.join(" "));
+        admit(&words.join(" "))
     }
 
     fn timed_out(&self, status: ExitStatus) -> Option<String> {
@@ -187,7 +181,7 @@ impl Change {
 
     /// A timeout is exit 124, and its stderr ends by saying so.
     pub fn output(&mut self) -> io::Result<Output> {
-        self.announce();
+        self.admit()?;
         let out = self.cmd.output()?;
         Ok(self.named(out))
     }
@@ -198,7 +192,7 @@ impl Change {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        self.announce();
+        self.admit()?;
         let mut child = self.cmd.spawn()?;
         if let Some(mut stdin) = child.stdin.take() {
             // A program that answers without reading closes the pipe; its status says so.
@@ -219,7 +213,7 @@ impl Change {
 
     /// A timeout is exit 124, said on this process's stderr whatever the child's was.
     pub fn status(&mut self) -> io::Result<ExitStatus> {
-        self.announce();
+        self.admit()?;
         let status = self.cmd.status()?;
         if let Some(said) = self.timed_out(status) {
             eprintln!("{said}");
@@ -242,7 +236,7 @@ mod tests {
         assert_eq!(limit_named("30"), Duration::from_secs(30));
         assert_eq!(limit_named("0.5s"), Duration::from_millis(500));
         assert_eq!(limit(Duration::from_secs(600)), LIMIT);
-        assert_eq!(within("x", Duration::ZERO, |l| l), LIMIT);
+        assert_eq!(within("x", Duration::ZERO, |l| l).unwrap(), LIMIT);
     }
 
     #[test_id(tcub2am)]
@@ -274,46 +268,50 @@ mod tests {
 
     #[test_id(tl3as7d)]
     #[test]
-    fn with_a_lease_a_change_is_told_to_lc_serve_and_logged_here_when_it_is_down() {
+    fn with_a_lease_a_change_runs_only_when_lc_serve_says_yes() {
         let dir = testkit::TempDir::new("outside-lease");
         let socket = dir.path().join("sock");
-        let run = dir.path().display().to_string();
         let toml = crate::process::fixture_toml(
             dir.path(),
             &[
                 ("SPIRA_LEASE_URL", "s3://b/lease/active.json"),
                 ("SPIRA_LC_SOCKET", socket.to_str().unwrap()),
-                ("SPIRA_RUN", &run),
             ],
         );
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
-        let log = dir.path().join("lease.log");
-        let say =
-            || crate::process::with_fresh(|| change("true").args(["push", "-q"]).status()).unwrap();
+        let made = dir.path().join("made");
+        let touch = || crate::process::with_fresh(|| change("touch").arg(&made).status()).unwrap();
 
-        assert!(say().unwrap().success(), "a down lc-serve stops nothing");
-        let said = std::fs::read_to_string(&log).unwrap();
-        assert!(
-            said.contains("would refuse outside change: true push -q"),
-            "{said}"
-        );
+        let down = touch().unwrap_err().to_string();
+        assert!(down.contains("lc-serve at"), "{down}");
+        assert!(!made.exists(), "a down lc-serve is a no");
 
-        std::fs::remove_file(&log).unwrap();
         let serve = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let heard = std::thread::spawn(move || {
-            let (mut got, mut line) = (serve.accept().unwrap().0, String::new());
-            io::BufReader::new(got.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            got.write_all(b"{}\n").unwrap();
-            line
+            [
+                "{\"exit_code\":1,\"len\":13}\nrefused: held",
+                "{\"exit_code\":0,\"len\":0}\n",
+            ]
+            .map(|reply| {
+                let (mut got, mut line) = (serve.accept().unwrap().0, String::new());
+                io::BufReader::new(got.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                got.write_all(reply.as_bytes()).unwrap();
+                line
+            })
         });
-        assert!(say().unwrap().success());
-        assert_eq!(
-            heard.join().unwrap(),
-            "[\"lease\",\"outside\",\"true push -q\"]\n"
+        let refused = touch().unwrap_err().to_string();
+        assert!(refused.ends_with("refused: held"), "{refused}");
+        assert!(!made.exists(), "a no is a no");
+        assert!(touch().unwrap().success());
+        assert!(made.exists());
+        let asked = heard.join().unwrap();
+        assert!(
+            asked[0].starts_with("[\"lease\",\"outside\",\"touch "),
+            "{}",
+            asked[0]
         );
-        assert!(!log.exists(), "lc-serve logs what it is told of");
     }
 
     #[test_id(tcd34py)]

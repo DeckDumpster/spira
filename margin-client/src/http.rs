@@ -78,7 +78,28 @@ impl HttpMargin {
         Ok(t.to_string())
     }
 
+    /// A read as it is; a write is a change outside Spira, and goes through the door.
     fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        route: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<T, String> {
+        if method == "GET" {
+            return self.send(method, route, body, timeout);
+        }
+        let what = format!(
+            "{method} {} on the Margin reader",
+            route.split('?').next().unwrap_or(route)
+        );
+        spira_config::outside::within(&what, timeout, |limit| {
+            self.send(method, route, body, limit)
+        })
+        .map_err(|e| e.to_string())?
+    }
+
+    fn send<T: DeserializeOwned>(
         &self,
         method: &str,
         route: &str,

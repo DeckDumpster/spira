@@ -1,19 +1,28 @@
-//! The lease as lc-serve holds it: the minute's extension, the `lease` verbs, and the log of
-//! what it would have refused. It refuses nothing, and no request waits on S3 for it.
+//! The lease as lc-serve holds it: the minute's extension, the `lease` verbs, and the refusal
+//! of changes without it. A change to work never waits on S3; an outside change asks it anew.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::json;
+use spira_pub::{topics, Class, Ended, Publisher};
 
 use super::s3::S3;
 use super::{Backup, Facts, Kernel, Lease, EXTEND_EVERY};
 use crate::control::served::Host;
 use crate::serve::compose::Pace;
+use crate::serve::Answer;
 use crate::{CANNOT_TELL, REFUSED};
 
 pub(crate) const LOG: &str = "lease.log";
-/// Outside changes waiting for their `HEAD`; past it they are logged as unchecked.
-const QUEUE: usize = 256;
+/// Retained while a running installation does not hold the lease.
+const ALARM: &str = "alarm/lease";
+/// How long a request waits for a restarted holder's first extension.
+const FIRST_EXTENSION: Duration = Duration::from_secs(2);
+/// After claims are restored, how long nothing reclaims them.
+const RECLAIM_GRACE: Duration = Duration::from_secs(2 * 60);
+const UNSET: &str = "lc-serve holds no lease: restart it after setting lease_url";
 
 #[derive(Clone)]
 pub(crate) struct Edge {
@@ -33,12 +42,95 @@ impl Edge {
     }
 }
 
+type Restore = Box<dyn Fn() -> Result<usize, String> + Send + Sync>;
+
+#[derive(Default)]
+struct Resumed {
+    held: bool,
+    reclaim_from: Option<Duration>,
+}
+
+/// The lease as requests meet it.
+pub(crate) struct Gate {
+    lease: Arc<Lease>,
+    /// Takes the running sessions' claims again, for them to renew.
+    restore: Restore,
+    resumed: Mutex<Resumed>,
+    extended: (Mutex<bool>, Condvar),
+}
+
+impl Gate {
+    pub(crate) fn new(lease: Arc<Lease>, restore: Restore) -> Gate {
+        Gate {
+            lease,
+            restore,
+            resumed: Default::default(),
+            extended: Default::default(),
+        }
+    }
+
+    /// The holder's minute.
+    pub(crate) fn extend(&self) {
+        self.lease.extend();
+        *self.extended.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.extended.1.notify_all();
+    }
+
+    /// Seconds left, or why nothing may be changed. Claims are restored before the first yes
+    /// after a no, so nothing that waited on the yes reclaims them.
+    pub(crate) fn held(&self) -> Result<u64, String> {
+        if self.lease.was_holder() {
+            let done = self.extended.0.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = self
+                .extended
+                .1
+                .wait_timeout_while(done, FIRST_EXTENSION, |done| !*done);
+        }
+        let status = self.lease.status();
+        let mut resumed = self.resumed.lock().unwrap_or_else(|p| p.into_inner());
+        if status.is_err() {
+            resumed.held = false;
+        } else if !resumed.held {
+            let restored = (self.restore)()
+                .map_err(|e| format!("the running sessions' claims are not restored: {e}"))?;
+            resumed.held = true;
+            resumed.reclaim_from = (restored > 0).then(|| self.lease.now() + RECLAIM_GRACE);
+        }
+        status
+    }
+
+    /// Why the request `argv` is not to be run, when it is not.
+    pub(crate) fn refusal(&self, argv: &[String]) -> Option<String> {
+        if !is_change(argv) {
+            return None;
+        }
+        if let Err(why) = self.held() {
+            return Some(why);
+        }
+        let from = self
+            .resumed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .reclaim_from;
+        (is_reclaim(argv) && from.is_some_and(|from| self.lease.now() < from)).then(|| {
+            "the lease has just returned: running sessions have until the grace ends to renew their claims"
+                .to_string()
+        })
+    }
+}
+
+fn is_reclaim(argv: &[String]) -> bool {
+    argv.first().is_some_and(|v| v == "event")
+        && argv
+            .windows(2)
+            .any(|w| w[0] == "--kind" && w[1].contains("HolderDead"))
+}
+
 struct Served {
     /// The reason it could not be set up stands for every answer.
-    lease: Result<Arc<Lease>, String>,
+    gate: Result<Arc<Gate>, String>,
     log: PathBuf,
     host: Host,
-    outside: SyncSender<String>,
 }
 
 static SERVED: OnceLock<Served> = OnceLock::new();
@@ -65,7 +157,32 @@ fn say(log: &Path, at: i64, text: &str) {
     crate::disk::log_line(log, format!("t={at} {text}\n"));
 }
 
-/// Starts the lease's two threads. Nothing here reaches S3 on the caller's thread.
+/// The alarm's text: a running installation is one the operator has not halted.
+pub(crate) fn alarm(status: &Result<u64, String>, halted: bool) -> Option<String> {
+    let why = status.as_ref().err().filter(|_| !halted)?;
+    Some(format!(
+        "this installation is running without the active-installation lease, so it changes nothing: {why}"
+    ))
+}
+
+/// Publishes in-process: it must not depend on filing an item, which needs the lease.
+fn announce(publisher: Option<&Publisher>, text: Option<&str>, since: i64) {
+    let Some(p) = publisher else { return };
+    let queued = match text {
+        Some(text) => p.publish(
+            Class::State,
+            ALARM,
+            &json!({ "text": text, "since": since, "at": since }),
+        ),
+        None => p.clear(ALARM),
+    };
+    let _ = p.connect();
+    if let Err(e) = queued {
+        eprintln!("spira-lc serve: {ALARM} not published: {e}");
+    }
+}
+
+/// Starts the holder's thread. Nothing here reaches S3 on the caller's thread.
 pub(crate) fn install(
     edge: &Edge,
     run: &Path,
@@ -84,44 +201,66 @@ pub(crate) fn install(
         .map(Arc::new)
     });
     let log = run.join(LOG);
-    let (outside, asked) = sync_channel::<String>(QUEUE);
-    if let Err(e) = &lease {
+    let gate = lease.map(|lease| {
+        let host = host.clone();
+        let restore: Restore = Box::new(move || match host.configured() {
+            // No store, no claims.
+            None => Ok(0),
+            Some(store) => store?
+                .restore_claims(&crate::control::served::request_id())
+                .map_err(|e| e.to_string()),
+        });
+        Arc::new(Gate::new(lease, restore))
+    });
+    if let Err(e) = &gate {
         eprintln!("spira-lc serve: the lease is not set up: {e}");
     }
     let served = Served {
-        lease: lease.clone(),
+        gate: gate.clone(),
         log: log.clone(),
         host: host.clone(),
-        outside,
     };
     SERVED
         .set(served)
         .map_err(|_| "the lease is already set".to_string())?;
-    let Ok(lease) = lease else { return Ok(()) };
-    let (holder, holder_log, holder_host) = (lease.clone(), log, host.clone());
+    let halted = run.join("world.halted");
+    let host = host.clone();
+    let publisher = Publisher::new("lc-lease")
+        .inspect_err(|e| eprintln!("spira-lc serve: {ALARM} is not published: {e}"))
+        .ok();
+    if let Some(p) = &publisher {
+        p.resident();
+        p.ended_values(Ended::Clears, &[topics::ALARMS]);
+    }
     std::thread::spawn(move || {
         let mut held = false;
+        let mut since = None;
         loop {
-            holder.extend();
-            let now = holder.status();
+            let now = match &gate {
+                Ok(gate) => {
+                    gate.extend();
+                    gate.held()
+                }
+                Err(e) => Err(format!("the lease is not set up: {e}")),
+            };
             match &now {
-                Ok(_) if !held => say(&holder_log, holder_host.now(), "holding the lease"),
+                Ok(_) if !held => say(&log, host.now(), "holding the lease"),
                 Err(why) if held => say(
-                    &holder_log,
-                    holder_host.now(),
+                    &log,
+                    host.now(),
                     &format!("stopped holding the lease: {why}"),
                 ),
                 _ => {}
             }
             held = now.is_ok();
+            let text = alarm(&now, halted.exists());
+            since = text.as_ref().map(|_| since.unwrap_or_else(|| host.now()));
+            announce(
+                publisher.as_ref(),
+                text.as_deref(),
+                since.unwrap_or_default(),
+            );
             pace.wait("lease", EXTEND_EVERY);
-        }
-    });
-    std::thread::spawn(move || {
-        for what in asked {
-            if let Err(why) = lease.check() {
-                refused(&format!("outside change: {what}"), &why);
-            }
         }
     });
     Ok(())
@@ -129,11 +268,36 @@ pub(crate) fn install(
 
 fn refused(what: &str, why: &str) {
     if let Some(s) = SERVED.get() {
-        say(&s.log, s.host.now(), &format!("would refuse {what}: {why}"));
+        say(&s.log, s.host.now(), &format!("refused {what}: {why}"));
     }
 }
 
-/// Verbs that are a standby's own bookkeeping, or read only; every other one not otherwise
+/// Whether lc-serve's own passes may change work: always without a lease.
+pub(crate) fn may_change() -> bool {
+    SERVED
+        .get()
+        .is_none_or(|s| s.gate.as_ref().is_ok_and(|g| g.held().is_ok()))
+}
+
+/// The answer to a request that changes work without the lease. It is not kept against the
+/// request's id: a later send is judged again.
+pub(crate) fn refusal(argv: &[String]) -> Option<Answer> {
+    let why = match &SERVED.get()?.gate {
+        Ok(gate) => gate.refusal(argv),
+        Err(e) => is_change(argv).then(|| format!("the lease is not set up: {e}")),
+    }?;
+    refused(&format!("change to work: {}", described(argv)), &why);
+    Some(Answer {
+        code: CANNOT_TELL,
+        stderr: format!(
+            "cannot tell: this installation does not hold the active-installation lease, so nothing was changed: {why}\n"
+        ),
+        rejudge: true,
+        ..Default::default()
+    })
+}
+
+/// Verbs a machine without the lease still runs, its own bookkeeping or reads; every other one not otherwise
 /// read is a change to work, so a new verb is one until it is listed here.
 const NOT_WORK: &[&str] = &[
     "lease",
@@ -162,6 +326,9 @@ const NOT_WORK: &[&str] = &[
     "close-duty",
     "mark-duty",
     "holder-dead",
+    "unclaim",
+    "disposition",
+    "phase",
     // reads
     "watch",
     "history",
@@ -248,30 +415,18 @@ pub(super) fn described(argv: &[String]) -> String {
     spira_config::redact::redact_line(&said.join(" ").replace('\n', " "))
 }
 
-/// Logs a request that would have been refused. Memory only, beside a queued log line.
-pub(crate) fn note_request(argv: &[String]) {
-    let Some(served) = SERVED.get() else { return };
-    if !is_change(argv) {
-        return;
-    }
-    let why = match &served.lease {
-        Ok(lease) => lease.status().err(),
-        Err(e) => Some(format!("the lease is not set up: {e}")),
-    };
-    if let Some(why) = why {
-        refused(&format!("change to work: {}", described(argv)), &why);
-    }
-}
+const USAGE: &str =
+    "usage: spira-lc lease show | acquire [--force --why <why>] | release | check | status";
 
-const USAGE: &str = "usage: spira-lc lease show | acquire [--force --why <why>] | release | check";
-
-/// `lease show|acquire|release|check`, and `lease outside <what>` as the outside door says it.
+/// `lease show|acquire|release|check`; `lease status`, from memory, as the scheduler asks; and
+/// `lease outside <what>` as the outside door does.
 pub(crate) fn verb(args: &[String]) -> (i32, String) {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let no = |why: &str| (REFUSED, format!("refused: {why}"));
     let Some(served) = SERVED.get() else {
         return match words.as_slice() {
             ["show"] => (0, serde_json::json!({ "lease": "off" }).to_string()),
-            ["outside", _] => (0, String::new()),
+            ["status"] | ["outside", _] => no(UNSET),
             _ => (
                 CANNOT_TELL,
                 "cannot tell: lc-serve holds no lease: lease_url is empty, or this is not lc-serve"
@@ -279,19 +434,22 @@ pub(crate) fn verb(args: &[String]) -> (i32, String) {
             ),
         };
     };
-    let lease = match &served.lease {
-        Ok(l) => l,
+    let gate = match &served.gate {
+        Ok(g) => g,
         Err(e) => {
             if let ["outside", what] = words.as_slice() {
                 refused(&format!("outside change: {what}"), e);
-                return (0, String::new());
             }
-            return (
-                CANNOT_TELL,
-                format!("cannot tell: the lease is not set up: {e}"),
-            );
+            return match words.as_slice() {
+                ["status"] | ["outside", _] => no(&format!("the lease is not set up: {e}")),
+                _ => (
+                    CANNOT_TELL,
+                    format!("cannot tell: the lease is not set up: {e}"),
+                ),
+            };
         }
     };
+    let lease = &gate.lease;
     let answered = |r: Result<String, String>| match r {
         Ok(out) => (0, out),
         Err(e) => (REFUSED, format!("refused: {e}")),
@@ -321,20 +479,24 @@ pub(crate) fn verb(args: &[String]) -> (i32, String) {
             }
             answered(done)
         }
-        ["outside", what] => {
-            let what = what.to_string();
-            if let Err(TrySendError::Full(what) | TrySendError::Disconnected(what)) =
-                served.outside.try_send(what)
-            {
-                refused(
-                    &format!("outside change: {what}"),
-                    "the lease could not be checked",
-                );
+        ["status"] => answered(gate.held().map(|s| format!("held {s}"))),
+        ["outside", what] => match gate.held().and_then(|_| lease.admit()) {
+            Ok(_) => (0, String::new()),
+            Err(why) => {
+                refused(&format!("outside change: {what}"), &why);
+                no(&why)
             }
-            (0, String::new())
-        }
+        },
         _ => (CANNOT_TELL, USAGE.into()),
     }
+}
+
+/// The seconds a refused `lease release` says to wait before asking again.
+pub(crate) fn release_wait(answer: &str) -> Option<u64> {
+    let rest = answer
+        .strip_prefix("refused: ")?
+        .strip_prefix(super::WAIT)?;
+    rest.split(':').next()?.parse().ok()
 }
 
 /// `release` also needs the planning store's backup complete, which only the operator's

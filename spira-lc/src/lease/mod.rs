@@ -1,5 +1,5 @@
 //! The one-active-installation lease (design "One active installation"): one object in S3 that
-//! says which installation is active. It only watches: nothing here refuses a change.
+//! says which installation is active.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,6 +17,13 @@ pub(crate) const EXTEND_EVERY: Duration = Duration::from_secs(60);
 pub(crate) const HOLD_FOR: Duration = Duration::from_secs(8 * 60);
 /// By S3's clock.
 pub(crate) const TAKE_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How long an outside change let through may still run: the door's limit and a margin.
+pub(crate) const OUTSIDE_RUNS: Duration =
+    spira_config::outside::LIMIT.saturating_add(Duration::from_secs(10));
+/// How long past that a release that was told to wait keeps the door shut for its next try.
+const RELEASE_RETRY: Duration = Duration::from_secs(30);
+/// How a release refused only until outside changes have ended begins.
+pub(crate) const WAIT: &str = "wait ";
 /// Writes sent and never answered that are remembered, beside the last confirmed one.
 const PENDING: usize = 16;
 
@@ -132,6 +139,10 @@ struct State {
     held: Option<Held>,
     cached: Option<(String, Body)>,
     trouble: Option<String>,
+    /// Until when an outside change let through may still be running.
+    outside_until: Option<Duration>,
+    /// A release is under way: no outside change is let through before this.
+    closed_until: Option<Duration>,
 }
 
 pub(crate) struct Lease {
@@ -198,6 +209,8 @@ impl Lease {
         } else {
             Vec::new()
         };
+        // An earlier process of this boot may have let a change through just before it ended.
+        let outside_until = (!sent.is_empty()).then(|| clock.now() + OUTSIDE_RUNS);
         Ok(Lease {
             id: installation_id(run)?,
             boot,
@@ -207,10 +220,20 @@ impl Lease {
             facts,
             state: Mutex::new(State {
                 sent,
+                outside_until,
                 ..State::default()
             }),
             writing: Mutex::new(()),
         })
+    }
+
+    /// Whether this installation had written the lease and not since lost or released it.
+    pub(crate) fn was_holder(&self) -> bool {
+        !self.state().sent.is_empty()
+    }
+
+    pub(crate) fn now(&self) -> Duration {
+        self.clock.now()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -251,7 +274,10 @@ impl Lease {
 
     /// Seconds left, or why a change would be refused. Memory only.
     pub(crate) fn status(&self) -> Result<u64, String> {
-        let s = self.state();
+        self.left(&self.state())
+    }
+
+    fn left(&self, s: &State) -> Result<u64, String> {
         let trouble = s.trouble.as_deref();
         match &s.held {
             Some(h) if self.clock.now() < h.until => Ok((h.until - self.clock.now()).as_secs()),
@@ -415,7 +441,33 @@ impl Lease {
         let _ = self.write(&self.id, self.backed_up(so_far), Cond::Match(&etag));
     }
 
-    /// Whether an outside change would be let through, asking S3 anew.
+    /// Lets one outside change through, on a `HEAD` made now.
+    pub(crate) fn admit(&self) -> Result<u64, String> {
+        self.status()?;
+        // Asked outside `writing`, so changes do not queue behind one another.
+        let head = self.bucket.head().map_err(|e| {
+            self.troubled(&e);
+            e.to_string()
+        })?;
+        let ours = self
+            .state()
+            .held
+            .as_ref()
+            .is_some_and(|h| h.etag == head.etag);
+        if !ours {
+            self.check()?;
+        }
+        let now = self.clock.now();
+        let mut s = self.state();
+        if s.closed_until.is_some_and(|until| now < until) {
+            return Err("the lease is being released".into());
+        }
+        let left = self.left(&s)?;
+        s.outside_until = Some(now + OUTSIDE_RUNS);
+        Ok(left)
+    }
+
+    /// Whether S3 still says the lease is ours, asked anew.
     pub(crate) fn check(&self) -> Result<u64, String> {
         let _writing = self.writing();
         self.status()?;
@@ -509,6 +561,18 @@ impl Lease {
         let Some((etag, so_far)) = ours else {
             return Err("this installation does not hold the lease".into());
         };
+        {
+            let now = self.clock.now();
+            let mut s = self.state();
+            if let Some(until) = s.outside_until.filter(|until| now < *until) {
+                s.closed_until = Some(until + RELEASE_RETRY);
+                return Err(format!(
+                    "{WAIT}{}: an outside change let through may still be running",
+                    (until - now).as_secs() + 1
+                ));
+            }
+            s.closed_until = Some(now + RELEASE_RETRY);
+        }
         self.write("", backup.shipped_through.max(so_far), Cond::Match(&etag))
             .map_err(|e| e.to_string())?;
         self.state().trouble = None;

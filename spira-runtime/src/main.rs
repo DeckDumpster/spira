@@ -185,7 +185,12 @@ async fn serve(
         .await
         .map_err(|_| Stamped(startup.unfinished()))?
         .map_err(|e| e.to_string())?;
-    let (engine, store) = started.map_err(Stamped)?;
+    let (mut engine, store) = started.map_err(Stamped)?;
+    // Read once: changing the lease's settings takes a restart, as it does for lc-serve.
+    let leased = !spira_config::process::cfg("SPIRA_LEASE_URL")?.is_empty();
+    if leased {
+        engine.stand_by_at_boot();
+    }
     let repos = runtime::offload::offload("forge repos", None, || {
         runtime_host::sources::forge_hook::repositories(&|k: &str| spira_config::process::cfg(k))
     })
@@ -202,6 +207,12 @@ async fn serve(
     )?;
     for resident in programs.iter().flat_map(|p| p.sources()) {
         sources.register(resident).map_err(|e| e.to_string())?;
+    }
+    if leased {
+        let held = runtime_host::sources::lease::LeaseHeld::on(&settings.host.lc_socket);
+        sources
+            .register(Box::new(held))
+            .map_err(|e| e.to_string())?;
     }
     let _sources = sources.start(tx.clone());
     let repin = Arc::new(runtime_host::repin::Repin::new(

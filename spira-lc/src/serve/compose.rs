@@ -60,7 +60,8 @@ pub(crate) const COMPONENTS: &[Component] = &[
         name: "lease holder",
         effects: &[
             "extends the lease object at lease_url",
-            "writes what it would have refused to lease.log in the run directory",
+            "writes what it refuses to lease.log in the run directory",
+            "publishes alarm/lease while a running installation does not hold the lease",
         ],
     },
     Component {

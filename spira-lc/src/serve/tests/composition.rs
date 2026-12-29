@@ -431,10 +431,10 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     );
     assert_effect(
         "lease holder",
-        "writes what it would have refused to lease.log in the run directory",
+        "writes what it refuses to lease.log in the run directory",
         &mut || {
-            // A lease this process does not hold yet, or any more: the change is logged.
-            crate::lease::served::note_request(&["a-change".to_string()]);
+            // A request with no holder behind it is refused and logged.
+            let (code, _) = crate::lease::served::verb(&["outside".into(), "a push".into()]);
             let log = run.join(crate::lease::served::LOG);
             let end = Instant::now() + FAILSAFE;
             loop {
