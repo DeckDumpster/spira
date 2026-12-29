@@ -12,12 +12,35 @@
 use proc_macro::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 
 mod id;
+mod mark;
 use id::{check_id, GRAMMAR};
 
 fn compile_error(msg: &str) -> TokenStream {
     format!("compile_error!({msg:?});")
         .parse()
         .expect("compile_error tokens")
+}
+
+fn ignore_reason(tokens: &[TokenTree]) -> Option<String> {
+    tokens.windows(2).find_map(|w| match w {
+        [TokenTree::Punct(p), TokenTree::Group(g)]
+            if p.as_char() == '#' && g.delimiter() == Delimiter::Bracket =>
+        {
+            let mut inner = g.stream().into_iter();
+            match (inner.next(), inner.next(), inner.next()) {
+                (
+                    Some(TokenTree::Ident(i)),
+                    Some(TokenTree::Punct(eq)),
+                    Some(TokenTree::Literal(l)),
+                ) if i.to_string() == "ignore" && eq.as_char() == '=' => {
+                    let text = l.to_string();
+                    Some(text.trim_matches('"').to_string())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    })
 }
 
 fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
@@ -40,6 +63,10 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
         Some(TokenTree::Ident(n)) => n.to_string(),
         _ => return Err("#[test_id] applies to a fn".into()),
     };
+    let marked = match ignore_reason(&tokens[..kw]) {
+        Some(reason) => mark::marks(&reason).map_err(|e| format!("{name}: {e}"))?,
+        None => false,
+    };
     let mut out: Vec<TokenTree> = Vec::new();
     for (i, t) in tokens.into_iter().enumerate() {
         if i == kw + 1 {
@@ -48,7 +75,19 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
             out.push(t);
         }
     }
-    let inner: TokenStream = out.into_iter().collect();
+    let mut inner: TokenStream = out.into_iter().collect();
+    if marked {
+        let mut head: Vec<TokenTree> = format!("pub mod {} {{}}", mark::MODULE)
+            .parse::<TokenStream>()
+            .map_err(|_| "bad module name".to_string())?
+            .into_iter()
+            .collect();
+        head.pop();
+        let mut body: TokenStream = "use super::*;".parse().expect("use tokens");
+        body.extend(inner);
+        head.push(TokenTree::Group(Group::new(Delimiter::Brace, body)));
+        inner = head.into_iter().collect();
+    }
     let head: TokenStream = format!("mod {name} {{ use super::*; }}")
         .parse()
         .map_err(|_| "bad fn name".to_string())?;
