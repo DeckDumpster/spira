@@ -1842,6 +1842,20 @@ fn newest_touch(p: &Path, writes_only: bool) -> SystemTime {
         .unwrap_or_else(|| md.modified().unwrap_or(SystemTime::UNIX_EPOCH))
 }
 
+/// [`newest_touch`] of one of cargo's entries: a new-layout unit keeps its files a folder down.
+fn entry_touch(p: &Path, writes_only: bool) -> SystemTime {
+    let parts = if cargo_layout::is_split_unit_dir(p) {
+        children(p)
+    } else {
+        Vec::new()
+    };
+    parts
+        .iter()
+        .map(|c| newest_touch(c, writes_only))
+        .max()
+        .unwrap_or_else(|| newest_touch(p, writes_only))
+}
+
 /// When cargo last wrote in `profile`: the newest write among the unit entries it names.
 fn profile_written(profile: &Path) -> SystemTime {
     let files = children(profile).into_iter().filter(|p| !p.is_dir());
@@ -1854,7 +1868,8 @@ fn profile_written(profile: &Path) -> SystemTime {
     files
         .chain(units)
         .chain(sessions)
-        .map(|p| newest_touch(&p, true))
+        .chain(cargo_layout::split_unit_dirs(profile))
+        .map(|p| entry_touch(&p, true))
         .max()
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
@@ -1885,7 +1900,7 @@ fn remove_any(p: &Path) {
 fn remove_untouched(entries: Vec<PathBuf>, cut: SystemTime) -> u64 {
     let mut bytes = 0;
     for p in entries {
-        if newest_touch(&p, false) < cut {
+        if entry_touch(&p, false) < cut {
             bytes += crate::build::size_of(&p);
             remove_any(&p);
         }
@@ -2914,6 +2929,10 @@ mod tests {
         }
         touch_from(now, &used.join("fingerprint/dep-lib"), H, H);
         touch_from(now, &bare.join("out/libc.rlib"), H, H);
+        // Later than every folder's own stamp, so only the file can say it.
+        let later = SystemTime::now() + std::time::Duration::from_secs(100 * H);
+        touch_from(later, &used.join("fingerprint/dep-lib"), 0, 0);
+        assert_eq!(profile_written(&p), later);
         let t = trim(d.path(), now - std::time::Duration::from_secs(5 * H), now);
         assert!(
             !old.exists() && used.exists(),
