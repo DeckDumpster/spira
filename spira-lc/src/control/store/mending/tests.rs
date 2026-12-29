@@ -447,6 +447,60 @@ fn a_mend_that_must_be_reported_is_recorded_without_an_ask_and_told_to_the_conci
     assert_eq!(r.mail.sent("concierge").len(), 1, "told once");
 }
 
+#[test_id(tc9x3vb)]
+#[test]
+fn a_return_that_mends_others_records_both_or_neither_and_tells_the_concierge() {
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "600");
+    let members = format!("sp-a:{T1}:{T2}");
+    let answer = |checked: &str| {
+        let facts = format!(
+            r#"{{"changes":[{{"path":"gate/src/lib.rs","added":1,"deleted":0}}],"member_files":[],"required_checks":["crate:gate"],"checked":[{checked}]}}"#
+        );
+        r.lc(&[
+            "mending",
+            "mend",
+            "b-1",
+            "--pass",
+            "1",
+            "--suite",
+            "test-a.sh",
+            "--members",
+            &members,
+            "--facts",
+            &facts,
+            "--fences",
+            "[]",
+            "--returns",
+            "sp-abcde1",
+            "--diagnosis",
+            "bad at x/y.rs:9",
+            "--actor",
+            "mender",
+        ])
+    };
+    let tips = || r.ok(&["mending", "tips", "--batch", "b-1", "--beads", "sp-a"]);
+
+    let (rc, out) = answer("");
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("crate:gate"), "{out}");
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Mending);
+    assert_eq!(tips(), r#"{"sp-a":null}"#);
+
+    assert_eq!(answer(r#""crate:gate""#), (0, "RETURNED".into()));
+    let row = r.s.mending("b-1", 1, "test-a.sh").unwrap().unwrap().row;
+    assert_eq!(row.returned, ["sp-abcde1"]);
+    assert_eq!(row.diagnosis.as_deref(), Some("bad at x/y.rs:9"));
+    assert_eq!(tips(), format!(r#"{{"sp-a":"{T2}"}}"#));
+    let told = r.mail.sent("concierge");
+    assert!(
+        told.len() == 1 && told[0].contains(&format!("git revert --no-edit {T1}..{T2}")),
+        "{told:?}"
+    );
+}
+
 #[test_id(tzofz6i)]
 #[test]
 fn a_note_that_cannot_be_delivered_leaves_the_mend_taken_and_the_message_on_the_alarm_record() {

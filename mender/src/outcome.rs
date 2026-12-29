@@ -103,7 +103,6 @@ pub fn validate(a: &Answer) -> Result<String, String> {
         Kind::Return => match a.members.iter().find(|m| !a.round.contains(m)) {
             _ if a.members.is_empty() => Err(format!("return: name the member(s) it sends back with --member <bead>; the spec's members: {}", a.round.join(", "))),
             Some(m) => Err(format!("return: {m} is not a member of the round; the spec's members: {}", a.round.join(", "))),
-            None if a.checks.is_some() => Err("--checks belongs to mended alone".into()),
             None => Ok(d.to_string()),
         },
         _ if !a.members.is_empty() => Err("--member belongs to return alone".into()),
@@ -111,7 +110,7 @@ pub fn validate(a: &Answer) -> Result<String, String> {
             None => Err("mended: --checks must say what ran (the pack's check for each touched crate, the suites naming touched non-Rust files) and that it passed; a failing check is a return".into()),
             Some(c) => Ok(format!("{d}\nchecks: {c}")),
         },
-        _ if a.checks.is_some() => Err("--checks belongs to mended alone".into()),
+        _ if a.checks.is_some() => Err("--checks belongs to mended, or to a return that keeps fixes".into()),
         Kind::Unreached => match a.round.iter().find(|m| !names_word(d, m)) {
             Some(m) => Err(format!("unreached: the diagnosis must name every member of the round and say why its change does not reach the failing tests; {m} is not named; the spec's members: {}", a.round.join(", "))),
             None => Ok(d.to_string()),

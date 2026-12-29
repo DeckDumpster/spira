@@ -589,6 +589,14 @@ pub struct Cause<'a> {
     pub tests: &'a [&'a str],
 }
 
+/// What an outcome says beyond its kind and diagnosis.
+pub struct Said<'a> {
+    pub checks: Option<&'a str>,
+    pub members: &'a [&'a str],
+    /// A return that leaves the fixes on the other members' branches behind.
+    pub alone: bool,
+}
+
 pub fn finish(
     w: &dyn World,
     spec_path: &str,
@@ -602,8 +610,11 @@ pub fn finish(
         spec_path,
         kind,
         diagnosis,
-        checks,
-        members,
+        &Said {
+            checks,
+            members,
+            alone: false,
+        },
         &Cause::default(),
     )
 }
@@ -650,13 +661,16 @@ pub fn finish_caused(
     spec_path: &str,
     kind: &str,
     diagnosis: &str,
-    checks: Option<&str>,
-    members: &[&str],
+    said: &Said,
     cause: &Cause,
 ) -> Reply {
     let spec = load_spec(w, spec_path)?;
     let own = own_members(&spec);
-    let (kind, text, members) = answer(&spec, kind, diagnosis, checks, members, &own, cause)?;
+    let checks = said.checks;
+    let (kind, text, members) = answer(&spec, kind, diagnosis, checks, said.members, &own, cause)?;
+    if said.alone && (kind != Kind::Return || checks.is_some()) {
+        return Err("--alone belongs to a return that keeps no fix, so takes no --checks".into());
+    }
     if kind == Kind::Unreached {
         if let Some(rerun) = crate::reach::earlier_rerun(w, &spec) {
             return Err(format!("unreached: {}", rerun.refusal()));
@@ -674,9 +688,27 @@ pub fn finish_caused(
         ));
     }
     let moved = match kind {
-        Kind::Mended => moved_members(w, &spec)?,
+        Kind::Mended => {
+            let moved = moved_members(w, &spec, &[])?;
+            if moved.is_empty() {
+                return Err("mended: no member branch has moved since the round last saw it; push the fix to the member's branch first".into());
+            }
+            moved
+        }
         _ => Vec::new(),
     };
+    // A return keeps the fixes on every branch that stays; the whole answer stands or none of it.
+    let kept = if kind == Kind::Return && !said.alone && spec.merge.is_none() {
+        let leaving = probe::removal(&spec, members)?;
+        kept_fixes(w, &spec, checks, &leaving).map_err(|why| {
+            format!("return: {why}\nnothing is recorded and the failure is still yours; to send {} back without the fixes on other branches, answer with --alone", leaving.join(", "))
+        })?
+    } else {
+        None
+    };
+    if kind == Kind::Return && checks.is_some() && kept.is_none() {
+        return Err("return: --checks says what ran on the fixes a return keeps, and no other member's branch has a fix to keep".into());
+    }
     if !row.is_some_and(|r| !r["triage_ended_at"].is_null()) {
         // The machine keeps the first stamp; refusing a second must not lose the verdict.
         let _ = event(w, &spec, serde_json::json!({"TriageEnded": {"at": 0}}));
@@ -689,8 +721,12 @@ pub fn finish_caused(
             serde_json::json!({"TestOutside": {"tests": causes}}),
         )?;
     }
-    let reply = match kind {
-        Kind::Mended => mend(w, &spec, checks.unwrap_or(""), moved),
+    let reply = match (kind, kept) {
+        (Kind::Mended, _) => {
+            let mend = assemble_mend(w, &spec, checks.unwrap_or(""), moved, &[])?;
+            send_mend(w, &spec, &mend, None)
+        }
+        (_, Some(mend)) => send_mend(w, &spec, &mend, Some((members, &text))),
         _ => event(w, &spec, outcome::terminal_event(kind, &text, members)),
     }?;
     count_reviews(w, &causes);
@@ -771,14 +807,41 @@ impl lifecycle::mending::Sides for MenderSides<'_> {
     }
 }
 
+/// The fixes a return of `leaving` keeps, checked; None when no branch that stays has moved.
+fn kept_fixes(
+    w: &dyn World,
+    spec: &Spec,
+    checks: Option<&str>,
+    leaving: &[String],
+) -> Result<Option<Mend>, String> {
+    let moved = moved_members(w, spec, leaving)?;
+    if moved.is_empty() {
+        return Ok(None);
+    }
+    let without: Vec<String> = spec
+        .members
+        .iter()
+        .filter(|m| leaving.contains(&m.bead))
+        .map(|m| m.tip.clone())
+        .collect();
+    let mend = assemble_mend(w, spec, checks.unwrap_or(""), moved, &without)?;
+    let missing = lifecycle::mending::missing_checks(&mend.facts);
+    if !missing.is_empty() {
+        return Err(missing.join("; "));
+    }
+    Ok(Some(mend))
+}
+
 /// The checks the mender may claim: its `suite:` words as given, and each required `crate:` only
-/// when the row holds a green whole-crate run on a tree carrying every mended tip. A crate with
+/// when the row holds a green whole-crate run on a tree carrying every mended tip and none of
+/// `without`. A crate with
 /// none is refused, naming the command that makes the record.
 fn unrun_crates(
     w: &dyn World,
     spec: &Spec,
     required: &[String],
     tips: &[String],
+    without: &[String],
     claimed: &str,
 ) -> Result<Vec<String>, String> {
     let runs: Vec<(Vec<String>, String)> = target_row(w, spec)
@@ -795,11 +858,11 @@ fn unrun_crates(
             )
         })
         .filter(|(_, head)| {
-            !head.is_empty()
-                && tips.iter().all(|t| {
-                    w.git(&spec.repo, &["merge-base", "--is-ancestor", t, head])
-                        .is_ok()
-                })
+            let holds = |t: &String| {
+                w.git(&spec.repo, &["merge-base", "--is-ancestor", t, head])
+                    .is_ok()
+            };
+            !head.is_empty() && tips.iter().all(holds) && !without.iter().any(holds)
         })
         .collect();
     let mut checked: Vec<String> = claimed
@@ -831,8 +894,13 @@ fn unrun_crates(
             format!("{dir}: {}", crate::pack::whole_crate_command(&name))
         })
         .collect();
+    let apart = if without.is_empty() {
+        ""
+    } else {
+        " and without the returned members"
+    };
     Err(format!(
-        "mended: no green whole-crate run (unit and integration) of the mended tips is on record for {}; on a committed tree with the mend merged, run:\n{}",
+        "no green whole-crate run (unit and integration) of the mended tips{apart} is on record for {}; on a committed tree with the mend merged{apart}, run:\n{}",
         lacking.join(", "),
         commands.join("\n")
     ))
@@ -854,10 +922,22 @@ fn package_name(w: &dyn World, repo: &str, rev: &str, dir: &str) -> Option<Strin
         })
 }
 
-/// Each member whose branch moved, as `(bead, recorded tip, branch head)`. An answer refused here
-/// is the mender's to correct: nothing is recorded and the row stays open.
-fn moved_members(w: &dyn World, spec: &Spec) -> Result<Vec<(String, String, String)>, String> {
-    let beads: Vec<&str> = spec.members.iter().map(|m| m.bead.as_str()).collect();
+/// Each member outside `skip` whose branch moved, as `(bead, recorded tip, branch head)`. An
+/// answer refused here is the mender's to correct: nothing is recorded and the row stays open.
+fn moved_members(
+    w: &dyn World,
+    spec: &Spec,
+    skip: &[String],
+) -> Result<Vec<(String, String, String)>, String> {
+    let members: Vec<_> = spec
+        .members
+        .iter()
+        .filter(|m| !skip.contains(&m.bead))
+        .collect();
+    if members.is_empty() {
+        return Ok(Vec::new());
+    }
+    let beads: Vec<&str> = members.iter().map(|m| m.bead.as_str()).collect();
     let recorded: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&lc_ok(
         w,
         &[
@@ -871,7 +951,7 @@ fn moved_members(w: &dyn World, spec: &Spec) -> Result<Vec<(String, String, Stri
     )?)
     .map_err(|e| format!("spira-lc mending tips: {e}"))?;
     let mut moved = Vec::new();
-    for m in &spec.members {
+    for m in members {
         let current = recorded
             .get(&m.bead)
             .and_then(|t| t.as_str())
@@ -921,15 +1001,24 @@ fn moved_members(w: &dyn World, spec: &Spec) -> Result<Vec<(String, String, Stri
         }
         moved.push((m.bead.clone(), current, tip));
     }
-    if moved.is_empty() {
-        return Err("mended: no member branch has moved since the round last saw it; push the fix to the member's branch first".into());
-    }
     Ok(moved)
 }
 
-/// Takes each member's branch head as its mended tip and hands the machine the facts to
-/// assess; the machine, not the mender, decides whether the mend is taken.
-fn mend(w: &dyn World, spec: &Spec, checks: &str, moved: Vec<(String, String, String)>) -> Reply {
+/// The moves of a mend and the facts the machine assesses them on.
+struct Mend {
+    moves: Vec<String>,
+    facts: lifecycle::mending::MendFacts,
+    fences: Vec<String>,
+}
+
+/// Takes each member's branch head as its mended tip.
+fn assemble_mend(
+    w: &dyn World,
+    spec: &Spec,
+    checks: &str,
+    moved: Vec<(String, String, String)>,
+    without: &[String],
+) -> Result<Mend, String> {
     let mut moves = Vec::new();
     let mut changes: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
     let mut required: Vec<String> = Vec::new();
@@ -973,7 +1062,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, moved: Vec<(String, String, St
     }
     required.sort();
     required.dedup();
-    let checks = unrun_crates(w, spec, &required, &mended_tips, checks)?;
+    let checks = unrun_crates(w, spec, &required, &mended_tips, without, checks)?;
     let mut member_files = Vec::new();
     for m in &spec.members {
         member_files.extend(
@@ -1005,6 +1094,21 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, moved: Vec<(String, String, St
         checked: checks,
         hand: None,
     };
+    Ok(Mend {
+        moves,
+        facts,
+        fences,
+    })
+}
+
+/// Hands the machine the facts to assess; it, not the mender, decides whether the mend is taken.
+/// `returning` sends members back in the same step, with the diagnosis.
+fn send_mend(w: &dyn World, spec: &Spec, mend: &Mend, returning: Option<(&[&str], &str)>) -> Reply {
+    let Mend {
+        moves,
+        facts,
+        fences,
+    } = mend;
     let (members, facts, fences) = (
         moves.join(","),
         serde_json::to_string(&facts).map_err(|e| e.to_string())?,
@@ -1023,6 +1127,10 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, moved: Vec<(String, String, St
         "--actor",
         ACTOR,
     ]);
+    let returned = returning.map(|(ids, why)| (ids.join(","), why));
+    if let Some((ids, why)) = &returned {
+        args.extend(["--returns", ids, "--diagnosis", why]);
+    }
     lc_ok(w, &args)
 }
 
@@ -1071,6 +1179,18 @@ mod tests {
                 "content show sp-b".into(),
                 (0, r#"[{"id":"sp-b","labels":[]}]"#.into()),
             );
+            for beads in ["sp-a", "sp-b", "sp-a,sp-b"] {
+                f.lc_answers.insert(
+                    format!("mending tips --batch r-9 --beads {beads}"),
+                    (0, "{}".into()),
+                );
+            }
+            for (id, tip) in [("sp-a", "aaa"), ("sp-b", "bbb")] {
+                f.git_out.insert(
+                    format!("rev-parse --verify refs/heads/spira/{id}^{{commit}}"),
+                    tip.into(),
+                );
+            }
             f.git_out.insert(
                 "diff --name-only main...aaa".into(),
                 "spira/lib.sh\n".into(),
@@ -1854,7 +1974,12 @@ mod tests {
             name: Some("test-outside"),
             tests,
         };
-        finish_caused(w, "spec", kind, diagnosis, None, members, &cause)
+        let said = Said {
+            checks: None,
+            members,
+            alone: false,
+        };
+        finish_caused(w, "spec", kind, diagnosis, &said, &cause)
     }
 
     fn cause_event(w: &Fake) -> Vec<String> {
@@ -1933,16 +2058,12 @@ mod tests {
             name: Some("test-outside"),
             tests: &["t-clean"],
         };
-        finish_caused(
-            &w,
-            "spec",
-            "mended",
-            "fixed",
-            Some("crate:mender"),
-            &[],
-            &cause,
-        )
-        .unwrap();
+        let said = Said {
+            checks: Some("crate:mender"),
+            members: &[],
+            alone: false,
+        };
+        finish_caused(&w, "spec", "mended", "fixed", &said, &cause).unwrap();
         assert_eq!(cause_event(&w).len(), 1);
         assert_eq!(w.counts.borrow().len(), 1);
     }
@@ -2373,6 +2494,62 @@ mod tests {
         );
     }
 
+    #[test_id(th5p1ge)]
+    #[test]
+    fn a_return_keeps_the_checked_fix_of_a_staying_member_unless_it_is_sent_alone() {
+        let world = |holds_returned: bool| {
+            let mut w = with_runs(mend_world(), whole_run("h1"));
+            w.git_out
+                .insert("merge-base --is-ancestor a2 h1".into(), String::new());
+            if holds_returned {
+                w.git_out
+                    .insert("merge-base --is-ancestor bbb h1".into(), String::new());
+            }
+            w
+        };
+        let send = |w: &Fake, alone: bool| {
+            let said = Said {
+                checks: None,
+                members: &["sp-b"],
+                alone,
+            };
+            let why = "wrong approach at spira/lib.sh:12";
+            finish_caused(w, "spec", "return", why, &said, &Cause::default())
+        };
+
+        let w = world(false);
+        send(&w, false).unwrap();
+        let last = w.lc_calls().pop().unwrap();
+        assert!(
+            last.starts_with("lc mending mend ")
+                && last.contains("--members sp-a:aaa:a2 ")
+                && last.ends_with("--returns sp-b --diagnosis wrong approach at spira/lib.sh:12"),
+            "{last}"
+        );
+
+        // The only green run is of a tree still holding the returned member.
+        let w = world(true);
+        let err = send(&w, false).unwrap_err();
+        assert!(
+            err.contains("without the returned members") && err.contains("--alone"),
+            "{err}"
+        );
+        assert!(
+            !w.lc_calls()
+                .iter()
+                .any(|c| c.contains("mending event") || c.starts_with("lc mending mend ")),
+            "{:?}",
+            w.lc_calls()
+        );
+
+        send(&w, true).unwrap();
+        let last = w.lc_calls().pop().unwrap();
+        assert!(
+            last.contains("mending event") && last.contains("\"Return\""),
+            "{last}"
+        );
+    }
+
     #[test_id(tq4z4gi)]
     #[test]
     fn a_mended_outcome_with_no_moved_branch_sends_no_mend() {
@@ -2451,7 +2628,9 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{kind}: {e}"));
             let last = w.lc_calls().pop().unwrap();
             let sent = match kind {
-                "mended" => "lc mending mend r-9 --pass 3 --suite test-x.sh --members sp-a:aaa:a2 ",
+                "mended" | "return" => {
+                    "lc mending mend r-9 --pass 3 --suite test-x.sh --members sp-a:aaa:a2 "
+                }
                 _ => "lc mending event ",
             };
             assert!(last.starts_with(sent), "{kind}: {last}");
