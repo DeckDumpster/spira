@@ -7,6 +7,10 @@
 #[macro_use]
 extern crate spira_test_id;
 
+// Only the macOS code uses these; `otel-binaries` requires the dependency on every platform.
+#[cfg(not(target_os = "macos"))]
+use {spira_config as _, spira_otel as _};
+
 #[cfg(target_os = "macos")]
 mod calendar;
 #[cfg(target_os = "macos")]
