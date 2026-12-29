@@ -4,7 +4,7 @@
 use crate::answers;
 use crate::margin_comments as margin;
 use crate::submission_provision as provision;
-use deciders::{incident_alarms, mail_answers as mail_reconcile};
+use deciders::mail_answers as mail_reconcile;
 
 use crate::alert;
 use crate::env::Env;
@@ -124,17 +124,11 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::publish::ARCHIVE_NOTES, |env, input, _| {
         mail::archive_notes(env, input)
     }),
-    (deciders::incident_probe::SEND, |env, input, _| {
-        crate::incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
-    }),
     (deciders::watch_throughput::FILE, |_, input, _| {
         crate::throughput::file(input)
     }),
     (deciders::watch_throughput::CLOSE, |_, input, _| {
         crate::throughput::close(input)
-    }),
-    (incident_alarms::PAGE, |env, input, _| {
-        mail::alarm(env, input)
     }),
     (mail_reconcile::OBSERVE, |env, input, _| {
         answers::observe(env, input)

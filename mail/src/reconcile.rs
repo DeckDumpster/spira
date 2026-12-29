@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::lc;
 use crate::maildir;
 use crate::message;
-use crate::sendmail::{first_paragraph, whole_body};
+use crate::sendmail::{find_message_by_id, first_paragraph, whole_body};
 
 pub const WINDOW_S: u64 = 3 * 86_400;
 
@@ -132,10 +132,11 @@ pub struct Pending {
 }
 
 /// Every reply in `mail_root`'s mailboxes younger than [`WINDOW_S`] whose ledger under
-/// `state_dir` is not `complete`: `new/` before `cur/`, one per Message-ID.
+/// `state_dir` is not `complete`: `new/` before `cur/`, one per Message-ID. Of the archive it
+/// reads only the replies `tidy::archive` set aside.
 pub fn pending(mail_root: &Path, state_dir: &Path, now_s: u64) -> Vec<Pending> {
     pending_with(mail_root, state_dir, now_s, &mut |p| {
-        fs::read_to_string(p).ok()
+        maildir::read_text(p).ok()
     })
 }
 
@@ -161,25 +162,6 @@ fn text_of(
     t
 }
 
-/// Message-ID → the original `find_message_by_id` would return, over `files` in its order.
-fn original_index(
-    files: &[PathBuf],
-    now_s: u64,
-    cache: &mut TextCache,
-    read: &mut dyn FnMut(&Path) -> Option<String>,
-) -> std::collections::HashMap<String, Orig> {
-    let mut index = std::collections::HashMap::new();
-    for f in files {
-        let in_window = now_s.saturating_sub(maildir::mtime_secs(f)) <= WINDOW_S;
-        let text = text_of(f, in_window, cache, read).unwrap_or_default();
-        let id = strip_angle_brackets(&message::header_ci_before_blank(&text, "message-id"));
-        if !id.is_empty() {
-            index.entry(id).or_insert_with(|| Orig::read(&text));
-        }
-    }
-    index
-}
-
 fn pending_with(
     mail_root: &Path,
     state_dir: &Path,
@@ -198,11 +180,15 @@ fn pending_with(
     let mut files = vec![];
     for sub in ["new", "cur"] {
         for mbox in &mailboxes {
-            files.extend(maildir::sorted_entries(&mail_root.join(mbox).join(sub)));
+            let folder = match (mbox.as_str(), sub) {
+                ("archive", "new") => continue,
+                ("archive", _) => crate::tidy::RECENT_REPLIES,
+                _ => sub,
+            };
+            files.extend(maildir::sorted_entries(&mail_root.join(mbox).join(folder)));
         }
     }
     let mut cache = TextCache::new();
-    let mut index: Option<std::collections::HashMap<String, Orig>> = None;
     for f in &files {
         if now_s.saturating_sub(maildir::mtime_secs(f)) > WINDOW_S {
             continue;
@@ -237,10 +223,10 @@ fn pending_with(
         let orig = if in_reply_to.is_empty() {
             None
         } else {
-            index
-                .get_or_insert_with(|| original_index(&files, now_s, &mut cache, read))
-                .get(&in_reply_to)
-                .cloned()
+            find_message_by_id(mail_root, &in_reply_to).and_then(|path| {
+                let in_window = now_s.saturating_sub(maildir::mtime_secs(&path)) <= WINDOW_S;
+                text_of(&path, in_window, &mut cache, read).map(|t| Orig::read(&t))
+            })
         };
         let mut para = first_paragraph(&text);
         let mut body = whole_body(&text);
@@ -289,7 +275,7 @@ mod tests {
     use super::*;
     use crate::bead::fake::FakeBd;
     use crate::bead::BdOut;
-    use crate::sendmail::{find_message_by_id, sendmail};
+    use crate::sendmail::sendmail;
 
     struct Fx {
         d: testkit::TempDir,
@@ -528,7 +514,7 @@ mod tests {
         };
         for (mbox, sub, subject) in [("a", "cur", "from-a-cur"), ("b", "new", "from-b-new")] {
             fs::create_dir_all(root.join(mbox).join(sub)).unwrap();
-            fs::write(root.join(mbox).join(sub).join("m1"), msg(subject)).unwrap();
+            fs::write(root.join(mbox).join(sub).join("dup"), msg(subject)).unwrap();
         }
         fx.reply("dup", "r1", "yes");
         let got = fx.pending();
@@ -538,9 +524,26 @@ mod tests {
         assert!(first.starts_with(root.join("b")));
     }
 
+    #[test_id(tq7m3xd)]
+    #[test]
+    fn a_reply_archived_before_it_was_applied_is_still_pending() {
+        let fx = Fx::new();
+        let q = fx.question("concierge", "");
+        fx.reply(&q, "r1", "yes");
+        let inbox = fx.root().join("concierge");
+        let replies: Vec<PathBuf> = ["new", "cur"]
+            .iter()
+            .flat_map(|sub| maildir::sorted_entries(&inbox.join(sub)))
+            .collect();
+        assert_eq!(crate::tidy::archive(&fx.root(), &replies), Ok(2));
+        let got = fx.pending();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].key, "r1@spira");
+    }
+
     #[test_id(tv7u2ih)]
     #[test]
-    fn an_original_older_than_the_window_is_found_by_the_index_walk_and_read_once() {
+    fn an_original_older_than_the_window_is_found_by_its_name_and_read_once() {
         let fx = Fx::new();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

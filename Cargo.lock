@@ -425,6 +425,7 @@ dependencies = [
  "ctx-meter",
  "file-watch",
  "hel",
+ "inotify",
  "jiff 0.2.46",
  "libc",
  "mail",
@@ -1522,13 +1523,9 @@ dependencies = [
 name = "incident-pure"
 version = "0.1.0"
 dependencies = [
- "desired-state-pure",
- "reconciler-pure",
+ "decider",
  "round-codes",
  "serde",
- "serde_json",
- "sha2",
- "spira-test-id",
 ]
 
 [[package]]
@@ -1600,7 +1597,6 @@ dependencies = [
  "toml",
  "tsd",
  "unit-run",
- "watchdog",
  "workspace-members",
 ]
 
@@ -1915,6 +1911,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "spira-config",
  "spira-test-id",
  "testkit",
  "ureq",
@@ -2737,7 +2734,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "ureq",
- "watchdog",
  "webpki-roots 0.26.11",
 ]
 
@@ -3732,7 +3728,7 @@ dependencies = [
 
 [[package]]
 name = "spira-test-id"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "spira-test-support"
@@ -4622,22 +4618,6 @@ dependencies = [
  "testkit",
  "tsd",
  "watcher-pure",
-]
-
-[[package]]
-name = "watchdog"
-version = "0.1.0"
-dependencies = [
- "runtime",
- "serde",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-test-id",
- "system-paths",
- "testkit",
- "tsd",
 ]
 
 [[package]]

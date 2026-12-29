@@ -27,12 +27,8 @@ pub fn unit_name(base: &str, kind: &str, instance: &str) -> String {
 }
 
 /// The installed names of the timers `install`'s manifest ships.
-pub fn shipped_timers(instance: &str) -> [String; 3] {
-    [
-        "lc-backup.timer".into(),
-        "lc-backup-drill.timer".into(),
-        unit_name("watchdog", "timer", instance),
-    ]
+pub fn shipped_timers() -> [String; 2] {
+    ["lc-backup.timer".into(), "lc-backup-drill.timer".into()]
 }
 
 /// `spira_unit <base> <kind> <instance> <systemctl>` -> the unit name this installation

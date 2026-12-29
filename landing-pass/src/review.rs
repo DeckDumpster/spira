@@ -15,7 +15,7 @@ pub fn start(repo: &str, bead: &str, tip: &str) -> Result<(), String> {
     }
     let gate = spira_config::release_env::tool("gate")?;
     let cutoff = spira_config::process::cfg(CUTOFF_KEY)?;
-    let mut child = bounded_for(&gate, &cutoff)
+    let mut child = bounded_for(&gate, &process_bound(&cutoff)?)
         .kill_tree()
         .args(["test-review-run", repo, bead, tip])
         .stdin(Stdio::null())
@@ -25,6 +25,15 @@ pub fn start(repo: &str, bead: &str, tip: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot start {gate}: {e}"))?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// The review process's own bound, in `bounded_for`'s grammar, from the configured cutoff.
+fn process_bound(cutoff: &str) -> Result<String, String> {
+    let secs: u64 = cutoff
+        .trim()
+        .parse()
+        .map_err(|e| format!("{CUTOFF_KEY} is not a number of seconds: {e}"))?;
+    Ok(record::process_bound_secs(secs).to_string())
 }
 
 /// Counts `test_review_sendbacks_landed` when `bead` landed with its newest review still standing as a send-back.
@@ -66,8 +75,8 @@ pub fn look(bead: &str, tip: &str) -> Option<Record> {
 pub trait Watch {
     fn look(&self) -> Option<Record>;
     fn now(&self) -> u64;
-    /// Returns when the review's end is announced, or after `within`.
-    fn until_ended(&self, within: Duration);
+    /// Returns when an end of the review after `since` is announced, or after `within`.
+    fn until_ended(&self, since: u64, within: Duration);
 }
 
 /// The review once it has ended, or at `until`.
@@ -81,7 +90,7 @@ pub fn wait_on(w: &dyn Watch, until: u64) -> Option<Record> {
     if rec.state == record::State::Ended || now >= until {
         return Some(rec);
     }
-    w.until_ended(Duration::from_secs(until - now));
+    w.until_ended(rec.started, Duration::from_secs(until - now));
     w.look()
 }
 
@@ -108,10 +117,13 @@ impl Watch for Broker<'_> {
     fn now(&self) -> u64 {
         gate::test_review::now_secs()
     }
-    fn until_ended(&self, within: Duration) {
+    fn until_ended(&self, since: u64, within: Duration) {
         let topic = spira_pub::topics::test_review_end(self.bead, self.tip);
         match mirror() {
-            Ok(m) => drop(m.wait_for(within, |v| v.contains_key(&topic))),
+            // The retained end of an earlier session of this tip must not wake it.
+            Ok(m) => drop(m.wait_for(within, |v| {
+                v.get(&topic).is_some_and(|end| ended_after(end, since))
+            })),
             Err(e) => {
                 eprintln!("landing-pass: the review's end is not heard: {e}");
                 std::thread::sleep(within);
@@ -120,12 +132,20 @@ impl Watch for Broker<'_> {
     }
 }
 
+fn ended_after(announced: &[u8], since: u64) -> bool {
+    serde_json::from_slice::<serde_json::Value>(announced)
+        .ok()
+        .and_then(|v| v["at"].as_u64())
+        .is_some_and(|at| at > since)
+}
+
 pub fn end(bead: &str, tip: &str, by: EndedBy) {
     let Ok(run) = spira_config::process::cfg("SPIRA_RUN") else {
         return;
     };
     let verdict = gate::test_review::verdict::Verdict::None(match by {
         EndedBy::Pass => "the gate passed before the review ended".into(),
+        EndedBy::Died => "its review ran past its limit".into(),
         _ => "the review was cut at its cutoff".into(),
     });
     record::finish(
@@ -199,7 +219,7 @@ mod tests {
         fn now(&self) -> u64 {
             self.now.get()
         }
-        fn until_ended(&self, within: Duration) {
+        fn until_ended(&self, _since: u64, within: Duration) {
             self.waits.borrow_mut().push(within);
             if self.ends_during_wait {
                 if let Some(r) = self.record.borrow_mut().as_mut() {
@@ -230,6 +250,22 @@ mod tests {
         older.started = 30;
         record::write(dir.path(), &older).unwrap();
         assert_eq!(landed_send_backs(dir.path(), "sp-a"), 1);
+    }
+
+    #[test_id(trvw2pb)]
+    #[test]
+    fn the_review_process_outlives_a_slow_preparation_and_both_asks() {
+        let bound: u64 = process_bound("90").unwrap().parse().unwrap();
+        assert!(bound > (90 + record::GRACE_SECS) + 2 * 90, "{bound}");
+        assert!(process_bound("soon").is_err());
+    }
+
+    #[test_id(trvw1at)]
+    #[test]
+    fn the_announced_end_of_an_earlier_session_does_not_wake_the_wait_for_a_later_one() {
+        assert!(!ended_after(br#"{"at":100}"#, 100));
+        assert!(ended_after(br#"{"at":101}"#, 100));
+        assert!(!ended_after(b"{}", 0));
     }
 
     #[test_id(tpuj9gq)]

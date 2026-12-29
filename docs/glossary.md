@@ -5,8 +5,6 @@ that explains the term. Where a word has more than one meaning, the senses are n
 reading order see [concepts](concepts.md); for how they fit on one machine see
 [architecture](architecture.md).
 
-- **Absent / wedged**: the watchdog's two unhealthy verdicts: the scheduler's unit is not running; it runs
-  but turns have stopped. [watchdog](../watchdog/README.md)
 - **Absolve**: the break-glass clearing of a red recorded against a tip that was wrongly blamed; it demands
   the checks run and the tip they ran on. [queue](../queue/README.md)
 - **Acceptance**: installing a release on a clean machine and carrying one bead from call to landing with a
@@ -316,7 +314,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   under `runtime/` in the control store. [runtime](components/runtime.md)
 - **Jump (on open)**: advancing the store's head by 1,000 at each open so no revision is issued twice after
   a power cut. [state-store-sqlite](../state-store-sqlite/README.md)
-- **Keep list**: the units a world stop never stops: the scheduler, the stores and the watchdog.
+- **Keep list**: the units a world stop never stops: the scheduler and the stores.
   [spira-world](../spira-world/README.md)
 - **Key registry**: `spira/conf.d/` and `conf.toml.d/`, one file per configuration key; a key no file
   declares does not exist. [spira-config](../spira-config/README.md)
@@ -633,8 +631,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [testenv](../testenv/README.md)
 - **Watch**: a bounded long-poll on the store returning the events after a revision, or a progress
   revision. [stores](components/stores.md)
-- **Watchdog**: the program on a timer, outside the loop, that restarts the scheduler when it is absent or
-  wedged and pages after two starts. [watchdog](../watchdog/README.md)
 - **Watcher**: a scheduler task that observes one condition and publishes it.
   [runtime tasks](components/runtime-tasks.md)
 - **Wide event**: one structured log record per unit of work, carrying every attribute and the duration.

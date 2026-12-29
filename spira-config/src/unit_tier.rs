@@ -1,5 +1,5 @@
 //! The unit and integration tiers' cargo invocations, defined once: the round runs them with
-//! `--workspace` under its `unittest` profile, the gate with `-p <crate>…` under `dev`.
+//! `--workspace`, the gate with `-p <crate>…`, both under `dev` so a gate can take the round's build.
 //!
 //! Each tier is a literal-producing macro (the round's remote script is a `concat!`) and a
 //! `fn` giving the same words for a caller whose profile is optional; a test holds the two equal.
@@ -82,6 +82,23 @@ macro_rules! unit_tier_config_printf {
     () => {
         "experimental = [\"wrapper-scripts\"]\\n[profile.default]\\nslow-timeout = { period = \"%ss\", terminate-after = %s }\\nstatus-level = \"skip\"\\n"
     };
+}
+
+/// The module a test marked `#[ignore = "needs nested containers"]` is listed under, between its
+/// name and its id (`spira-test-id` puts it there).
+#[macro_export]
+macro_rules! nested_containers_module {
+    () => {
+        "needs_nested_containers"
+    };
+}
+
+/// The name of a marked test: the segment before [`nested_containers_module!`] in a listed `name`.
+pub fn nested_containers_name(name: &str) -> Option<&str> {
+    let mut segments = name.rsplit("::").skip(1);
+    (segments.next()? == nested_containers_module!())
+        .then(|| segments.next())
+        .flatten()
 }
 
 /// How many times the deadline nextest's own wall-clock timer is set past the one `stall-capture`

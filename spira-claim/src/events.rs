@@ -161,6 +161,7 @@ pub fn classify(cause: &str) -> ReturnClass {
         || lc.starts_with("rebase")
         || lc.starts_with("no-rebase")
         || lc.contains("stale")
+        || lc == "stack-missing"
         || lc.starts_with("base_withdrawn")
     {
         return ReturnClass::RebaseReturn;

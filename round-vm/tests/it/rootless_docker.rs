@@ -671,13 +671,14 @@ mod check_containers {
     }
 
     /// A directory the daemon, outside the test sandbox, can mount: the sandbox's `/tmp` is its
-    /// own, the build directory is not.
+    /// own, the profile directory is not. Its parent is read-only there when `target/debug` is a
+    /// link out of the checkout.
     pub(super) struct Shared(pub(super) PathBuf);
 
     impl Shared {
         pub(super) fn path(run: &str) -> PathBuf {
-            let target = std::env::current_exe().unwrap();
-            target.ancestors().nth(3).unwrap().join(run)
+            let exe = std::env::current_exe().unwrap();
+            exe.ancestors().nth(2).unwrap().join(run)
         }
 
         pub(super) fn new(run: &str) -> Shared {

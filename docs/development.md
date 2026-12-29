@@ -16,7 +16,7 @@ are documented in groups under `docs/components/`.
 | Configuration and releases | `spira-config`, `release`, `install`, `doctor`, `skew`, `repo-contract`. | [configuration-and-releases](components/configuration-and-releases.md) |
 | Stores | The control store's contract, engine, client and projection; planning-store durability; `loom`. | [stores](components/stores.md) |
 | Lifecycle | The state machines, the one program that applies them, and the guard against other paths. | [lifecycle](components/lifecycle.md) |
-| Runtime | The scheduler's contract and host, the watchdog, `world`, `dwarves`, `slay`, `ctrl`. | [runtime](components/runtime.md) |
+| Runtime | The scheduler's contract and host, `world`, `dwarves`, `slay`, `ctrl`. | [runtime](components/runtime.md) |
 | Runtime tasks | The catalogue of jobs the scheduler hosts. | [runtime-tasks](components/runtime-tasks.md) |
 | Dwarves and work | `dwarf`, `work`, `bead`, claim order, the planner, the tending personas. | [dwarves-and-work](components/dwarves-and-work.md) |
 | Gates and tests | `gate`, `testenv`, `test-registry`, `test-plan`, `spira-lint`. | [gates-and-tests](components/gates-and-tests.md) |
@@ -118,13 +118,12 @@ It belongs to whoever runs the harness. No shared repository holds it, and no be
 ## Building
 
 `make build` runs `cargo build --release --workspace`; `spira/build-tarball.sh build --workspace .` then packages a release tarball. The workspace
-manifest defines three profiles that matter:
+manifest defines two profiles that matter:
 
 | Profile | Used for | Settings |
 |---|---|---|
 | `release` | Programs that ship in a release. | Optimisation level 2, no link-time optimisation, 16 codegen units, so the link is a plain linker pass over cached objects. |
-| `unittest` | Test builds in a gate or round. | Inherits `release`; the workspace's own crates are unoptimised, dependencies stay at level 2 so their objects are shared with the release build. |
-| `dev` | A developer's own builds and the gate's tools. | Line-table debug info only; `spira-lint`, `lifecycle-guard` and their parsers are optimised because every gate runs them over the whole tree. |
+| `dev` | Test builds in a gate or round, a developer's own builds and the gate's tools. | No debug info; dependencies are optimised, and so are `spira-lint`, `lifecycle-guard` and their parsers, which every gate runs over the whole tree. One profile for gates and rounds, so a gate can start from a round's build. |
 
 **The leased build directory.** Builds do not share one `target/`. A dwarf session, a gate and a round each
 lease an owned directory and use it as `CARGO_TARGET_DIR`:
@@ -366,7 +365,7 @@ same; exit 2 is a refusal that a retry cannot fix.
 3. Where the default is wrong, say so: `X-Spira-StartWhenChanged=<paths>` starts a oneshot when its paths
    change, and `# first-run: skip <reason>` keeps a oneshot from running after each activation. Every
    activation restarts every running long-lived service; there is no opt-out.
-4. Prefer a scheduler task to a timer. Only the backup pair and the watchdog are timers.
+4. Prefer a scheduler task to a timer. Only the backup pair are timers.
 
 `units-install --render` prints
 what a template renders to, and `units-install --list-manifest` what the manifest holds. Code refers to an

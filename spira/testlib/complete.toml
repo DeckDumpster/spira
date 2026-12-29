@@ -350,6 +350,7 @@ loom_cache_s = "15"
 loom_ready_grace = "20"
 ready_scheduler_wait_s = "60"
 mail = "/fixture/userhome/spira/run/mail"
+mail_archive_keep = "7776000"
 mail_index = "/fixture/userhome/spira/run/mail/index"
 mail_kinds = "/fixture/userhome/spira/spira-releases/current/spira/mail/kinds"
 mail_mute = true

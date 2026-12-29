@@ -671,3 +671,29 @@ fn an_amend_patches_the_cover_and_source_and_a_thread_carried_off_its_lines_read
     assert_eq!(changed, [false, true, true]);
     assert_eq!(served.join().unwrap().0, Vec::<String>::new());
 }
+
+#[test_id(tmg5x2e)]
+#[test]
+fn with_a_lease_and_no_lc_serve_a_write_is_refused_and_a_read_still_goes() {
+    let dir = TempDir::new("margin-lease");
+    let toml = spira_config::process::fixture_toml(
+        dir.path(),
+        &[
+            ("SPIRA_LEASE_URL", "s3://b/lease/active.json"),
+            (
+                "SPIRA_LC_SOCKET",
+                dir.path().join("no.sock").to_str().unwrap(),
+            ),
+        ],
+    );
+    let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
+    let ran = spira_config::process::with_fresh(|| {
+        let (base, served) = serve_once("{}");
+        let m = client(&dir, &base);
+        let refused = m.close("c1").unwrap_err();
+        assert!(refused.contains("outside change not made"), "{refused}");
+        let _ = m.collection("c1");
+        assert!(served.join().unwrap().starts_with("GET "));
+    });
+    ran.unwrap();
+}

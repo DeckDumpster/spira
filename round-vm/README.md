@@ -47,9 +47,10 @@ Flags of `run`:
 | `--only STEP` | after set-up run that one step whole and nothing else |
 | `--place host` | run on this host or not at all; `host` is the only value, and any other is a usage error; refused for a repository that names a round executor |
 
-The integration tiers leave out the tests `testenv/container-tests.txt` lists. The round then runs them all
-with `testenv --runner container --tests <names>`, as part of its integration step: a failure makes that step
-red, and a run that judged none of them ends the pass with exit 3.
+The integration tiers leave out the tests marked `#[ignore = "needs nested containers"]`; the mark is enough,
+and their names are read from the tiers' skip lines. The round then runs them all with
+`testenv --runner container --nested-containers <names> --tests <names>`, as part of its integration step: a failure makes
+that step red, and a run that judged none of them, found none marked, or found one name marked twice ends the pass with exit 3.
 
 Exit codes of `run`:
 
@@ -357,9 +358,14 @@ checkout, build target and results. A round that ends stops only the pass it sta
 Each pass, on the host or in a VM, starts its own cache server at a port of its own (see
 [the worker](#the-worker)) and stops it when it ends, so passes on one host never use or stop one another's.
 
+A harness pass on the host builds `target/debug` and `target/spawn-tally` under the gate target root, so that a
+green one's build can be kept for the landing (see [`gate`](../gate/README.md), `gate prebuild`). Such a pass also runs
+`gate spawn-tally --all`, so the clippy build handed on covers every crate. A green pass
+on a VM or an executor keeps only the reason there is none.
+
 The home is kept bounded while the slot is held. Before and after the pass, `host::reclaim` removes
 `round-scratch`, `attr`, `attr-results` and `attr-target`; the warm `round-work/target`, `round-resume` and
-`round-releases` stay. After the unit-test build the script deletes from `target/unittest` every
+`round-releases` stay. After the unit-test build the script deletes from `target/debug` every
 artifact the build no longer names (files in `deps/`; since cargo 1.100, whole units under `build/`,
 build scripts' excepted), because cargo never removes a superseded artifact itself; a listing
 that fails or is empty deletes nothing and never changes the verdict.

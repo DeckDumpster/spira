@@ -1,25 +1,20 @@
-//! A condition as one retained value on `alarm/<reference>` until it ends, never a bead: what
-//! `incident alarm` raises and what every event of the home incident lane is held as.
-//! The state file holds, per reference, when it was last noted and first raised, the title it was
-//! first raised with, how many times it recurred, whether it paged, and how it ends.
+//! The clearing of what was held as `alarm/<reference>`: nothing holds a new one. The state file
+//! lists the references still held, and a clear forgets one.
 
 use std::path::Path;
 
-use serde_json::json;
 use spira_pub::report::Reporter;
 use spira_pub::{topics, Ended};
 
-use crate::intake::{self, note_of, now_epoch, record_attempt, with_incident_lock};
-use crate::ports::{Clock, Mailer};
-use crate::run::iso_now_public;
-
-pub const REMINDER_S: i64 = 86_400;
-
-/// How a condition declared with no detector is held: it ends after a quiet [`REMINDER_S`].
-pub const ENDS_WHEN_QUIET: &str = "quiet";
+use crate::intake::{self, with_incident_lock};
 
 /// The reference of a state row, the retained value's topic and the file it is kept in.
 pub const STATE_FILE: &str = "incident-alarms.tsv";
+
+pub const REMINDER_S: i64 = 86_400;
+
+/// How a condition declared with no detector ended: after a quiet [`REMINDER_S`].
+pub const ENDS_WHEN_QUIET: &str = "quiet";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
@@ -104,37 +99,6 @@ pub fn standing(state: &str) -> Vec<Standing> {
         .collect()
 }
 
-/// The state after seeing `reference` at `now`, and whether to write a note. A reference already
-/// held counts one recurrence. Unrelated rows are kept.
-pub fn decide(state: &str, reference: &str, now: i64) -> (bool, String) {
-    let mut rows = rows(state);
-    let due = match rows.iter_mut().find(|r| r.reference == reference) {
-        Some(r) => {
-            r.count = r.count.saturating_add(1);
-            r.seen = now;
-            let due = now - r.noted >= REMINDER_S;
-            if due {
-                r.noted = now;
-            }
-            due
-        }
-        None => {
-            rows.push(Row {
-                reference: reference.to_string(),
-                noted: now,
-                since: now,
-                text: String::new(),
-                count: 0,
-                seen: now,
-                paged: false,
-                ends: String::new(),
-            });
-            true
-        }
-    };
-    (due, render(&rows))
-}
-
 fn publisher(reporter: &Reporter) -> Result<spira_pub::Publisher, spira_pub::PubError> {
     reporter.publisher_ended(Ended::Clears, topics::ALARMS)
 }
@@ -154,128 +118,6 @@ impl Retain for Reporter {
 
 pub fn topic(reference: &str) -> String {
     format!("alarm/{}", spira_pub::segment(reference))
-}
-
-/// The held row after one raise.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Tally {
-    /// Newly noted, or the reminder interval passed.
-    pub due: bool,
-    pub count: u32,
-    pub since: i64,
-    pub paged: bool,
-    pub title: String,
-}
-
-/// Raises `reference` on its topic. A due one is remembered only once the broker has taken it,
-/// so the raiser tries again; one not due is published again, so a broker that missed it is told.
-/// `ends` replaces how the row ends when the raiser declares it. The caller holds the incident lock.
-pub fn hold(
-    out: &dyn Retain,
-    state_path: &Path,
-    reference: &str,
-    title: &str,
-    ends: Option<&str>,
-    now: i64,
-) -> Result<Tally, String> {
-    let reference = &flat(reference);
-    let state = std::fs::read_to_string(state_path).unwrap_or_default();
-    let (due, next) = decide(&state, reference, now);
-    let mut next = rows(&next);
-    let row = next
-        .iter_mut()
-        .find(|r| &r.reference == reference)
-        .ok_or_else(|| format!("{reference} has no state row"))?;
-    if row.text.is_empty() {
-        row.text = flat(title);
-    }
-    if let Some(ends) = ends {
-        row.ends = ends.to_string();
-    }
-    let tally = Tally {
-        due,
-        count: row.count,
-        since: row.since,
-        paged: row.paged,
-        title: row.text.clone(),
-    };
-    let value = json!({ "text": row.text, "since": row.since, "at": row.since });
-    if let Err(e) = out.retain(&topic(reference), Some(&value)) {
-        let why = format!("{} not published: {e}", topic(reference));
-        if due {
-            return Err(why);
-        }
-        // The condition is already remembered as delivered once.
-        eprintln!("incident: {why}");
-    }
-    write(state_path, &next)?;
-    Ok(tally)
-}
-
-/// [`hold`] for a condition with no declared end; `Ok(false)` is one not due.
-pub fn note(
-    out: &dyn Retain,
-    state_path: &Path,
-    reference: &str,
-    title: &str,
-) -> Result<bool, String> {
-    hold(out, state_path, reference, title, None, now_epoch()).map(|t| t.due)
-}
-
-/// What the Fenrir page of a held alarm is made of.
-pub struct Paging<'a> {
-    pub fenrir_at: u32,
-    pub exempt: bool,
-    pub cause: &'a str,
-    pub provenance: &'a str,
-    pub payload: &'a [u8],
-}
-
-/// Sends the operator's one page once `tally`'s count reaches the threshold, and remembers it
-/// only when it was sent. The caller holds the incident lock.
-pub fn page(
-    mailer: &dyn Mailer,
-    state_path: &Path,
-    reference: &str,
-    tally: &Tally,
-    paging: &Paging,
-    now: i64,
-) -> Result<bool, String> {
-    let n = tally.count;
-    if tally.paged || paging.exempt || n == 0 || n < paging.fenrir_at {
-        return Ok(false);
-    }
-    let reference = &flat(reference);
-    let age = Some(now - tally.since)
-        .filter(|secs| *secs > 0)
-        .map(|secs| format!(" over {}h {}m", secs / 3600, (secs % 3600) / 60))
-        .unwrap_or_default();
-    let title = &tally.title;
-    let subject = format!(
-        "\"{title}\" ({}, {reference}) — recurred {n} times{age} with no fix holding. Mute it, or keep paging?",
-        paging.cause
-    );
-    let filed_by = if crate::decide::provenance_names_unit(paging.provenance) {
-        format!("Filed by {}\n", paging.provenance)
-    } else {
-        String::new()
-    };
-    let default = "mute this alert and leave the condition held until it ends; keep paging only if you want a decision on it";
-    let evidence: Vec<u8> = paging.payload.iter().take(2000).copied().collect();
-    let body = format!(
-        "{reference} is \"{title}\". It has recurred {n} times{age} and is held as one alarm, so this is the only page. Its current vital signs are below — if they show nothing you must act on, muting is the right answer.\n{filed_by}Last run: recurrence {n} at {}\n\n{}",
-        iso_now_public(now),
-        String::from_utf8_lossy(&evidence)
-    );
-    if !mailer.send_operator_question(&subject, default, &body) {
-        return Ok(false);
-    }
-    let mut kept = read(state_path)?;
-    for r in kept.iter_mut().filter(|r| &r.reference == reference) {
-        r.paged = true;
-    }
-    write(state_path, &kept)?;
-    Ok(true)
 }
 
 fn read(state_path: &Path) -> Result<Vec<Row>, String> {
@@ -368,65 +210,6 @@ pub fn clear_retired_held(
     .unwrap_or_else(|| Err("another intake held the lock".into()))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Raised {
-    Noted,
-    Deduped,
-}
-
-/// `incident alarm <title>`: holds the condition under the incident lock, pages at the Fenrir
-/// threshold, and records the attempt when one was due. It files nothing.
-pub fn raise(
-    env: &intake::Env,
-    out: &dyn Retain,
-    mailer: &dyn Mailer,
-    clock: &dyn Clock,
-    title: &str,
-    body: &[u8],
-) -> Result<Raised, String> {
-    let reference = env
-        .repo_override_ref()
-        .unwrap_or_else(|| format!("incident:{title}"));
-    let state_path = env.spira_run_path(STATE_FILE);
-    let provenance = env.provenance();
-    let now = clock.now();
-    let held = with_incident_lock(&env.lock_path, env.lock_wait_s, || {
-        let tally = hold(out, &state_path, &reference, title, None, now)?;
-        let paging = Paging {
-            fenrir_at: env.fenrir_at,
-            exempt: env.fenrir_exempt,
-            cause: &env.cause,
-            provenance: &provenance,
-            payload: body,
-        };
-        if let Err(e) = page(mailer, &state_path, &reference, &tally, &paging, now) {
-            eprintln!("incident: {reference}: the page was not recorded: {e}");
-        }
-        Ok::<_, String>(tally.due)
-    });
-    let outcome = match &held {
-        Some(Ok(false)) => None,
-        Some(Ok(true)) => Some(tsd::alarm::Outcome::Delivered {
-            id: topic(&reference),
-        }),
-        Some(Err(_)) => Some(tsd::alarm::Outcome::Failed {
-            reason: format!("{} was not published", topic(&reference)),
-        }),
-        None => Some(tsd::alarm::Outcome::Failed {
-            reason: "another intake held the lock".into(),
-        }),
-    };
-    if let Some(outcome) = outcome {
-        let message = matches!(outcome, tsd::alarm::Outcome::Failed { .. })
-            .then(|| note_of(title, line(title, &reference).as_bytes()));
-        record_attempt(env, "incident-alarm", "alarm", &reference, outcome, message);
-    }
-    if !held.ok_or("another intake held the lock")?? {
-        return Ok(Raised::Deduped);
-    }
-    Ok(Raised::Noted)
-}
-
 /// `incident alarm --clear <reference>`: [`clear`] under the incident lock.
 pub fn clear_held(env: &intake::Env, reporter: &Reporter, reference: &str) -> Result<(), String> {
     let state_path = env.spira_run_path(STATE_FILE);
@@ -454,42 +237,9 @@ fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The alarm as one line.
-pub fn line(title: &str, reference: &str) -> String {
-    format!("ALARM {} [{}]", flat(title), flat(reference))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test_id(te7cza3)]
-    #[test]
-    fn a_new_condition_notes_once_and_a_repeat_is_silent() {
-        let (a, s) = decide("", "incident:x", 1000);
-        assert!(a);
-        let (b, _) = decide(&s, "incident:x", 1000 + 60);
-        assert!(!b);
-    }
-
-    #[test_id(tnl54uz)]
-    #[test]
-    fn a_persisting_condition_reminds_once_per_interval() {
-        let (_, s) = decide("", "incident:x", 1000);
-        let (due, s) = decide(&s, "incident:x", 1000 + REMINDER_S);
-        assert!(due);
-        let (again, _) = decide(&s, "incident:x", 1000 + REMINDER_S + 1);
-        assert!(!again);
-    }
-
-    #[test_id(ts0usbq)]
-    #[test]
-    fn another_condition_is_not_silenced_by_the_first() {
-        let (_, s) = decide("", "incident:x", 1000);
-        let (due, s) = decide(&s, "incident:y", 1001);
-        assert!(due);
-        assert!(s.contains("incident:x\t1000") && s.contains("incident:y\t1001"));
-    }
 
     #[test_id(tvb6l06)]
     #[test]
@@ -505,12 +255,6 @@ mod tests {
         ] {
             assert_eq!(retired(list, reference), on, "{reference}");
         }
-    }
-
-    #[test_id(tr4pe04)]
-    #[test]
-    fn a_line_is_one_line() {
-        assert_eq!(line("A\nB  C", "r"), "ALARM A B C [r]");
     }
 }
 

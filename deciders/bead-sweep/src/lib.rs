@@ -110,6 +110,8 @@ pub struct Row {
     /// When the standing ask hold was placed.
     #[serde(default)]
     pub ask_since: Option<u64>,
+    #[serde(default)]
+    pub tip: Option<String>,
 }
 
 /// The call scheduler's judgement of task room: since when a slot has been open, and when it last judged.
@@ -195,6 +197,9 @@ pub struct Snapshot {
     /// What was delivered for the ask holds.
     #[serde(default)]
     pub asks: Known,
+    /// The stacked bases that cannot be built.
+    #[serde(default)]
+    pub waits: Vec<StackWait>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +516,20 @@ pub fn suspects(
         } else {
             None
         };
+        if matches!(st, "READY" | "REWORK") {
+            let stack: BTreeMap<String, String> = r
+                .blocked_by
+                .iter()
+                .filter_map(|b| rows.get(b.as_str()))
+                .filter(|b| matches!(b.state.as_str(), "CERTIFIED" | "IN_DELIVERY"))
+                .filter_map(|b| Some((b.id.clone(), b.tip.clone()?)))
+                .collect();
+            let held = |w: &&StackWait| w.parties.iter().all(|(p, t)| stack.get(p) == Some(t));
+            if let Some(w) = snap.waits.iter().find(held) {
+                let line = format!("{i} {st} {}", w.text);
+                out.push((line.clone(), line));
+            }
+        }
         if unjudged {
             let why = r
                 .claim_why
@@ -907,6 +926,13 @@ fn iso(secs: u64) -> String {
     crate::sentinel_wire::iso_utc(secs as i64)
 }
 
+/// A stacked base that cannot be built: the prerequisites at their tips, and what ends the wait.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackWait {
+    pub parties: BTreeMap<String, String>,
+    pub text: String,
+}
+
 /// What the observe answers: what lies in files.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Files {
@@ -918,6 +944,8 @@ pub struct Files {
     /// The Concierge's mail about the beads held on an ask. Required: an answer without it is
     /// not one that read no questions.
     pub concierge: Looked,
+    #[serde(default)]
+    pub waits: Vec<StackWait>,
 }
 
 /// What the sentinel call's carried state says of the task room.
@@ -994,6 +1022,7 @@ fn sweep_row(r: &Value) -> Option<Row> {
         claim_why: claim_why(&r["claim_view"]),
         express: express(r.get("express")),
         ask_since: Some(as_num(&r["ask_since"]) as u64).filter(|n| *n != 0),
+        tip: r["tip"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
     })
 }
 
@@ -1367,6 +1396,7 @@ impl Decide {
             reserved: files.reserved,
             carried: files.carried,
             pr_repos: files.pr_repos,
+            waits: files.waits,
             bias: read.bias,
             asks,
         };

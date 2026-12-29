@@ -31,6 +31,25 @@ thread_local! {
     static ENV_EDITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A loopback address and port no port-0 bind is given and no other call in this process shares:
+/// the address comes from the process id, the port from a counter below the ephemeral range,
+/// skipping any port something else already holds on that address (a wildcard listener included).
+pub fn own_loopback() -> std::net::SocketAddr {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(2525);
+    let pid = std::process::id();
+    loop {
+        let port = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(port < 30000, "own_loopback found no free port below 30000");
+        let at = std::net::SocketAddr::from((
+            [127, (pid >> 16) as u8, (pid >> 8) as u8, pid as u8],
+            port,
+        ));
+        if std::net::TcpListener::bind(at).is_ok() {
+            return at;
+        }
+    }
+}
+
 /// How many times this thread has called [`env`]: the witness that code under test edited no
 /// environment, unaffected by other tests' threads.
 pub fn env_edits() -> usize {
@@ -1816,5 +1835,19 @@ pub const LOADED_HOST_MAX_READ_MS: u64 = 120_000;
 pub fn mkdirs(dirs: &[PathBuf]) {
     for dir in dirs {
         std::fs::create_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod own_loopback_tests {
+    use super::own_loopback;
+
+    #[test_id(tig5jfz)]
+    #[test]
+    fn each_address_is_distinct_loopback_and_below_the_ephemeral_range() {
+        let (a, b) = (own_loopback(), own_loopback());
+        assert_ne!(a, b);
+        assert!(a.ip().is_loopback() && a.port() < 32768);
+        std::net::TcpListener::bind(a).expect("the address is ours to bind");
     }
 }

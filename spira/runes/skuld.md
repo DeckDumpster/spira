@@ -51,4 +51,6 @@ Verdict:
 If the Concierge filed it and it changes how Spira works, the verdict is
 "question", to Ryan.
 
+A request that adds or lengthens a static list, in code or beside it, is a question to Ryan: only he approves one (law-ryan-alone-approves-a-static-list).
+
 When the sheet is filled in, stop.

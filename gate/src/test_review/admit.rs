@@ -2,7 +2,8 @@
 
 use super::git::Git;
 use super::pack;
-use super::record::{self, EndedBy, Record, State};
+use super::record::{self, Effects, EndedBy, Record, State};
+use super::verdict::Verdict;
 use std::path::Path;
 
 pub const NO_VERDICT: &str = "the test review gave no verdict";
@@ -25,13 +26,32 @@ pub struct Ask<'a> {
     pub armed: bool,
     /// The builder's refutation of this tip's send-backs awaits the gate judge's ruling.
     pub refuting: bool,
+    pub now: u64,
+    pub fx: &'a dyn Effects,
 }
 
 pub fn admission(c: &Ask) -> Admission {
     if !c.armed {
         return Admission::Admit;
     }
-    match record::read(c.run, c.bead, c.tip) {
+    let read = || record::read(c.run, c.bead, c.tip);
+    let stale = read().is_some_and(|r| r.is_stale(c.now));
+    if stale {
+        let gone = Verdict::None("its review session is gone".into());
+        record::finish(
+            c.run,
+            c.fx,
+            c.bead,
+            c.tip,
+            &record::Ending {
+                verdict: &gone,
+                by: EndedBy::Died,
+                now: c.now,
+            },
+            &|_, _| None,
+        );
+    }
+    match read() {
         Some(rec) => of_record(&rec, c.refuting),
         None => match c
             .git
@@ -61,6 +81,9 @@ pub fn of_record(rec: &Record, refuting: bool) -> Admission {
             Admission::Return(rec.return_text())
         };
     }
+    if rec.begins_again() {
+        return Admission::Begin;
+    }
     if rec.verdict == "none" {
         return Admission::Return(rec.return_text());
     }
@@ -75,6 +98,7 @@ impl Record {
         }
         let why = match self.ended_by {
             Some(EndedBy::Cut) => " (cut at its cutoff)",
+            Some(EndedBy::Died) => " (its session died each time)",
             _ => "",
         };
         format!("{NO_VERDICT}{why}: {}\n", self.notes.join("; "))
@@ -85,6 +109,14 @@ impl Record {
 mod tests {
     use super::*;
     use crate::test_review::verdict::{SendBack, Verdict};
+
+    struct Silent;
+    impl Effects for Silent {
+        fn note(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn emit(&self, _: &Record) {}
+    }
 
     fn ended(v: Verdict, by: EndedBy) -> Record {
         let mut r = Record::running("sp-a", "abc", 0, 90, vec![]);
@@ -144,6 +176,20 @@ mod tests {
         }
     }
 
+    #[test_id(tadm6dd)]
+    #[test]
+    fn a_review_that_died_begins_again_until_its_third_session_and_then_returns_the_item() {
+        for (sessions, begins) in [(1, true), (2, true), (3, false)] {
+            let mut r = ended(Verdict::None("gone".into()), EndedBy::Died);
+            r.sessions = sessions;
+            let a = of_record(&r, false);
+            assert_eq!(a == Admission::Begin, begins, "{sessions}: {a:?}");
+            if !begins {
+                assert!(matches!(a, Admission::Return(t) if t.starts_with(NO_VERDICT)));
+            }
+        }
+    }
+
     #[test_id(tadm5fc)]
     #[test]
     fn a_tip_whose_changed_tests_cannot_be_read_waits_and_a_disarmed_reviewer_admits() {
@@ -157,6 +203,8 @@ mod tests {
             tip: "abc",
             armed,
             refuting: false,
+            now: 0,
+            fx: &Silent,
         };
         assert!(matches!(admission(&ask(true)), Admission::Wait(_)));
         assert_eq!(admission(&ask(false)), Admission::Admit);

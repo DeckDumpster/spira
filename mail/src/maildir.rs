@@ -64,6 +64,66 @@ pub fn mint_msgid() -> String {
     format!("{}.{}.{}", now.as_secs(), n, std::process::id())
 }
 
+/// The filename a message with Message-ID `msgid` is delivered under, so that an id is found by
+/// name: the local part of an `@spira` id this program minted, else a digest of any other id.
+pub fn name_of_id(msgid: &str) -> String {
+    let id = msgid.trim().trim_start_matches('<').trim_end_matches('>');
+    match id.strip_suffix("@spira") {
+        Some(local)
+            if !local.trim_matches('.').is_empty()
+                && local
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) =>
+        {
+            local.to_string()
+        }
+        _ => {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(id.as_bytes());
+            let hex: String = digest.iter().take(20).map(|b| format!("{b:02x}")).collect();
+            format!("h{hex}")
+        }
+    }
+}
+
+/// The message named `name` in `dir/<sub>`, with or without a flag suffix (any set of the
+/// maildir flags, in sorted order): a lookup of at most 33 paths, never a listing.
+pub fn find_named(dir: &Path, sub: &str, name: &str) -> Option<PathBuf> {
+    let flags = ['D', 'F', 'R', 'S', 'T'];
+    let plain = dir.join(sub).join(name);
+    if plain.is_file() {
+        return Some(plain);
+    }
+    (0u32..32).find_map(|set| {
+        let picked: String = flags
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| set & (1 << i) != 0)
+            .map(|(_, f)| *f)
+            .collect();
+        let path = dir.join(sub).join(format!("{name}:2,{picked}"));
+        path.is_file().then_some(path)
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Message files this thread has read through [`read_text`].
+#[cfg(test)]
+pub fn opened() -> usize {
+    OPENED.with(|c| c.get())
+}
+
+/// The one way a mail verb reads a message's text, so a test can count the files opened.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    #[cfg(test)]
+    OPENED.with(|c| c.set(c.get() + 1));
+    fs::read_to_string(path)
+}
+
 /// Moves a written message out of `tmp/` into the mailbox proper. Muted
 /// (`SPIRA_MAIL_MUTE=1/true`, sp-9hwim, design runtime-is-a-release #5) delivers straight
 /// into `cur/` already flagged Seen — the message is recorded (a reader listing `cur/`

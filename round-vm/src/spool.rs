@@ -183,11 +183,11 @@ unit)
     [ -f "$HOME/round-nextest.toml" ] || { echo "round-vm: no round-nextest.toml on this VM: the round's unit tier has not run here" >&2; exit 2; }
     mkdir -p "$HOME/attr-target"
     CARGO_TARGET_DIR="$HOME/attr-target" unit_env "#,
-    spira_config::unit_tier_wrapper_build!("unittest"),
+    spira_config::unit_tier_wrapper_build!("dev"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/unit-tests.out"
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
-    spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"),
+    spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "dev", "$scope"),
     r#" $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/unit-tests.out" >&2
     rc=${PIPESTATUS[0]}
     cd "$HOME" && rm -rf "$d"
@@ -206,27 +206,14 @@ integration)
         bins=$("$tenv" test-bins ${scope//-p /}) || { cd "$HOME" && rm -rf "$d"; exit 4; }
         if [ -n "$bins" ]; then
             bin_scope=""; for b in $bins; do bin_scope="$bin_scope -p $b"; done
-            CARGO_TARGET_DIR="$HOME/attr-target" unit_env build --profile unittest --config profile.unittest.incremental=false $bin_scope >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
+            CARGO_TARGET_DIR="$HOME/attr-target" unit_env build --profile dev --config profile.dev.incremental=false $bin_scope >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
         fi
     fi
     mkdir -p "$HOME/attr-target"
     CARGO_TARGET_DIR="$HOME/attr-target" unit_env "#,
-    spira_config::unit_tier_wrapper_build!("unittest"),
+    spira_config::unit_tier_wrapper_build!("dev"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
-    # A listed test is ignored in these tiers: testenv runs it, in a fixture that can run containers.
-    listed="$(listed_names "$d")" contained="" run_tiers=1
-    if [ -n "$listed" ] && [ -n "$filters" ]; then
-        rest=""
-        for t in ${filters#-- --exact}; do
-            hit=""
-            for n in $listed; do case "::$t::" in *"::$n::"*) hit="$n" ;; esac; done
-            if [ -n "$hit" ]; then contained="$contained${contained:+,}$hit"; else rest="$rest $t"; fi
-        done
-        if [ -n "$rest" ]; then filters="-- --exact$rest"; else filters="" run_tiers=""; fi
-    elif [ -n "$listed" ]; then
-        contained="$(paste -sd, - <<<"$listed")"
-    fi
     daemon_host="" daemon_scope="$scope"
     case " $scope " in
         " --workspace ") test_docker_ready || { cd "$HOME" && rm -rf "$d"; exit 3; } ;;
@@ -242,11 +229,10 @@ integration)
         if [ -n "$own" ]; then own="-- --exact$own"; else run_own=""; fi
         if [ -n "$theirs" ]; then theirs="-- --exact$theirs"; else run_daemon=""; fi
     fi
-    [ -n "$run_tiers" ] || run_own="" run_daemon=""
     rc=0
     if [ -n "$run_own" ]; then
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
-    spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"),
+    spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "dev", "$scope"),
     r#" $own 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
         rc=${PIPESTATUS[0]}
     fi
@@ -255,6 +241,18 @@ integration)
         drc=${PIPESTATUS[0]}
         [ "$drc" -eq 0 ] || rc=$(daemon_rc "$rc" "$drc")
     fi
+    # A marked test is ignored in these tiers and shows as skipped: testenv runs it, in a fixture that can run containers.
+    listed="$(listed_names "$SPIRA_BATCH_RESULTS/integration-tests.out")" || { cd "$HOME" && rm -rf "$d"; exit 2; }
+    contained=""
+    for n in $listed; do
+        if [ -z "$filters" ]; then hit="$n"; else
+            hit=""
+            for t in ${filters#-- --exact}; do case "::$t::" in *"::$n::"*) hit="$n" ;; esac; done
+        fi
+        [ -z "$hit" ] || contained="$contained${contained:+,}$hit"
+    done
+    # A name that only a marked test carries leaves nextest nothing to run.
+    if [ -n "$contained" ] && [ "$rc" -eq 4 ]; then rc=0; fi
     if [ -n "$contained" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 100 ]; }; then
         container_run "$contained" "$tenv" HEAD "$d" 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
         crc=${PIPESTATUS[0]}
@@ -832,7 +830,7 @@ mod tests {
             fs::create_dir_all(home.join("round-work/target/release")).unwrap();
             testkit::write_exe(home.join("round-work/target/release/testenv"), "#!/bin/bash\necho \"$*\" >> \"$HOME/testenv.calls\"; [ ! -e \"$HOME/listing-fails\" ] || exit 1; for a in \"$@\"; do sed -n \"s/^$a //p\" \"$HOME/test-bins\" 2>/dev/null; done; exit 0\n");
         }
-        stub("cargo", &format!("echo \"$*\" >> \"$HOME/cargo.calls\"; case \"$*\" in \"build --profile unittest\"*) env > \"$HOME/build.env\"; [ ! -e \"$HOME/build-fails\" ]; exit $?;; esac; echo \"$*\" > \"$HOME/cargo.args\"; env > \"$HOME/cargo.env\"; {said}exit {cargo_rc}"));
+        stub("cargo", &format!("echo \"$*\" >> \"$HOME/cargo.calls\"; case \"$*\" in \"build --profile dev\"*) env > \"$HOME/build.env\"; [ ! -e \"$HOME/build-fails\" ]; exit $?;; esac; echo \"$*\" > \"$HOME/cargo.args\"; env > \"$HOME/cargo.env\"; [ ! -f \"$HOME/skip-lines\" ] || cat \"$HOME/skip-lines\"; {said}exit {cargo_rc}"));
         let status = std::process::Command::new("bash")
             .args([
                 "-c",
@@ -1100,7 +1098,7 @@ mod tests {
         assert!(
             unit_arm.contains(&spira_config::unit_tier::unit_words(
                 cfg,
-                Some("unittest"),
+                Some("dev"),
                 "$scope",
                 lib_bins
             )),
@@ -1109,7 +1107,7 @@ mod tests {
         assert!(
             round_cmd.contains(&spira_config::unit_tier::unit_words(
                 cfg,
-                Some("unittest"),
+                Some("dev"),
                 "--workspace",
                 lib_bins
             )),
@@ -1157,15 +1155,15 @@ mod tests {
 
     #[test_id(tleiujz)]
     #[test]
-    fn an_integration_probe_of_a_listed_test_runs_it_through_testenv_and_is_red_when_it_fails() {
-        let declare = "for a; do last=$a; done; mkdir -p \"$last/testenv\"; echo first_one > \"$last/testenv/container-tests.txt\"";
+    fn an_integration_probe_of_a_marked_test_runs_it_through_testenv_and_is_red_when_it_fails() {
         for (testenv_rc, expected) in [(0, 0), (1, 5), (2, 3)] {
             let d = TempDir::new();
-            fs::create_dir_all(d.path().join("bin")).unwrap();
-            testkit::write_exe(
-                d.path().join("bin/declare-list"),
-                &format!("#!/bin/bash\n{declare}\n"),
-            );
+            fs::create_dir_all(d.path().join("home")).unwrap();
+            fs::write(
+                d.path().join("home/skip-lines"),
+                "        SKIP [         ] (───) dwarf::it boxed::first_one::needs_nested_containers::t000000\n",
+            )
+            .unwrap();
             let tenv = d.path().join("home/round-work/target/release");
             fs::create_dir_all(&tenv).unwrap();
             testkit::write_exe(
@@ -1179,14 +1177,18 @@ mod tests {
                 0,
                 "integration-tests.result",
                 None,
-                "declare-list \"$@\"",
+                "true",
             );
             let args = fs::read_to_string(d.path().join("home/testenv.args")).unwrap();
             assert!(
-                args.starts_with("--runner container --suites unit-tests --tests first_one HEAD "),
+                args.starts_with("--runner container --suites unit-tests --nested-containers first_one --tests first_one HEAD "),
                 "{args}"
             );
-            assert_eq!((rc, ran.as_str()), (expected, ""), "testenv {testenv_rc}");
+            assert_eq!(rc, expected, "testenv {testenv_rc}");
+            assert!(
+                ran.contains("-- --exact boxed::first_one::t000000"),
+                "{ran}"
+            );
         }
     }
 
@@ -1245,14 +1247,13 @@ mod tests {
         let calls: Vec<&str> = calls.lines().collect();
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(
-            calls[0].starts_with(
-                "build --profile unittest --config profile.unittest.incremental=false"
-            ) && calls[0].contains("-p spira-lc"),
+            calls[0].starts_with("build --profile dev --config profile.dev.incremental=false")
+                && calls[0].contains("-p spira-lc"),
             "{calls:?}"
         );
         assert_eq!(
             calls[1],
-            spira_config::unit_tier::wrapper_build_words(Some("unittest")),
+            spira_config::unit_tier::wrapper_build_words(Some("dev")),
             "{calls:?}"
         );
         assert!(
@@ -1411,7 +1412,7 @@ mod tests {
         assert!(
             arm.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
-                Some("unittest"),
+                Some("dev"),
                 "$scope"
             )),
             "{arm}"
@@ -1419,7 +1420,7 @@ mod tests {
         assert!(
             round_cmd.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
-                Some("unittest"),
+                Some("dev"),
                 "--workspace"
             )),
             "{round_cmd}"

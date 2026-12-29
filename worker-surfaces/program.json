@@ -23,10 +23,8 @@
     "publish.archive_notes",
     "watch.backup_age.mail",
     "watch.store_unit.mail",
-    "incident.probe.send",
     "watch.throughput.file",
     "watch.throughput.close",
-    "incident.alarms.page",
     "mail.answers.observe",
     "mail.answers.note",
     "mail.answers.close",
@@ -68,7 +66,6 @@
     "mail.answers.observe": "{}",
     "cockpit.ensure.observe": "{}",
     "concierge.ensure.observe": "{}",
-    "incident.probe.send": "{}",
     "margin.deliver": "{\"note\":\"\",\"say\":null}",
     "margin.publish": "{\"note\":\"\",\"say\":null}"
   }

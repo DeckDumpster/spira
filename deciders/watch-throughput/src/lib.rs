@@ -13,6 +13,13 @@
 //! [`dependency`]; a waiting bead with no live blocker
 //! (an idle prerequisite, or none) files as any stall, naming the oldest bead's prerequisite.
 //!
+//! An open round that has progressed within the stall bound holds the page back: its store row,
+//! the phase, step or test counts its pass records there, a land step it has not been in, or (a
+//! forge batch) its CI run's last activity.
+//! A round quiet that long pages and names where it stands. A repo that cuts no rounds (pr, push)
+//! has nothing to hold it. A reserved bead, and a repo whose `rounds` or `land` lane is stopped,
+//! are not waiting.
+//!
 //! One per-repo condition pages and stops nothing: a round that passed and
 //! has not landed within `SPIRA_THROUGHPUT_PASSED_GRACE` seconds, or at once, halt grace or no,
 //! when a batcher's carry records that its land was refused; it then carries the refusal's line. Round record files naming a round
@@ -290,6 +297,60 @@ pub struct Snapshot {
     /// Bead → when its newest hold was lifted, as its `history` reads, for each bead the observe was asked for.
     #[serde(default)]
     pub released: BTreeMap<String, Option<u64>>,
+    /// The beads under a reservation.
+    #[serde(default)]
+    pub reserved: BTreeSet<String>,
+    /// The repos whose `rounds` or `land` lane is stopped.
+    #[serde(default)]
+    pub stopped: BTreeSet<String>,
+    /// Forge batch → its CI run's last activity, for each batch the observe was asked for.
+    #[serde(default)]
+    pub runs: BTreeMap<String, Option<u64>>,
+    /// The open rounds, from the declared reads.
+    #[serde(default)]
+    pub rounds: Vec<Round>,
+}
+
+/// An open round as one look found it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Round {
+    pub repo: String,
+    pub batch: String,
+    /// Where it stands, for the page.
+    pub phase: String,
+    /// Differs from the last look's when the round has progressed.
+    pub mark: String,
+    /// The land step it is in; one it has not been in before is progress, a retried one is not.
+    #[serde(default)]
+    pub step: Option<String>,
+    /// Epoch seconds of activity the round's source dates itself.
+    #[serde(default)]
+    pub active: Option<u64>,
+}
+
+/// The newest progress of a repo's rounds since its landing at `landing`: a round cut in its
+/// place starts from it, so rounds replaced without advancing do not hold the page back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progressed {
+    pub landing: u64,
+    pub at: u64,
+}
+
+/// A round's last mark, and the epoch second it last progressed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub mark: String,
+    pub at: u64,
+    #[serde(default)]
+    pub steps: BTreeSet<String>,
+}
+
+/// A forge batch whose CI run the observe is to read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAsk {
+    pub batch: String,
+    pub repo: String,
+    pub branch: String,
 }
 
 /// What `watch.throughput.file` is handed: one stall episode and the incident that names it.
@@ -338,6 +399,10 @@ pub struct Carry {
     pub halted: String,
     /// The last time a halt was seen: no wait counts from before it.
     pub resumed_at: u64,
+    /// Open batch → its last progress.
+    pub rounds: BTreeMap<String, Seen>,
+    /// Repo → where a replacement round's credit starts.
+    pub progressed: BTreeMap<String, Progressed>,
     /// Repo → the clause of the dependency wait its stall is excused by.
     pub waiting_on: BTreeMap<String, String>,
     /// The conditions standing, in line order, and what is held on the broker for them.
@@ -357,6 +422,8 @@ impl Default for Carry {
             closing: BTreeMap::new(),
             halted: String::new(),
             resumed_at: 0,
+            rounds: BTreeMap::new(),
+            progressed: BTreeMap::new(),
             waiting_on: BTreeMap::new(),
             conditions: vec![],
             published: Published::default(),
@@ -414,6 +481,7 @@ pub fn due(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<
         }
     }));
     at.extend(snap.oldest_round.map(|t| t + 24 * 3600 + 1));
+    at.extend(carry.rounds.values().map(|s| s.at + cfg.stall_s));
     at.into_iter()
         .map(|t| t * 1000)
         .filter(|t| *t > now_ms)
@@ -429,7 +497,82 @@ fn report(now_ms: u64, line: &str) -> Effect {
     Effect::Publish(conditions::report(TAG, line, now_ms))
 }
 
-fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Filing {
+/// Dates each open round's last progress.
+fn follow_rounds(next: &mut Carry, carry: &Carry, snap: &Snapshot, now: u64) {
+    next.rounds.clear();
+    next.progressed = BTreeMap::new();
+    for l in snap.landings.iter().filter(|l| l.oldest.is_some()) {
+        let kept = carry.progressed.get(&l.repo);
+        if let Some(p) = kept.filter(|p| p.landing == l.last_landing) {
+            next.progressed.insert(l.repo.clone(), p.clone());
+        }
+    }
+    for r in &snap.rounds {
+        let was = carry.rounds.get(&r.batch);
+        let mut steps = was.map(|s| s.steps.clone()).unwrap_or_default();
+        let new_step = r.step.as_ref().is_some_and(|s| steps.insert(s.clone()));
+        let at = match was {
+            Some(s) if s.mark == r.mark && !new_step => s.at,
+            Some(_) => now,
+            None => next.progressed.get(&r.repo).map_or(now, |p| p.at),
+        };
+        let at = at.max(r.active.unwrap_or(0).min(now));
+        let mark = r.mark.clone();
+        next.rounds
+            .insert(r.batch.clone(), Seen { mark, at, steps });
+    }
+    for l in snap.landings.iter().filter(|l| l.oldest.is_some()) {
+        let newest = snap
+            .rounds
+            .iter()
+            .filter(|r| r.repo == l.repo)
+            .filter_map(|r| next.rounds.get(&r.batch).map(|s| s.at))
+            .max();
+        if let Some(at) = newest {
+            let landing = l.last_landing;
+            next.progressed
+                .insert(l.repo.clone(), Progressed { landing, at });
+        }
+    }
+}
+
+/// `l`'s open round that progressed most recently, and how many seconds ago.
+fn freshest<'a>(
+    l: &RepoLanding,
+    snap: &'a Snapshot,
+    seen: &BTreeMap<String, Seen>,
+    now_ms: u64,
+) -> Option<(&'a Round, u64)> {
+    snap.rounds
+        .iter()
+        .filter(|r| r.repo == l.repo)
+        .filter_map(|r| {
+            let at = seen.get(&r.batch)?.at;
+            Some((r, (now_ms / 1000).saturating_sub(at)))
+        })
+        .min_by_key(|(_, quiet)| *quiet)
+}
+
+fn stall_filing(
+    l: &RepoLanding,
+    snap: &Snapshot,
+    seen: &BTreeMap<String, Seen>,
+    now_ms: u64,
+    cfg: &Config,
+) -> Filing {
+    let stuck = freshest(l, snap, seen, now_ms).map_or(String::new(), |(r, quiet)| {
+        format!(
+            "round {} stuck in {}, no progress for {quiet}s",
+            r.batch, r.phase
+        )
+    });
+    let also = |sep: &str| {
+        if stuck.is_empty() {
+            String::new()
+        } else {
+            format!("{sep}{stuck}")
+        }
+    };
     let rounds = snap.repos.iter().find(|r| r.repo == l.repo);
     let hourly: Vec<String> = l.hourly.iter().map(u64::to_string).collect();
     let since = if l.last_landing == 0 {
@@ -460,11 +603,13 @@ fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> 
         )
     });
     let title = format!(
-        "landing stalled on {}: {} beads waiting, {oldest}",
-        l.repo, l.waiting
+        "landing stalled on {}: {} beads waiting, {oldest}{}",
+        l.repo,
+        l.waiting,
+        also("; ")
     );
-    let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit unheld in SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, hourly.join(" "));
-    let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}; raised as an alarm", l.repo, l.waiting);
+    let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit unheld in SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}{}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, also("\n- "), hourly.join(" "));
+    let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}{}; raised as an alarm", l.repo, l.waiting, also(", "));
     Filing {
         repo: l.repo.clone(),
         last_landing: l.last_landing,
@@ -484,7 +629,7 @@ fn cleared(repo: &str, episode: u64, l: Option<&RepoLanding>) -> Closing {
             g.landref,
             stamp(g.at)
         ),
-        _ => "no landing ended it: the waiting beads are gone or held".to_string(),
+        _ => "no landing ended it: the waiting beads are gone, held, reserved or stopped".to_string(),
     };
     Closing {
         reference: Filing::episode_reference(repo, episode),
@@ -631,6 +776,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     next.restarting = None;
 
     next.waiting_on.clear();
+    follow_rounds(&mut next, carry, snap, now_ms / 1000);
     let ended: Vec<(String, u64)> = carry
         .stalled
         .iter()
@@ -679,7 +825,10 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             next.waiting_on.insert(l.repo.clone(), clause);
             continue;
         }
-        let f = stall_filing(l, snap, now_ms, cfg);
+        if freshest(l, snap, &next.rounds, now_ms).is_some_and(|(_, q)| q < cfg.stall_s) {
+            continue;
+        }
+        let f = stall_filing(l, snap, &next.rounds, now_ms, cfg);
         next.stalled.insert(f.repo.clone(), f.last_landing);
         fresh.push(Standing {
             id: stall_id(&f.repo),
@@ -727,7 +876,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
         standing.push(Standing {
             id: stall_id(&l.repo),
             subject: l.repo.clone(),
-            line: stall_filing(l, snap, now_ms, cfg).line,
+            line: stall_filing(l, snap, &next.rounds, now_ms, cfg).line,
         });
     }
     standing.extend(
@@ -852,6 +1001,8 @@ enum Completion {
     Prerequisites(BTreeSet<String>),
     /// The observe has not read these beads' hold releases.
     History(Vec<String>),
+    /// The observe has not read these forge batches' CI runs.
+    Runs(Vec<RunAsk>),
 }
 
 /// The observe's snapshot, with the counts the declared store reads make.
@@ -880,6 +1031,7 @@ fn complete(
     let mut states = rows::prerequisite_states(&live);
     let blocked = rows::store_blocks(&live);
     let mut waiting = rows::waiting(&live);
+    rows::leave_out(&mut waiting, &snap.reserved, &snap.stopped);
     let idle = rows::idle(&waiting, &blocked, &states);
     let asked: BTreeSet<String> = carry
         .asking
@@ -926,10 +1078,22 @@ fn complete(
         }
         dated.insert(bead);
     }
+    let runs: Vec<RunAsk> = rows::forge_runs(&batches)
+        .into_iter()
+        .filter(|a| {
+            landings
+                .iter()
+                .any(|l| l.repo == a.repo && is_stalled(l, now_ms, cfg))
+        })
+        .collect();
+    if runs.iter().any(|a| !snap.runs.contains_key(&a.batch)) {
+        return Completion::Runs(runs);
+    }
     Completion::Whole(Box::new(Snapshot {
         repos: rows::round_counts(&batches),
         unlanded: rows::unlanded_rounds(&batches, now),
         oldest_round: batches.iter().filter_map(rows::last_at).min(),
+        rounds: rows::open_rounds(&batches, &snap.runs),
         landings,
         states,
         blocked,
@@ -957,13 +1121,13 @@ fn probe(input: String) -> Effect {
     })
 }
 
-/// `asked`, the observe's input, with the beads whose hold releases it is to read.
-fn asking_history(asked: &str, beads: &[String]) -> String {
+/// `asked`, the observe's input, with what else it is to read under `key`.
+fn asking(asked: &str, key: &str, what: serde_json::Value) -> String {
     let mut input = serde_json::from_str::<serde_json::Value>(asked)
         .ok()
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
-    input["history"] = serde_json::json!(beads);
+    input[key] = what;
     input.to_string()
 }
 
@@ -1020,6 +1184,8 @@ impl Decider for Decide {
         Row::Map("closing"),
         Row::Field("halted"),
         Row::Field("resumed_at"),
+        Row::Map("rounds"),
+        Row::Map("progressed"),
         Row::Map("waiting_on"),
         Row::Field("conditions"),
         Row::Map("published"),
@@ -1086,8 +1252,12 @@ impl Decider for Decide {
                             };
                         }
                         Completion::History(beads) => {
-                            let effects = vec![probe(asking_history(&asked.input, &beads))];
-                            return decided((was.clone(), effects));
+                            let input = asking(&asked.input, "history", serde_json::json!(beads));
+                            return decided((was.clone(), vec![probe(input)]));
+                        }
+                        Completion::Runs(runs) => {
+                            let input = asking(&asked.input, "runs", serde_json::json!(runs));
+                            return decided((was.clone(), vec![probe(input)]));
                         }
                     };
                 }

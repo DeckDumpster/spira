@@ -515,6 +515,9 @@ fn live_work(host: Host) -> Work {
 
 fn direct_work(host: Host) -> Work {
     Arc::new(move |req| {
+        if let Some(refused) = crate::lease::served::refusal(&req.argv) {
+            return refused;
+        }
         let mut local = Local(host.clone());
         answer(
             req,
@@ -1252,7 +1255,7 @@ fn sweep_tick<B: state_store::Backend>(
     now: i64,
     dwell_window: Result<u64, String>,
 ) {
-    {
+    if crate::lease::served::may_change() {
         let _holder = state_store::phases::holder_scoped("mending-sweep", "");
         match store_sweep(store, now) {
             Ok(n) if n > 0 => eprintln!("spira-lc serve: {n} overdue mending rows expired"),
@@ -1400,7 +1403,6 @@ fn serve_received(
     if crate::slow::first_of_verb(&called.verb) {
         log_rss(&format!("after-first-{}", called.verb));
     }
-    crate::lease::served::note_request(&called.argv);
     let logged = Instant::now();
     // Timed apart from the write: it takes the recorder's lock, which the worker also takes.
     let read_ended = called.read_ended();
@@ -2342,6 +2344,10 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
                     ms.min(spira_store::lc_call::WATCH_HOLD_MS)
                 });
             Duration::from_millis(hold) + deadlines.watch_margin
+        }
+        // batch-job: the lease verbs exchange with S3, each exchange under its own deadline.
+        Some("lease") if argv.get(1).is_none_or(|v| v != "status") => {
+            spira_store::lc_call::LEASE_DEADLINE
         }
         _ => deadlines.default,
     }

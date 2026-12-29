@@ -60,7 +60,7 @@ pub fn scan(mail_root: &Path, mailbox: &str) -> Result<Vec<Seen>, String> {
     Ok(files
         .into_iter()
         .map(|(mtime, path)| {
-            let text = fs::read_to_string(&path).unwrap_or_default();
+            let text = maildir::read_text(&path).unwrap_or_default();
             // The mail's bead is its header's, never an id scraped from the body's prose.
             let bead = message::header_line_sed(&text, "X-Spira-Bead");
             let urgent = !message::header_line_sed(&text, "X-Spira-Urgent").is_empty();
@@ -152,12 +152,43 @@ fn ask_owner(program: &str, envs: &[(String, String)], detail: &str) -> bool {
         .map_or(true, |s| s.code() != Some(CONDITION_ENDED))
 }
 
+/// The archived replies `reconcile::pending` may still have to apply, linked here so that it never
+/// lists the archive.
+pub(crate) const RECENT_REPLIES: &str = "replies";
+
+fn recent(path: &Path) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    now.saturating_sub(maildir::mtime_secs(path)) <= crate::reconcile::WINDOW_S
+}
+
+fn link_if_reply(path: &Path, replies: &Path, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    let is_reply = recent(path)
+        && maildir::read_text(path)
+            .is_ok_and(|t| !message::header_ci_before_blank(&t, "in-reply-to").is_empty());
+    if !is_reply {
+        return Ok(());
+    }
+    match fs::hard_link(path, replies.join(name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Moves each of `paths` into `<mail_root>/archive/cur`, creating the archive mailbox first. A
 /// source already gone is a no-op; a path outside `mail_root` is refused. Returns how many moved.
 pub fn archive(mail_root: &Path, paths: &[std::path::PathBuf]) -> Result<usize, String> {
     let archive_dir = mail_root.join("archive");
+    let replies = archive_dir.join(RECENT_REPLIES);
     maildir::mail_ensure(&archive_dir)
+        .and_then(|()| fs::create_dir_all(&replies))
         .map_err(|e| format!("cannot create archive mailbox: {e}"))?;
+    for old in maildir::sorted_entries(&replies) {
+        if !recent(&old) {
+            let _ = fs::remove_file(old);
+        }
+    }
     let mut moved = 0;
     let mut failed = vec![];
     for path in paths {
@@ -174,7 +205,9 @@ pub fn archive(mail_root: &Path, paths: &[std::path::PathBuf]) -> Result<usize, 
         if !path.exists() {
             continue;
         }
-        match fs::rename(path, archive_dir.join("cur").join(name)) {
+        let moving = link_if_reply(path, &replies, name)
+            .and_then(|()| fs::rename(path, archive_dir.join("cur").join(name)));
+        match moving {
             Ok(()) => moved += 1,
             Err(e) => failed.push(format!("{}: {e}", path.display())),
         }
@@ -188,6 +221,76 @@ pub fn archive(mail_root: &Path, paths: &[std::path::PathBuf]) -> Result<usize, 
             failed.join("; ")
         ))
     }
+}
+
+/// Archived messages one pass examines, so a long backlog is worked off over several passes.
+pub const PRUNE_BATCH: usize = 500;
+
+/// Deletes archived mail older than `keep_s`, at most [`PRUNE_BATCH`] per call, except mail
+/// whose `X-Spira-Bead`, `X-Spira-Work-Bead` or `index_file` line names a bead not known closed.
+/// An unreadable store deletes nothing. Returns how many were deleted.
+pub fn prune(
+    mail_root: &Path,
+    index_file: &Path,
+    keep_s: u64,
+    now: u64,
+    bd: &dyn Bd,
+) -> Result<usize, String> {
+    if keep_s == 0 {
+        return Ok(0);
+    }
+    if let Err(out) = bead::probe_store(bd) {
+        return Err(format!(
+            "bead store unreadable {}; pruning nothing",
+            bead::bd_failure_detail(&out)
+        ));
+    }
+    let old: Vec<std::path::PathBuf> = ["cur", "new"]
+        .iter()
+        .flat_map(|sub| maildir::sorted_entries(&mail_root.join("archive").join(sub)))
+        .filter(|p| now.saturating_sub(maildir::mtime_secs(p)) > keep_s)
+        .take(PRUNE_BATCH)
+        .collect();
+    if old.is_empty() {
+        return Ok(0);
+    }
+    let mut indexed: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for line in fs::read_to_string(index_file).unwrap_or_default().lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if let Some(id) = cols.get(1) {
+            indexed.entry(maildir::name_of_id(id)).or_default().extend(
+                [cols.get(2), cols.get(5)]
+                    .into_iter()
+                    .flatten()
+                    .map(|c| c.to_string()),
+            );
+        }
+    }
+    let mut closed: std::collections::HashMap<String, bool> = Default::default();
+    let mut deleted = 0;
+    for path in old {
+        let text = maildir::read_text(&path).unwrap_or_default();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let id = name
+            .as_deref()
+            .and_then(|n| n.split(':').next())
+            .unwrap_or_default();
+        let mut named: Vec<String> = ["X-Spira-Bead", "X-Spira-Work-Bead"]
+            .iter()
+            .map(|h| message::header_line_sed(&text, h))
+            .collect();
+        named.extend(indexed.get(id).into_iter().flatten().cloned());
+        named.retain(|b| !b.is_empty());
+        let all_closed = named.iter().all(|b| {
+            *closed
+                .entry(b.clone())
+                .or_insert_with(|| bead::bead_is_closed(bd, b))
+        });
+        if all_closed && fs::remove_file(&path).is_ok() {
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
 }
 
 /// The open ask ids, with the positive control an empty answer needs: `Err` when the store is
@@ -732,5 +835,47 @@ mod tests {
             condition_raised("strand:p:k:i"),
             "no release is named in the test environment"
         );
+    }
+
+    #[test_id(tp4r9n3)]
+    #[test]
+    fn prune_drops_old_archive_mail_unless_it_points_to_a_bead_not_closed_and_a_dead_store_drops_nothing(
+    ) {
+        let d = testkit::TempDir::new("mail-prune");
+        setup(d.path(), "archive");
+        let cur = d.path().join("archive/cur");
+        let old = 100 * 86_400;
+        for (name, header, age) in [
+            ("a:2,S", "", old),
+            ("b:2,S", "X-Spira-Bead: sp-open\n", old),
+            ("c:2,S", "", old),
+            ("d:2,S", "", 60),
+            ("e:2,S", "X-Spira-Work-Bead: sp-gone\n", old),
+        ] {
+            fs::write(cur.join(name), format!("Subject: s\n{header}\nbody\n")).unwrap();
+            filetime_set(&cur.join(name), filetime_secs_ago(age)).unwrap();
+        }
+        let index = d.path().join("index");
+        crate::cmds::index_record(&index, "operator", "c@spira", "sp-open", "question", "", "")
+            .unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let dead = FakeBd::new(vec![BdOut::fail(1, "down")]);
+        assert!(prune(d.path(), &index, 86_400, now, &dead).is_err());
+        assert_eq!(maildir::sorted_entries(&cur).len(), 5);
+
+        let bd = FakeBd::new(vec![
+            BdOut::ok("[]"),
+            BdOut::ok(r#"[{"id":"sp-open","status":"open"}]"#),
+            BdOut::fail(1, "no such bead"),
+        ]);
+        assert_eq!(prune(d.path(), &index, 86_400, now, &bd), Ok(1));
+        let left: Vec<String> = maildir::sorted_entries(&cur)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["b:2,S", "c:2,S", "d:2,S", "e:2,S"]);
     }
 }

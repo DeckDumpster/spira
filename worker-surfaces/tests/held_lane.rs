@@ -1,6 +1,6 @@
 //! The watchers' incidents of the home repository, through the requests the program serves.
 
-use deciders::watch_throughput::{Closing, Filing};
+use deciders::watch_throughput::Filing;
 use testkit::held_lane::HeldLane;
 use worker_surfaces::throughput;
 
@@ -9,7 +9,7 @@ extern crate spira_test_id;
 
 #[test_id(t9pcfzl)]
 #[test]
-fn a_stall_is_held_as_an_alarm_with_no_bead_and_the_episodes_end_clears() {
+fn a_stall_files_a_bead_and_holds_no_alarm() {
     let lane = HeldLane::serving("held-watchers");
     let env = lane.env();
     let env: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
@@ -23,15 +23,7 @@ fn a_stall_is_held_as_an_alarm_with_no_bead_and_the_episodes_end_clears() {
     };
     throughput::file(&serde_json::to_string(&stall).unwrap()).unwrap();
 
-    let held: Vec<String> = lane.alarms().into_iter().map(|(t, _)| t).collect();
-    assert_eq!(held, ["alarm/incident:throughput-stall:spira:7"]);
-    assert_eq!(lane.beads().trim(), "[]");
-
-    let closing = Closing {
-        reference: stall.reference(),
-        evidence: "landed".into(),
-    };
-    throughput::close(&serde_json::to_string(&closing).unwrap()).unwrap();
-    let held: Vec<String> = lane.alarms().into_iter().map(|(t, _)| t).collect();
-    assert!(held.is_empty(), "{held:?}");
+    assert!(lane.alarms().is_empty(), "{:?}", lane.alarms());
+    let beads: Vec<serde_json::Value> = serde_json::from_str(&lane.beads()).unwrap();
+    assert_eq!(beads.len(), 1, "{beads:?}");
 }

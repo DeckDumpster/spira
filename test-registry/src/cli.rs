@@ -825,9 +825,7 @@ mod tests {
     #[test_id(t9efo1k)]
     #[test]
     fn an_unreadable_log_store_exits_non_zero_naming_the_url() {
-        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", gone.local_addr().unwrap());
-        drop(gone);
+        let url = "http://127.0.0.1:0".to_string();
         for verb in ["flips", "rates"] {
             let o = run(&argv(verb), 1, &logs_cfg(url.clone()), &never_open);
             assert_ne!(o.code, 0, "{verb}");

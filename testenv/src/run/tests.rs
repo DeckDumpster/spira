@@ -3868,7 +3868,24 @@ fn container_unit_run(
     (rc, output): (i32, &str),
     kept: &Path,
 ) -> Vec<String> {
-    let (kept, output) = (kept.to_path_buf(), output.to_string());
+    let output = output.to_string();
+    let answer = move |_: &str| (rc, output.clone());
+    container_unit_run_answering(suites, flags, keys, deny, shell_only, prepare, answer, kept)
+}
+
+/// [`container_unit_run`] whose unit script answers from the run it was left (`unit-tests.run`).
+#[allow(clippy::too_many_arguments)]
+fn container_unit_run_answering(
+    suites: &str,
+    flags: &[&str],
+    keys: &[(&str, &str)],
+    deny: Option<&str>,
+    shell_only: &str,
+    prepare: &dyn Fn(&Path),
+    answer: impl Fn(&str) -> (i32, String) + Clone + Send + Sync + 'static,
+    kept: &Path,
+) -> Vec<String> {
+    let kept = kept.to_path_buf();
     let setup = move |rt: &crate::fixture::fake::FakeRuntime, root: &Path| {
         prepare(root);
         let calls = kept.join("testenv-calls");
@@ -3881,7 +3898,7 @@ fn container_unit_run(
             writeln!(f, "{}", args.join(" ")).unwrap();
         }));
         rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
-        let (root, kept, output) = (root.to_path_buf(), kept.clone(), output.clone());
+        let (root, kept, answer) = (root.to_path_buf(), kept.clone(), answer.clone());
         rt.on(
             |r| {
                 r.argv
@@ -3899,10 +3916,9 @@ fn container_unit_run(
                         fs::copy(&f, kept.join(f.file_name().unwrap())).unwrap();
                     }
                 }
-                crate::runtime::ExecOutcome {
-                    rc,
-                    output: output.clone(),
-                }
+                let run = fs::read_to_string(kept.join("unit-tests.run")).unwrap_or_default();
+                let (rc, output) = answer(&run);
+                crate::runtime::ExecOutcome { rc, output }
             },
         );
     };
@@ -3940,6 +3956,7 @@ fn a_container_run_leaves_the_script_the_nextest_tiers_under_the_configured_dead
     let up = fixture_start(kept.path());
     assert!(!up.contains("--nested-containers"), "{up}");
     let run = fs::read_to_string(kept.path().join("unit-tests.run")).unwrap();
+    assert!(run.starts_with("cargo fetch --locked "), "{run}");
     assert!(
         !run.contains("SPIRA_VM_CONTAINER_TEST") && run.contains(gate::compose::AROUND),
         "{run}"
@@ -3956,28 +3973,36 @@ fn fixture_start(kept: &Path) -> String {
         .to_string()
 }
 
-/// Commits a container-tests list naming `name` on the branch `topic`.
-fn list_on(branch: &str, root: &Path, name: &str) {
-    admission_wait::git(
-        &root.join("repo"),
-        &format!("git checkout -q {branch} && mkdir testenv && echo {name} > {} && git add testenv && git commit -qm listed && git checkout -q main", crate::sandbox::CONTAINER_TESTS_REL),
-    )
+#[test_id(tv8kd3r)]
+#[test]
+fn a_sandboxed_filtered_run_that_left_a_named_marked_test_out_runs_it_in_a_container() {
+    let name = "needs_a_backend";
+    let stub = format!(
+        "echo '        SKIP [         ] (───) a::it m::{name}::needs_nested_containers::t000000'"
+    );
+    let held = |_: &Path, root: &Path| {
+        admission_wait::git(
+            &root.join("repo"),
+            &format!("git checkout -q topic && echo '// {name}' > c/src/lib.rs && git commit -qam held && git checkout -q main"),
+        )
+    };
+    let (lines, _) = sandboxed_unit_run_seeded(&["--tests", name], &[], &stub, &held, &|_| {});
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("runner=container with nested containers for this run")),
+        "{lines:#?}"
+    );
 }
 
 #[test_id(tt1f4yc)]
 #[test]
-fn a_sandboxed_run_names_a_listed_test_it_left_out_and_does_not_count_it_as_run() {
+fn a_sandboxed_run_names_a_marked_test_it_left_out_and_does_not_count_it_as_run() {
     let name = "needs_a_backend";
     let stub = format!(
-        "echo '        SKIP [         ] (───) a::it m::{name}::t000000'; echo '        PASS [   0.010s] (1/1) a::it m::other::t000001'"
+        "echo '        SKIP [         ] (───) a::it m::{name}::needs_nested_containers::t000000'; echo '        PASS [   0.010s] (1/1) a::it m::other::t000001'"
     );
-    let (lines, _) = sandboxed_unit_run_seeded(
-        &[],
-        &[],
-        &stub,
-        &|_, root| list_on("topic", root, name),
-        &|_| {},
-    );
+    let (lines, _) = sandboxed_unit_run_seeded(&[], &[], &stub, &|_, _| {}, &|_| {});
     assert!(
         lines
             .iter()
@@ -3998,11 +4023,11 @@ fn a_fixture_whose_inner_podman_cannot_start_is_a_fault_and_no_red_branch() {
     let name = "needs_a_backend";
     let lines = container_unit_run(
         "unit-tests.sh",
-        &["--tests", name],
+        &["--tests", name, "--nested-containers", name],
         &[],
         None,
         name,
-        &|root| list_on("shell", root, name),
+        &|_| {},
         (crate::unit::NESTED_SETUP_RC, ""),
         kept.path(),
     );
@@ -4019,14 +4044,19 @@ fn a_fixture_whose_inner_podman_cannot_start_is_a_fault_and_no_red_branch() {
 #[test]
 fn a_named_test_the_deny_list_leaves_out_does_not_end_the_run_unjudged() {
     let kept = testkit::TempDir::new("testenv-container-denied");
-    let output = "        SKIP [         ] (───) a::it m::needs_a_backend::t000000\n     Summary [   0.010s] 0 tests run: 0 passed, 1 skipped\n";
+    let output = "        SKIP [         ] (───) a::it m::needs_a_backend::needs_nested_containers::t000000\n     Summary [   0.010s] 0 tests run: 0 passed, 1 skipped\n";
     let lines = container_unit_run(
         "unit-tests.sh",
-        &["--tests", "needs_a_backend"],
+        &[
+            "--tests",
+            "needs_a_backend",
+            "--nested-containers",
+            "needs_a_backend",
+        ],
         &[],
         Some("disabled\ttest:t000000\tsp-x\t-\n"),
         "needs_a_backend",
-        &|root| list_on("shell", root, "needs_a_backend"),
+        &|_| {},
         (0, output),
         kept.path(),
     );
@@ -4040,7 +4070,6 @@ fn a_named_test_the_deny_list_leaves_out_does_not_end_the_run_unjudged() {
 #[test]
 fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container() {
     let name = "a_run_pushes_its_invocation_duration_and_outcome";
-    let listed = |root: &Path| list_on("shell", root, name);
     let kept = testkit::TempDir::new("testenv-container-named");
     let mut keys = ROUND_STEP_KEYS.to_vec();
     keys.push(("SPIRA_TESTENV_UNIT_RUNNER", "sandbox"));
@@ -4049,11 +4078,11 @@ fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container(
     );
     let lines = container_unit_run(
         "unit-tests.sh",
-        &["--tests", name],
+        &["--tests", name, "--nested-containers", name],
         &keys,
         None,
         name,
-        &listed,
+        &|_| {},
         (0, &output),
         kept.path(),
     );
@@ -4652,5 +4681,42 @@ fn a_unit_runs_clean_report_is_pushed_under_mode_unit_tests_and_its_copy_removed
     assert!(
         !copy.exists(),
         "a read copy is removed, so no later run pushes it again"
+    );
+}
+
+#[test_id(tmn7x2k)]
+#[test]
+fn a_named_marked_test_is_run_again_in_a_container_that_can_run_it() {
+    let name = "needs_a_backend";
+    let kept = testkit::TempDir::new("testenv-container-again");
+    let id = format!("a::it m::{name}::needs_nested_containers::t000000");
+    let skip = format!("        SKIP [         ] (───) {id}\n     Summary [   0.010s] 0 tests run: 0 passed, 1 skipped\n");
+    let pass = format!("        PASS [   0.010s] (1/1) {id}\n     Summary [   0.010s] 1 test run: 1 passed, 0 skipped\n");
+    let lines = container_unit_run_answering(
+        "unit-tests.sh",
+        &["--tests", name],
+        &[],
+        None,
+        name,
+        &|_| {},
+        move |run| {
+            let nested = run.contains("--run-ignored all");
+            (0, if nested { pass.clone() } else { skip.clone() })
+        },
+        kept.path(),
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(&format!("--tests {name} ran 1 test(s)"))),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT GREEN"),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("already passed")),
+        "{lines:#?}"
     );
 }

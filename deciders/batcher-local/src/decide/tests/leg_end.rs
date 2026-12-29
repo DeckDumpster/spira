@@ -120,7 +120,6 @@ fn only_certify_again(d: &Decision<Kept>) {
     assert_eq!(names(d), [CERTIFY]);
     assert!(rc(&d.carry).unjudged.is_empty());
     assert!(!names(d).contains(&ABANDON.to_string()));
-    assert!(!names(d).contains(&PAUSE_ALARM.to_string()));
 }
 
 #[test_id(tl9hs3e)]
@@ -135,7 +134,6 @@ fn a_certify_that_faulted_in_its_setup_is_certified_again_with_no_recut_then_par
     let parked = leg_ran(&again.carry, Exit::Code(round_codes::SETUP_FAULT), &said);
     assert!(!names(&parked).contains(&CERTIFY.to_string()));
     assert!(!names(&parked).contains(&ABANDON.to_string()), "{:?}", names(&parked));
-    assert!(!names(&parked).contains(&PAUSE_ALARM.to_string()), "{:?}", names(&parked));
     assert!(rc(&parked.carry).unjudged.is_empty());
     assert_eq!(state_of(&parked.carry), State::Idle);
 }
@@ -269,7 +267,6 @@ fn an_attribution_blocked_before_ci_ends_the_round_red_and_pauses_the_repo() {
     assert_eq!(pause.bead, "pause");
     assert!(pause.why.contains("no mender"));
     assert_eq!(state_of(&d.carry), State::Idle);
-    assert!(rc(&d.carry).pause_cause.is_some());
 }
 
 const REFUSAL: &str = "eject of b1 from B1 refused: queue round eject exited 1: --suites names gate";
@@ -382,17 +379,14 @@ fn ended_with_no_outcome() -> (Kept, usize) {
 #[test]
 fn an_attribution_that_ended_with_no_outcome_is_not_attributed_again_on_the_same_inputs() {
     let (mut carry, mut written) = ended_with_no_outcome();
-    let mut alarms = 0;
     for _ in 0..3 {
         let d = observed(&carry, red_listed(red_round(), Some(NOW / 1000)));
         assert!(!names(&d).contains(&CORPUS.to_string()), "{:?}", names(&d));
         written += pauses(&d);
-        alarms += asked(&d, PAUSE_ALARM);
         assert_eq!(rc(&d.carry).pace.pause_lifts, 0);
         carry = d.carry;
     }
     assert_eq!(written, 1);
-    assert_eq!(alarms, 1);
 }
 
 #[test_id(tbsfx3s)]
@@ -406,15 +400,12 @@ fn a_pause_lift_admits_one_more_attribution_whose_own_no_outcome_pauses_once_mor
     let ended = leg_ran(&lifted.carry, Exit::Code(0), "");
     assert_eq!(pauses(&ended), 1);
     let mut carry = ended.carry;
-    let mut alarms = 0;
     for _ in 0..3 {
         let d = observed(&carry, red_listed(red_round(), Some(NOW / 1000 + 5)));
         assert!(!names(&d).contains(&CORPUS.to_string()), "{:?}", names(&d));
         assert_eq!(pauses(&d), 0);
-        alarms += asked(&d, PAUSE_ALARM);
         carry = d.carry;
     }
-    assert_eq!(alarms, 1);
 }
 
 #[test_id(t7m2wkp)]
@@ -578,7 +569,6 @@ fn mended_land() -> String {
 fn assert_recertifies_at_the_mended_head(d: &Decision<Kept>) {
     assert_eq!(state_of(&d.carry), State::Certifying);
     assert!(!names(d).contains(&PAUSE.to_string()), "{:?}", names(d));
-    assert!(!names(d).contains(&PAUSE_ALARM.to_string()), "{:?}", names(d));
     let rc = rc(&d.carry);
     assert_eq!(rc.certify_head, "h-mended");
     assert!(rc.no_outcome.is_empty(), "{:?}", rc.no_outcome);

@@ -15,7 +15,6 @@ Placeholders used below: `<run>` is the harness's run directory, `<releases>` th
 flowchart TD
   units["Transient units"] --> broker["Message broker"]
   scheduler["Scheduler"] --> mail["Mail"]
-  watchdog["Watchdog"] -->|"restart"| scheduler
   scheduler -->|"starts"| units
   scheduler --> server["Store server"]
   loom["loom"] --> server
@@ -23,7 +22,6 @@ flowchart TD
   cockpit --> server
   concierge --> mail
   loom --> scheduler
-  watchdog --> broker
   mail --> server
   concierge --> server
   server --> broker
@@ -70,7 +68,6 @@ Only three timers exist outside the scheduler. Everything else periodic is a sch
 
 | Timer | Fires | What runs |
 |---|---|---|
-| `spira-watchdog.timer` | every minute by default | `spira-watchdog pass`, which restarts the scheduler when it is absent or wedged (see the failure model). |
 | `lc-backup.timer` | every five minutes | `lc-backup.sh run`, an off-box backup of the stores. |
 | `lc-backup-drill.timer` | once a week | `lc-backup.sh drill`, which restores the newest backup into scratch space and checks it. |
 
@@ -197,7 +194,7 @@ rest are passing events. The main families:
 | `ref/<repo>/<refname>` | `queue`, the scheduler's queue step and publish, `landing-pass` | a git ref moved |
 | `unit/<name>/ran` | `unit-run` | how a user unit's last run ended |
 | `watch/<task>/<subject>` | scheduler watch tasks | a standing condition |
-| `alarm/<key>` | `heimdall`, `incident`, `strand`, `watchdog` | a standing alarm |
+| `alarm/<key>` | `heimdall`, `incident`, `strand` | a standing alarm |
 | `mail/<mailbox>/<id>` | the scheduler's mail task | unread mail |
 | `release/active` | `release` | the release in force |
 | `publisher/<name>`, `subscriber/<name>` | every client; the broker as last will | presence |
@@ -247,7 +244,6 @@ Read more: [messaging and law](components/messaging-and-law.md), [foundations](c
   otel/                log records the collector tails
   lc-ship/             staged snapshots and revision-log runs awaiting upload
   world.halted         halt stamp; world.draining is the drain stamp
-  watchdog-incident.json  the watchdog's open incident
 <queue_dir>/<repo>/    the queue directory: the per-repository lock, and key=value files for the
                        open forge batch, the publish pull request and round sequence numbers
 <mail>/<mailbox>/      maildirs: tmp/, new/, cur/
@@ -269,8 +265,8 @@ and saves uncommitted work under `<run>/reaped/` first.
 `world stop` writes the halt stamp `<run>/world.halted`, sends `scheduler halt` to the control socket,
 stops the units of the chosen planes and stops each live dwarf, leaving its bead and branch in a true
 state. The scheduler process keeps running, halted: it holds every work-plane effect in order and still
-runs probes and signal-plane effects, so it can report and page. The scheduler, the stores and the
-watchdog are never stopped by a stop. `world start` removes the stamp and resumes; held effects are then
+runs probes and signal-plane effects, so it can report and page. The scheduler and the stores
+are never stopped by a stop. `world start` removes the stamp and resumes; held effects are then
 requested in the order they were held. `world drain` stops new work and waits for live dwarves to finish.
 
 ### What survives a restart
@@ -288,14 +284,11 @@ A handler that panics or keeps stalling is quarantined: its stream is set aside 
 other tasks run. An activation that fails after `current` moved restores the previous release, unit files,
 configuration and restarted units; `release rollback` does the same on request.
 
-### What the watchdog does
+### What watches the scheduler
 
-Two things watch the scheduler from outside. The service manager kills and restarts it when its watchdog
-pings stop for 30 seconds. Separately, `spira-watchdog pass` runs on its timer and depends on nothing the
-loop provides except the status request. It reads the unit's state and the time of the last committed
-turn. If the unit is absent it starts it; if turns have stopped it restarts it; starts are spaced with a
-doubling delay. After two starts in one incident it pages the operator once, and it holds the topic
-`alarm/watchdog` until a healthy pass.
+The service manager kills and restarts the scheduler when its watchdog pings stop for 30 seconds, and
+restarts it without limit however often it fails. The `spira-scheduler-not-turning` alert rule pages when
+the last committed turn is older than `SPIRA_WATCHDOG_BOUND_SECS`.
 
 Inside the loop, the detectors of [detection and repair](components/detection-and-repair.md) watch
 everything else.
@@ -313,7 +306,7 @@ its group document.
 | [Configuration and releases](components/configuration-and-releases.md) | The key registry and `spira.toml`, releases and activation, the installer, `doctor`, `skew` and the repository contract. |
 | [Stores](components/stores.md) | The control store's contract and SQLite engine, the client, the projection, planning-store persistence and the web view. |
 | [Lifecycle](components/lifecycle.md) | The state machines, `spira-lc` (the one writer), and the analyser that refuses other paths to lifecycle. |
-| [Runtime](components/runtime.md) | The event engine, the scheduler service, the watchdog, suspensions, and the `world`, `dwarves` and `slay` controls. |
+| [Runtime](components/runtime.md) | The event engine, the scheduler service, suspensions, and the `world`, `dwarves` and `slay` controls. |
 | [Runtime tasks](components/runtime-tasks.md) | The catalogue of every task the scheduler hosts: trigger, reads, writes, library, failure. |
 | [Dwarves and work](components/dwarves-and-work.md) | The dwarf runner, the `work` client, claim ranking, the call planner, bead filing, and the tending personas. |
 | [Gates and tests](components/gates-and-tests.md) | The gate, the test runner and sandbox, the test registry, the use-case catalogue and the static fences. |
