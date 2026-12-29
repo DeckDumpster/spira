@@ -57,9 +57,8 @@ fn is_program_path(path: &str) -> bool {
     })
 }
 
-/// Every way the unpacked tree's programs differ from what its MANIFEST lists and its workspace
-/// declares. A program nothing hashes is refused too: it would ship unchecked.
-fn program_problems(top: &Path, m: &Published) -> Vec<String> {
+/// Every listed program that is missing or changed. A link is judged by what it leads to.
+fn listed_problems(top: &Path, m: &Published) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, want) in &m.programs {
         let at = top.join(path);
@@ -73,6 +72,29 @@ fn program_problems(top: &Path, m: &Published) -> Vec<String> {
             Err(e) => problems.push(e),
         }
     }
+    problems
+}
+
+/// What is wrong with an installed release against the tarball MANIFEST it carries, which hashes
+/// programs only: nothing it does not list is looked at.
+pub(crate) fn published_problems(release: &Path) -> Vec<String> {
+    let text = match fs::read_to_string(release.join(manifest::FILE)) {
+        Ok(t) => t,
+        Err(e) => return vec![format!("cannot read its MANIFEST: {e}")],
+    };
+    let m = parse(&text);
+    let mut problems = m.problems.clone();
+    if m.programs.is_empty() {
+        problems.push("MANIFEST lists no program".into());
+    }
+    problems.extend(listed_problems(release, &m));
+    problems
+}
+
+/// Every way the unpacked tree's programs differ from what its MANIFEST lists and its workspace
+/// declares. A program nothing hashes is refused too: it would ship unchecked.
+fn program_problems(top: &Path, m: &Published) -> Vec<String> {
+    let mut problems = listed_problems(top, m);
     let declared = crate::workspace::expected_bins(top).unwrap_or_else(|e| {
         problems.push(e);
         Vec::new()

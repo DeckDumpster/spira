@@ -30,6 +30,14 @@ pub fn release_dir(cfg: &Config, sha: &str) -> Result<PathBuf, String> {
     Ok(d)
 }
 
+/// Whether `name` is a release directory not named by its commit: one `install-tarball` named by
+/// version. A link such as `current` is not one.
+pub fn is_named_by_version(releases: &Path, name: &str) -> bool {
+    !crate::is_sha(name)
+        && Path::new(name).file_name().is_some_and(|f| f == name)
+        && std::fs::symlink_metadata(releases.join(name)).is_ok_and(|m| m.is_dir())
+}
+
 /// The file half of verify: MANIFEST names this sha and matches the tree exactly.
 pub fn check_files(rel: &Path, sha: &str) -> Vec<String> {
     let m = match Manifest::load(rel) {
@@ -97,6 +105,17 @@ pub fn verdict(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<(), (u8, Strin
     }
     crate::machine::record(cfg, sha, crate::machine::ReleaseState::Accepted, "verified")
         .map_err(|e| (1, e))
+}
+
+/// `release verify` of a release named by version: its listed programs and nothing else, and no
+/// record, records being by commit.
+pub fn published_verdict(cfg: &Config, name: &str) -> Result<(), (u8, String)> {
+    let problems = crate::import::published_problems(&cfg.releases.join(name));
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let lines = problems.join("\n  ");
+    Err((1, format!("release {name} FAILS verify:\n  {lines}")))
 }
 
 pub fn findings(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Findings, String> {

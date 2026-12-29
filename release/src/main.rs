@@ -732,6 +732,18 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             machine::record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
         }
+        "verify"
+            if rest
+                .first()
+                .is_some_and(|n| verify::is_named_by_version(&cfg.releases, n)) =>
+        {
+            want(1)?;
+            verify::published_verdict(&cfg, &rest[0])?;
+            println!(
+                "release {} verifies: only its programs were checked, against its MANIFEST",
+                rest[0]
+            );
+        }
         "verify" => {
             want(1)?;
             verify::verdict(
