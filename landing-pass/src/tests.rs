@@ -4139,7 +4139,7 @@ fn a_local_tip_changing_a_tag_input_whose_image_is_absent_is_left_submitted_and_
     let h = image_world(
         LandMode::QueueLocal,
         ImageCheck::Absent("tagz".into()),
-        &["spira/deps.toml"],
+        &["flake.lock"],
     );
     h.run();
     assert!(
@@ -4167,7 +4167,7 @@ fn an_image_the_round_executor_lacks_leaves_the_tip_submitted_naming_the_executo
             tag: "tagz".into(),
             executor: "adapter-x".into(),
         },
-        &["spira/deps.toml"],
+        &["flake.lock"],
     );
     h.run();
     assert!(h.lc.certified.borrow().is_empty());
@@ -4180,18 +4180,14 @@ fn an_image_the_round_executor_lacks_leaves_the_tip_submitted_naming_the_executo
 #[test_id(t01ivfi)]
 #[test]
 fn a_local_tip_whose_image_is_present_or_unreadable_is_certified_or_withheld_accordingly() {
-    let h = image_world(
-        LandMode::QueueLocal,
-        ImageCheck::Present,
-        &["spira/deps.toml"],
-    );
+    let h = image_world(LandMode::QueueLocal, ImageCheck::Present, &["flake.lock"]);
     h.run();
     assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
 
     let h = image_world(
         LandMode::QueueLocal,
         ImageCheck::Unreadable("no round-vm".into()),
-        &["spira/deps.toml"],
+        &["flake.lock"],
     );
     h.run();
     assert!(h.lc.certified.borrow().is_empty());
@@ -4213,7 +4209,7 @@ fn a_tip_touching_no_tag_input_or_in_forge_mode_never_asks_for_the_image() {
     let h = image_world(
         LandMode::Queue,
         ImageCheck::Absent("tagz".into()),
-        &["spira/deps.toml"],
+        &["flake.lock"],
     );
     h.run();
     assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
@@ -4231,7 +4227,7 @@ fn a_base_fix_on_a_local_tag_input_mover_with_the_image_absent_is_not_certified(
     h.git
         .changed
         .borrow_mut()
-        .insert("tf".into(), vec!["spira/deps.toml".into()]);
+        .insert("tf".into(), vec!["flake.lock".into()]);
     *h.tools.image.borrow_mut() = ImageCheck::Absent("tagz".into());
     let out = "--- base\ntest-x.sh RED\n--- this branch\ntest-x.sh ok\ngate: VERDICT=BASE_FAIL reason=base-red branch=b repo=spira suite=test-x.sh\n";
     h.tools

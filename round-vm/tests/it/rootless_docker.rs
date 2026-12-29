@@ -498,11 +498,7 @@ mod fixture_up {
     /// A checkout whose image tag no other run shares, so importing it replaces nothing.
     pub(super) fn checkout(tree: &Path, run: &str) {
         let root = testkit::manifest_dir().join("..");
-        for rel in [
-            "spira/testenv/Containerfile",
-            "spira/deps.toml",
-            "rust-toolchain.toml",
-        ] {
+        for rel in spira_config::recipe::TAG_INPUTS {
             let to = tree.join(rel);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::copy(root.join(rel), to).unwrap();
@@ -1705,11 +1701,7 @@ mod fixture_network {
     /// A checkout whose image tag no other run shares, so importing it replaces nothing.
     fn checkout(tree: &Path, run: &str) {
         let root = testkit::manifest_dir().join("..");
-        for rel in [
-            "spira/testenv/Containerfile",
-            "spira/deps.toml",
-            "rust-toolchain.toml",
-        ] {
+        for rel in spira_config::recipe::TAG_INPUTS {
             let to = tree.join(rel);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::copy(root.join(rel), to).unwrap();
