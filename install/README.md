@@ -86,7 +86,7 @@ order. A failed phase stops the run.
 | Phase | What happens |
 |---|---|
 | -2 config | First, so a launch with no config writes it before anything reads it: ensures `spira.toml` exists and validates, then resolves the database, run, data and releases directories. With `--dry-run` and no config, stops here. |
-| -1 dependencies | Fetches the few external programs the harness pins into `~/.local/bin`, turns off the database's own telemetry, and builds the pinned tool environment from the release's `flake.nix`. |
+| -1 dependencies | Builds the pinned tool environment from the release's `flake.nix` and turns off the database's own telemetry. |
 | 0 preflight | Runs `doctor`. A non-zero exit ends the install with code 1. |
 | 0.5 conflicts | Refuses when another installation would collide: a scheduler unit exec'ing outside the `bin/` rendered from `spira.prod`, a live dwarf under `spira.prod`, a held gate lock on the home repository (or no checkout registered for it), another instance using this run directory, or a database server on the port serving another data directory. |
 | 1.5 credential | Creates the lifecycle store's credential and its read-only twin. |

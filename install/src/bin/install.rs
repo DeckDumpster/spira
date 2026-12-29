@@ -75,95 +75,23 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, Strin
 fn phase(n: &str) {
     println!("\n[{n}]");
 }
-/// The pinned duckdb.
-const DUCKDB_VERSION: &str = "1.5.5";
-
-/// The pinned mozilla/sccache release (sp-x6v17). Same version doctor/src/real.rs's test
-/// fixture (REAL_SCCACHE_018_HELP) captures `sccache --help` output for, so the webdav-feature
-/// text this code checks at runtime is text an existing test already pins independently.
-/// mozilla/sccache's Cargo.toml sets `default = ["all"]`, and `all` lists `webdav` — its
-/// release CI (ci.yml's `build` job) builds the plain `sccache` binary for
-/// x86_64/aarch64-unknown-linux-musl with no `--no-default-features`, so the published
-/// tarball's binary already has the backend doctor::check_sccache requires. (The
-/// `--no-default-features --features=dist-server` row in that matrix builds a DIFFERENT
-/// binary, `sccache-dist`, not this one.)
-const SCCACHE_VERSION: &str = "0.21.0";
-
-/// The pinned inotify-tools release (sp-x6v17). inotify-tools is normally a distro package
-/// (`apt install inotify-tools`) and install carries no sudo, so apt cannot be the
-/// provisioning path here. Its own release workflow (.github/workflows/build.yml) builds
-/// inotifywait with `ALL_STATIC=1` and asserts `file -L "$bin" | grep -q static` before
-/// publishing — i.e. upstream already guarantees the binary this tarball carries has no
-/// shared-library dependency on the box's libc/distro, which is what makes vendoring it
-/// (rather than building from source, which would need a full distro toolchain) safe.
-const INOTIFY_TOOLS_VERSION: &str = "4.26.262";
-
-/// Map `std::env::consts::ARCH` to mozilla/sccache's release target triple. Upstream only
-/// publishes Linux x86_64/aarch64 (musl) assets.
-fn sccache_target(arch: &str) -> Result<&'static str, String> {
-    match arch {
-        "x86_64" => Ok("x86_64-unknown-linux-musl"),
-        "aarch64" => Ok("aarch64-unknown-linux-musl"),
-        other => Err(format!("no sccache build for architecture {other}")),
-    }
-}
-
-/// Map `std::env::consts::ARCH` to inotify-tools' release arch label (its asset names use
-/// the bare arch, unlike sccache's target triple).
-fn inotify_tools_arch(arch: &str) -> Result<&'static str, String> {
-    match arch {
-        "x86_64" => Ok("x86_64"),
-        "aarch64" => Ok("aarch64"),
-        other => Err(format!("no inotify-tools build for architecture {other}")),
-    }
-}
-
-fn sccache_url(target: &str) -> String {
-    format!("https://github.com/mozilla/sccache/releases/download/v{SCCACHE_VERSION}/sccache-v{SCCACHE_VERSION}-{target}.tar.gz")
-}
-
-fn inotify_tools_url(arch: &str) -> String {
-    format!("https://github.com/inotify-tools/inotify-tools/releases/download/{INOTIFY_TOOLS_VERSION}/inotify-tools-{INOTIFY_TOOLS_VERSION}-{arch}-linux.tar.gz")
-}
-
-/// The path of the `sccache` member inside its own release tarball — `tar -O` pulls just
-/// this file out without ever extracting the rest to disk. (mozilla/sccache's release.yml
-/// `Create release assets` step: `tar -zcvf "$d.tar.gz" "$d"` where `$d` is this exact
-/// directory name — the same string the published asset's filename is built from.)
-fn sccache_tar_member(target: &str) -> String {
-    format!("sccache-v{SCCACHE_VERSION}-{target}/sccache")
-}
-
-/// Parses `sccache --help`'s "Enabled features" block the same way doctor::check_sccache
-/// does (doctor/src/lib.rs) — reimplemented rather than shared, since install does not
-/// otherwise depend on the doctor crate (it invokes doctor as an external binary, phase 0).
-fn sccache_help_has_webdav(help: &str) -> bool {
-    help.lines()
-        .find(|l| l.trim_start().starts_with("WebDAV:"))
-        .is_some_and(|l| l.trim_end().ends_with("true"))
-}
-
 /// Deadline for a tool's first run on a cold machine, in seconds as `timeout` takes them.
 const FIRST_RUN_SECS: &str = "120";
 
-/// Puts `<home>/.local/bin`, where the client and the fetched tools live, ahead on `PATH`.
-fn put_local_bin_on_path(home: &str) -> PathBuf {
+/// Puts `<home>/.local/bin`, where the client lives, ahead on `PATH`.
+fn put_local_bin_on_path(home: &str) {
     let bin = Path::new(home).join(".local/bin");
     let path = std::env::var("PATH").unwrap_or_default();
     if !path.split(':').any(|p| Path::new(p) == bin) {
         std::env::set_var("PATH", format!("{}:{path}", bin.display()));
     }
-    bin
 }
 
-/// Phase -1: put ~/.local/bin on PATH (for the doctor this process runs next), set dolt's
-/// metrics.disabled, and fetch every dependency doctor would otherwise FAIL on
-/// (law-install-installs-every-dependency, operator ruling 2026-10-03: install provides every
-/// dependency, there is no optional tier) — duckdb, sccache (with its webdav backend),
-/// and inotifywait.
+/// Phase -1: put ~/.local/bin and then spira-env ahead on PATH (for the doctor this process runs
+/// next), build spira-env, and set dolt's metrics.disabled.
 fn dependencies(dry: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "HOME is unset".to_string())?;
-    let bin = put_local_bin_on_path(&home);
+    put_local_bin_on_path(&home);
 
     let release_root = spira_config::release_env::release_root_for_process()?;
     build_spira_env(dry, &home, Some(&release_root))?;
@@ -187,10 +115,6 @@ fn dependencies(dry: bool) -> Result<(), String> {
             dolt_global.display()
         ));
     }
-
-    fetch_duckdb(dry, &bin)?;
-    fetch_sccache(dry, &bin)?;
-    fetch_inotifywait(dry, &bin)?;
     Ok(())
 }
 
@@ -289,271 +213,6 @@ fn build_spira_env_with(
         ));
     }
     info(&format!("built spira-env at {}", out.display()));
-    Ok(())
-}
-
-/// Fetch duckdb into ~/.local/bin when no duckdb is on PATH.
-fn fetch_duckdb(dry: bool, bin: &Path) -> Result<(), String> {
-    let have_duckdb = Command::new("timeout")
-        .args([FIRST_RUN_SECS, "duckdb", "--version"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if have_duckdb {
-        skip("duckdb on PATH");
-        return Ok(());
-    }
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        other => return Err(format!("no duckdb build for architecture {other}")),
-    };
-    let url = format!("https://github.com/duckdb/duckdb/releases/download/v{DUCKDB_VERSION}/duckdb_cli-linux-{arch}.gz");
-    let dest = bin.join("duckdb");
-    if dry {
-        would(&format!(
-            "fetch duckdb {DUCKDB_VERSION} from {url} into {}",
-            dest.display()
-        ));
-        return Ok(());
-    }
-    std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
-    let gz = bin.join(".duckdb.download.gz");
-    // batch-job: install downloads a pinned dependency once per host; bounded by curl --max-time 300.
-    run_ok(
-        "curl",
-        &[
-            "-fsSL",
-            "--retry",
-            "3",
-            "--retry-all-errors",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "300",
-            "-o",
-            &gz.to_string_lossy(),
-            &url,
-        ],
-    )
-    .map_err(|e| format!("cannot fetch duckdb from {url}: {e}"))?;
-    // batch-job: unpacking the downloaded duckdb once per install; bounded at 120 s.
-    let out = Command::new("timeout")
-        .args(["120", "gunzip", "-c", &gz.to_string_lossy()])
-        .output()
-        .map_err(|e| format!("gunzip: {e}"))?;
-    let _ = std::fs::remove_file(&gz);
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err(format!("cannot unpack duckdb from {url}"));
-    }
-    let tmp = bin.join(".duckdb.new");
-    std::fs::write(&tmp, &out.stdout)
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("chmod duckdb: {e}"))?;
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot install {}: {e}", dest.display()))?;
-    let ok = Command::new("timeout")
-        .args([
-            FIRST_RUN_SECS,
-            dest.to_str().unwrap_or("duckdb"),
-            "--version",
-        ])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !ok {
-        return Err(format!("installed {} does not run", dest.display()));
-    }
-    info(&format!(
-        "installed duckdb {DUCKDB_VERSION} at {}",
-        dest.display()
-    ));
-    Ok(())
-}
-
-/// Whether `sccache --version` names [`SCCACHE_VERSION`] or later: an older one ignores the
-/// base folders for Rust, so no build would share the cache across folders.
-fn sccache_is_new_enough(version: &str) -> bool {
-    let parse = |v: &str| -> Option<Vec<u64>> { v.split('.').map(|n| n.parse().ok()).collect() };
-    let found = version.split_whitespace().nth(1).and_then(parse);
-    found.is_some() && found >= parse(SCCACHE_VERSION)
-}
-
-/// Fetch sccache into ~/.local/bin unless the sccache already resolvable on PATH is new enough
-/// and reports the webdav backend (doctor::check_sccache's own bar). No `cargo` is
-/// guaranteed present on a fresh box (acceptance run 37222619835 had neither cargo nor
-/// sccache on PATH), so `cargo install sccache --features webdav` cannot be the
-/// provisioning path install itself takes; fetch mozilla/sccache's own prebuilt release
-/// binary instead, which already carries the feature (see SCCACHE_VERSION's comment).
-fn fetch_sccache(dry: bool, bin: &Path) -> Result<(), String> {
-    let current_help = Command::new("timeout")
-        .args([FIRST_RUN_SECS, "sccache", "--help"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let current_version = Command::new("timeout")
-        .args([FIRST_RUN_SECS, "sccache", "--version"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    if current_help.as_deref().is_some_and(sccache_help_has_webdav)
-        && current_version
-            .as_deref()
-            .is_some_and(sccache_is_new_enough)
-    {
-        skip("sccache on PATH with webdav backend");
-        return Ok(());
-    }
-    let target = sccache_target(std::env::consts::ARCH)?;
-    let url = sccache_url(target);
-    let dest = bin.join("sccache");
-    if dry {
-        would(&format!(
-            "fetch sccache {SCCACHE_VERSION} from {url} into {}",
-            dest.display()
-        ));
-        return Ok(());
-    }
-    std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
-    let tgz = bin.join(".sccache.download.tar.gz");
-    // batch-job: install downloads a pinned dependency once per host; bounded by curl --max-time 300.
-    run_ok(
-        "curl",
-        &[
-            "-fsSL",
-            "--retry",
-            "3",
-            "--retry-all-errors",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "300",
-            "-o",
-            &tgz.to_string_lossy(),
-            &url,
-        ],
-    )
-    .map_err(|e| format!("cannot fetch sccache from {url}: {e}"))?;
-    let member = sccache_tar_member(target);
-    // batch-job: pulling the one binary member out of the downloaded tarball; bounded at 60 s.
-    let out = Command::new("timeout")
-        .args(["60", "tar", "-xzf", &tgz.to_string_lossy(), "-O", &member])
-        .output()
-        .map_err(|e| format!("tar: {e}"))?;
-    let _ = std::fs::remove_file(&tgz);
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err(format!("cannot unpack sccache from {url}"));
-    }
-    let tmp = bin.join(".sccache.new");
-    std::fs::write(&tmp, &out.stdout)
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("chmod sccache: {e}"))?;
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot install {}: {e}", dest.display()))?;
-    let help = Command::new("timeout")
-        .args([FIRST_RUN_SECS, dest.to_str().unwrap_or("sccache"), "--help"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    if !sccache_help_has_webdav(&help) {
-        return Err(format!(
-            "installed {} does not report the webdav backend",
-            dest.display()
-        ));
-    }
-    info(&format!(
-        "installed sccache {SCCACHE_VERSION} (webdav) at {}",
-        dest.display()
-    ));
-    Ok(())
-}
-
-/// Fetch inotifywait into ~/.local/bin unless it is already on PATH. No sudo, so this
-/// vendors inotify-tools' own statically-linked release binary rather than `apt install
-/// inotify-tools` (see INOTIFY_TOOLS_VERSION's comment on why that binary is safe to vendor).
-fn fetch_inotifywait(dry: bool, bin: &Path) -> Result<(), String> {
-    if which_prog("inotifywait").is_some() {
-        skip("inotifywait on PATH");
-        return Ok(());
-    }
-    if !cfg!(target_os = "linux") {
-        skip("inotifywait is Linux's alone");
-        return Ok(());
-    }
-    let arch = inotify_tools_arch(std::env::consts::ARCH)?;
-    let url = inotify_tools_url(arch);
-    let dest = bin.join("inotifywait");
-    if dry {
-        would(&format!(
-            "fetch inotifywait {INOTIFY_TOOLS_VERSION} from {url} into {}",
-            dest.display()
-        ));
-        return Ok(());
-    }
-    std::fs::create_dir_all(bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
-    let tgz = bin.join(".inotify-tools.download.tar.gz");
-    // batch-job: install downloads a pinned dependency once per host; bounded by curl --max-time 300.
-    run_ok(
-        "curl",
-        &[
-            "-fsSL",
-            "--retry",
-            "3",
-            "--retry-all-errors",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "300",
-            "-o",
-            &tgz.to_string_lossy(),
-            &url,
-        ],
-    )
-    .map_err(|e| format!("cannot fetch inotify-tools from {url}: {e}"))?;
-    // batch-job: pulling the one binary member out of the downloaded tarball; bounded at 60 s.
-    let out = Command::new("timeout")
-        .args([
-            "60",
-            "tar",
-            "-xzf",
-            &tgz.to_string_lossy(),
-            "-O",
-            "usr/bin/inotifywait",
-        ])
-        .output()
-        .map_err(|e| format!("tar: {e}"))?;
-    let _ = std::fs::remove_file(&tgz);
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err(format!("cannot unpack inotifywait from {url}"));
-    }
-    let tmp = bin.join(".inotifywait.new");
-    std::fs::write(&tmp, &out.stdout)
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("chmod inotifywait: {e}"))?;
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot install {}: {e}", dest.display()))?;
-    // inotifywait --help exits 1 by design (inotify-tools' own release check relies on this
-    // too); its first line names the binary, which is all that is worth asserting here.
-    let help = Command::new("timeout")
-        .args([
-            FIRST_RUN_SECS,
-            dest.to_str().unwrap_or("inotifywait"),
-            "--help",
-        ])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    if !help.contains("inotifywait") {
-        return Err(format!("installed {} does not run", dest.display()));
-    }
-    info(&format!(
-        "installed inotifywait {INOTIFY_TOOLS_VERSION} at {}",
-        dest.display()
-    ));
     Ok(())
 }
 
@@ -821,9 +480,7 @@ fn real_channel_host() -> ChannelHost<'static> {
         releases: nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
         managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
         toml: spira_config::process::spec().unwrap_or_default(),
-        put_local_bin_on_path: &|home| {
-            put_local_bin_on_path(home);
-        },
+        put_local_bin_on_path: &put_local_bin_on_path,
         claude: &|| which_prog("claude"),
     }
 }
@@ -1001,7 +658,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     // ---- phase -1: dependencies ----------------------------------------------------------
     // Install provides what its own doctor demands BEFORE the preflight judges the host
     // (law-install-installs-every-dependency, sp-k0n0j): a fresh host used to fail preflight on
-    // two things install could have supplied — dolt's telemetry flag and duckdb.
+    // two things install could have supplied — dolt's telemetry flag and spira-env's tools.
     phase("phase -1: dependencies");
     if let Err(e) = dependencies(opts.dry) {
         eprintln!("install: {e}");
@@ -2770,91 +2427,9 @@ fn base64_no_pad(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod dependency_fetch_tests {
+mod dependency_tests {
     use super::*;
 
-    #[test_id(tm868ki)]
-    #[test]
-    fn sccache_target_maps_known_arches_to_mozillas_release_triples() {
-        assert_eq!(
-            sccache_target("x86_64").unwrap(),
-            "x86_64-unknown-linux-musl"
-        );
-        assert_eq!(
-            sccache_target("aarch64").unwrap(),
-            "aarch64-unknown-linux-musl"
-        );
-        assert!(sccache_target("riscv64").is_err());
-    }
-
-    #[test_id(tgr0m4q)]
-    #[test]
-    fn inotify_tools_arch_maps_known_arches_to_the_bare_label() {
-        assert_eq!(inotify_tools_arch("x86_64").unwrap(), "x86_64");
-        assert_eq!(inotify_tools_arch("aarch64").unwrap(), "aarch64");
-        assert!(inotify_tools_arch("riscv64").is_err());
-    }
-
-    #[test_id(tfag5yu)]
-    #[test]
-    fn sccache_url_names_the_pinned_version_and_asset() {
-        let url = sccache_url("x86_64-unknown-linux-musl");
-        assert_eq!(url, "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz");
-    }
-
-    #[test_id(t3k2q6d)]
-    #[test]
-    fn inotify_tools_url_names_the_pinned_version_and_asset() {
-        let url = inotify_tools_url("aarch64");
-        assert_eq!(url, "https://github.com/inotify-tools/inotify-tools/releases/download/4.26.262/inotify-tools-4.26.262-aarch64-linux.tar.gz");
-    }
-
-    #[test_id(t05rbsf)]
-    #[test]
-    fn sccache_tar_member_is_the_versioned_directory_the_release_asset_actually_contains() {
-        // mozilla/sccache's release.yml packs the binary at <dirname>/sccache where
-        // <dirname> is the same string the published .tar.gz's own filename is built
-        // from — not just "sccache" at the tarball root.
-        assert_eq!(
-            sccache_tar_member("x86_64-unknown-linux-musl"),
-            "sccache-v0.21.0-x86_64-unknown-linux-musl/sccache"
-        );
-    }
-
-    #[test_id(tn3v8sc)]
-    #[test]
-    fn sccache_is_new_enough_from_the_pinned_version_on() {
-        assert!(sccache_is_new_enough("sccache 0.21.0\n"));
-        assert!(sccache_is_new_enough("sccache 1.0.0\n"));
-        assert!(!sccache_is_new_enough("sccache 0.18.0\n"));
-        assert!(!sccache_is_new_enough(""));
-    }
-
-    /// The exact text of sccache 0.18.0's own "Enabled features" block (captured live,
-    /// built with `--features webdav`) — doctor/src/real.rs's REAL_SCCACHE_018_HELP pins
-    /// this same text independently; kept in sync by inspection, not by sharing code.
-    const REAL_SCCACHE_018_HELP_WEBDAV_TRUE: &str = "Enabled features:\n    S3:        false\n    Redis:     false\n    Memcached: false\n    GCS:       false\n    GHA:       false\n    Azure:     false\n    WebDAV:    true\n    OSS:       false\n    COS:       false\n";
-
-    #[test_id(t87tnqt)]
-    #[test]
-    fn sccache_help_has_webdav_true_passes() {
-        assert!(sccache_help_has_webdav(REAL_SCCACHE_018_HELP_WEBDAV_TRUE));
-    }
-
-    #[test_id(trptfa9)]
-    #[test]
-    fn sccache_help_has_webdav_false_fails() {
-        let help = REAL_SCCACHE_018_HELP_WEBDAV_TRUE.replace("WebDAV:    true", "WebDAV:    false");
-        assert!(!sccache_help_has_webdav(&help));
-    }
-
-    #[test_id(tvsdbyy)]
-    #[test]
-    fn sccache_help_has_webdav_missing_line_fails() {
-        assert!(!sccache_help_has_webdav(
-            "sccache: error: no such option --help\n"
-        ));
-    }
     #[test_id(t208dyl)]
     #[test]
     fn the_dependency_phase_completes_on_a_release_with_no_vendored_mail_client() {
