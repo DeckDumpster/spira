@@ -12,10 +12,9 @@ name = "runtime_watchers"
 path = "src/lib.rs"
 
 [features]
-integration = ["mail/integration", "release/integration", "testkit/integration", "runtime/integration", "spira-test-id/integration", "store-view/integration", "task-kernel/integration"]
+integration = ["release/integration", "testkit/integration", "runtime/integration", "spira-test-id/integration", "store-view/integration", "task-kernel/integration"]
 
 [dependencies]
-mail = { path = "../mail" }
 release = { path = "../release" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }

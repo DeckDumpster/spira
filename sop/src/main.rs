@@ -235,7 +235,7 @@ fn dispatch(args: &[String]) -> ExitCode {
                     Err(c) => return c,
                 };
                 let sr = logic::synth(&bd, &clock, out.as_deref());
-                print_report(&sr);
+                let _ = print_report(&sr);
                 if let (0, Some(o)) = (sr.code, out.as_deref()) {
                     match sop::real::commit_page(
                         o,
@@ -456,7 +456,7 @@ fn dispatch(args: &[String]) -> ExitCode {
                     Err(c) => return c,
                 };
                 let sr = logic::synth(&bd, &clock, out.as_deref());
-                print_report(&sr);
+                let _ = print_report(&sr);
                 if let (0, Some(o)) = (sr.code, out.as_deref()) {
                     let subject = format!(
                         "refactor: retire SOP {} — {}",

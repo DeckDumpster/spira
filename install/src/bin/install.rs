@@ -3319,7 +3319,7 @@ mod proc_starts_phase_tests {
     /// The push of one plain-sudo run, metered as `main` meters it.
     fn plain_sudo_push(case: Case) -> String {
         let (addr, sink) = spira_otel::metrics::fixture::fixture_sink_settled();
-        install::telemetry::meter_to("install", || {
+        let _ = install::telemetry::meter_to("install", || {
             let (_td, _, _, ran) = plain_sudo_metered(Case {
                 metrics_endpoint: Some(addr),
                 ..case

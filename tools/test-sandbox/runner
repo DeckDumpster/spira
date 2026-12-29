@@ -41,9 +41,10 @@ if [ "${1:-}" = "--print-args" ]; then print=1; shift; fi
 if [ "${1:-}" = "--around" ]; then around=1; shift; fi
 [ $# -ge 1 ] || die "usage: runner [--print-args] --around CMD [ARGS...]"
 if [ -z "$around" ]; then
-    # A `cargo run` artifact sits beside .fingerprint and is no test; harnesses live in deps/.
+    # A `cargo run` artifact sits beside its profile's .cargo-lock and is no test; harnesses live in
+    # deps/, or since cargo 1.100 in build/<package>/<hash>/out/.
     case "$1" in */*) d="${1%/*}" ;; *) d=. ;; esac
-    [ -z "$print" ] && [ -d "${d:-/}/.fingerprint" ] && exec "$@"
+    [ -z "$print" ] && [ -f "${d:-/}/.cargo-lock" ] && exec "$@"
     die "$1 runs outside the test sandbox; run the tests through tools/test-sandbox/runner --around cargo …"
 fi
 

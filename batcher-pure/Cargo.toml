@@ -15,11 +15,10 @@ name = "batcher_pure"
 path = "src/lib.rs"
 
 [features]
-integration = ["spira-test-id/integration", "lifecycle/integration", "cut-limits/integration", "round-codes/integration"]
+integration = ["spira-test-id/integration", "lifecycle/integration", "round-codes/integration"]
 
 [dependencies]
 round-codes = { path = "../round-codes" }
-cut-limits = { path = "../cut-limits" }
 lifecycle = { path = "../lifecycle" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

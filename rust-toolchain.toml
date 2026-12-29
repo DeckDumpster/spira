@@ -5,5 +5,5 @@
 # crate the gate's toolchain cannot parse.
 # It also names the components the checks and the gate fences use.
 [toolchain]
-channel = "1.99.1"
+channel = "1.101.0"
 components = ["clippy", "rustfmt"]

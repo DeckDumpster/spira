@@ -82,14 +82,14 @@ mod tests {
         let ran = |to| move || (ExitCode::SUCCESS, to);
 
         let (addr, derived) = sink(2000);
-        meter_with(|| None, "install", ran(Endpoint::Derived(Some(addr))));
+        let _ = meter_with(|| None, "install", ran(Endpoint::Derived(Some(addr))));
         assert!(derived
             .join()
             .unwrap()
             .is_some_and(|b| b.contains("spira_component_invocations")));
 
         let (addr, process) = sink(50);
-        meter_with(|| Some(addr), "install", ran(Endpoint::Derived(None)));
+        let _ = meter_with(|| Some(addr), "install", ran(Endpoint::Derived(None)));
         assert_eq!(
             process.join().unwrap(),
             None,
@@ -102,7 +102,7 @@ mod tests {
     fn a_process_run_pushes_to_the_process_endpoint() {
         let (addr, sink) =
             spira_otel::metrics::fixture::fixture_sink_within(std::time::Duration::from_secs(2));
-        meter_with(
+        let _ = meter_with(
             || Some(addr),
             "install",
             || (ExitCode::SUCCESS, Endpoint::Process),

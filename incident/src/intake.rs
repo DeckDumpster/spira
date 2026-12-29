@@ -1447,7 +1447,7 @@ mod tests {
         let dir = testkit::TempDir::new("incident-systemd");
         let env = env_in(&dir);
         let bd = bd_refusing(WALLED);
-        cmd_systemd(
+        let _ = cmd_systemd(
             &env,
             &bd,
             &FakeMailer::default(),

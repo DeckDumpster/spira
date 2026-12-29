@@ -729,7 +729,7 @@ mod tests {
             SHA,
             Some("9120".into()),
             "",
-            "1.99.1",
+            "1.101.0",
             "",
             "feedface",
         )
@@ -1135,8 +1135,11 @@ mod refresh_tests {
     #[test_id(tolgyff)]
     #[test]
     fn the_template_runs_the_ami_guest_setup_and_records_the_recipe() {
-        let c = setup_command("w", "10.0.0.1", "1.99.1", "c", "abc", "clippy rustfmt");
-        assert!(c.contains("round-vm/ami-setup.sh' 'w' '1.99.1' 'c'"), "{c}");
+        let c = setup_command("w", "10.0.0.1", "1.101.0", "c", "abc", "clippy rustfmt");
+        assert!(
+            c.contains("round-vm/ami-setup.sh' 'w' '1.101.0' 'c'"),
+            "{c}"
+        );
         assert!(
             c.contains("SPIRA_RECIPE_SHA='abc'")
                 && c.contains("SPIRA_TEMPLATE_HOST_ADDR='10.0.0.1'"),

@@ -7,13 +7,12 @@ autotests = false
 description = "watchtower — gathers the pipeline's vital signs (the sweep) and the cheap detectors the sentinel runs every pass (throttle, disabled-timer). Replaces spira/watchtower.sh."
 
 [features]
-integration = ["tower-readings/integration", "watchtower-dues/integration", "hel/integration", "ports/integration", "install/integration", "system-paths/integration", "spira-claim/integration", "reconciler-engine/integration", "spira-desired-state/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "strand/integration", "cockpit-ops/integration", "testenv/integration", "incident/integration", "release/integration", "spira-pub/integration", "pressure-topic/integration", "landing-pass/integration", "spira-otel/integration", "spira-test-id/integration", "testkit/integration"]
+integration = ["tower-readings/integration", "watchtower-dues/integration", "hel/integration", "ports/integration", "system-paths/integration", "spira-claim/integration", "reconciler-engine/integration", "spira-desired-state/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "strand/integration", "cockpit-ops/integration", "testenv/integration", "incident/integration", "release/integration", "spira-pub/integration", "pressure-topic/integration", "landing-pass/integration", "spira-otel/integration", "spira-test-id/integration", "testkit/integration"]
 [dependencies]
 watchtower-dues = { path = "../watchtower-dues" }
 tower-readings = { path = "../tower-readings" }
 ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
-install = { path = "../install" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"

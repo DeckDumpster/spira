@@ -428,6 +428,39 @@ fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
         .unwrap()
 }
 
+#[test_id(twaesrs)]
+#[test]
+fn the_target_runner_runs_a_cargo_run_artifact_and_refuses_a_harness_of_either_layout() {
+    let _env = testkit::env_read();
+    let dir = testkit::TempDir::new("target-runner");
+    let profile = dir.mkdir("release");
+    std::fs::write(profile.join(".cargo-lock"), "").unwrap();
+    let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");
+    let run = |at: &str| {
+        let bin = profile.join(at);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(system_paths::BIN_SH, &bin).unwrap();
+        Command::new("bash")
+            .arg(&runner)
+            .arg(&bin)
+            .args(["-c", "echo ran"])
+            .output()
+            .unwrap()
+    };
+    let artifact = run("tool");
+    assert!(artifact.status.success(), "{artifact:?}");
+    assert_eq!(artifact.stdout, b"ran\n");
+    for harness in ["deps/tool-0a", "build/tool/0a/out/tool"] {
+        let refused = run(harness);
+        assert_eq!(refused.status.code(), Some(2), "{harness}: {refused:?}");
+        assert!(refused.stdout.is_empty(), "{harness}: {refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("runs outside the test sandbox"),
+            "{harness}: {refused:?}"
+        );
+    }
+}
+
 #[test_id(togrycq)]
 #[test]
 #[cfg_attr(

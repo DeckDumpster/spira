@@ -246,7 +246,6 @@ dependencies = [
  "state-store",
  "store-view",
  "system-paths",
- "testenv",
  "testkit",
  "toml",
  "tsd",
@@ -256,7 +255,6 @@ dependencies = [
 name = "batcher-pure"
 version = "0.1.0"
 dependencies = [
- "cut-limits",
  "lifecycle",
  "round-codes",
  "serde",
@@ -769,7 +767,6 @@ dependencies = [
 name = "drafts"
 version = "0.1.0"
 dependencies = [
- "serde",
  "serde_json",
  "sha2",
  "spira-test-id",
@@ -822,7 +819,6 @@ dependencies = [
  "signal-hook",
  "spira-claim",
  "spira-config",
- "spira-lint",
  "spira-otel",
  "spira-provider-sdk",
  "spira-pub",
@@ -1484,7 +1480,6 @@ dependencies = [
  "libc",
  "lifecycle",
  "mail",
- "reconciler-engine",
  "regex",
  "runtime",
  "serde",
@@ -1497,7 +1492,6 @@ dependencies = [
  "spira-pub",
  "spira-store",
  "spira-test-id",
- "spira-world",
  "system-paths",
  "testkit",
  "toml",
@@ -1509,7 +1503,6 @@ dependencies = [
 name = "incident-pure"
 version = "0.1.0"
 dependencies = [
- "decider",
  "round-codes",
  "serde",
 ]
@@ -1815,7 +1808,6 @@ dependencies = [
  "regex",
  "spira-config",
  "spira-otel",
- "spira-store",
  "spira-test-id",
  "testkit",
  "tree-sitter",
@@ -1863,7 +1855,6 @@ dependencies = [
  "spira-config",
  "spira-otel",
  "spira-pub",
- "spira-runtime",
  "spira-store",
  "spira-test-id",
  "store-view",
@@ -2418,7 +2409,6 @@ dependencies = [
  "incident",
  "reconciler-engine",
  "runtime",
- "sentinel",
  "serde",
  "serde_json",
  "spira-config",
@@ -2426,7 +2416,6 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
- "store-view",
  "testkit",
  "tsd",
 ]
@@ -2441,11 +2430,9 @@ dependencies = [
  "serde",
  "serde_json",
  "spira-config",
- "spira-desired-state",
  "spira-otel",
  "spira-store",
  "spira-test-id",
- "task-kernel",
  "testkit",
  "toml",
  "tsd",
@@ -2545,7 +2532,6 @@ dependencies = [
  "spira-pub",
  "spira-store",
  "spira-test-id",
- "state-store",
  "system-paths",
  "testkit",
  "toml",
@@ -2753,7 +2739,6 @@ dependencies = [
 name = "runtime-watchers"
 version = "0.1.0"
 dependencies = [
- "mail",
  "release",
  "runtime",
  "serde",
@@ -3571,7 +3556,6 @@ dependencies = [
  "source-reads",
  "spira-config",
  "spira-otel",
- "spira-store",
  "spira-test-id",
  "system-paths",
  "test-plan",
@@ -3585,7 +3569,6 @@ version = "1.0.0"
 dependencies = [
  "libc",
  "opentelemetry-proto",
- "ports",
  "prost",
  "serde",
  "serde_json",
@@ -4628,7 +4611,6 @@ dependencies = [
  "regex",
  "runtime",
  "serde_json",
- "sop",
  "spira-config",
  "spira-store",
  "spira-test-id",
@@ -4644,7 +4626,6 @@ name = "watcher-pure"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "spira-test-id",
 ]
 
@@ -4655,7 +4636,6 @@ dependencies = [
  "cockpit-ops",
  "hel",
  "incident",
- "install",
  "landing-pass",
  "libc",
  "ports",
@@ -4977,7 +4957,6 @@ dependencies = [
  "testenv",
  "testkit",
  "toml",
- "watchtower",
 ]
 
 [[package]]
