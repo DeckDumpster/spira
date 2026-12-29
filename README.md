@@ -185,7 +185,7 @@ supplier:
   Tailscale is opt-in: where `spira.tailscale` is true, install links `spira-env-tailscale`, which adds the
   pinned `tailscale`.
 - **The host** supplies only what `nix` cannot, besides Linux, its systemd user manager and `nix` above.
-  `spira-config deps provided host` prints the programs `deps.toml` marks this way.
+  `flake.nix` names the tools; these are the ones it leaves to the host, and why.
   - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.
   - `claude`, the agent client that dwarves and the Concierge run: its vendor installs and updates it.
   - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
@@ -194,17 +194,14 @@ supplier:
   - `podman`, where the metrics stack is configured (`spira.metrics_data` is set) and the container backend is
     `podman`: the stack's units run it, and `doctor` fails without it. With `docker` they run the Docker client.
   - For development, `bwrap` and `podman`.
+  - A static `busybox` in the round VM, for a repository that declares `docker-rootless`, and for `round-vm`'s real-daemon
+    tests: each makes a throwaway container image of the host's own.
   - Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
     `/nix/store` copy of `bwrap` or `podman` has no profile.
 - **Test fixtures only:** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a CGO build
   of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
 
-`spira/deps.toml` gives each program a tier saying how much it is needed. Without a `runtime` program the
-loop cannot run: `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip` and `python3`. An
-`optional` one, such as `gh`, `tmux`, `jq`, `openssl`, `shellcheck` or `claude`, turns off or degrades a
-feature when missing.
-
-`spira-config deps list [tier]` prints the whole list, and `doctor` checks that all of it is in order.
+`doctor` checks that the programs are in order.
 
 ## Getting started
 

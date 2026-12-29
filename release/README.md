@@ -99,7 +99,7 @@ Each release moves through recorded states. An illegal move is refused with
 it exports the commit with `git archive` into a stage directory, refuses a tree that tracks files the
 release itself must create (`MANIFEST` header names, `bin/`, `model-bin/`), and compiles the workspace (or
 copies from `--bin-dir`). Exactly the workspace's declared programs are copied into `bin/`; a missing one is
-refused. It then links compatibility names from `spira/deps.toml`, links `model-bin/`, writes the registry
+refused. It then links `model-bin/`, writes the registry
 index, refuses any program name that would shadow one in the system directories, writes `MANIFEST`, marks
 the tree read-only and renames the stage directory into place. The rename is the moment the release exists.
 

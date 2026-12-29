@@ -864,7 +864,7 @@ exit 0
 "#;
 const UNIT_RULE: &str = "#!/bin/sh\nprintf '## law-fixture\\nbody\\n'\n";
 const UNIT_RELEASE: &str = "#!/bin/sh\nexit 0\n";
-const UNIT_SPIRA_CONFIG: &str = "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap|deps) ;; rune) case \"$2\" in model) echo fixture-model ;; *) echo \"$4\" ;; esac ;; *) exit 1 ;; esac\n";
+const UNIT_SPIRA_CONFIG: &str = "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap|require) ;; rune) case \"$2\" in model) echo fixture-model ;; *) echo \"$4\" ;; esac ;; *) exit 1 ;; esac\n";
 
 /// A real tmux server on a private socket, driven by the real `concierge.sh`, with `claude`,
 /// `systemd-run` and `systemctl` replaced by stand-ins that model a transient unit: active

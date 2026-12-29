@@ -203,8 +203,8 @@ fn run(cmd: &mut Command) {
     );
 }
 
-/// A repository with one commit: the workspace `release import` verifies, a registry, a
-/// `spira/conf-gen.sh` and a `[[compat]]` entry for `tool`.
+/// A repository with one commit: the workspace `release import` verifies, a registry and a
+/// `spira/conf-gen.sh`.
 fn source_repo(dir: &std::path::Path) -> String {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q"]);
@@ -235,10 +235,6 @@ fn source_repo(dir: &std::path::Path) -> String {
     file(
         &dir.join("spira/conf-gen.sh"),
         "echo generated > \"$(dirname \"$0\")/conf.d.keys.generated.sh\"\n",
-    );
-    file(
-        &dir.join("spira/deps.toml"),
-        "[[compat]]\nname = \"tool\"\nalias = \"tool.sh\"\n",
     );
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", "source"]);
@@ -283,8 +279,6 @@ fn packed_tarball(
     std::fs::write(top.join("bin/spira-lc"), &lc).unwrap();
     testkit::write_exe(top.join("bin/tool"), TOOL);
     testkit::write_exe(top.join("bin/work"), WORK);
-    std::os::unix::fs::symlink("tool", top.join("bin/tool.sh")).unwrap();
-    std::os::unix::fs::symlink("../bin/tool", top.join("spira/tool.sh")).unwrap();
     std::os::unix::fs::symlink("../bin/work", top.join("model-bin/work")).unwrap();
     let mut manifest =
         format!("commit {SHA}\ntimestamp 20260101T000000Z\nrepo spira\nrelease-repo o/r\n");
@@ -293,7 +287,6 @@ fn packed_tarball(
         ("bin/spira-lc", lc.as_slice()),
         ("bin/tool", TOOL.as_bytes()),
         ("bin/work", WORK.as_bytes()),
-        ("bin/tool.sh", TOOL.as_bytes()),
         ("model-bin/work", WORK.as_bytes()),
     ] {
         manifest.push_str(&format!("{path} {}\n", fsutil::sha256_bytes(body)));

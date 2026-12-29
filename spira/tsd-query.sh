@@ -49,7 +49,7 @@
 # suite name is not an identifier (it carries dots and slashes-as-hyphens from a path), so it
 # gets its own charset and is quoted as a SQL string literal, single quotes doubled.
 #
-# covers: tsd/src/lib.rs tsd/src/main.rs tsd/src/query.rs tsd/src/read_main.rs spira/deps.toml spira/conf.sh
+# covers: tsd/src/lib.rs tsd/src/main.rs tsd/src/query.rs tsd/src/read_main.rs spira/conf.sh
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$HERE/conf.sh"

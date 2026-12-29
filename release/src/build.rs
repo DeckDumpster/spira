@@ -289,7 +289,7 @@ pub(crate) struct Assembled {
     pub files: usize,
 }
 
-/// Makes the staged source tree the release `dir`: `bin/`, compat names, `model-bin/`, the
+/// Makes the staged source tree the release `dir`: `bin/`, `model-bin/`, the
 /// registry index, the pin file and the MANIFEST, read-only, then renamed into place.
 pub(crate) fn assemble(stage: &Path, dir: &Path, a: &Assembly) -> Result<Assembled, Refusal> {
     let sha = a.sha;
@@ -319,11 +319,6 @@ pub(crate) fn assemble(stage: &Path, dir: &Path, a: &Assembly) -> Result<Assembl
         .into());
     }
 
-    // COMPAT NAMES (sp-6onps-compat, a P0): spira/deps.toml's [[compat]] table, read the
-    // same way spira/build-tarball.sh reads it, so a release built by either path carries
-    // every compat name in bin/ and spira/ — this was the one path (`queue land-local` →
-    // `release build --bin-dir`) that never did.
-    crate::compat::link(stage, &bin_dir)?;
     if cfg!(target_os = "macos") {
         launchd_units::make_systemd_links(stage).map_err(|e| format!("{sha}: {e}"))?;
     }

@@ -109,7 +109,6 @@ Where `spira.home_repo_ships_release` is `false`, a landing in the Home reposito
 |---|---|
 | `spira.toml.example` | A sample document showing the four table kinds. |
 | `spira/conf.d/`, `spira/conf.toml.d/` | The registry. |
-| `spira/deps.toml` | Every external program the harness invokes, with a tier (`runtime`, `optional`, `operator`, `dev`, `release`), a purpose and a version probe. `doctor`, `release verify` and `spira-config deps` read it. |
 | `spira/config-delta.toml`, `spira/config-delta.d/` | The config delta. |
 | `spira/boundary` | A table of which repository owns each path of the harness, rendered into other documents by a script. No crate in this group parses it. |
 | `systemd/*.service`, `*.timer` | Unit templates with `@KEY@` placeholders, rendered by `install` and by `release activate`. |

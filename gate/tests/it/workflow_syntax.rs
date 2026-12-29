@@ -181,18 +181,12 @@ fn without_actionlint_the_fence_refuses_and_names_it_whatever_the_release_holds(
 
     let release = TempDir::new("workflow-syntax-release");
     std::fs::create_dir_all(release.join("spira")).unwrap();
-    for deps in [None, Some("git"), Some("actionlint")] {
-        if let Some(name) = deps {
-            let text = format!("[[dep]]\nname = \"{name}\"\n");
-            std::fs::write(release.join("spira/deps.toml"), text).unwrap();
-        }
-        for r in [None, Some(release.path())] {
-            let (ok, out) = run_with(&t, &path, r);
-            assert!(
-                !ok && out.contains("actionlint") && !out.contains("fence: workflow-syntax"),
-                "{deps:?} {r:?}: {out}"
-            );
-        }
+    for r in [None, Some(release.path())] {
+        let (ok, out) = run_with(&t, &path, r);
+        assert!(
+            !ok && out.contains("actionlint") && !out.contains("fence: workflow-syntax"),
+            "{r:?}: {out}"
+        );
     }
 }
 

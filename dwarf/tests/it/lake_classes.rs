@@ -8,7 +8,7 @@ use saga::{Body, Entry, Outcome, Told, Why};
 use testkit::TempDir;
 
 const STUB_CONFIG: &str =
-    "#!/bin/bash\ncase \"$1\" in resolve|env-bootstrap) ;; deps) command -v \"${@: -1}\" >/dev/null ;; *) exit 1 ;; esac\n";
+    "#!/bin/bash\ncase \"$1\" in resolve|env-bootstrap) ;; require) command -v \"${@: -1}\" >/dev/null ;; *) exit 1 ;; esac\n";
 
 fn caller_tool(name: &str) -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").unwrap())

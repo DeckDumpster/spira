@@ -183,7 +183,6 @@ The smoke installs a release on a clean machine and drives one bead through the 
 
 | File | Format | Read by |
 |---|---|---|
-| `deps.toml` | One `[[dep]]` per external program: name, tier (`runtime`, `optional`, `operator`, `dev`, `release`), purpose, minimum version, version probe. | `doctor`, `spira-config` |
 | `doors.toml` | One `[[resource]]` per protected resource: the sanctioned tool (its "door") and how a command is recognised as touching the resource. | `statute-check hook`, `spira-lint` |
 | `boundary` | `owner | path | what it is` rows saying which repository owns each path. | `boundary.sh` |
 | `watchers` | `name|kind|target[|health]` rows naming the logs `watchd` follows. | `watchd`, `install` |

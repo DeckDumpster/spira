@@ -74,8 +74,8 @@ One target, which refuses when `cargo` is not on `PATH`.
 The flake pins the third-party tools the harness runs to one nixpkgs revision. It defines two packages.
 `spira-env` is the tool environment a host installs and that units put on `PATH`: the SQL server, the
 message broker, DuckDB, `gh`, `jq`, the compiler cache, the test runner, the linker and others.
-`spira-dev-env` carries the bead CLI that only test fixtures use. `spira/deps.toml` marks the
-programs the environment provides, and `doctor` flags one that resolves from anywhere else.
+`spira-dev-env` carries the bead CLI that only test fixtures use. `flake.nix` is what names the
+tools; `doctor` warns when one in the environment resolves from anywhere else.
 
 ### `gate.steps`
 
@@ -270,7 +270,7 @@ anything when it does not. A red run creates no tag, release or note.
 - A stable name for each entry point. Callers, runes and the repository map name `gate.sh` or `bead.sh`
   and are unaffected when the logic behind it moves.
 - One registry of configuration keys, `spira/conf.d/`, read by both shell and Rust.
-- The data files Rust programs read at run time: `deps.toml`, `doors.toml`, `watchers`, `statute-guards`,
+- The data files Rust programs read at run time: `doors.toml`, `watchers`, `statute-guards`,
   `mend-fences`.
 - The hooks that bind a session: git hooks in every dwarf worktree, and pre-tool and post-tool hooks in
   dwarf and Concierge sessions (see [dwarves and work](dwarves-and-work.md) and

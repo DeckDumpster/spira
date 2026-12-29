@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn a_tag_input_is_detected_among_others() {
         assert!(touches_tag_input(&["README.md", "flake.lock"]));
-        assert!(!touches_tag_input(&["spira/queue.sh", "spira/deps.toml"]));
+        assert!(!touches_tag_input(&["spira/queue.sh", "spira/doors.toml"]));
         assert!(!touches_tag_input::<&str>(&[]));
     }
 

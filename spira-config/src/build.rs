@@ -359,7 +359,7 @@ pub fn wrapper(path: &str, setting: Option<&str>) -> Result<Wrapper, String> {
         "off" => Ok(Wrapper::Off),
         "" | "sccache" => find_on(path, WRAPPER).map(Wrapper::Sccache).ok_or_else(|| {
             format!(
-                "sccache is not on the build's PATH ({path}) — every Spira build compiles through the box's one shared compilation cache (spira/deps.toml; install: cargo install sccache --locked). {CACHE_ENV}=off builds uncached, on purpose"
+                "sccache is not on the build's PATH ({path}) — every Spira build compiles through the box's one shared compilation cache (flake.nix's spira-env carries it). {CACHE_ENV}=off builds uncached, on purpose"
             )
         }),
         other => Err(format!("{CACHE_ENV}={other:?} is not a build cache setting (unset, `sccache` or `off`)")),
@@ -611,12 +611,12 @@ codegen-units = 4
 
     #[test_id(ti5ncvf)]
     #[test]
-    fn absent_sccache_is_a_refusal_naming_deps_and_the_opt_out() {
+    fn absent_sccache_is_a_refusal_naming_its_supplier_and_the_opt_out() {
         let (_d, path) = bin_dir(false);
         let e = wrapper(&path, None).unwrap_err();
         assert!(e.contains("sccache is not on the build's PATH"), "{e}");
         assert!(
-            e.contains("spira/deps.toml") && e.contains("SPIRA_BUILD_CACHE=off"),
+            e.contains("flake.nix") && e.contains("SPIRA_BUILD_CACHE=off"),
             "{e}"
         );
         // A relative PATH entry is never searched.

@@ -10,7 +10,6 @@ pub mod activate;
 pub mod bind;
 pub mod broker;
 pub mod build;
-pub mod compat;
 pub mod config;
 pub mod config_delta;
 pub mod deploy;
