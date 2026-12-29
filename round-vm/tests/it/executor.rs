@@ -2133,7 +2133,11 @@ fn a_harness_job_checks_out_its_commit_and_the_base_in_the_pass_home() {
     let f = ready("exec-worker-harness");
     let mut job = sent_job(&f);
     job["image_tag"] = serde_json::Value::Null;
+    // No flake, so the harness round stops once it has checked out.
+    testkit::git(&f.tree(), &["rm", "-q", "flake.nix", "flake.lock"]);
+    testkit::git(&f.tree(), &["commit", "-q", "-m", "no flake"]);
     let commit = testkit::git(&f.tree(), &["rev-parse", "HEAD"]);
+    job["commit"] = commit.clone().into();
     let base = f.dir.path().join("base");
     testkit::git(
         f.dir.path(),
@@ -2174,7 +2178,6 @@ fn a_harness_job_checks_out_its_commit_and_the_base_in_the_pass_home() {
     assert!(!home.exists(), "{}", said(&out));
 
     let out = run(&["--base", base.to_str().unwrap()]);
-    // The fixture tree declares no flake, so the harness round stops once it has checked out.
     assert_eq!(out.status.code(), Some(3), "{}", said(&out));
     assert!(said(&out).contains("flake.nix"), "{}", said(&out));
     let at = |dir: &Path, rev: &str| testkit::git(dir, &["rev-parse", rev]);
