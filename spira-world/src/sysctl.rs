@@ -193,6 +193,75 @@ pub fn plane_of(unit: &str) -> Plane {
     plane_from_unit_text(&run(&["cat", unit])).unwrap_or(Plane::Work)
 }
 
+/// What systemd says of a service a start asked for.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ServiceState {
+    pub active: String,
+    pub sub: String,
+    pub job: String,
+    pub result: String,
+}
+
+impl ServiceState {
+    /// The `key=value` lines `show` prints.
+    pub fn parse(lines: &[String]) -> ServiceState {
+        let mut state = ServiceState::default();
+        for (key, value) in lines.iter().filter_map(|l| l.split_once('=')) {
+            let field = match key {
+                "ActiveState" => &mut state.active,
+                "SubState" => &mut state.sub,
+                "Job" => &mut state.job,
+                "Result" => &mut state.result,
+                _ => continue,
+            };
+            *field = value.to_string();
+        }
+        state
+    }
+
+    /// Queued or running its start. A crash loop waiting to restart is not.
+    fn starting(&self) -> bool {
+        !self.job.is_empty() || (self.active == "activating" && self.sub != "auto-restart")
+    }
+}
+
+pub fn service_state(unit: &str) -> ServiceState {
+    let shown = run_lines(&["show", "-p", "ActiveState,SubState,Job,Result", unit]); // BDQ_READ_CONSIDERED="systemctl show of a unit's state, no bead"
+    ServiceState::parse(&shown)
+}
+
+/// Reads each unit after each `pause` until none is still starting or `pause` says the time is
+/// up, and returns what to say of each one that is not active.
+pub fn not_active(
+    units: &[String],
+    state: impl Fn(&str) -> ServiceState,
+    mut pause: impl FnMut() -> bool,
+) -> Vec<String> {
+    loop {
+        let more = pause();
+        let states: Vec<ServiceState> = units.iter().map(|u| state(u)).collect();
+        if more && states.iter().any(ServiceState::starting) {
+            continue;
+        }
+        return units
+            .iter()
+            .zip(states)
+            .filter(|(_, s)| s.active != "active" || !s.job.is_empty())
+            .map(|(u, s)| {
+                let said = if s.starting() {
+                    "is still starting".to_string()
+                } else {
+                    format!(
+                        "is not active ({}/{}, Result={})",
+                        s.active, s.sub, s.result
+                    )
+                };
+                format!("{u} {said}; check: systemctl --user status {u}")
+            })
+            .collect();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,6 +346,47 @@ mod tests {
         assert_eq!(tried, units, "one failed stop must not skip the rest");
         assert_eq!(failed, vec!["spira-landing.service"]);
         assert!(stop_all(&units, |_| true).is_empty());
+    }
+
+    #[test_id(to0137s)]
+    #[test]
+    fn a_start_waits_for_a_starting_service_and_names_each_one_not_active() {
+        let units: Vec<String> = ["up", "slow", "looping"].map(String::from).to_vec();
+        let reads = std::cell::Cell::new(0);
+        let state = |u: &str| {
+            let done = reads.get() > 1;
+            let lines: &[&str] = match u {
+                "up" => &["ActiveState=active", "SubState=running"],
+                "slow" if done => &["ActiveState=active", "SubState=running"],
+                "slow" => &["ActiveState=inactive", "SubState=dead", "Job=7"],
+                _ => &[
+                    "ActiveState=activating",
+                    "SubState=auto-restart",
+                    "Result=exit-code",
+                ],
+            };
+            ServiceState::parse(&lines.iter().map(|l| l.to_string()).collect::<Vec<_>>())
+        };
+        let looping = "looping is not active (activating/auto-restart, Result=exit-code); check: systemctl --user status looping";
+        let pause = || {
+            reads.set(reads.get() + 1);
+            true
+        };
+        assert_eq!(not_active(&units, state, pause), vec![looping]);
+        assert_eq!(reads.get(), 2);
+
+        reads.set(0);
+        let out_of_time = || {
+            reads.set(1);
+            false
+        };
+        assert_eq!(
+            not_active(&units, state, out_of_time),
+            vec![
+                "slow is still starting; check: systemctl --user status slow",
+                looping
+            ]
+        );
     }
 
     #[test_id(t6gsuzv)]

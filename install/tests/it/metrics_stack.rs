@@ -685,6 +685,33 @@ fn a_container_that_outlives_its_grace_is_killed_by_the_stop_client() {
     }
 }
 
+/// `--rm` removes a signalled container as the stop client reaches for it, and the client fails.
+#[test_id(tijf2dc)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "podman's conmon runs in the podman machine there, not on the host"
+)]
+fn a_stop_client_that_finds_the_signalled_container_gone_does_not_fail_the_unit() {
+    for (on_term, grace, code) in [("exit 0", "20", 0), (":", "1", 125)] {
+        let u = Unit::new("podman", "exit 0");
+        stalling_client(
+            &u,
+            "*' stop '*) echo 'Error: no container with ID x found in database' >&2; exit 125 ;;",
+        );
+        let main = main_process("conmon", on_term);
+        let stack = testkit::manifest_dir().join("../spira/metrics-stack.sh");
+
+        let out = run_step(
+            &u,
+            main,
+            &format!("exec {} stop grafana {grace}", stack.display()),
+        );
+
+        assert_eq!(out.status.code(), Some(code), "{on_term}: {}", stderr(&out));
+    }
+}
+
 #[test_id(t7wkokp)]
 #[test]
 fn on_docker_a_stalled_kill_still_leaves_time_for_the_stop_to_signal() {
