@@ -55,7 +55,6 @@ fn scheduler_turn(d: &Drill) {
     // The producer's start-up and first turn, rounded up to a whole evaluation.
     let bound = EVERY;
     let missing = [
-        ("spira_escalate_after", "1h"),
         ("spira_liveness", "true"),
         ("spira_page", "true"),
         ("spira_rule", MISSING),

@@ -377,17 +377,139 @@ fn a_screen_that_cannot_run_cuts_the_whole_pool_unfiltered_and_reports_it() {
 
 #[test_id(t9szr2w)]
 #[test]
-fn a_candidate_the_screen_errors_on_passes_unscreened_and_the_error_is_reported() {
+fn a_candidate_the_screen_errors_on_gets_no_pass_and_is_named_as_a_fault_with_git_s_words() {
     let mut f = fake();
     f.broken.push("t-a".into());
     f.target_gaps.insert("b".into(), "y".into());
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
     assert_eq!(
-        (o.pass, o.sent_back),
-        (vec!["a".to_string()], vec!["b".to_string()])
+        (o.sifted, o.sent_back),
+        (Vec::<String>::new(), vec!["b".to_string()])
     );
-    assert!(o.errors[0].contains("a screening failed"));
+    assert_eq!(
+        o.faults,
+        [Fault {
+            id: "a".into(),
+            tip: "t-a".into(),
+            why: "git exploded".into()
+        }]
+    );
+}
+
+fn commit(dir: &std::path::Path, file: &str) -> String {
+    std::fs::write(dir.join(file), file).unwrap();
+    testkit::git(dir, &["add", file]);
+    testkit::git(dir, &["commit", "-q", "-m", file]);
+    testkit::git(dir, &["rev-parse", "HEAD"])
+}
+
+/// A probe over a repository whose `feature` branch is one commit off `main`, run with a HOME that
+/// holds no git settings, and that branch's tip.
+fn homeless(root: &testkit::TempDir) -> (GitProbe, String) {
+    let repo = root.path().join("repo");
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    testkit::git(root.path(), &["init", "-q", "-b", "main", "repo"]);
+    commit(&repo, "base");
+    testkit::git(&repo, &["checkout", "-q", "-b", "feature"]);
+    let tip = commit(&repo, "work");
+    let home = home.to_string_lossy().into_owned();
+    let probe = GitProbe {
+        repo,
+        name: "repo".into(),
+        registered: vec![],
+        wiki: String::new(),
+        identity_projects: String::new(),
+        base_ref: "main".into(),
+        work: root.path().join("work"),
+        state: Box::new(|_| Err("unused".into())),
+        shown: Box::new(|_| Err("unused".into())),
+        git_name: "pinned".into(),
+        git_email: "pinned@spira.invalid".into(),
+        git_env: vec![
+            ("HOME".into(), home.clone()),
+            ("XDG_CONFIG_HOME".into(), home.clone()),
+            ("GIT_CONFIG_GLOBAL".into(), format!("{home}/none")),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ],
+    };
+    (probe, tip)
+}
+
+#[test_id(t8c5h2k)]
+#[test]
+fn the_trial_merge_commits_under_the_configured_identity_with_an_empty_home() {
+    let root = testkit::TempDir::new("sift-empty-home");
+    let (probe, tip) = homeless(&root);
+    let Merge::Clean(sha) = probe.merge(&tip).unwrap() else {
+        panic!("the branch merges cleanly");
+    };
+    assert_eq!(
+        testkit::git(
+            &probe.repo,
+            &["log", "-1", "--format=%an <%ae>|%cn <%ce>", &sha]
+        ),
+        "pinned <pinned@spira.invalid>|pinned <pinned@spira.invalid>"
+    );
+}
+
+#[test_id(t3n7qfw)]
+#[test]
+fn a_failing_git_step_is_noted_at_once_retried_once_and_told_once_for_every_item_it_stopped() {
+    let root = testkit::TempDir::new("sift-failing-step");
+    let (mut probe, tip) = homeless(&root);
+    probe.base_ref = "gone".into();
+    let pool: Vec<Candidate> = ["a", "b"]
+        .map(|id| Candidate {
+            id: id.into(),
+            tip: tip.clone(),
+        })
+        .into();
+    let ledger = Ledger::new(root.path());
+    let (mut notes, mut mail) = (Vec::new(), Vec::new());
+    let mut acts = Rec::default();
+    let mut pass = || {
+        let todo: Vec<Candidate> = pool
+            .iter()
+            .filter(|c| !ledger.stopped(&c.id, &c.tip))
+            .cloned()
+            .collect();
+        let out = screen(&probe, &Mem::default(), &mut acts, &todo, &[]);
+        ledger
+            .record("repo", &out.faults, &[], None, &mut |id, text| {
+                notes.push((id.to_string(), text.to_string()));
+                Ok(())
+            })
+            .unwrap();
+        ledger
+            .tell(&mut |subject, body| {
+                mail.push(format!("{subject}\n{body}"));
+                Ok(())
+            })
+            .unwrap();
+        (todo.len(), notes.clone(), mail.clone())
+    };
+
+    let (tried, notes1, mail1) = pass();
+    assert_eq!((tried, notes1.len(), mail1.len()), (2, 2, 0));
+    assert!(notes1[0].1.contains("fatal: "), "{}", notes1[0].1);
+    let (tried, notes2, mail2) = pass();
+    assert_eq!((tried, notes2.len(), mail2.len()), (2, 2, 1));
+    assert!(
+        mail2[0].contains("a, b") && mail2[0].contains("fatal: ") && mail2[0].contains("rm "),
+        "{}",
+        mail2[0]
+    );
+    let (tried, _, mail3) = pass();
+    assert_eq!((tried, mail3.len()), (0, 1));
+    std::fs::remove_file(root.path().join("sift/faults.json")).unwrap();
+    assert_eq!(pass().0, 2, "restarted: both are screened again");
+    assert!(
+        acts.log.is_empty(),
+        "no red and no send-back: {:?}",
+        acts.log
+    );
 }
 
 #[test_id(t9hl62k)]

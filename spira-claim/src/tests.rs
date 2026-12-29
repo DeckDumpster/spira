@@ -1183,7 +1183,7 @@ mod published {
         assert_eq!(raised[2], store::READINESS_ALERT);
         assert!(
             raised.windows(2).any(|w| w == ["--status", "True"])
-                && raised.windows(2).any(|w| w == ["--owner", "heimdall"]),
+                && raised.windows(2).any(|w| w == ["--owner", "claim"]),
             "{raised:?}"
         );
         assert!(
@@ -1313,7 +1313,7 @@ mod published {
                 let out = match argv[0].as_str() {
                     "rc" => r#"{"ok":{"items":[],"list_rev":3}}"#.to_string(),
                     "condition" => format!(
-                        r#"{{"rev":3,"conditions":[{{"key":"{}","owner":"heimdall","status":"{}"}}]}}"#,
+                        r#"{{"rev":3,"conditions":[{{"key":"{}","owner":"claim","status":"{}"}}]}}"#,
                         store::READINESS_ALERT,
                         self.1
                     ),
@@ -2255,19 +2255,26 @@ fn a_keep_marker_occupies_its_worktree() {
 
 #[test_id(to9w2qz)]
 #[test]
-fn occupied_worktrees_names_the_recorded_trees_and_reads_no_proc() {
+fn occupied_worktrees_names_the_recorded_trees_among_those_asked_and_reads_no_proc() {
     let t = testkit::TempDir::new("claim-occupied-set");
     let run = t.join("run");
     for d in ["sp-a", "sp-b", ".scratch"] {
         std::fs::create_dir_all(run.join("worktree").join(d)).unwrap();
     }
-    std::fs::write(run.join("hold-sp-a.pid"), std::process::id().to_string()).unwrap();
+    for d in ["sp-a", ".scratch"] {
+        std::fs::write(
+            run.join(format!("hold-{d}.pid")),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+    }
     let mut sleeper = std::process::Command::new("sleep")
         .arg("60")
         .current_dir(run.join("worktree/sp-b"))
         .spawn()
         .unwrap();
-    let set = occupied_worktrees(&run);
+    let ids = ["sp-a", "sp-b", "sp-gone"].map(str::to_string);
+    let set = occupied_worktrees(&run, &ids);
     let _ = sleeper.kill();
     let _ = sleeper.wait();
     assert_eq!(set.into_iter().collect::<Vec<_>>(), ["sp-a"]);

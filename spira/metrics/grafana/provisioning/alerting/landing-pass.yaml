@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-landing-pass-slow
-          spira_escalate_after: 1h
         annotations:
           summary: 'a landing pass is taking {{ printf "%.0f" $values.A.Value }}s, so landing waits on it'
           runbook: sop-landing-pass-rebase-survivors-on2

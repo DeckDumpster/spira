@@ -115,6 +115,9 @@ program that parses the snapshot.
    `health once [rows [cols]]` prints that same tree once, at the size asked, from the same document and
    the pane's saved fold state.
 
+A PROGRAMS line names each program that is stopped: a source or worker the scheduler hosts, and the
+broker's own unit, asked of the unit manager. Loom's overview draws the same lines.
+
 The pane's last section, COST, is what the units that ended in the last hour used: processor time and disk
 bytes for Spira's own, sessions, tests and builds, as total/per bead being worked, or totals alone when none is.
 `unit-run` reads each unit's counters once, as it ends, and publishes the sums retained on `cost/units`.

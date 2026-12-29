@@ -435,10 +435,16 @@ fn read_peaks(path: &Path) -> Result<Option<Peaks>, String> {
     }
 }
 
-/// How many of the repository's folders a lease holds. The caller holds the allocation lock.
-fn leased_count(bases: &[PathBuf], repo: &str) -> usize {
-    repo_folders(bases, repo)
+/// How many of the repository's folders a lease holds: only one marked live is opened. The
+/// caller holds the allocation lock.
+fn leased_count(indexes: &[(PathBuf, Index)]) -> usize {
+    indexes
         .iter()
+        .flat_map(|(repo_dir, i)| {
+            i.live
+                .intersection(&i.slots)
+                .map(move |n| repo_dir.join(n.to_string()))
+        })
         .filter(|d| is_leased(d))
         .count()
 }
@@ -1441,7 +1447,7 @@ pub fn full_repositories(bases: &[PathBuf], ceiling: usize) -> Result<Vec<String
             continue;
         }
         let _alloc = alloc_lock(bases, &repo)?;
-        if leased_count(bases, &repo) >= ceiling {
+        if leased_count(&indexes(bases, &repo)) >= ceiling {
             full.push(repo);
         }
     }
@@ -4630,6 +4636,9 @@ mod tests {
         assert_eq!(full_repositories(&bases, 2).unwrap(), ["spira"]);
         gate.release();
         assert!(full_repositories(&bases, 2).unwrap().is_empty());
+        // The mark is the record: an idle-marked folder's lock is not opened to ask.
+        std::fs::remove_file(_builder.dir().with_extension("live")).unwrap();
+        assert!(full_repositories(&bases, 1).unwrap() == ["other"]);
     }
 
     #[test_id(t9eljjc)]

@@ -26,7 +26,7 @@ const USAGE: &str = "usage:
   release activate <sha> [--hotfix <reason>] [--repo R] [--landed-ref REF] [--settle SECS] [--read-limit-ms MS] [--warm-wait SECS]
   release rollback [--require-ready] [--repo R] [--settle SECS]   (--require-ready: stand only on a target that comes up and is ready, else restore the starting release and exit 1)
   release prune [--keep N]
-  release status [--json]
+  release status [--json [<sha>...]]
   release activating   (prints `none`, or the running activation's sha and the units it waits on, as JSON)
   release import <tarball>   (a published tarball becomes release <sha>, for verify and activate; current does not move)
   release bind create|update <release> <commit> <tarball> [--repo R]   (record that <release> was packed from <commit>: the tarball's source tree must be exactly that commit's)
@@ -586,13 +586,9 @@ fn ensure_install_env(
         }
     };
     let out = init::default_out(env)?;
-    if let init::Outcome::Written(p) = init::ensure_from_cli(
-        init::Profile::Home,
-        Some(out.clone()),
-        answers,
-        &Default::default(),
-        &conf_d,
-    )? {
+    if let init::Outcome::Written(p) =
+        init::ensure_from_cli(Some(out.clone()), answers, &Default::default(), &conf_d)?
+    {
         println!("release: wrote {} from the operator's answers", p.display());
     }
     if env.get("SPIRA_TOML").is_none_or(|t| t.is_empty()) {
@@ -732,6 +728,18 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             machine::record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
         }
+        "verify"
+            if rest
+                .first()
+                .is_some_and(|n| verify::is_named_by_version(&cfg.releases, n)) =>
+        {
+            want(1)?;
+            verify::published_verdict(&cfg, &rest[0])?;
+            println!(
+                "release {} verifies: only its programs were checked, against its MANIFEST",
+                rest[0]
+            );
+        }
         "verify" => {
             want(1)?;
             verify::verdict(
@@ -838,15 +846,15 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             }
         }
         "status" => {
-            want(0)?;
             if a.json {
                 let state = cfg.state_dir().map_err(fail)?;
                 println!(
                     "{}",
-                    machine::status_all_json(&state, activate::current(&cfg).as_deref())
+                    machine::status_all_json(&state, activate::current(&cfg).as_deref(), rest)
                         .map_err(fail)?
                 );
             } else {
+                want(0)?;
                 print!("{}", activate::status(&cfg).map_err(fail)?);
             }
         }

@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-bead-store-error-burst
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ printf "%.0f" $values.A.Value }} bead-store calls failed in 5 minutes while others still succeeded'
           runbook: sop-dolt-client-drop-bursts
@@ -59,7 +58,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-bead-store-all-failing
-          spira_escalate_after: 1h
         annotations:
           summary: 'every bead-store call is failing, {{ printf "%.0f" $values.A.Value }} in the last 5 minutes and none succeeding'
           runbook: sop-dolt-groupby-leak-blocks-shutdown
@@ -88,7 +86,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-bead-store-unit-stuck-starting
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.unit }} has been starting for {{ printf "%.0f" $values.A.Value }} s without becoming active: read its SubState and the tail of dolt-beads.log in the run directory'
           runbook: sop-alarm-bead-store-unit-stuck-starting
@@ -117,7 +114,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-bead-store-unit-stopped
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.unit }} is stopped and nothing will start it: systemctl --user start {{ $labels.unit }}'
           runbook: sop-bead-store-unit-stopped
@@ -147,7 +143,6 @@ groups:
           spira_liveness: "true"
           spira_page: "true"
           spira_rule: spira-bead-store-unit-stopped-no-series
-          spira_escalate_after: 1h
         annotations:
           summary: 'spira_store_unit_stopped is missing, and the unit-run listener spira-unit-run-dbus-<SPIRA_INSTANCE>.service pushes it, so the listener is the thing to look at'
           runbook: sop-unit-run-listener-silent

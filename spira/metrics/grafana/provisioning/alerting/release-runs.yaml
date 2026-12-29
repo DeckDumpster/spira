@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-release-activate-failed
-          spira_escalate_after: 1h
         annotations:
           summary: 'a release activate failed{{ if $labels.error_class }} ({{ $labels.error_class }}){{ end }}; triage tells the cause apart, the others being sop-release-binary-missing-land-deploy and sop-release-host-values-missing-key'
           runbook: sop-cockpit-prod-activate-invalidargument
@@ -59,7 +58,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-release-verify-failed
-          spira_escalate_after: 1h
         annotations:
-          summary: 'a release verify failed{{ if $labels.error_class }} ({{ $labels.error_class }}){{ end }}; triage tells the cause apart, the others being sop-deploy-fault-overlay-name-collision and sop-deploy-fault-releases-dir-not-git-checkout'
+          summary: 'a release verify failed{{ if $labels.error_class }} ({{ $labels.error_class }}){{ end }}; triage tells the cause apart, the others being sop-deploy-fault-overlay-name-collision and sop-deploy-fault-releases-dir-not-git-checkout; when the skew check ran the verify, the release program''s own error is in skew-refresh.log in the run directory'
           runbook: sop-deploy-fault-duplicate-watcher-row

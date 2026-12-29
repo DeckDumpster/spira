@@ -135,6 +135,9 @@ environment is not touched by a `verify`. Both the dependency check and `pre-act
 `SPIRA_RELEASE` and `PATH` set from the release under verification, never inherited from the caller, so the
 programs judged are the release's own.
 
+A release named by version, not by commit (from `install-tarball`), carries the tarball's MANIFEST. `verify`
+checks only that each program it lists is present and unchanged, says so, and records nothing.
+
 ### Judging a release by its own code
 
 For `verify` and `activate`, if `<releases>/<sha>/bin/release` differs from the running program and the
@@ -402,8 +405,11 @@ changed. What it does not do: remove unit files that only the newer release inst
 
 `status` prints `current`, `previous`, a `RUNNING UNLANDED <sha>: <reason>` line while a hotfix stands, and
 an `ALERT` line once the hotfix is older than the threshold. Other programs read those two lines from `status`
-and do not work out the age or the threshold themselves. `status --json` prints `current` and every recorded
-release, newest first, with its state, reason, age and events. A release that was built before it had a state
+and do not work out the age or the threshold themselves. `status --json [<sha>...]` prints `current` and a
+`releases` list, newest first, each with its state, reason, age and events: the recent releases, the
+current one and each `<sha>` asked for. Recent means the newest record, every record within a day of it
+and the newest activated one. Older records move from `release/machine/` to `release/machine-archive/`
+under the run directory on the next move, and are kept there. A release that was built before it had a state
 record is given one on its next move, with the earlier states filled in and each such event saying so.
 
 A `--hotfix` given while another hotfix stands replaces it; the reason must not be empty. The standing hotfix

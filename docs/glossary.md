@@ -135,7 +135,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   server; it claims no beads. [cockpit](components/cockpit.md)
 - **Condition**: (1) a standing finding a scheduler task holds on a retained topic `watch/<task>/<subject>`
   until it clears; (2) a record under `conditions/<owner>/<key>` in the control store.
-  [runtime tasks](components/runtime-tasks.md), [heimdall](../heimdall/README.md)
+  [runtime tasks](components/runtime-tasks.md)
 - **Config delta**: the source tree's statement of which keys a commit adds, removes or renames
   (`spira/config-delta.toml` plus per-change fragments), applied at activation.
   [configuration and releases](components/configuration-and-releases.md)

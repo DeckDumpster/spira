@@ -2284,6 +2284,10 @@ pub fn handover_target(
     let ("verify" | "activate", Some(sha)) = (cmd, rest.first()) else {
         return Ok(None);
     };
+    // Judged by the running program: an older release's own binary may not know the name.
+    if cmd == "verify" && verify::is_named_by_version(releases, sha) {
+        return Ok(None);
+    }
     if !crate::is_sha(sha) {
         return Err(format!(
             "{sha:?} is not a full commit sha (40 hex digits); releases are named by exactly that"

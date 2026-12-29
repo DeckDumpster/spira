@@ -34,7 +34,10 @@ impl Rig {
 
     fn lc(&self, argv: &[&str]) -> (i32, String) {
         self.n.set(self.n.get() + 1);
-        let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        let mut args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        if !argv.contains(&"--owner") {
+            args.extend(["--owner".to_string(), "w".to_string()]);
+        }
         let req = format!("r{}", self.n.get());
         state::run(
             &self.s,
@@ -126,4 +129,23 @@ fn silence_sets_and_lifts_a_deadline_and_a_missing_condition_is_refused() {
     assert!(r.one("k").get("silent_until").is_none());
     assert_eq!(r.lc(&["condition", "ack", "nope"]).0, crate::REFUSED);
     assert_eq!(r.lc(&["condition", "set", "--bad"]).0, crate::CANNOT_TELL);
+}
+
+#[test_id(tdrp4ow)]
+#[test]
+fn drop_removes_the_row_and_an_owner_is_always_named() {
+    let r = Rig::new();
+    raise(&r, "k", "x");
+    raise(&r, "kept", "y");
+    r.ok(&["condition", "drop", "k"]);
+    r.ok(&["condition", "drop", "k"]);
+    let keys: Vec<Value> = r.listed(&[]).iter().map(|c| c["key"].clone()).collect();
+    assert_eq!(keys, ["kept"]);
+    let bare: Vec<String> = ["condition", "list"].map(String::from).to_vec();
+    let call = Call {
+        now: AT,
+        request: "bare",
+        inputs: &crate::control::claimable::FIXED,
+    };
+    assert_eq!(state::run(&r.s, &bare, &call).0, crate::CANNOT_TELL);
 }

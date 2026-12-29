@@ -409,6 +409,15 @@ pub fn main_with(args: Vec<String>) -> i32 {
             return 1;
         }
     };
+    // `run` and the template verbs refuse for themselves, once they know a VM is wanted.
+    if let Some(why) = cfg
+        .vm_blank
+        .as_ref()
+        .filter(|_| matches!(verb.as_str(), "release" | "status"))
+    {
+        eprintln!("{why}");
+        return 1;
+    }
     if let Err(e) = std::fs::create_dir_all(&cfg.state_dir) {
         let why = format!("{}: {e}", cfg.state_dir.display());
         if verb == "run" {
@@ -594,6 +603,10 @@ fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool
             cfg.host_key.display()
         );
         return 2;
+    }
+    if let Some(why) = &cfg.vm_blank {
+        eprintln!("{why}");
+        return 1;
     }
     if cfg.cache_home.is_none() {
         eprintln!(

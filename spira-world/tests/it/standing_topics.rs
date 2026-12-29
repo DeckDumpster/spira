@@ -65,6 +65,7 @@ impl Rig {
                 spira_config::resolve::locate_home_for_process().unwrap(),
             )
             .env("SPIRA_SYSTEMCTL", d.join("systemctl"))
+            .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
             .env("SPIRA_RELEASE", d.join("release"))
             .args(args)
             .output()
@@ -97,6 +98,23 @@ impl Rig {
     fn stops(&self) -> Vec<String> {
         self.held("stop/#").into_keys().collect()
     }
+}
+
+#[test_id(t3hd7qw)]
+#[test]
+fn world_start_looks_up_restored_items_before_it_resumes_the_scheduler() {
+    let r = Rig::new("standing-restore");
+    testkit::write_exe(
+        r.d.path().join("spira-lc"),
+        "#!/bin/sh\necho \"looked up: $*\" >&2\nexit 3\n",
+    );
+    let said = r.call("world", &["start"]);
+    let at = |needle: &str| {
+        said.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?}: {said}"))
+    };
+    assert!(at("looked up: admin-restore check --apply") < at("scheduler resume not journaled"));
+    assert!(said.contains("were not all looked up"), "{said}");
 }
 
 #[test_id(t98aonc)]
@@ -226,8 +244,24 @@ fn world_start_enables_and_starts_every_timer_the_installer_enables() {
     let asked = rig.d.path().join("asked");
     testkit::write_exe(
         rig.d.path().join("systemctl"),
-        &format!("#!/bin/sh\necho \"$*\" >> {}\n", asked.display()),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n\
+             *' show '*metrics-vm*) echo ActiveState=failed; echo Result=exit-code ;;\n\
+             *' show '*) echo ActiveState=active ;;\nesac\n",
+            asked.display()
+        ),
     );
+    let service = |asked: &str, part: &str| {
+        asked
+            .lines()
+            .any(|l| l.starts_with("--user enable --now --no-block ") && l.contains(part))
+    };
+
+    rig.call("world", &["start", "--work"]);
+    let work_only = std::fs::read_to_string(&asked).unwrap_or_default();
+    assert!(!service(&work_only, "spira-metrics-"), "{work_only}");
+    std::fs::remove_file(&asked).unwrap();
+
     let out = rig.call("world", &["start"]);
     let asked = std::fs::read_to_string(asked).unwrap_or_default();
     for timer in ["lc-backup.timer", "lc-backup-drill.timer"] {
@@ -238,4 +272,18 @@ fn world_start_enables_and_starts_every_timer_the_installer_enables() {
             "{timer}: {asked}\n{out}"
         );
     }
+    for part in ["vm", "logs", "collector", "grafana", "alarms"] {
+        assert!(
+            service(&asked, &format!("spira-metrics-{part}-")),
+            "{part}: {asked}\n{out}"
+        );
+    }
+    assert!(!service(&asked, "spira-runtime"), "kept: {asked}");
+    assert!(out.contains("DEGRADED"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.contains("spira-metrics-vm-") && l.contains("is not active (failed/")),
+        "{out}"
+    );
+    assert!(!out.contains("spira-metrics-logs-prod.service is"), "{out}");
 }

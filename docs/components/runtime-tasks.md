@@ -232,5 +232,5 @@ or its live holder is asked to stop), `stale-ask-holds`, `queue-waiters` and
 What only the host can tell (whether a holder or a session is alive, whether a repository resolves) is the
 `liveness.read` fact of `source-disk`. The `sentinel-pass.*` effects other deciders request (alarms,
 conditions, the queue throttle, unit starts) are run by `worker-host`. The loop's readers
-(the cockpit's sentinel age, strand's quiet check, heimdall's `sentinel-stale`) watch
+(the cockpit's sentinel age, strand's quiet check) watch
 `dead-holder-reclaim`, whose silence is the one that strands work.

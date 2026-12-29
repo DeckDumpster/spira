@@ -69,9 +69,8 @@ const REAP_LIMIT: Duration = Duration::from_secs(5);
 /// The threshold a `still_secs` that is no positive number stands for: the shipped one.
 const SHIPPED_STILL_SECS: u64 = 900;
 
-/// The silence bound in force for the heimdall threshold `still_secs`. A command is ended once a
-/// whole window of this length passes with nothing moving, so at most two of them after its last
-/// movement: two fifths keeps that before the alarm.
+/// The silence bound in force for `still_secs`. A command is ended once a whole window of this
+/// length passes with nothing moving, so at most two of them after its last movement.
 pub fn silence_bound(still_secs: &str) -> Duration {
     let still = still_secs
         .trim()
@@ -405,7 +404,7 @@ mod tests {
 
     #[test_id(txlde6u)]
     #[test]
-    fn the_silence_bound_leaves_two_windows_before_the_heimdall_threshold() {
+    fn the_silence_bound_leaves_two_windows_before_the_threshold() {
         for still in [1u64, 2, 120, 900, 86_400] {
             let b = silence_bound(&still.to_string());
             assert!(b * 2 < Duration::from_secs(still), "{still}: {b:?}");

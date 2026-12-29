@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 
+use state_store::{Config, Contract, MonotonicClock, Ports, Request};
 use state_store_sqlite::durability::dolt;
 use state_store_sqlite::durability::drill::{self, Exclusions};
 use state_store_sqlite::durability::restore;
-use state_store_sqlite::Options;
+use state_store_sqlite::{Options, SqliteBackend};
 
+use crate::control::store::Store;
 use crate::durability::{flag, ship_dir};
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -33,6 +35,14 @@ pub fn admin_restore(args: &[String]) -> (i32, String) {
         }
         _ => return usage(),
     };
+    let restored = restored.and_then(|r| {
+        mark(Path::new(out))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(out);
+                format!("{out}: the restored items could not be marked to be looked up: {e}")
+            })
+            .map(|()| r)
+    });
     match restored {
         Ok(r) => {
             let chosen = flag(args, "--from")
@@ -42,6 +52,30 @@ pub fn admin_restore(args: &[String]) -> (i32, String) {
         }
         Err(e) => (REFUSED, format!("admin-restore: refused: {e}")),
     }
+}
+
+/// Nothing of a restored repository is claimed until its items' commits are looked up.
+fn mark(out: &Path) -> Result<(), String> {
+    let backend = SqliteBackend::open(out, Options::offline()).map_err(|e| e.to_string())?;
+    let clock = std::sync::Arc::new(MonotonicClock::new());
+    let ports = Ports {
+        mono: clock,
+        wall: std::sync::Arc::new(crate::control::served::Wall),
+        watch_slice: None,
+        watch_page: state_store::WATCH_PAGE,
+    };
+    let contract =
+        Contract::open(backend, ports, Config { min_lock_ttl_ms: 1 }).map_err(|e| e.to_string())?;
+    let req = Request::new(
+        &crate::control::served::request_id(),
+        "restore",
+        "lc.restore",
+    );
+    let marked = Store::new(contract, 1)
+        .mark_restored(&req)
+        .map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(format!("{}.lock", out.display()));
+    marked
 }
 
 const DRILL_USAGE: &str = "usage: spira-lc admin-drill --scratch <dir> [--ship-dir <dir>]";

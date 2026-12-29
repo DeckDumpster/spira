@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-unit-failed
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.unit }} has stood failed past its bound or failed its bounded number of runs in a row'
           runbook: sop-alarm-unit-failed
@@ -59,7 +58,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-unit-oom-killed
-          spira_escalate_after: 1h
         annotations:
           summary: 'the OOM killer stopped {{ $labels.unit }}'
           runbook: sop-alarm-unit-oom-killed
@@ -88,7 +86,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-unit-off-release
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.unit }} has run a release other than the current one past its bound'
           runbook: sop-alarm-unit-off-release

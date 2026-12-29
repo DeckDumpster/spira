@@ -20,6 +20,7 @@ later with its old stores claims items the new one is working.
 
 ```sh
 world stop --all --why "failover"
+spira-lc admin-restore check
 lc-backup.sh run
 spira-lc admin-ship-drain
 spira-lc ship-status
@@ -27,6 +28,9 @@ spira-lc lease release    # only with `lease_url` set; after the two uploads
 ```
 
 The two uploads need the upload credential in the environment.
+
+`admin-restore check` changes nothing. It names the items whose commits their repository does not hold, which will
+start again on the new machine, and the repositories it cannot read.
 
 **Success:** `oldest_unshipped` is null. Record `head`: step 2 must reach it.
 Then stop the installation's units.
@@ -100,12 +104,23 @@ uploads reach the new prefix.
 ## 6. Hand over
 
 Put the upload credential, the agent's sign-in and the forge's credential in place: no backup holds them.
-Then `world start`, and watch the first claim with `world scheduler-status`. With the lease, `world start`
-takes it first: at once when step 1 released it, and after a countdown of up to 10 minutes when the old
-machine was lost. It refuses a store older than the last holder's backup.
 
-An item that was being worked at the handover is claimed again from its last pushed commit. What its
-builder had not committed is lost.
+```sh
+spira-lc admin-restore check
+```
+
+Branches are not copied between machines. A live item whose recorded commit its repository does not hold starts
+again from `READY`, with every item built on it; holds and reservations stay. Nothing of a repository the check
+cannot read is claimed, put in a round or published: clone it before `world start`, or fix it afterwards and run
+`spira-lc admin-restore check --apply`.
+
+Then `world start`, which starts those items again before the first claim and sends the Concierge the list, and watch
+the first claim with `world scheduler-status`. With the lease, `world start` takes it first: at once when step 1
+released it, and after a countdown of up to 10 minutes when the old machine was lost. It refuses a store older than
+the last holder's backup.
+
+An item that was being worked at the handover is claimed again from the commit the store records for it, when the
+new machine's repository holds it, and otherwise starts again. What its builder had not committed is lost.
 
 The old machine is now the standby. Keep it halted; without the lease it changes nothing even if started. To go back, run this page from step 1 with the two
 machines' places exchanged and another new prefix.

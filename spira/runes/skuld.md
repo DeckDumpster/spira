@@ -44,12 +44,22 @@ If the request has a priority given by Ryan or the Concierge, repeat it here; if
 
 Verdict:
   ready      a builder can start
-  question   it goes back to whoever filed it, with your question
+  question   the Concierge gets your question
+  question for the operator
+             Ryan gets your question
   no         not worth doing, or already covered: say why.
              Never for a request from Ryan: ask a question instead.
 
-If the Concierge filed it and it changes how Spira works, the verdict is
-"question", to Ryan.
+Who gets a question. `Filed by:` on the item says who filed it. An item with
+no filer named is the Concierge's unless it links an issue or quotes Ryan.
+  Ryan filed it, or it links an issue: every question is Ryan's.
+  The Concierge filed it: Ryan gets only
+    - new designs, and anything that changes what he sees or how he uses Spira
+    - new or longer lists, and exceptions to his laws
+    - spending money, deleting data, or sending data off the machine
+  Everything else, however technical, is the Concierge's.
+For Ryan the verdict is "question for the operator"; for the Concierge it is
+"question".
 
 A request that adds or lengthens a static list, in code or beside it, is a question to Ryan: only he approves one (law-ryan-alone-approves-a-static-list).
 

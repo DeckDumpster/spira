@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-control-store-unshipped
-          spira_escalate_after: 1h
         annotations:
           summary: 'The control store has a revision that has waited {{ printf "%.0f" $values.A.Value }}s to go off-box'
           runbook: sop-alarm-control-store-unshipped
@@ -59,7 +58,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-control-store-snapshot-unshipped
-          spira_escalate_after: 1h
         annotations:
           summary: 'A staged control store snapshot has waited {{ printf "%.0f" $values.A.Value }}s to go off-box'
           runbook: sop-alarm-control-store-snapshot-unshipped
@@ -90,7 +88,6 @@ groups:
           spira_liveness: "true"
           spira_page: "true"
           spira_rule: spira-control-store-unshipped-no-series
-          spira_escalate_after: 1h
         annotations:
           summary: 'spira_lc_unshipped_since is missing, and lc-serve pushes it on every shipper tick'
           runbook: sop-alarm-control-store-ship-silent

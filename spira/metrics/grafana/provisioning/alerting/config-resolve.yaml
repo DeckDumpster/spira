@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-config-resolve-failed
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.caller }} ({{ $labels.program }}, SPIRA_HOME {{ $labels.spira_home }}) failed to {{ $labels.operation }} {{ $labels.file }}: {{ $labels.error }}'
           runbook: sop-toml-gate-basic-string-breaks-config

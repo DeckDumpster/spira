@@ -1,6 +1,0 @@
-TYPE=u64
-GROUP=heimdall
-DOC=Seconds after an alert's last write before Heimdall rewrites its evidence, while the alert stands and a look finds it still firing.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_HEIMDALL_REFRESH:=3600}"
-SPIRA_CONF_DEFAULT_EOF

@@ -194,7 +194,7 @@ rest are passing events. The main families:
 | `ref/<repo>/<refname>` | `queue`, the scheduler's queue step and publish, `landing-pass` | a git ref moved |
 | `unit/<name>/ran` | `unit-run` | how a user unit's last run ended |
 | `watch/<task>/<subject>` | scheduler watch tasks | a standing condition |
-| `alarm/<key>` | `heimdall`, `incident`, `strand` | a standing alarm |
+| `alarm/<key>` | `incident`, `strand` | a standing alarm |
 | `mail/<mailbox>/<id>` | the scheduler's mail task | unread mail |
 | `release/active` | `release` | the release in force |
 | `publisher/<name>`, `subscriber/<name>` | every client; the broker as last will | presence |

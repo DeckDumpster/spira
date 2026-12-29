@@ -69,6 +69,17 @@ pub fn snapshot(w: &dyn World, cfg: &Config) -> Snapshot {
     let verify = match (&activated, mode) {
         (Some(name), Mode::Local) => {
             let (ok, out) = w.release_verify_no_pre_activate(name, Some(&releases));
+            // The alarm carries only an exit code; its summary sends the reader here.
+            if !ok {
+                w.run_log_append(
+                    skew::REFRESH_ALARM_LOG,
+                    &format!(
+                        "{} release verify {name} failed: {}",
+                        w.now_stamp(),
+                        out.trim().replace('\n', " ")
+                    ),
+                );
+            }
             Verify { ok, out }
         }
         _ => Verify {
@@ -171,6 +182,8 @@ mod tests {
     struct History {
         chain: Vec<&'static str>,
         release_at: usize,
+        verify_fails: Option<&'static str>,
+        logged: std::cell::RefCell<Vec<(String, String)>>,
     }
 
     impl History {
@@ -286,7 +299,10 @@ mod tests {
             _name: &str,
             _releases: Option<&Path>,
         ) -> (bool, String) {
-            (true, String::new())
+            match self.verify_fails {
+                Some(why) => (false, why.into()),
+                None => (true, String::new()),
+            }
         }
         fn release_status(&self) -> String {
             String::new()
@@ -315,7 +331,7 @@ mod tests {
             unimplemented!("snapshot does not read it")
         }
         fn now_stamp(&self) -> String {
-            unimplemented!("snapshot does not read it")
+            "now".into()
         }
         fn env(&self, _k: &str) -> Result<Option<String>, String> {
             Ok(None)
@@ -358,8 +374,8 @@ mod tests {
         fn stamp_write(&self, _key: &str, _val: &str) {
             unimplemented!("snapshot does not read it")
         }
-        fn run_log_append(&self, _name: &str, _line: &str) {
-            unimplemented!("snapshot does not read it")
+        fn run_log_append(&self, name: &str, line: &str) {
+            self.logged.borrow_mut().push((name.into(), line.into()));
         }
         fn index_lock_age_secs(&self, _repo: &Path) -> Option<u64> {
             unimplemented!("snapshot does not read it")
@@ -394,6 +410,8 @@ mod tests {
         let history = History {
             chain: vec!["c0", "c1", "c2", "c3", "c4"],
             release_at: 1,
+            verify_fails: None,
+            logged: Default::default(),
         };
         let snap = snapshot(&history, &config(ships_release));
         assert_eq!(snap.manifest_commit.as_deref(), Some("c1"));
@@ -406,5 +424,24 @@ mod tests {
     fn a_release_behind_the_landing_ref_is_counted_only_when_the_home_repository_ships_it() {
         assert_eq!(behind(true), Some(3));
         assert_eq!(behind(false), None);
+    }
+
+    #[test_id(tq7v3nk)]
+    #[test]
+    fn a_failed_verify_keeps_the_release_programs_own_text_in_the_alarm_log() {
+        let history = History {
+            chain: vec!["c0"],
+            release_at: 0,
+            verify_fails: Some("release r1 FAILS verify:\n  bin/tool: changed\n"),
+            logged: Default::default(),
+        };
+        assert!(!snapshot(&history, &config(true)).verify.ok);
+        assert_eq!(
+            *history.logged.borrow(),
+            [(
+                skew::REFRESH_ALARM_LOG.to_string(),
+                "now release verify r1 failed: release r1 FAILS verify:   bin/tool: changed".into()
+            )]
+        );
     }
 }

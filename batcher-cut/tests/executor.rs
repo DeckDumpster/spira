@@ -193,6 +193,7 @@ impl Fixture {
                 ("SPIRA_TESTENV_NETWORK", "offline"),
                 ("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1"),
                 ("SPIRA_ROUND_VM_MIRROR_PORT", "9431"),
+                ("SPIRA_ROUND_VM_HOST", "off"),
                 ("SPIRA_REPO_MAP", at("repos").to_str().unwrap()),
             ],
         );

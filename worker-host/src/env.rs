@@ -45,6 +45,12 @@ impl Env {
         let units = backend.as_ref().map(Backend::units);
         let run_dir = PathBuf::from(spira_config::process::cfg("SPIRA_RUN")?);
         let lc_socket = PathBuf::from(spira_config::process::cfg("SPIRA_LC_SOCKET")?);
+        // The config and the runes are read once per process: at its start, so the first
+        // scheduler pass costs what the later ones do. A refusal here is the pass's to report.
+        let _ = spira_config::process::config();
+        if let Ok(home) = spira_config::resolve::locate_home_for_process() {
+            spira_config::runes::spira_runes(&home, None);
+        }
         Ok(Env {
             filings: Box::new(filings_collect::real::Real::over(
                 spira_store::lc_call::LcClient::socket(&lc_socket),

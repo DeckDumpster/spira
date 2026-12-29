@@ -1,0 +1,1 @@
+`world start` now enables and starts the services of the planes it starts, the five metrics services among them, and exits 1 naming any that is not active after a minute. Suspend one with `ctrl suspend` to leave it off.
