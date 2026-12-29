@@ -5,7 +5,9 @@
 use deciders::{publish as pb, queue_step as qs};
 use testkit::lc_store::LcStore;
 
-use super::{ask, ask_in, World, OTHER_TASK, WORKER};
+use runtime::EffectSpec;
+
+use super::{ask, ask_in, hosted, World, OTHER_TASK, WORKER};
 
 const HOSTED: &[&str] = &[
     qs::OBSERVE,
