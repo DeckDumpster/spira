@@ -3,8 +3,8 @@
 `loom` is the harness's web endpoint: an HTTP server that shows where work stands (beads by state,
 rounds, stuck beads, dwarves, systemd units) as HTML pages and JSON. It exists so that the state of the
 harness can be read from a browser without a terminal, at a cost bounded by time and not by the number of
-viewers. It writes nothing to any store; its one write is the operator's answer to a question, a mail reply
-(see "Answering a question"). It reads the control store through
+viewers. It writes nothing to any store; its one write is what the operator says on a question, a mail reply
+(see "Answering a question" and "Asking back"). It reads the control store through
 [`spira-store`](../spira-store/README.md) and [`store-view`](../store-view/README.md), the cockpit's snapshot
 files through `cockpit-ops`, the scheduler's status over its socket, systemd through `systemctl` and the
 `runtime` bus connection, the declared unit set through `spira-desired-state`, and the metrics and log stores
@@ -31,9 +31,9 @@ the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit/sn
 |---|---|---|
 | `/` | The overview: a folded repositories group (open totals on its header; a row per repository with work, the idle ones behind one row), the state pipeline, live rounds with one progress bar each, dwarves, and folded sections below. With `?repo=<name>` the page is narrowed to that repository. With `?fragment` it returns the same content as JSON for in-place refresh. | The cockpit document; the progress retained on the `round/` topics; `cockpit/snapshot` and the scheduler's status for work in flight; the held units reading. |
 | `/stuck`, `/api/stuck` | One row per bead that moved in the last 24 h or is past its state's 95th-percentile dwell, a bar per state, stuck rows first. | Store reads `ops-transitions`, `ops-view ops_dwell`, `ops-view ops_dwell_p95`. |
-| `/beads/<id>` | One bead's timeline and the rounds it was in; for an id that is an ask, the question: its text with commands in copy blocks, what has been said on it, and the answer forms or how it closed. | Store read `ops-bead <id>`; the cockpit document for rounds; for an ask, `show-ask <id>`, the program calls `spira-lc content show|comments <id> --json`, and the question's mail. |
-| `POST /beads/<id>/answer` | Sends the operator's answer. | The same. |
-| `/waiting` | "Waiting on you": the rows the ops pane heads WAITING ON YOU, oldest first, with each recommendation and held item. Every page's top bar links to it with the count. | The cockpit document; the mail boxes for recommendations. |
+| `/beads/<id>` | One bead's timeline and the rounds it was in; for an id that is an ask, the question: its text with commands in copy blocks, what has been said on it, and the answer and ask-back forms or how it closed. | Store read `ops-bead <id>`; the cockpit document for rounds; for an ask, `show-ask <id>`, the program calls `spira-lc content show|comments <id> --json`, and the question's mail. |
+| `POST /beads/<id>/answer` | Sends the operator's answer, or his question back. | The same. |
+| `/waiting` | "Waiting on you": the rows the ops pane heads WAITING ON YOU, oldest first, with each recommendation and held item, and whether he asked something back. Every page's top bar links to it with the count. | The cockpit document; the mail boxes for recommendations. |
 | `/rounds` | Rounds of the harness repository in the last 24 h, then the batches of the other repositories: each one's open batch and its five newest closed ones. | `list --batches --window 86400` (projection, else store); for other repositories, the directories under `<run>/queue/`, the projection's open and ended batch views, `closed-pr*` archive files and `local-verdict` in the repository's queue directory. |
 | `/rounds/spira/<id>` | One round: members, passes, the suite table of each pass, and the tail of the selected pass log (`?log=<name>`, default newest). | `list --batches --batch <id>`; pass logs under `<run>/vm-results/`. |
 | `/rounds/spira/<id>/log` | The tail of one pass log as plain text (last 120 lines within 48 KiB). | The same. |
@@ -96,7 +96,15 @@ delivers nothing, unless
 the first was given up on with the question still open. The page shows which steps of applying it have
 failed, from the reply ledger.
 
-**Who may answer.** `tailscale serve` publishes `loom` to the tailnet and names the signed-in user in
+**Asking back.** A question can be asked back on without closing it. "Ask back" mails his words to whoever
+asked, or to the Concierge (see "Asking back" in [mail](../mail/README.md)); the question stays open and
+keeps its hold. The page shows what is said on it in order, a reply's `X-Spira-Default` replaces the
+recommendation, and until a reply arrives the list, the page and the ops pane say "you asked something
+back". While it waits, the page reloads itself unless something is being typed. An empty message or a
+failed send shows the error and keeps the text. The same words sent twice before anyone replies are one
+message.
+
+**Who may answer.** The same rules cover answering and asking back. `tailscale serve` publishes `loom` to the tailnet and names the signed-in user in
 `Tailscale-User-Login`. An answer is taken only when that equals `SPIRA_OPERATOR_LOGIN`, the listener is
 loopback, and the request did not come from another site's page (`Sec-Fetch-Site`, else `Origin` against
 `Host`). A refusal says why and writes nothing. A dwarf's tool hook refuses it an HTTP client that sends the
@@ -176,7 +184,7 @@ unnoticed.
 ## How it is tested
 
 Unit tests in `src/asks.rs` and `src/lib.rs` cover answering against a temporary maildir: the reply `mail.answers` reads,
-the refusals, a second send, numbered parts and the question page. The rest were deleted to be rewritten
+the refusals, a second send, numbered parts, asking back and the question page. The rest were deleted to be rewritten
 beside logic in crates with few dependencies. `tests/no_fork_edges.rs` is the source scan for unmarked child processes, with a planted site as its positive
 control. Not covered: a real
 systemd manager, a real metrics or log store, a real `broker`, and the pages in a browser.

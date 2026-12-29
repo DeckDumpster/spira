@@ -1036,6 +1036,7 @@ async fn answered(
         addr: &cfg.addr,
         mail_root: cfg.mail_root.clone(),
         ledger: mail::reconcile::ledger_under(std::path::Path::new(&cfg.run)),
+        run: std::path::PathBuf::from(&cfg.run),
         home: cfg.home.clone(),
         mute: cfg.mail_mute,
         actor: &cfg.operator_actor,
@@ -1072,6 +1073,7 @@ async fn waiting_route(State(loom): State<Arc<Loom>>) -> Response {
         .map(|item| asks::Waiting {
             item,
             recommendation: asked.get(&item.id).map_or("", |a| &a.default),
+            asked_back: asked.get(&item.id).is_some_and(|a| a.asked_back),
         })
         .collect();
     let page = asks::render_list(&rows, view.decide_error.as_deref());

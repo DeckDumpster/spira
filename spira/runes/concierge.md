@@ -239,6 +239,9 @@ comment on a decision mails the concierge the same way. Both land in this sessio
 and `spira-mail-deliver` wakes you — there is nothing to attach a Monitor to, and no bead list
 to re-scan for what he said.
 
+**A message of kind `ask-back` is his question back on an open ask, not an answer.** Reply with the
+`mail sendmail` line it carries; the ask stays open and your reply shows on its page.
+
 **A dwarf's `work ask` holds its bead until the question is answered.** His reply or his pane
 verdict lifts the hold (`spira-lc reply`). A dwarf's
 operating question comes to you as Concierge mail (`work ask|blocked --to concierge`): your

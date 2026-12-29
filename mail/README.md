@@ -53,6 +53,7 @@ added context, so a dwarf receives mail without asking for it.
 |---|---|
 | `<mail>/<mailbox>/{tmp,new,cur}` | maildir; a file in `new/` is unread, in `cur/` with flags `:2,S` seen and `R` replied |
 | `<mail>/archive/cur` | archived messages |
+| `<mail>/thread/<ask>/`, `<mail>/thread/pending/` | the replies on each question; the ask-backs a dwarf session still owes a reply to |
 | kind files under `spira/mail/kinds/` | one per kind (`question`, `suit`, `note`, `report`, `alert`, `event`, `decision`): required headers and required body sections |
 | the index (`SPIRA_MAIL_INDEX`) | tab-separated: mailbox, message id, tracking bead, kind, default, work bead |
 | `<run>/mail-repeat/<fingerprint>` with `.lock` and `.refused` | repeat guard records |
@@ -115,6 +116,19 @@ Headers are read in two ways on purpose (`message.rs`). `list` and the tidy rule
 first line starting with the header's name, case-sensitively. `sendmail` reads only the header block, up
 to the first empty line, and ignores case, so a body line that happens to start with `Subject:` or
 `In-Reply-To:` is never taken for a header of the reply.
+
+**Asking back.** A question can be asked back on without closing it (`thread.rs`). The message has
+`X-Spira-Kind: ask-back`, is threaded to the question, and carries `X-Spira-Answers: no`, so no pass applies
+it. It goes to the asking persona's live dwarf session on that item, else to `concierge`. If that session
+ends before anyone replies and the ask is still open, the next `mail.answers` pass sends it to
+`concierge`. An agent
+replies with `mail sendmail --in-reply-to "<ask-back id>"`, and may carry `X-Spira-Default` to revise the
+recommendation. Such a reply, and any reply under an agent's name (a persona, or `claude`) on a question
+that has been asked back on, is delivered with `X-Spira-Answers: no` and closes nothing. The operator's reply
+to the question is still his answer.
+
+Every reply on a question is headed `X-Spira-Thread: <ask>` and also copied into `<mail>/thread/<ask>/`, so
+that a teardown or a tidy of the mailbox it reached takes nothing from the conversation.
 
 **Reconciling.** The runtime's `mail.answers` task connects replies to beads. `reconcile::pending` lists
 every reply younger than three days whose ledger is not complete, with what its ledger already records, and

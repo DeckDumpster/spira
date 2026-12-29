@@ -59,6 +59,18 @@ pub fn format_done(secs: i64) -> String {
     )
 }
 
+/// `secs` as the store writes a time (RFC 3339, UTC), so that the two sort together.
+pub fn format_stored(secs: i64) -> String {
+    let (year, month, day) = civil_from_days(secs.div_euclid(86400));
+    let tod = secs.rem_euclid(86400);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
+    )
+}
+
 pub fn now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

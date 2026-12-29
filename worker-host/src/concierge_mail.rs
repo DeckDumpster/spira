@@ -147,7 +147,7 @@ pub fn questions(
     let mut answered: BTreeMap<String, u64> = BTreeMap::new();
     for l in letters
         .iter()
-        .filter(|l| !mail::reconcile::is_revision(&l.text))
+        .filter(|l| !mail::thread::answers_nothing(&l.text))
     {
         let to = l.id("in-reply-to");
         if !to.is_empty() {

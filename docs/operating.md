@@ -72,7 +72,7 @@ changes nothing. Kinds that need someone are `starved`, `stuck`, `stack-deadlock
 |---|---|
 | `/` | The state pipeline, live rounds with a progress bar each, dwarves. |
 | `/stuck` | Beads that moved in the last day or are past their state's usual dwell, stuck ones first. |
-| `/beads/<id>` | One bead's timeline and the rounds it was in; for an ask, the question and its answer form. |
+| `/beads/<id>` | One bead's timeline and the rounds it was in; for an ask, the question, what was said on it, and the answer and ask-back forms. |
 | `/waiting` | The questions waiting on you, oldest first. |
 | `/rounds`, `/rounds/<repo>/<batch>` | Recent rounds; one round's members, passes, suite table and log tail. |
 | `/dwarves` | Each running dwarf: persona, model, bead, phase, lease. |
@@ -190,6 +190,11 @@ the threaded mail answer, lifts the hold and tells a live dwarf on the bead. `--
 revises the ask's default instead, and is refused when the bead has no open ask. If the hold could not be
 lifted it prints `reply: ask hold on <id> not lifted` and names the repair,
 `spira-lc reply <id> answer-<id> <actor>`.
+
+**To ask something back:** use "Ask back" on the question's page. The question stays open and the item stays
+held. The message goes to whoever asked, or to the Concierge when that session has ended. The reply appears
+on the same page; until then the page, `/waiting` and the ops pane say "you asked something back". A mail
+reply from you to the question is still your answer.
 
 **To close an ask that no longer applies:** `resolve <ask-id> "<reason with evidence>"`. It closes the ask
 and withdraws its hold. It refuses a work bead (`resolve closes an ask bead. To lift an ask hold on a work

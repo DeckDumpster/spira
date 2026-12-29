@@ -44,6 +44,15 @@ pub fn observe(env: &Env, input: &str) -> Result<String, String> {
     let replies = if asked.mail_only {
         vec![]
     } else {
+        // A forward that fails is retried next pass; it must not hold up his answers.
+        let open = |ask: &str| {
+            let shown = env.lc.call(&["show-ask", ask]).ok()?;
+            let row: serde_json::Value = serde_json::from_str(shown.out.trim()).ok()?;
+            Some(row["state"].as_str()? == "OPEN")
+        };
+        if let Err(why) = mail::thread::carry(&env.mail_root, &env.run_dir, &open) {
+            eprintln!("{OBSERVE}: {why}");
+        }
         mail::reconcile::pending(&env.mail_root, &ledger_under(&env.run_dir), now)
     };
     let snapshot = json!({ "replies": replies, "unread": unread(&asked.readers, &env.mail_root) });
@@ -150,6 +159,8 @@ pub fn inbox(env: &Env, input: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spira_store::lc_call::{Reply, ThreadReads};
+    use spira_test_id::test_id;
     use std::sync::Mutex;
 
     /// The store's two doors as one call log.
@@ -207,5 +218,40 @@ mod tests {
                 ]
             );
         }
+    }
+
+    // covers: UC-operator-channel-12
+    #[test_id(t6fd3jw)]
+    #[test]
+    fn the_observe_carries_an_ask_back_whose_session_ended_to_the_concierge() {
+        let t = testkit::TempDir::new("answers-carry");
+        let root = t.path().join("mail");
+        let pending = root.join("thread/pending");
+        let thread = root.join("thread/sp-ask");
+        for dir in [&pending, &thread] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(pending.join("b1"), "sp-ask").unwrap();
+        std::fs::write(
+            thread.join("b1"),
+            "X-Spira-Kind: ask-back\nX-Spira-To: dwarf-sp-work\nMessage-ID: <b1@spira>\n\nwhy?\n",
+        )
+        .unwrap();
+        let env = crate::run::tests::env(t.path(), &Default::default(), &[]);
+        // The store does not answer: nothing is known, so nothing moves and nothing is dropped.
+        observe(&env, "{}").unwrap();
+        assert!(pending.join("b1").is_file());
+        assert!(!root.join("concierge/new/b1").exists());
+
+        let _held = ThreadReads::begin(|_| {
+            Some(Ok(Reply {
+                code: 0,
+                out: r#"{"state":"OPEN"}"#.into(),
+                ..Reply::default()
+            }))
+        });
+        observe(&env, "{}").unwrap();
+        assert!(root.join("concierge/new/b1").is_file());
+        assert!(!pending.join("b1").exists());
     }
 }
