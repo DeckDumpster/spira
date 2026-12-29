@@ -23,6 +23,8 @@ pub trait Ports {
     fn on_path(&self, env: &ShellEnv, program: &str) -> bool;
     fn landing_pieces(&self, repo: &str) -> Vec<Piece>;
     fn land_mode(&self, repo: &str) -> String;
+    /// A `queue.local` repository whose publish to the forge goes through a pull request.
+    fn publishes_by_pr(&self, repo: &str) -> bool;
     /// The CI workflow's name for the repository, as `forge` resolves it.
     fn workflow(&self, repo: &str) -> Result<String, String>;
     /// File names under `.github/workflows/` on the landing ref.

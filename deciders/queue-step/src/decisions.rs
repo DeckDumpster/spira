@@ -471,6 +471,19 @@ fn a_harness_fault_is_rerun_until_the_pinned_retries_are_spent_then_a_hand_is_to
         .contains("retries spent"));
 }
 
+#[test_id(tnv9igu)]
+#[test]
+fn a_batch_whose_workflow_the_repo_does_not_have_is_mailed_once_and_never_rerun() {
+    let w = World::new("queue.local").said("OPEN", Some("harness_fault\nmissing-workflow: Gate"));
+    let first = w.look(&Carry::default(), 1_000);
+    assert_eq!(names(&first), [NOTIFY]);
+    assert!(step_in(only(&first, NOTIFY))
+        .subject
+        .contains("r has no workflow Gate"));
+    let again = w.look(&first.carry, 1_000 + CADENCE_MS);
+    assert!(names(&again).is_empty(), "{:?}", again.effects);
+}
+
 #[test_id(tf3xrtp)]
 #[test]
 fn a_harness_fault_seen_inside_one_cadence_of_the_last_is_left_for_the_next_look() {

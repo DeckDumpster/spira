@@ -53,7 +53,7 @@ A clause that is not met never stops the next one.
 | `environment` | `flake.nix` and `flake.lock` exist, the flake declares a development shell that enters, and every program a check row runs by bare name is on that shell's `PATH`. |
 | `submit-checks` | `.spira/checks.toml` exists and parses. Zero rows is allowed. |
 | `test-tiers` | `.spira/testenv.toml` parses and declares a non-empty `default` list of tiers. |
-| `landing` | Every piece of the registration that `spira-config repo check` reports is in order; for a forge-queued repository, the CI workflow is a file under `.github/workflows/` on the landing ref. |
+| `landing` | Every piece of the registration that `spira-config repo check` reports is in order; for a forge-queued repository, or a `queue.local` one that publishes by pull request, a workflow under `.github/workflows/` on the landing ref has the configured name (its `name:`, or its file name). |
 | `deploy` | `.spira/deploy.toml` has a non-empty `after_landing` string. |
 
 A port method returns an error only when the checker itself could not find out; that becomes `cannot tell`,

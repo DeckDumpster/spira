@@ -2557,6 +2557,7 @@ dependencies = [
  "forge",
  "habits",
  "serde_json",
+ "serde_yaml",
  "spira-config",
  "spira-otel",
  "spira-test-id",

@@ -380,7 +380,7 @@ fn publish_with_a_missing_workflow_mapping_mails_once_per_head() {
     }
     assert!(
         t.out()
-            .contains("workflow Gate has no run — configuration fault"),
+            .contains("spira has no workflow Gate — configuration fault"),
         "{}",
         t.out()
     );
@@ -389,7 +389,34 @@ fn publish_with_a_missing_workflow_mapping_mails_once_per_head() {
         .calls
         .borrow()
         .iter()
-        .filter(|c| c.starts_with("notify spira publish PR 77: no run of workflow Gate"))
+        .filter(|c| c.starts_with("notify spira publish PR 77: spira has no workflow Gate"))
+        .count();
+    assert_eq!(mails, 1);
+}
+
+#[test_id(tzpp34w)]
+#[test]
+fn a_batch_with_a_missing_workflow_mapping_is_reported_and_left_open() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    for _ in 0..3 {
+        t.forge
+            .status
+            .borrow_mut()
+            .push(Some("harness_fault\nmissing-workflow: Gate\n".into()));
+        assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    }
+    assert_eq!(count(&t.forge.calls, "workflow-rerun"), 0);
+    assert!(!has_call(&t.forge.calls, "pr-close"));
+    assert!(t.qfile("open").exists());
+    assert!(!record(&t).contains("retries="), "{}", record(&t));
+    let mails = t
+        .lib
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("notify spira PR 12: spira has no workflow Gate"))
         .count();
     assert_eq!(mails, 1);
 }
