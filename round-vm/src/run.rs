@@ -780,7 +780,7 @@ container_run() {
     shift 2
     rm -rf "$res"
     # No cached verdict: a rerun of this tree runs them again.
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" TESTENV_SUITES_AT_ONCE=1 "$tenv" --runner container --suites unit-tests --nested-containers "$names" --tests "$names" "$@" || rc=$?
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" TESTENV_SUITES_AT_ONCE=1 CARGO_BUILD_JOBS="$(nproc)" "$tenv" --runner container --suites unit-tests --nested-containers "$names" --tests "$names" "$@" || rc=$?
     cat "$res"/*/unit-tests.sh.out 2>/dev/null
     case "$rc" in 0 | 1) return "$rc" ;; *) return 3 ;; esac
 }
@@ -7157,7 +7157,7 @@ mod tests {
         .unwrap();
         testkit::write_exe(
             d.path().join("testenv"),
-            &format!("#!/bin/bash\necho \"$*\" > \"$HOME/asked\"; mkdir -p \"$SPIRA_BATCH_RESULTS/k\"; echo 'FAIL first_one' > \"$SPIRA_BATCH_RESULTS/k/unit-tests.sh.out\"; exit {testenv_rc}\n"),
+            &format!("#!/bin/bash\necho \"$*\" > \"$HOME/asked\"; [ -n \"${{CARGO_BUILD_JOBS:-}}\" ] || exit 2; mkdir -p \"$SPIRA_BATCH_RESULTS/k\"; echo 'FAIL first_one' > \"$SPIRA_BATCH_RESULTS/k/unit-tests.sh.out\"; exit {testenv_rc}\n"),
         );
         let fns: String = ["listed_names", "container_run", "container_step"]
             .map(script_fn)

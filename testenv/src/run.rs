@@ -681,11 +681,7 @@ fn run_foreign(
     let pending = std::sync::Mutex::new(Vec::<String>::new());
     let waited_for = std::sync::Mutex::new(None::<String>);
     let owner = session_owner(deps);
-    let jobs = match shares::handed_or(
-        shares::JOBS_ENV,
-        (deps.env)(shares::JOBS_ENV).as_deref(),
-        admission::RUN_CARGO_JOBS as u32,
-    ) {
+    let jobs = match shares::handed(shares::JOBS_ENV, handed_jobs(deps).as_deref()) {
         Ok(n) => n as usize,
         Err(e) => {
             stderr(&format!("batch: {e}"));
@@ -2439,6 +2435,12 @@ fn run_recorded(
     session.testdb_cache = crate::fixture::host_testdb_cache(&s.run);
     session.nested_containers = !to_container.is_empty();
     let unit_batch = crate::unit::selected(&active);
+    if unit_batch {
+        session.unit_jobs = match unit_jobs(deps) {
+            Ok(n) => Some(n),
+            Err(fault) => return fault,
+        };
+    }
     // The target volume and the item its clean is recorded under.
     let mut unit_clean: Option<(String, String)> = None;
     if unit_batch {
@@ -3501,6 +3503,27 @@ struct CleanLabels<'a> {
     repo: &'a str,
 }
 
+/// The jobs the caller handed, as its own or as a gate trial's.
+fn handed_jobs(deps: &Deps) -> Option<String> {
+    [shares::JOBS_ENV, shares::STEP_JOBS_ENV]
+        .into_iter()
+        .find_map(|k| (deps.env)(k).filter(|v| !v.trim().is_empty()))
+}
+
+/// The jobs testenv hands the unit script. The release in force's round script states none
+/// (`shares::handed_or`).
+fn unit_jobs(deps: &Deps) -> Result<u32, Finish> {
+    shares::handed_or(
+        shares::JOBS_ENV,
+        handed_jobs(deps).as_deref(),
+        admission::RUN_CARGO_JOBS as u32,
+    )
+    .map_err(|e| {
+        deps.log(&format!("unit-tests: {e}"));
+        Finish::fault(2, "no-jobs", 0)
+    })
+}
+
 /// Leaves the unit script the round's test step; the answer is the test threads it was given.
 fn plan_test_step(deps: &Deps, s: &Settings, tree: &Path, nested: bool) -> Result<u64, Finish> {
     let threads = (deps.env)("RUST_TEST_THREADS")
@@ -3620,8 +3643,18 @@ fn run_sandboxed(
         Ok(t) => t,
         Err(fault) => return fault,
     };
-    let profile =
-        crate::sandbox::Profile::for_run(tree, &target, Path::new(root), Path::new(&home), threads);
+    let jobs = match unit_jobs(deps) {
+        Ok(n) => n,
+        Err(fault) => return fault,
+    };
+    let profile = crate::sandbox::Profile::for_run(
+        tree,
+        &target,
+        Path::new(root),
+        Path::new(&home),
+        threads,
+        jobs,
+    );
     let out = results.join(format!("{script}.out"));
     deps.log(&format!(
         "unit-tests: runner=sandbox tree={} target={}",
