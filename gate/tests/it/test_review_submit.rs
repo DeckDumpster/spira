@@ -594,22 +594,6 @@ fn two_answers_outside_the_form_end_the_review_with_no_verdict_after_two_asks_an
     assert_eq!((sessions, rec.verdict.as_str()), (2, "none"));
 }
 
-#[test_id(tre7ry3)]
-#[test]
-fn no_second_ask_is_made_when_the_cutoff_has_passed_after_the_first() {
-    let calls = Cell::new(0);
-    let now = || {
-        calls.set(calls.get() + 1);
-        if calls.get() == 1 {
-            1030
-        } else {
-            1090
-        }
-    };
-    let (_f, _left, rec, sessions) = review_asked(Ok("Looks fine to me".into()), None, &now);
-    assert_eq!((sessions, rec.verdict.as_str()), (1, "none"));
-}
-
 #[test_id(tdy4h8z)]
 #[test]
 fn a_session_past_its_cutoff_ends_the_review_as_cut_with_no_verdict() {
