@@ -28,7 +28,7 @@ installer builds this environment with `nix`, and every unit and dwarf session p
 must be installed first. `doctor` warns when a program in the environment's `bin/` resolves from anywhere
 else.
 
-**Programs the host supplies.** Only what `nix` cannot, besides Linux, its systemd user manager and `nix`.
+**Programs the host supplies.** Only what `nix` cannot, besides Linux, its systemd user manager and `nix`, which builds the environment.
 `flake.nix` names the tools; these are the ones it leaves to the host, and why.
 
 - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.
