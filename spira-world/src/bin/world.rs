@@ -11,7 +11,8 @@
 //!
 //!   world.sh stop [--why "..."] [--work] [--observability] [--maintenance] [--all]
 //!                 [--hard] [--round-drain] [--round-drain-timeout SECS]
-//!   world.sh start [--work] [--observability] [--maintenance] [--all] [--if-held]
+//!   world.sh start [--work] [--observability] [--maintenance] [--all] [--if-held] [--without-restored-stops WHY]
+//!                  [--without-restored-stops WHY]
 //!   world.sh drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT]
 //!                  [--timeout SECS | --for SECS | --deadline SECS]
 //!   world.sh drain-check
@@ -354,7 +355,7 @@ fn notify_dwarves(
     });
 }
 
-const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] [--if-held] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
+const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] [--if-held] [--without-restored-stops WHY] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
 
 fn cmd_stop(args: &[String]) -> i32 {
     let cause = cause_or_die(args, tsd::stop::Reason::Operator);
@@ -662,6 +663,10 @@ fn cmd_start(args: &[String]) -> i32 {
             eprintln!("spira: REFUSING to start — {e}");
             return 1;
         }
+        if let Err(why) = pass_restore_refusal(&run_or_die(), flag(args, WITHOUT_STOPS)) {
+            eprintln!("spira: REFUSING to start — {why}");
+            return 1;
+        }
         if let Err(why) = take_lease(args.iter().any(|a| a == "--if-held")) {
             eprintln!("spira: REFUSING to start — the active-installation lease: {why}");
             return 1;
@@ -735,6 +740,48 @@ fn start_timers() -> Vec<String> {
         }
     }
     failed
+}
+
+const WITHOUT_STOPS: &str = "--without-restored-stops";
+
+/// A restore that could not read what was stopped holds the work plane until a person says why
+/// it may start without that, which is recorded.
+fn pass_restore_refusal(run: &std::path::Path, accepted: Option<&str>) -> Result<(), String> {
+    use spira_config::carried_stops as carried;
+    let Some(why) = carried::refusal(run)? else {
+        return Ok(());
+    };
+    let Some(accepted) = accepted.filter(|a| !a.trim().is_empty()) else {
+        return Err(format!(
+            "{why}. Set by hand what was reserved or stopped (world pause), then: world start {WITHOUT_STOPS} WHY"
+        ));
+    };
+    let detail = format!("world start without the restored stops: {accepted} ({why})");
+    let actor = spira_config::holds::actor().unwrap_or_else(|_| spira_world::stoprec::ACTOR.into());
+    let log = run.join("landing.log");
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .and_then(|mut f| {
+            use std::io::Write;
+            writeln!(
+                f,
+                "WORLD RESTORE-ACCEPTED {} by={actor} {detail}",
+                now_iso()
+            )
+        })
+        .map_err(|e| format!("cannot record that you went on: {}: {e}", log.display()))?;
+    record_stop(
+        tsd::stop::Kind::Release,
+        tsd::stop::Reason::Operator,
+        &actor,
+        None,
+        None,
+        &detail,
+    );
+    let path = carried::refusal_path(run);
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The seconds a drain runs under when no flag gives a limit.
@@ -1232,6 +1279,13 @@ fn cmd_unpause(args: &[String]) -> i32 {
 
 fn cmd_cutover_mode(args: &[String]) -> i32 {
     let run = run_or_die();
+    match spira_config::carried_stops::refusal(&run) {
+        Ok(None) => {}
+        Ok(Some(why)) | Err(why) => {
+            eprintln!("spira: cutover-mode refused: {why}");
+            return 1;
+        }
+    }
     let stamp = halt_stamp_or_die();
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_else(|e| die(&e));
     let repos = spira_config::repos::Registry::from_env(env::vars().collect(), &home).all();
@@ -1364,6 +1418,11 @@ fn cmd_status() -> i32 {
         Err(e) => println!("spira: CUTOVER MODE record unreadable: {e}"),
     }
     print_scoped_stops();
+    match spira_config::carried_stops::refusal(&run_or_die()) {
+        Ok(Some(why)) => println!("spira: NOT STARTABLE — {why}"),
+        Ok(None) => {}
+        Err(e) => println!("spira: restore refusal UNKNOWN — {e}"),
+    }
     match store_client() {
         Ok(c) => {
             for line in spira_world::incoming::status_lines(&c) {
@@ -1716,6 +1775,7 @@ fn shape_of(cmd: &str) -> Option<Shape> {
                 "--all",
                 "--if-held",
             ],
+            valued: &[WITHOUT_STOPS],
             ..NO_ARGS
         },
         "resume" | "drain-check" | "release-incoming" | "status" | "cockpit-age" => NO_ARGS,

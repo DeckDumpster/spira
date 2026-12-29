@@ -512,6 +512,29 @@ The scheduler uploads what the control store's server stages, and a halt holds t
 installation, `spira-lc admin-ship-drain` uploads what is staged; run it and `lc-backup.sh run`, with
 the upload credential in the environment, before another machine takes over.
 
+### Reservations, stops and halts
+
+`lc-serve` copies what is reserved or stopped under `<run>` into the control store, so it leaves the machine
+with it: reservations, repository stops (`world pause`, and a `hold:` round pause), halt stamps and a drain.
+The marker of a planned reboot and round pauses that lift themselves stay behind.
+
+`admin-restore` prints what the restored store carries. The first `lc-serve` to open that store puts it back
+under its own `<run>` before it answers anyone, and logs each one as `restore:`. It never lifts or overwrites
+what is already set there, and a drill, which restores into scratch space, puts nothing back. A halt is lifted
+by `world start`; reservations and stops stay until `world unpause` or `batcher pause-lift`.
+
+#### When the stops cannot be read
+
+A damaged record, or a backup made before backups carried them, halts the work plane. `world status` says
+`NOT STARTABLE` and why, and `world start` and `cutover-mode` refuse. Whatever could be read is in place. Set
+the rest by hand with `world pause`, from the old machine or your own notes, then:
+
+```
+world start --without-restored-stops "<why>"
+```
+
+Your reason is recorded in `landing.log`.
+
 The upload credential can only add objects. Nothing in the harness reads, lists or deletes the
 destination, so you download a backup under your own identity, then restore the local copy. A `file://`
 destination needs only a copy.

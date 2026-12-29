@@ -249,6 +249,7 @@ mod reconcile_content;
 mod repo_config;
 mod republish;
 mod restore;
+mod restored_stops;
 mod retire_ops;
 mod rows;
 mod serve;
