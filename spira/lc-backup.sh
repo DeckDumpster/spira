@@ -42,11 +42,10 @@
 # <url>/archive/test-registry-<stamp>.sqlite by `spira-lc admin-archive-put`; its stamp and age
 # are read like a database's. A restore is one file copied back (docs/operating.md).
 #
-# The control store is not shipped here: lc-serve stages it and lc.ship uploads it to revlog/,
-# snapshot/ and sum/ under the same URL, and the drill restores its local copies with `spira-lc
-# admin-drill`. Retention is the bucket's lifecycle rule, which must expire revision runs and
-# snapshot sums no sooner than snapshots, and must never expire <db>/files/: a file is uploaded
-# once and every later manifest may name it.
+# The control store is not shipped here: lc-serve stages it and lc.ship uploads it to the same
+# bucket, its kind ahead of the URL's prefix, and the drill restores its local copies with
+# `spira-lc admin-drill`. Retention is the bucket's lifecycle rule (tools/backup-retention/),
+# which must never reach <db>/files/: a file is uploaded once and every later manifest may name it.
 #
 # The stamp's third field is bd's planning watermark when it was synced (`-` when unstamped).
 

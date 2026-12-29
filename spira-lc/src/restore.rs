@@ -11,10 +11,11 @@ use crate::durability::{flag, ship_dir};
 use crate::{CANNOT_TELL, REFUSED};
 
 const RESTORE_USAGE: &str =
-    "usage: spira-lc admin-restore (--from <dir> | --snapshot <file> --revlog <dir>) --out <path>";
+    "usage: spira-lc admin-restore (--from <dir> | --latest <file> | --snapshot <file> --revlog <dir>) --out <path>";
 
 /// `admin-restore --from <dir> --out <path>` restores the newest snapshot of a directory laid out
-/// as the bucket is; `--snapshot <file> --revlog <dir>` restores the snapshot named. Exit 0
+/// holding `snapshot/`, `sum/` and `revlog/`; `--latest <file>` restores the latest snapshot's
+/// object; `--snapshot <file> --revlog <dir>` restores the snapshot named. Exit 0
 /// restored, 3 refused (a gap, a damaged run, a snapshot that fails its sum, an existing
 /// `--out`), 2 usage.
 pub fn admin_restore(args: &[String]) -> (i32, String) {
@@ -24,13 +25,17 @@ pub fn admin_restore(args: &[String]) -> (i32, String) {
     };
     let restored = match (
         flag(args, "--from"),
+        flag(args, "--latest"),
         flag(args, "--snapshot"),
         flag(args, "--revlog"),
     ) {
-        (Some(from), None, None) => {
+        (Some(from), None, None, None) => {
             restore::restore_from(Path::new(from), Path::new(out), &Options::offline)
         }
-        (None, Some(snap), Some(dir)) => {
+        (None, Some(latest), None, None) => {
+            restore::restore_latest(Path::new(latest), Path::new(out), &Options::offline)
+        }
+        (None, None, Some(snap), Some(dir)) => {
             restore::restore(Path::new(snap), Path::new(dir), Path::new(out))
         }
         _ => return usage(),
@@ -292,17 +297,29 @@ mod tests {
             sh.tick().unwrap();
         }
         let off = dir.path().join("off");
+        let down = dir.path().join("down");
+        for kind in ["hourly", "hourly-chain"] {
+            for object in std::fs::read_dir(off.join(kind)).unwrap() {
+                let object = object.unwrap();
+                let to = down.join(object.file_name());
+                std::fs::create_dir_all(&to).unwrap();
+                for f in std::fs::read_dir(object.path()).unwrap() {
+                    let f = f.unwrap();
+                    std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+                }
+            }
+        }
         assert_eq!(
-            ship::names(&runtime::ports::RealFs, &off.join("snapshot"))
+            ship::names(&runtime::ports::RealFs, &down.join("snapshot"))
                 .unwrap()
                 .len(),
             2
         );
-        let newer = off
+        let newer = down
             .join("snapshot")
             .join(state_store_sqlite::durability::revlog::snapshot_name(3));
         let out = dir.path().join("whole.db").display().to_string();
-        let (rc, msg) = admin_restore(&s(&["--from", &off.display().to_string(), "--out", &out]));
+        let (rc, msg) = admin_restore(&s(&["--from", &down.display().to_string(), "--out", &out]));
         assert_eq!(rc, 0, "{msg}");
         assert!(msg.contains(&newer.display().to_string()), "{msg}");
         assert!(
@@ -318,6 +335,63 @@ mod tests {
         ] {
             assert_eq!(admin_restore(&s(usage)).0, CANNOT_TELL, "{usage:?}");
         }
+    }
+
+    #[test_id(tn5h2rd)]
+    #[test]
+    fn a_daily_snapshot_restores_and_drills_alone_and_latest_restores_alone_or_refuses_damage() {
+        let dir = TempDir::new("lc-restore-daily");
+        let clock = VirtualClock::new(1_000);
+        let sh = shipped(dir.path(), &clock);
+        let off = dir.path().join("off");
+        let (rev, _) = drill::newest_snapshot(&sh.dir().join("sent")).unwrap();
+        let name = state_store_sqlite::durability::revlog::snapshot_name(rev);
+        let ship_dir = dir.path().join("daily-only");
+        let sent = ship_dir.join("sent");
+        for (kind, object) in [("daily", "snapshot"), ("daily-chain", "sum")] {
+            std::fs::create_dir_all(sent.join(object)).unwrap();
+            let from = off.join(kind).join(object).join(&name);
+            std::fs::copy(from, sent.join(object).join(&name)).unwrap();
+        }
+        let scratch = dir.path().join("scratch").display().to_string();
+        let at = ship_dir.display().to_string();
+        let (rc, said) = admin_drill(&s(&["--scratch", &scratch, "--ship-dir", &at]), || {
+            Err("unused".into())
+        });
+        assert_eq!(rc, 0, "{said}");
+        assert!(
+            said.starts_with(&format!(
+                "drill ok: snapshot at {rev}, restored through {rev},"
+            )),
+            "{said}"
+        );
+
+        let latest = off.join("latest").join("snapshot");
+        let out = dir.path().join("latest.db").display().to_string();
+        let file = latest.display().to_string();
+        let (rc, said) = admin_restore(&s(&["--latest", &file, "--out", &out]));
+        assert_eq!(rc, 0, "{said}");
+        assert!(
+            said.lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!("at {rev} and 0 runs replayed through {rev}")),
+            "{said}"
+        );
+
+        let mut bytes = std::fs::read(&latest).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&latest, bytes).unwrap();
+        let out = dir.path().join("damaged.db");
+        let (rc, said) = admin_restore(&s(&[
+            "--latest",
+            &file,
+            "--out",
+            &out.display().to_string(),
+        ]));
+        assert_eq!(rc, REFUSED, "{said}");
+        assert!(said.contains("changed since it was staged"), "{said}");
+        assert!(!out.exists());
     }
 
     #[test_id(t2r692c)]

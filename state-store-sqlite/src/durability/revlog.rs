@@ -12,6 +12,18 @@ pub const SNAPSHOT: &str = "snapshot";
 /// A snapshot's SHA-256 as it was staged, under the snapshot's own name.
 pub const SUM: &str = "sum";
 
+/// The kinds that come first in an off-box key, ahead of the destination's prefix, so one
+/// lifecycle rule each covers every installation. Sums and runs are uploaded before their
+/// snapshot, so theirs is a kind of its own that expires later.
+pub const HOURLY: &str = "hourly";
+pub const HOURLY_CHAIN: &str = "hourly-chain";
+pub const DAILY: &str = "daily";
+pub const DAILY_CHAIN: &str = "daily-chain";
+/// `latest/<prefix>snapshot`: the one object ever overwritten.
+pub const LATEST: &str = "latest";
+/// What a latest snapshot's first line starts with, before the SHA-256 of the rest.
+pub const LATEST_MAGIC: &str = "spira-snapshot-sha256 ";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub from: u64,
