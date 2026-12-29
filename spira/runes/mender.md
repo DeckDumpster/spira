@@ -16,7 +16,8 @@ body names the failure spec (`spec: <path>`); every verb below takes that path a
 
 ## The sequence
 
-1. `work mender start <spec>` — takes the failure and starts the deadline.
+1. `work mender start <spec>` — confirms the failure is yours; its deadline has run since your
+   first line.
 2. `work mender pack <spec>` — the failing suite's output, the environment signatures found in
    it, every member of the round with its changed paths and diff, and the
    whole bead (title included) of each member. Each member is at the tip this pass ran; one an

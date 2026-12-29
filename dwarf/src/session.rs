@@ -38,6 +38,61 @@ pub struct Stop {
     result_pending: std::sync::Mutex<Option<String>>,
     result_synced: AtomicBool,
     signaller: Signaller,
+    first_line: std::sync::Mutex<Option<FirstLine>>,
+    silent: std::sync::Mutex<Option<Silent>>,
+}
+
+/// How long a launched agent has to write its first line. A healthy one takes under a second.
+pub const FIRST_LINE_SECS: u64 = 60;
+
+/// How long a silent process has to end on TERM before it is killed.
+const SILENT_KILL_AFTER: Duration = Duration::from_secs(10);
+
+/// Where the launch about to run shows its first line.
+#[derive(Debug, Clone)]
+pub struct FirstLine {
+    pub path: PathBuf,
+    /// The file's length before the launch; what stood there already is no sign of this one.
+    pub from: u64,
+    pub within: Duration,
+}
+
+impl FirstLine {
+    pub fn of(path: PathBuf) -> Self {
+        let from = std::fs::metadata(&path).map_or(0, |m| m.len());
+        FirstLine {
+            path,
+            from,
+            within: Duration::from_secs(FIRST_LINE_SECS),
+        }
+    }
+
+    /// Whether the agent has written one: its lines are JSON objects, and its stderr is not.
+    pub fn spoken(&self) -> bool {
+        self.written()
+            .split(|&b| b == b'\n')
+            .any(|l| l.first() == Some(&b'{'))
+    }
+
+    /// What the file gained since the launch.
+    pub fn written(&self) -> Vec<u8> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut out = Vec::new();
+        if let Ok(mut f) = std::fs::File::open(&self.path) {
+            if f.seek(SeekFrom::Start(self.from)).is_ok() {
+                let _ = f.take(1 << 20).read_to_end(&mut out);
+            }
+        }
+        out
+    }
+}
+
+/// A launch that was ended for never writing its first line, as it stood when it was ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Silent {
+    pub waited_s: u64,
+    /// The processes of the launch still alive: how far its start had got.
+    pub procs: Vec<String>,
 }
 
 struct Signaller(fn(libc::pid_t, libc::c_int) -> libc::c_int);
@@ -128,6 +183,33 @@ impl Stop {
             .sig
             .compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
         self.kill_session();
+    }
+    /// Arms the first-line bound for the next launch.
+    pub fn expect_first_line(&self, watch: FirstLine) {
+        *self.first_line.lock().unwrap_or_else(|e| e.into_inner()) = Some(watch);
+        *self.silent.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    pub fn first_line(&self) -> Option<FirstLine> {
+        self.first_line
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    /// The launch was ended for its silence.
+    pub fn silent(&self) -> Option<Silent> {
+        self.silent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    pub(crate) fn mark_silent(&self, s: Silent) {
+        *self.silent.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    }
+    fn kill_session_hard(&self) {
+        let g = self.pgid.load(Ordering::SeqCst);
+        if g > 1 {
+            (self.signaller.0)(-g, libc::SIGKILL);
+        }
     }
     /// Records the signal without touching the session: the launcher decides when it dies.
     pub fn record(&self, sig: i32) {
@@ -291,6 +373,8 @@ pub fn supervise(
     let mut timed_out = false;
     let mut forwarded = false;
     let mut signalled_at: Option<Instant> = None;
+    let mut awaited = stop.first_line();
+    let mut silenced: Option<Duration> = None;
     let code = loop {
         match child.try_wait() {
             Ok(Some(s)) => break util::exit_code(s),
@@ -310,6 +394,32 @@ pub fn supervise(
         }
         last = now;
         let elapsed = now - start;
+        if let Some(w) = &awaited {
+            if w.spoken() {
+                awaited = None;
+            } else if elapsed >= w.within {
+                let pid = child.id();
+                let procs = read_proc(pid)
+                    .into_iter()
+                    .chain(descendants(pid as i32))
+                    .map(|p| format!("pid {} wrote {:?} bytes: {}", p.pid, p.wchar, p.argv))
+                    .collect();
+                stop.mark_silent(Silent {
+                    waited_s: elapsed.as_secs(),
+                    procs,
+                });
+                note(
+                    &spec.log,
+                    &format!("no first line in {}s — ending it", elapsed.as_secs()),
+                );
+                stop.kill_session();
+                silenced = Some(now);
+                awaited = None;
+            }
+        }
+        if silenced.is_some_and(|at| now - at >= SILENT_KILL_AFTER) {
+            stop.kill_session_hard();
+        }
         if let Some(cap) = spec.timeout.filter(|_| !timed_out) {
             if elapsed - compiled >= Duration::from_secs(cap) {
                 timed_out = true;
@@ -772,6 +882,7 @@ pub fn mtime(p: &Path) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::CommandExt;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -885,6 +996,91 @@ mod tests {
 
     fn tmp(n: &str) -> testkit::TempDir {
         testkit::TempDir::new(&format!("dwarf-hb-{n}"))
+    }
+
+    /// Fake seconds: the agent writes its line at `says`, and the session is stopped at 200.
+    struct Script<'a> {
+        at: Mutex<u64>,
+        says: Option<u64>,
+        log: PathBuf,
+        stop: &'a Stop,
+    }
+    impl SessionClock for Script<'_> {
+        fn now(&self) -> Duration {
+            Duration::from_secs(*self.at.lock().unwrap())
+        }
+        fn compiling(&self, _: &Path) -> bool {
+            false
+        }
+        fn pause(&self, _: Duration) {
+            let mut at = self.at.lock().unwrap();
+            *at += 1;
+            if Some(*at) == self.says {
+                note_raw(&self.log, "{\"type\":\"system\"}");
+            }
+            if *at == 200 {
+                self.stop.kill_session();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn note_raw(log: &Path, line: &str) {
+        use std::io::Write;
+        let mut f = OpenOptions::new().append(true).open(log).unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+
+    /// What a launch that writes its line at `says` is judged: its silence, if it was ended for it.
+    fn launch_speaking_at(name: &str, says: Option<u64>) -> Option<Silent> {
+        let d = tmp(name);
+        let log = d.join("log");
+        // An earlier launch's line and this one's stderr are no sign of life.
+        std::fs::write(&log, "{\"earlier\":1}\n").unwrap();
+        let stop = Stop::default();
+        stop.expect_first_line(FirstLine::of(log.clone()));
+        note_raw(&log, "stderr: connecting");
+        let spec = SessionSpec {
+            prog: "sleep".into(),
+            args: vec![],
+            stdin_file: log.clone(),
+            log: log.clone(),
+            cwd: d.to_path_buf(),
+            env: BTreeMap::new(),
+            timeout: None,
+            halted: None,
+            boxed: None,
+        };
+        let clock = Script {
+            at: Mutex::new(0),
+            says,
+            log,
+            stop: &stop,
+        };
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("600").process_group(0);
+        supervise(&spec, &stop, &clock, cmd, None);
+        stop.silent()
+    }
+
+    #[test_id(tafz8kq)]
+    #[test]
+    fn a_launch_that_writes_no_line_is_ended_at_the_bound() {
+        let quiet = launch_speaking_at("silent", None).expect("ended for its silence");
+        assert_eq!(quiet.waited_s, FIRST_LINE_SECS);
+        assert!(quiet.procs[0].contains("sleep 600"), "{:?}", quiet.procs);
+    }
+
+    #[test_id(tx708x4)]
+    #[test]
+    fn a_slow_start_inside_the_bound_is_left_running() {
+        assert_eq!(launch_speaking_at("slow", Some(FIRST_LINE_SECS - 1)), None);
+    }
+
+    #[test_id(t5e6mrk)]
+    #[test]
+    fn a_launch_that_speaks_and_then_stops_is_not_held_to_the_first_line_bound() {
+        assert_eq!(launch_speaking_at("stops", Some(1)), None);
     }
 
     // A silent trace lapses the lease, records a lapsed disposition, trips the stop.
