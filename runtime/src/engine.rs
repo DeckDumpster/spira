@@ -2610,10 +2610,17 @@ impl Engine {
             let topics = std::mem::take(&mut t.pending_topics)
                 .into_iter()
                 .map(|(topic, payload)| TopicChanged { topic, payload }.delivery());
+            let look = (!t.wake.forge.is_empty()
+                && self
+                    .causes
+                    .get(&ev.id)
+                    .is_some_and(|c| c.kind == CauseKind::Look))
+            .then(|| decider::LOOK_DELIVERY.to_string());
             return std::mem::take(&mut t.pending_files)
                 .into_iter()
                 .chain(keys)
                 .chain(topics)
+                .chain(look)
                 .collect();
         }
         Vec::new()

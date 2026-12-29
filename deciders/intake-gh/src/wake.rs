@@ -4,15 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::resend;
-use decider::{retry_at_ms, Asked, Decision, Effect, Input, Outcome, Request};
+use decider::{
+    retry_at_ms, Asked, Decision, Effect, Input, Outcome, Request, LOOK_DELIVERY,
+};
 
 use super::judge::{
     given_up, keeping_the_end, limit_after_ms, publication, standing, unclaimable, Topics, UNREAD,
 };
 use super::text::BeadFact;
 use super::{
-    not_created, Act, Carry, Close, Config, DoorRefused, Failing, Filing, Note, ObserveIn, Pages,
-    Pinned, Refusal, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NOTE_SEEN, NO_IDS,
+    not_created, Act, Carry, Close, Config, DoorRefused, Failing, Filing, GhIssue, Note, ObserveIn,
+    Pages, Pinned, Refusal, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NOTE_SEEN, NO_IDS,
     OBSERVE, OBSERVE_DEADLINE_MS, OBSERVE_FAILING, PUBLISH,
 };
 
@@ -103,6 +105,29 @@ fn record_failure(
     held.due = retry_at_ms(held.count, now_ms);
 }
 
+/// The repository a failing read's key is of: a slug, or an issue of one.
+fn repository_of(key: &str) -> &str {
+    key.split_once('#').map_or(key, |(slug, _)| slug)
+}
+
+/// The repositories a retry still holds: by their page's, or, where no page is failing, by an
+/// issue's still ahead.
+fn retrying(failing: &BTreeMap<String, Failing>, now_ms: u64) -> BTreeSet<String> {
+    failing
+        .iter()
+        .filter(|(k, f)| match k.split_once('#') {
+            None => k.contains('/') && f.due.is_some(),
+            Some((slug, _)) => !failing.contains_key(slug) && f.due.is_some_and(|d| d > now_ms),
+        })
+        .map(|(k, _)| repository_of(k).to_string())
+        .collect()
+}
+
+/// The keys of the reads whose retries are spent.
+fn spent(failing: &BTreeMap<String, Failing>) -> impl Iterator<Item = &str> {
+    failing.iter().filter(|(_, f)| f.due.is_none()).map(|(k, _)| k.as_str())
+}
+
 /// The earliest due still ahead that the rate limit or a failed read waits on.
 fn due_of(carry: &Carry, now_ms: u64) -> Option<u64> {
     carry
@@ -138,13 +163,23 @@ pub fn woke(input: &In) -> Decision<Carry> {
     // A due is taken once: the wakes heard while its read is out ask offline.
     let reading = read_out(&carry, input.now_ms).is_some();
     let reached = |due: Option<u64>| !reading && due.is_some_and(|due| due <= input.now_ms);
-    let whole = reached(carry.look_at);
-    let delivered: BTreeSet<String> = input
+    // A look reads what no due will: each read whose retries are spent.
+    let looked = input.delivered.iter().any(|d| d == LOOK_DELIVERY);
+    let whole = reached(carry.look_at)
+        || (looked && spent(&carry.failing).any(|k| k == OBSERVE_FAILING));
+    let mut delivered: BTreeSet<String> = input
         .delivered
         .iter()
         .filter_map(|k| k.strip_prefix(FORGE_KEY_PREFIX)?.split_once(':'))
         .map(|(_, repository)| repository.to_string())
         .collect();
+    if looked {
+        delivered.extend(
+            spent(&carry.failing)
+                .filter(|k| k.contains('/'))
+                .map(|k| repository_of(k).to_string()),
+        );
+    }
     let catch_up = !whole && reached(carry.owed_at);
     let cause = whole || catch_up || !delivered.is_empty();
     if cause {
@@ -158,8 +193,13 @@ pub fn woke(input: &In) -> Decision<Carry> {
         offline: !whole,
         catch_up,
         delivered,
-        owed: carry.failing.keys().filter(|k| k.contains('/')).cloned().collect(),
-        no_start: carry.failing.contains_key(OBSERVE_FAILING),
+        owed: retrying(&carry.failing, input.now_ms),
+        spent: spent(&carry.failing)
+            .filter(|k| k.contains('/') && !k.contains('#'))
+            .map(str::to_string)
+            .collect(),
+        no_start: carry.failing.get(OBSERVE_FAILING).is_some_and(|f| f.due.is_some()),
+        given_up: spent(&carry.failing).any(|k| k == OBSERVE_FAILING),
         rows: rows_given(input).unwrap_or_default(),
     };
     let body = conditions::asked_with(
@@ -265,7 +305,7 @@ pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry>
 /// Moves `next`'s failing reads and rate-limit due on by what a pass that asked GitHub read.
 fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
     next.failing
-        .retain(|k, _| k == LIFECYCLE || snap.targets.iter().any(|t| t.slug == *k));
+        .retain(|k, _| k == LIFECYCLE || snap.targets.iter().any(|t| t.slug == repository_of(k)));
     next.failing.remove(OBSERVE_FAILING);
     let reset_ahead = snap
         .pages
@@ -274,20 +314,10 @@ fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
     for t in snap.targets.iter().filter(|t| snap.was_read(&t.slug)) {
         let why = match snap.pages.get(&t.slug) {
             Some(Pages::Issues(page)) => {
-                let unsettled: Vec<String> = next
-                    .open
-                    .get(&t.slug)
-                    .into_iter()
-                    .flatten()
-                    .filter(|n| !page.iter().any(|i| i.number == **n))
-                    .map(|n| format!("#{n}"))
-                    .collect();
-                if unsettled.is_empty() {
-                    next.failing.remove(&t.slug);
-                    continue;
-                }
-                format!("no answer settled how {} closed", unsettled.join(", "))
-                },
+                next.failing.remove(&t.slug);
+                unsettled_issues(next, snap, &t.slug, &t.bead_repo, page, now_ms);
+                continue;
+            }
             Some(Pages::Error(why)) => why.clone(),
             Some(Pages::RateLimited { reset }) if *reset <= snap.now => {
                 "rate limited, naming no reset still ahead".to_string()
@@ -305,6 +335,41 @@ fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
     next.limit_at = limit_after_ms(next, snap, alarmed)
         .map(|ms| now_ms + ms)
         .or(next.limit_at.filter(|_| snap.offline));
+}
+
+/// Counts a failed try of each departed issue of `slug` the carry still holds open, under the
+/// issue's own key: the page was read, so the repository is not failing.
+fn unsettled_issues(
+    next: &mut Carry,
+    snap: &Snapshot,
+    slug: &str,
+    bead_repo: &str,
+    page: &[GhIssue],
+    now_ms: u64,
+) {
+    let left: BTreeMap<String, u64> = next
+        .open
+        .get(slug)
+        .into_iter()
+        .flatten()
+        .filter(|n| !page.iter().any(|i| i.number == **n))
+        .map(|n| (format!("{slug}#{n}"), *n))
+        .collect();
+    next.failing.retain(|k, _| {
+        k.split_once('#').is_none_or(|(of, _)| of != slug) || left.contains_key(k)
+    });
+    for (key, number) in left {
+        let unasked = format!("no answer settled how #{number} closed");
+        record_failure(&mut next.failing, &key, bead_repo, &unasked, now_ms);
+        // One the probe did not ask about keeps the last reason heard.
+        let heard = snap
+            .unsettled
+            .iter()
+            .find(|u| u.slug == slug && u.number == number);
+        if let (Some(held), Some(u)) = (next.failing.get_mut(&key), heard) {
+            held.why = u.why.clone();
+        }
+    }
 }
 
 fn request(act: &Act) -> Effect {

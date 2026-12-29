@@ -99,6 +99,9 @@ The shared plumbing lives in `task-kernel`: `decide.rs` composes a decider into 
 
 - **A source:** `mail.arrived`, `margin.changed`, `wake.sweep_found` and the other source events.
 
+A look (`world scheduler-look`) runs the named task, or every task, once; a task whose decider
+declares a forge kind is delivered `look` in that run.
+
 No task is run on demand by name. The control socket can submit an event to a stream, which is how tests
 and operator tools tick one.
 

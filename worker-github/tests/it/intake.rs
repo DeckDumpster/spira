@@ -250,6 +250,74 @@ impl gh_intake::ports::Http for Spent {
     }
 }
 
+#[test_id(tj5nw8c)]
+#[test]
+fn a_start_reads_a_repository_whose_retries_are_spent_once_though_it_fails_again() {
+    let (root, record) = (checkout(), Default::default());
+    let http = Pages { down: 2.into() };
+    let asked = || serde_json::json!({ "offline": true, "catch_up": true, "spent": ["org/app", "org/other"] });
+    assert_eq!(ask_observe(&root, &record, &http, asked()).0, 2);
+    let (calls, snap) = ask_observe(&root, &record, &http, asked());
+    assert_eq!((calls, snap.owes), (0, false));
+}
+
+#[test_id(tn3kd6v)]
+#[test]
+fn a_start_reads_once_for_an_observe_given_up_on() {
+    let (root, record) = (checkout(), Default::default());
+    let http = Pages { down: 0.into() };
+    let given_up = serde_json::json!({ "offline": true, "catch_up": true, "given_up": true });
+    assert_eq!(ask_observe(&root, &record, &http, given_up.clone()).0, 2);
+    assert_eq!(
+        ask_observe(&root, &Default::default(), &http, given_up).0,
+        0
+    );
+}
+
+/// No issue is open. Issue 954 was closed by a person with no commit; any other is not answered.
+struct ClosedByHand;
+
+impl gh_intake::ports::Http for ClosedByHand {
+    fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+        let body = if url.contains("/issues?") {
+            serde_json::json!([])
+        } else if url.contains("issues/954/events") {
+            serde_json::json!([{ "event": "closed", "commit_id": null, "created_at": "2026-12-27T10:00:00Z" }])
+        } else if url.ends_with("/954") {
+            serde_json::json!({ "number": 954, "state": "closed", "state_reason": "completed", "closed_at": "2026-12-27T10:00:00Z" })
+        } else {
+            return Ok((502, vec![]));
+        };
+        Ok((200, serde_json::to_vec(&body).unwrap()))
+    }
+}
+
+#[test_id(tc7hm2p)]
+#[test]
+fn a_departed_issue_is_settled_or_the_reason_it_is_not_is_told_by_number() {
+    let (root, record) = (checkout(), Default::default());
+    let asked = serde_json::json!({ "open": { "org/app": [954, 955] } });
+    let (_, snap) = ask_observe(&root, &record, &ClosedByHand, asked);
+    let [closed] = &snap.closed[..] else {
+        panic!("{:?}", snap.closed)
+    };
+    assert_eq!(
+        (
+            closed.number,
+            closed.reason.as_str(),
+            closed.commit.as_str()
+        ),
+        (954, "completed", "")
+    );
+    let [unsettled] = &snap.unsettled[..] else {
+        panic!("{:?}", snap.unsettled)
+    };
+    assert_eq!(
+        (unsettled.number, unsettled.why.as_str()),
+        (955, "issue: HTTP 502")
+    );
+}
+
 #[test_id(tr9wd4h)]
 #[test]
 fn after_a_rate_limit_no_offline_ask_reads_until_an_asked_read_succeeds() {
@@ -622,25 +690,34 @@ impl Scheduler {
 
     /// Restarts over a carry that has read `org/app` and holds no number of it.
     fn seen_app(&mut self, api: String) {
+        self.carrying(api, &[]);
+    }
+
+    /// [`Scheduler::seen_app`], holding also the `org/app` entry of each map row in `more`.
+    fn carrying(&mut self, api: String, more: &[(&str, serde_json::Value)]) {
+        let entry = |row: &str, value: &serde_json::Value| {
+            (
+                runtime::rows::entry_key(row, "org/app"),
+                serde_json::json!({ "key": "org/app", "value": value }).to_string(),
+            )
+        };
+        let mut rows = vec![
+            entry("seen", &serde_json::json!([])),
+            ("asking".into(), r#""none""#.to_string()),
+        ];
+        rows.extend(more.iter().map(|(row, value)| entry(row, value)));
         self.rig
             .journal
             .commit(&runtime::journal::Turn {
-                state: [
-                    ("seen", r#"{"key":"org/app","value":[]}"#),
-                    ("asking", r#""none""#),
-                ]
-                .into_iter()
-                .map(|(row, value)| runtime::journal::StateRow {
-                    task: intake::NAME.into(),
-                    skey: if row == "seen" {
-                        runtime::rows::entry_key(row, "org/app")
-                    } else {
-                        row.into()
-                    },
-                    value: value.into(),
-                    at: 0,
-                })
-                .collect(),
+                state: rows
+                    .into_iter()
+                    .map(|(skey, value)| runtime::journal::StateRow {
+                        task: intake::NAME.into(),
+                        skey,
+                        value,
+                        at: 0,
+                    })
+                    .collect(),
                 tasks: [intake::NAME.to_string()].into(),
                 ..Default::default()
             })
@@ -972,6 +1049,87 @@ fn a_work_filing_that_meets_an_unsettled_verdict_is_filed_within_its_acts_deadli
         ["content ref", "content create", "filing-await wf-1"]
     );
     assert!(u128::from(intake::FILE_DEADLINE_MS) >= spira_store::lc_call::PARKED_WAIT.as_millis());
+}
+
+#[test_id(tv4pn9s)]
+#[test]
+fn a_new_issue_of_a_repository_given_up_on_is_filed_by_a_restarts_catch_up() {
+    let (root, record) = (checkout(), std::sync::Mutex::new(ReadRecord::default()));
+    let github = forge(false);
+    let api = github.api.clone();
+    let mut s = Scheduler::new(github, move |input| {
+        let asked = serde_json::from_str(input).expect("the ask");
+        let (_, snap) = observe_over(&root, &record, &Open(1), &no_refs, asked);
+        serde_json::to_string(&snap).map_err(|e| e.to_string())
+    });
+    s.rig = s.rig.double("intake.gh.file_work", |_| Ok(String::new()));
+    let spent = serde_json::json!(
+        { "bead_repo": HOME_REPO, "count": 6, "since": 1, "why": "no answer", "due": null }
+    );
+    s.carrying(
+        api,
+        &[("open", serde_json::json!([954])), ("failing", spent)],
+    );
+    s.store_wake();
+    s.settle(1_000);
+    let filed: Vec<_> = s
+        .rig
+        .requested()
+        .iter()
+        .filter(|r| r.name == "intake.gh.file_work")
+        .collect();
+    assert!(
+        matches!(&filed[..], [f] if f.input.contains("github:org/app#1")),
+        "{filed:?}"
+    );
+}
+
+#[test_id(tz6rb4k)]
+#[test]
+fn a_repository_whose_retries_are_spent_is_read_on_a_look_and_after_a_restart() {
+    let w = Arc::new(world());
+    let github = forge(false);
+    let api = github.api.clone();
+    let effects = Arc::new(std::sync::Mutex::new(program(hosted(&w))));
+    let running = effects.clone();
+    let mut s = Scheduler::new(github, move |input| {
+        ask(&running.lock().unwrap(), "intake.gh.observe", input)
+    });
+    s.seen_app(api.clone());
+    s.store_wake();
+    s.settle(1_000);
+    s.github.down.store(true, Ordering::SeqCst);
+    s.delivery();
+    s.settle(decider::RETRY_BASE_MS << decider::RETRIES);
+    s.store_wake();
+    quiet("a store wake once the retries are spent", &s.settle(1_000));
+
+    let look = runtime::Look {
+        task: Some(intake::NAME.into()),
+        actor: "op".into(),
+        reason: "r".into(),
+    };
+    s.rig
+        .deliver(runtime::event::LOOK_STREAM, look.kind())
+        .expect("the look");
+    assert!(
+        s.settle(1_000).iter().any(|(_, made)| *made > 0),
+        "a look reads"
+    );
+    s.store_wake();
+    quiet("a store wake after the look", &s.settle(1_000));
+
+    *effects.lock().unwrap() = program(hosted(&w));
+    s.rig
+        .reopen(registration(api))
+        .expect("the runtime restarts");
+    s.rig
+        .declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
+    (s.runs, s.asked) = (0, s.github.asked.load(Ordering::SeqCst));
+    s.store_wake();
+    caused("a restart", &s.settle(1_000));
+    s.store_wake();
+    quiet("a store wake after the restart's read", &s.settle(1_000));
 }
 
 /// GitHub for the delivery test: each request's path is kept, and the open issues of every

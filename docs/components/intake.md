@@ -47,7 +47,7 @@ snapshot and the tick does nothing.
 **Wakes.** Besides a delivery: `github-refs/watermark`, which moves with the planning watermark when a
 write changes an item's GitHub reference, or the labels or settling of an item that carries one;
 `gh-closeout/`; `world/state`; the repository map and the config files; `<run>/intake-gh-started`, written
-when the observe's program starts with nothing read; a due the task armed; and a filing refusal newly held.
+when the observe's program starts with nothing read; a due the task armed; and a filing refusal newly held; an operator's look.
 A lifecycle change, a lease renewal among them, is not one. No turn lists the store's items.
 
 **Read.** For each target the probe fetches every open issue through `gh_intake::logic::fetch_open_issues`,
@@ -63,7 +63,7 @@ answer the decision will need, so that `decide` makes no calls:
   probe, which finds the settled ones), the reopen event,
   the reopen actor's access and the comments since the close;
 - for each issue that was open last tick and is missing now, how it closed (at most 30 lookups per probe, and
-  none started more than 45 s after the first).
+  none started more than 45 s after the first). One not settled is told with its reason.
 
 **Author triage.** The rule is the library's. An author is trusted by GitHub's own association (`OWNER`,
 `MEMBER`, `COLLABORATOR`), or by

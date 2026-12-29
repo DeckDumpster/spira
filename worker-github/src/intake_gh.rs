@@ -153,8 +153,10 @@ impl gh_intake::ports::Repo for HeldSlugs<'_> {
 pub struct ReadRecord {
     /// The scheduler whose instances these reads are.
     owner: u32,
-    /// The slugs read whole.
+    /// The slugs read whole, or whose failed read the decider holds.
     read: BTreeSet<String>,
+    /// A retry of the observe itself was made, so a start owes no other.
+    observe_retried: bool,
     /// The last read met the rate limit, so none is made without a cause.
     limited: bool,
     /// The settled reopens asked about: each is owed once.
@@ -251,6 +253,7 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
         contributor_hidden: vec![],
         reopens: vec![],
         closed: vec![],
+        unsettled: vec![],
         offline: false,
         read: BTreeSet::new(),
         owes: false,
@@ -282,6 +285,13 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
     if let Some(shared) = ReadRecord::held(p.run) {
         *record = shared;
     }
+    input.no_start |= input.given_up && record.observe_retried;
+    let retry = !input.offline || (input.given_up && input.catch_up);
+    if retry && (input.no_start || input.given_up) && !record.observe_retried {
+        // Kept before the probe: a failing one answers nothing to record it by.
+        record.observe_retried = true;
+        record.keep(p.run);
+    }
     let probed = probe(
         &targets, &http, &held, &api, &input, &record, now, p.now_secs, p.by_ref,
     )?;
@@ -300,6 +310,7 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
         record.limited = shared.limited;
         record.read.extend(shared.read);
         record.reopens.extend(shared.reopens);
+        record.observe_retried |= shared.observe_retried;
     }
     record.limited = limited || (record.limited && input.offline);
     record.read.extend(answered);
@@ -401,11 +412,12 @@ struct Probed {
     hidden: Vec<(String, String, bool)>,
     reopens: Vec<Reopened>,
     closed: Vec<Closed>,
+    unsettled: Vec<Unsettled>,
     /// The slugs an offline ask read whole.
     read: BTreeSet<String>,
     /// A read an ask that may not make it found owed.
     owes: bool,
-    /// The slugs whose whole read answered.
+    /// The slugs whose whole read no later offline ask owes.
     answered: Vec<String>,
     /// The settled reopens asked about.
     asked: Vec<Asked>,
@@ -429,6 +441,7 @@ impl Probed {
             contributor_hidden: self.hidden,
             reopens: self.reopens,
             closed: self.closed,
+            unsettled: self.unsettled,
             offline,
             read: self.read,
             owes: self.owes,
@@ -475,19 +488,17 @@ fn probe(
             }
             Err(gh::Fetch::Error(_)) if !whole => {}
             Err(gh::Fetch::Error(err)) => {
+                if input.owed.contains(&t.slug) || input.spent.contains(&t.slug) {
+                    out.answered.push(t.slug.clone());
+                }
                 out.pages.insert(t.slug.clone(), Pages::Error(err));
             }
             Ok(issues) => {
                 if let Some(carried) = input.open.get(&t.slug).filter(|_| whole) {
-                    out.closed.extend(closed_answers(
-                        http,
-                        api,
-                        &t.slug,
-                        carried,
-                        &issues,
-                        now,
-                        &mut lookups,
-                    ));
+                    let (closed, unsettled) =
+                        closed_answers(http, api, &t.slug, carried, &issues, now, &mut lookups);
+                    out.closed.extend(closed);
+                    out.unsettled.extend(unsettled);
                 }
                 let (seen, untrusted) = (input.seen.get(&t.slug), input.untrusted.get(&t.slug));
                 let store = known_for(&t.slug, &issues, seen, untrusted, by_ref)?;
@@ -586,8 +597,8 @@ impl<'a> Lookups<'a> {
     }
 }
 
-/// What GitHub says of each number in `carried` that `issues` lacks, as far as `lookups` goes.
-/// One still open, or one GitHub would not answer for, is left out.
+/// What GitHub says of each number in `carried` that `issues` lacks, as far as `lookups` goes,
+/// and why each one asked about is not settled.
 fn closed_answers(
     http: &dyn gh_intake::ports::Http,
     api: &str,
@@ -596,7 +607,7 @@ fn closed_answers(
     issues: &[gh_intake::model::GhIssue],
     now: u64,
     lookups: &mut Lookups,
-) -> Vec<Closed> {
+) -> (Vec<Closed>, Vec<Unsettled>) {
     let mut left: Vec<u64> = carried
         .iter()
         .copied()
@@ -605,17 +616,27 @@ fn closed_answers(
     // The start moves with the clock, so numbers that never answer cannot hold every lookup.
     let start = (now / 60) as usize % left.len().max(1);
     left.rotate_left(start);
-    let mut out = vec![];
+    let (mut out, mut unsettled) = (vec![], vec![]);
     for number in left {
         if !lookups.take() {
             break;
         }
-        match closed_answer(http, api, slug, number) {
-            Ok(answer) => out.extend(answer),
-            Err(e) => eprintln!("{NAME}: {slug}#{number} is left for a later tick: {e}"),
-        }
+        let why = match closed_answer(http, api, slug, number) {
+            Ok(Some(closed)) => {
+                out.push(closed);
+                continue;
+            }
+            Ok(None) => "GitHub says it is open, and no page of open issues lists it".into(),
+            Err(e) => e,
+        };
+        eprintln!("{NAME}: {slug}#{number} is left for a later tick: {why}");
+        unsettled.push(Unsettled {
+            slug: slug.to_string(),
+            number,
+            why,
+        });
     }
-    out
+    (out, unsettled)
 }
 
 /// `Ok(None)` is an issue still open.

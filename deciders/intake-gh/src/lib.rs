@@ -40,7 +40,8 @@ pub const EFFECTS: &[&str] = &[
     decider::PUBLISH,
 ];
 
-/// The key a failing observe is carried under; a failing page's is its slug.
+/// The key a failing observe is carried under; a failing page's is its slug, and an unsettled
+/// departed issue's is `<slug>#<number>`.
 pub const OBSERVE_FAILING: &str = "observe";
 /// No floor between runs a wake brings: an issue is an item as soon as its delivery arrives.
 pub const WAKE_GAP_MS: u64 = 0;
@@ -176,6 +177,17 @@ pub struct Snapshot {
     /// An offline ask that may not read found a read the observe has not made.
     #[serde(default)]
     pub owes: bool,
+    /// The departed issues asked about, or left unasked, and not settled.
+    #[serde(default)]
+    pub unsettled: Vec<Unsettled>,
+}
+
+/// Why one departed issue's closing was not settled by this read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unsettled {
+    pub slug: String,
+    pub number: u64,
+    pub why: String,
 }
 
 impl Snapshot {
@@ -379,8 +391,12 @@ pub struct ObserveIn {
     pub delivered: BTreeSet<String>,
     /// Slugs whose failed read the decider retries itself: an offline ask leaves them.
     pub owed: BTreeSet<String>,
-    /// The observe itself is failing: an offline ask reads nothing.
+    /// Slugs whose retries are spent: a start reads each once more.
+    pub spent: BTreeSet<String>,
+    /// The observe itself is failing and will be retried: an offline ask reads nothing.
     pub no_start: bool,
+    /// The observe's own retries are spent: a start reads once more.
+    pub given_up: bool,
     pub rows: Vec<text::BeadFact>,
 }
 
