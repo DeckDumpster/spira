@@ -811,7 +811,7 @@ pub struct Snapshot {
     /// The repositories whose forge batcher cannot open a batch; `None` when it could not be read.
     #[serde(default)]
     pub batcher_stuck: Option<Vec<StuckBatcher>>,
-    /// The source and worker programs the scheduler last saw stopped.
+    /// The source and worker programs the scheduler last saw stopped, and the broker when its unit is.
     #[serde(default)]
     pub programs_stopped: Vec<StoppedProgram>,
     /// Why the scheduler's programs could not be read; they are then unknown, never all running.
@@ -1201,7 +1201,7 @@ pub fn stopped_programs(reply: Result<String, String>) -> Result<Vec<StoppedProg
     Ok(stopped)
 }
 
-/// What both operator surfaces say of the hosted programs: a line for each stopped one, none when
+/// What both operator surfaces say of the programs: a line for each stopped one, none when
 /// nothing is stopped, and one saying so when the scheduler could not be read.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ProgramsView {
@@ -1209,26 +1209,20 @@ pub struct ProgramsView {
 }
 
 fn programs_view(s: &Snapshot) -> ProgramsView {
-    if let Some(e) = s.programs_error.as_ref().filter(|_| !s.not_running) {
-        return ProgramsView {
-            lines: vec![format!("programs unknown: {e}")],
+    let unread = s
+        .programs_error
+        .as_ref()
+        .filter(|_| !s.not_running)
+        .map(|e| format!("programs unknown: {e}"));
+    let stopped = s.programs_stopped.iter().map(|p| {
+        let since = match p.since_ms {
+            0 => String::new(),
+            ms => format!(" {} ago", age((s.now - (ms / 1000) as i64).max(0))),
         };
-    }
+        format!("{} {} stopped{since}: {}", p.kind, p.name, p.how)
+    });
     ProgramsView {
-        lines: s
-            .programs_stopped
-            .iter()
-            .map(|p| {
-                let since = (s.now - (p.since_ms / 1000) as i64).max(0);
-                format!(
-                    "{} {} stopped {} ago: {}",
-                    p.kind,
-                    p.name,
-                    age(since),
-                    p.how
-                )
-            })
-            .collect(),
+        lines: unread.into_iter().chain(stopped).collect(),
     }
 }
 

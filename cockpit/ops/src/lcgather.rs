@@ -70,6 +70,7 @@ struct ConfigRead {
     ceiling_pending: String,
     ceiling_waits: String,
     runtime_socket: Result<String, String>,
+    instance: Result<String, String>,
 }
 
 /// The base's commits, and what they were read under.
@@ -858,6 +859,38 @@ fn gather_programs(socket: Result<String, String>, s: &mut Snapshot) {
     }
 }
 
+/// The broker is a unit of its own, not a program the scheduler hosts, so the unit manager is asked.
+/// A unit it cannot answer for is unknown, never running.
+pub fn gather_broker(
+    units: Option<&dyn runtime::units::Units>,
+    instance: Result<String, String>,
+    s: &mut Snapshot,
+) {
+    let asked = instance.and_then(|i| {
+        let name = spira_config::unit::unit_name("broker", "service", &i);
+        let units = units.ok_or_else(|| format!("no unit manager to ask about {name}"))?;
+        let found = units.list(&name).map_err(|e| e.to_string())?;
+        found
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("the unit manager lists no {name}"))
+    });
+    match asked {
+        Ok(d) if d.state == runtime::units::UnitState::Active => {}
+        Ok(d) => s.programs_stopped.push(crate::lcview::StoppedProgram {
+            name: "broker".into(),
+            kind: "service".into(),
+            how: format!(
+                "{} ({})",
+                d.active_state.unwrap_or_else(|| format!("{:?}", d.state)),
+                d.sub_state.unwrap_or_default()
+            ),
+            since_ms: d.since_ms.unwrap_or(0),
+        }),
+        Err(e) => s.errors.push(format!("broker: {e}")),
+    }
+}
+
 const DUTY_PAGE: &str = "500";
 const DUTY_PAGES_MAX: usize = 20;
 
@@ -989,6 +1022,7 @@ fn read_config(env: &Env) -> ConfigRead {
         ceiling_pending,
         ceiling_waits,
         runtime_socket,
+        instance: (env.cfg)("SPIRA_INSTANCE").map(|i| i.trim().to_string()),
     }
 }
 
@@ -1048,6 +1082,11 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         |c| c.runtime_socket.clone(),
     );
     gather_programs(socket, &mut s);
+    let instance = held.config.as_ref().map_or_else(
+        || Err("the config was not read".to_string()),
+        |c| c.instance.clone(),
+    );
+    gather_broker(env.units, instance, &mut s);
     gather_stuck(env, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
@@ -1408,6 +1447,70 @@ mod tests {
             live_dwarves(&env(dir.path(), &lc)).is_err(),
             "no unit manager is an error, not no dwarves"
         );
+    }
+
+    #[test_id(tbrk5st)]
+    #[test]
+    fn a_stopped_broker_is_gathered_and_drawn_as_a_stopped_program_on_the_ops_pane() {
+        let units = ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
+        let broker = |state, active: &str, sub: &str| UnitDetail {
+            name: "spira-broker-beta.service".into(),
+            state,
+            active_state: Some(active.into()),
+            sub_state: Some(sub.into()),
+            ..Default::default()
+        };
+        let dir = testkit::TempDir::new("lcgather-broker");
+        let lc = answered;
+        let cfg = |key: &str| match key {
+            "SPIRA_INSTANCE" => Ok("beta".to_string()),
+            other => undeclared(other),
+        };
+        let pane = |detail: UnitDetail| {
+            units.install_detail(detail);
+            let mut held = Held::default();
+            gather_fast(
+                &Env {
+                    units: Some(&units),
+                    cfg: &cfg,
+                    ..env(dir.path(), &lc)
+                },
+                1_000,
+                &mut held,
+            );
+            let s = held.fast.expect("a gathered snapshot");
+            let v = crate::lcview::view(&s);
+            crate::lctui::tree(&v)
+                .into_iter()
+                .filter(|n| n.key == "programs")
+                .map(|n| n.line)
+                .collect::<Vec<_>>()
+        };
+        let stopped = pane(broker(UnitState::Inactive, "inactive", "dead"));
+        assert!(
+            stopped
+                .iter()
+                .any(|l| l.contains("service broker stopped: inactive (dead)")),
+            "{stopped:?}"
+        );
+        let running = pane(broker(UnitState::Active, "active", "running"));
+        assert!(!running.iter().any(|l| l.contains("broker")), "{running:?}");
+    }
+
+    #[test_id(tbrk6un)]
+    #[test]
+    fn a_broker_the_unit_manager_cannot_answer_for_is_an_error_not_a_running_one() {
+        let units = ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
+        for units in [None, Some(&units as &dyn runtime::units::Units)] {
+            let mut s = Snapshot::default();
+            gather_broker(units, Ok("beta".into()), &mut s);
+            assert!(s.programs_stopped.is_empty());
+            assert!(
+                s.errors[0].contains("spira-broker-beta.service"),
+                "{:?}",
+                s.errors
+            );
+        }
     }
 
     #[test_id(trifra9)]

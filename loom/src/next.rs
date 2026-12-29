@@ -1197,9 +1197,12 @@ mod tests {
     }
 
     fn drawn(programs: Result<&str, &str>) -> String {
-        let mut snap = Snapshot::default();
+        drawn_from(Snapshot::default(), programs)
+    }
+
+    fn drawn_from(mut snap: Snapshot, programs: Result<&str, &str>) -> String {
         match lcview::stopped_programs(programs.map(String::from).map_err(String::from)) {
-            Ok(p) => snap.programs_stopped = p,
+            Ok(p) => snap.programs_stopped.extend(p),
             Err(e) => snap.programs_error = Some(e),
         }
         let view = lcview::view(&snap);
@@ -1425,5 +1428,26 @@ mod tests {
         assert!(!stopped.contains("source-net"));
         assert!(!drawn(Ok("[]")).contains("<span class=k>programs</span>"));
         assert!(drawn(Err("no answer")).contains("programs unknown"));
+    }
+
+    #[test_id(tbrk7lm)]
+    #[test]
+    fn the_overview_names_a_stopped_broker_as_a_stopped_program() {
+        use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
+        let units = ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
+        units.install_detail(UnitDetail {
+            name: "spira-broker-beta.service".into(),
+            state: UnitState::Failed,
+            active_state: Some("failed".into()),
+            sub_state: Some("failed".into()),
+            ..Default::default()
+        });
+        let mut snap = Snapshot::default();
+        cockpit_ops::lcgather::gather_broker(Some(&units), Ok("beta".into()), &mut snap);
+        let html = drawn_from(snap, Ok("[]"));
+        assert!(
+            html.contains("service broker stopped: failed (failed)"),
+            "{html}"
+        );
     }
 }
