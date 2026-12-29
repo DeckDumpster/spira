@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::sentinel_call::{Calling, ProcessCalling};
 use runtime::ports::Proc;
-use runtime::units::Units;
+use runtime::units::{Backend, UnitChanges, Units};
 
 /// Runs the work request `id` to its bound: its exit code and what it printed.
 pub type Exec = Box<dyn Fn(&str, u64) -> (i32, String) + Send + Sync>;
@@ -14,6 +14,10 @@ pub struct Env {
     pub lc_socket: PathBuf,
     pub overrides_dir: PathBuf,
     pub units: Option<Arc<dyn Units>>,
+    /// The unit manager's signals; without them no answer over a live dwarf is held.
+    pub unit_changes: Option<Arc<dyn UnitChanges>>,
+    /// What the last full observe read, and what it waits on.
+    pub observed: crate::sentinel_call::Observed,
     pub proc: Arc<dyn Proc>,
     pub calling: Box<dyn Calling + Send + Sync>,
     pub exec: Exec,
@@ -37,7 +41,8 @@ pub struct Env {
 impl Env {
     /// The environment of the process: its pinned config's run directory, store socket and
     /// overrides, and the unit manager the scheduler would have used.
-    pub fn pinned(units: Option<Arc<dyn Units>>) -> Result<Env, String> {
+    pub fn pinned(backend: Option<Backend>) -> Result<Env, String> {
+        let units = backend.as_ref().map(Backend::units);
         let run_dir = PathBuf::from(spira_config::process::cfg("SPIRA_RUN")?);
         let lc_socket = PathBuf::from(spira_config::process::cfg("SPIRA_LC_SOCKET")?);
         Ok(Env {
@@ -62,6 +67,8 @@ impl Env {
             calling: Box::new(ProcessCalling::new(run_dir.clone(), &lc_socket)),
             run_dir,
             units,
+            unit_changes: backend.as_ref().and_then(Backend::changes),
+            observed: Default::default(),
             proc: Arc::new(runtime::ports::SysProc),
             exec: Box::new(crate::exec::exec_program),
             overrides_held: Default::default(),

@@ -192,6 +192,20 @@ fn push_account(kv: &mut Kv, i: usize, name: String, published: Option<Published
     }
 }
 
+/// What a session has been seen to use, in words; `-` until seen.
+fn costs_words(c: &dwarf::builder_load::Costs) -> String {
+    let part = |share: Option<f64>, of: &str| share.map(|s| format!("{:.1}% of {of}", s * 100.0));
+    let seen: Vec<String> = [part(c.five, "5h"), part(c.week, "week")]
+        .into_iter()
+        .flatten()
+        .collect();
+    if seen.is_empty() {
+        "-".to_string()
+    } else {
+        format!("a session uses {}", seen.join(", "))
+    }
+}
+
 /// A roster that names no account: the count itself is unknown.
 fn no_accounts() -> Kv {
     let mut kv = Kv::new();
@@ -238,8 +252,8 @@ pub fn ratelim_keys() -> Kv {
 }
 
 /// A tool's account as the other accounts are published, its age counting from the call.
-fn tool_published(run: &Path, tool: &str, now: i64) -> (Option<Published>, bool) {
-    let Some(t) = tool_usage::read(run, tool) else {
+fn tool_published(run: &Path, entry: &SignInEntry, now: i64) -> (Option<Published>, bool) {
+    let Some(t) = tool_usage::read(run, &tool_usage::key(entry)) else {
         return (None, false);
     };
     let live = |h: Option<Held>| h.filter(|h| h.reset > now);
@@ -277,13 +291,18 @@ fn ratelim_in(
             let account = accounts.by_dir.entry(entry.path.clone()).or_default();
             (account.publish(run, &entry.path, now), false)
         } else if *reads {
-            tool_published(run, &entry.tool, now)
+            tool_published(run, entry, now)
         } else {
             let account = accounts.by_dir.entry(entry.path.clone()).or_default();
             (account.publish(run, &entry.path, now), false)
         };
         let published_any = published.is_some();
         push_account(&mut kv, i, account_name(&entry.path), published);
+        push(
+            &mut kv,
+            &format!("SP_RATELIM{i}_COSTS"),
+            costs_words(&dwarf::builder_load::costs(run, &entry.to_string())),
+        );
         push(
             &mut kv,
             &format!("SP_RATELIM{i}_KIND"),
@@ -714,6 +733,18 @@ mod tests {
         assert_eq!(eta_7d_at(&r, 0.16, NOW + 90 * DAY), "?");
     }
 
+    #[test_id(tcs0001)]
+    #[test]
+    fn what_a_session_uses_is_published_in_words_and_a_dash_until_seen() {
+        let seen: dwarf::builder_load::Costs =
+            serde_json::from_str(r#"{"five":0.07,"week":0.012}"#).unwrap();
+        assert_eq!(
+            costs_words(&seen),
+            "a session uses 7.0% of 5h, 1.2% of week"
+        );
+        assert_eq!(costs_words(&Default::default()), "-");
+    }
+
     #[test_id(t4pqp0k)]
     #[test]
     fn win_vals_rejects_bool_and_out_of_range() {
@@ -775,11 +806,16 @@ mod tests {
     #[test]
     fn a_tool_sign_in_is_published_in_list_order_with_its_kind_usage_state_and_whether_it_is_out() {
         let run = testkit::TempDir::new("ratelim-tool");
-        let src = tool_usage::Source {
+        let sign_in = SignInEntry {
             tool: "agy".into(),
+            path: "nonexistent/agy-home".into(),
+        };
+        let src = tool_usage::Source {
+            key: tool_usage::key(&sign_in),
             command: vec![],
             home: PathBuf::from("nonexistent/sign-in"),
             window_secs: 60,
+            ..Default::default()
         };
         let answer = format!(
             r#"{{"five_hour":{{"utilization":0.3,"resets_at":{}}},"weekly":{{"utilization":0.5,"resets_at":{}}}}}"#,
@@ -823,7 +859,7 @@ mod tests {
         );
         assert_eq!(row(&k, 2), ["builder", "Claude", "?", "?", "?", no, no, no]);
         assert!(tool_usage::refresh_with(run.path(), &src, NOW, || Err(
-            "call failed"
+            "call failed".into()
         )));
         dwarf::signed_out::set(&default, &listed[1].0, "failed").unwrap();
         let k = pass(NOW + 1);

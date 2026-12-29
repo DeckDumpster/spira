@@ -99,18 +99,7 @@ pub fn priority_of(configured: Option<String>) -> String {
 
 /// The kernel's host name, as `hostname` printed it; `?` when there is none.
 pub fn hostname() -> String {
-    extern "C" {
-        fn gethostname(name: *mut std::ffi::c_char, len: usize) -> i32;
-    }
-    let mut buf = [0u8; 256];
-    // SAFETY: the buffer is writable for its whole length, and gethostname writes at most `len` bytes.
-    if unsafe { gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-        return "?".to_string();
-    }
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    Some(String::from_utf8_lossy(&buf[..end]).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "?".to_string())
+    spira_provider_sdk::host::name().unwrap_or_else(|| "?".to_string())
 }
 
 pub fn unit_from_cgroup() -> String {
@@ -854,7 +843,7 @@ pub fn cmd_systemd(
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_else(|| "(systemctl unavailable)\n".to_string());
+        .unwrap_or_else(|| "(no answer from systemctl)\n".to_string());
     let payload = systemd_payload(unit, &hostname(), &when, &systemctl);
 
     let mut raised = with_alarm_label(payload_of(
@@ -1272,7 +1261,8 @@ mod tests {
             .find(|a| a[0] == "create")
             .expect("an ask bead");
         let labels = &filed[filed.iter().position(|a| a == "-l").unwrap() + 1];
-        assert_eq!(labels, "waiting-on-someone,overseer");
+        let labels: Vec<&str> = labels.split(',').collect();
+        assert_eq!(labels[..2], ["waiting-on-someone", "overseer"]);
     }
 
     #[test_id(tjf7mn7)]

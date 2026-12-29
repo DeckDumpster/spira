@@ -16,6 +16,8 @@ pub const ETC_ALTERNATIVES: &str = "/etc/alternatives";
 pub const ETC_SSL: &str = "/etc/ssl";
 /// The network interfaces of this process's namespace.
 pub const PROC_NET_DEV: &str = "/proc/net/dev";
+/// How many inotify instances one user may hold.
+pub const INOTIFY_MAX_USER_INSTANCES: &str = "/proc/sys/fs/inotify/max_user_instances";
 
 /// Paths inside a boxed session: fixed, so nothing about the host's layout has to be there.
 pub mod boxed {
@@ -46,6 +48,8 @@ pub mod boxed {
     pub const SIGNIN: &str = "/spira/signin/home";
     /// What init reads and says, closed to all but the tool's user.
     pub const STATUS: &str = "/spira/status";
+    /// The host's `tool-usage.d`, where the box keeps the sign-in's usage reading and its lock.
+    pub const USAGE: &str = "/spira/usage";
     /// The sockets out of the box, closed to all but the tool's user.
     pub const SOCKETS: &str = "/spira/sock";
     /// The sockets the commands may connect to.
@@ -86,7 +90,11 @@ pub mod boxed {
 /// The dovecot unit drop-in the mail host carries.
 pub const DOVECOT_DROPIN: &str = "/etc/systemd/system/dovecot.service.d/spira-tailnet.conf";
 /// The coding agent client's root-owned settings, which apply to every session on the host.
+#[cfg(not(target_os = "macos"))]
 pub const CLAUDE_MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
+#[cfg(target_os = "macos")]
+pub const CLAUDE_MANAGED_SETTINGS: &str =
+    "/Library/Application Support/ClaudeCode/managed-settings.json";
 /// A unit condition path that never exists, so the store stays frozen.
 pub const FROZEN_CONDITION: &str = "/nonexistent/spira-store-frozen-thaw-with-world-thaw-store";
 

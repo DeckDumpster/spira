@@ -17,7 +17,7 @@
 //! behaves exactly as before.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
@@ -29,15 +29,9 @@ use sha2::{Digest, Sha256};
 /// Unreadable or gone (a short-lived intermediate shell, sp-9by2e's TOCTOU) reads as
 /// "unknown" rather than failing the send.
 pub fn caller_name() -> String {
-    let ppid = unsafe { libc::getppid() };
-    let path = format!("{}/{ppid}/cmdline", system_paths::PROC);
-    let mut buf = Vec::new();
-    if File::open(&path)
-        .and_then(|mut f| f.read_to_end(&mut buf))
-        .is_err()
-    {
+    let Ok(buf) = spira_config::proc_table::cmdline(std::os::unix::process::parent_id()) else {
         return "unknown".to_string();
-    }
+    };
     let parts: Vec<&str> = buf
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())
@@ -137,15 +131,25 @@ pub fn repeat_check(
         lock_timeout_ms,
         |nrefused| {
             format!(
-            "mail: repeat refused — {caller} already sent to {mailbox} within {window_s}s window (refusals: {nrefused}) — override: SPIRA_MAIL_REPEAT_CONSIDERED=<reason>"
+            "{REFUSED}{caller} already sent to {mailbox} within {window_s}s window (refusals: {nrefused}) — override: SPIRA_MAIL_REPEAT_CONSIDERED=<reason>"
         )
         },
     )
 }
 
+/// Every repeat refusal begins with this, and `mail send` exits [`REFUSED_EXIT`] on one.
+pub const REFUSED: &str = "mail: repeat refused — ";
+
+/// `mail send`'s exit for a repeat refusal: an answer to the sender, not a failure to deliver.
+pub const REFUSED_EXIT: u8 = 3;
+
+pub fn is_refusal(e: &str) -> bool {
+    e.starts_with(REFUSED)
+}
+
 /// What a session is told when it asks a question that is already out.
 pub fn same_question_refusal(about: &str) -> String {
-    format!("mail: repeat refused — the same question{about} is already waiting for an answer; do not send it again. Carry on with your default, or stop and wait for the reply")
+    format!("{REFUSED}the same question{about} is already waiting for an answer; do not send it again. Carry on with your default, or stop and wait for the reply")
 }
 
 /// One ask per (work bead, exact question), whoever sends it and wherever it routes: a

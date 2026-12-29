@@ -5,6 +5,7 @@
 //! a fake, never a real store (matching dwarf's/queue's own ports/real split).
 
 use serde_json::Value;
+use spira_store::asks::{without_rulings, Lookup, FOUND_MARK};
 use spira_store::lc_call::LcError;
 
 #[derive(Debug, Default, Clone)]
@@ -312,6 +313,7 @@ pub fn create_tracking_bead(
     body: &str,
     ask_label: &str,
     work_bead: &str,
+    lookup: Option<&Lookup>,
 ) -> Result<Option<String>, String> {
     if !db_configured {
         return Ok(None);
@@ -319,6 +321,9 @@ pub fn create_tracking_bead(
     let mut labels = format!("{ask_label},overseer");
     if !work_bead.is_empty() {
         labels.push_str(&format!(",{WORK_BEAD_LABEL}{work_bead}"));
+    }
+    for label in lookup.map(Lookup::labels).unwrap_or_default() {
+        labels.push_str(&format!(",{label}"));
     }
     let out = bd.run(
         &a(&[
@@ -562,19 +567,26 @@ pub fn open_ask_ids(bd: &dyn Bd, ask_label: &str) -> Result<Vec<String>, String>
     }
 }
 
-/// What a title says after the rulings found for its question; the repeat checks read past it.
-const FOUND_MARK: &str = " — rulings found: ";
+/// The longest title the store's writer serves.
+pub const TITLE_MAX: usize = 500;
 
-pub fn titled_with_rulings(subject: &str, slugs: &[String]) -> String {
-    if slugs.is_empty() {
-        subject.to_string()
-    } else {
-        format!("{subject}{FOUND_MARK}{}", slugs.join(", "))
+fn cut_to(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
+    &text[..end]
 }
 
-fn without_rulings(title: &str) -> &str {
-    title.split(FOUND_MARK).next().unwrap_or(title)
+/// The subject, then the rulings found, in at most `TITLE_MAX` bytes: the subject gives way first.
+pub fn titled_with_rulings(subject: &str, slugs: &[String]) -> String {
+    let found = if slugs.is_empty() {
+        String::new()
+    } else {
+        format!("{FOUND_MARK}{}", slugs.join(", "))
+    };
+    let found = cut_to(&found, TITLE_MAX / 2);
+    format!("{}{found}", cut_to(subject, TITLE_MAX - found.len()))
 }
 
 /// The open ask a new operator ask duplicates: the same question on the same work bead, or,
@@ -811,7 +823,7 @@ mod tests {
     fn create_tracking_bead_returns_none_when_store_unconfigured() {
         let bd = FakeBd::new(vec![]);
         assert_eq!(
-            create_tracking_bead(&bd, false, "subj", "body", "needs-operator", ""),
+            create_tracking_bead(&bd, false, "subj", "body", "needs-operator", "", None),
             Ok(None)
         ); // literal-ok: test fixture
     }
@@ -820,7 +832,7 @@ mod tests {
     #[test]
     fn create_tracking_bead_returns_the_new_id() {
         let bd = FakeBd::new(vec![BdOut::ok("sp-newid1\n")]);
-        let id = create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "")
+        let id = create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "", None)
             .unwrap()
             .unwrap(); // literal-ok: test fixture
         assert_eq!(id, "sp-newid1");
@@ -833,9 +845,17 @@ mod tests {
     #[test]
     fn a_tracking_bead_opens_its_ask_with_the_subject() {
         let bd = FakeBd::new(vec![BdOut::ok("sp-newid1\n")]);
-        create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "sp-work1")
-            .unwrap()
-            .unwrap(); // literal-ok: test fixture
+        create_tracking_bead(
+            &bd,
+            true,
+            "subj",
+            "body",
+            "needs-operator",
+            "sp-work1",
+            None,
+        )
+        .unwrap()
+        .unwrap(); // literal-ok: test fixture
         assert_eq!(
             *bd.ask_rows.borrow(),
             vec![(
@@ -852,9 +872,17 @@ mod tests {
     #[test]
     fn a_tracking_bead_for_a_work_bead_carries_its_work_bead_label() {
         let bd = FakeBd::new(vec![BdOut::ok("sp-newid1\n")]);
-        create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "sp-work1")
-            .unwrap()
-            .unwrap(); // literal-ok: test fixture
+        create_tracking_bead(
+            &bd,
+            true,
+            "subj",
+            "body",
+            "needs-operator",
+            "sp-work1",
+            None,
+        )
+        .unwrap()
+        .unwrap(); // literal-ok: test fixture
         assert!(
             bd.calls()[0]
                 .0
@@ -1146,5 +1174,16 @@ mod title_tests {
         assert_eq!(t, "Grow the disk? — rulings found: law-a, law-b");
         assert_eq!(without_rulings(&t), "Grow the disk?");
         assert_eq!(titled_with_rulings("Grow the disk?", &[]), "Grow the disk?");
+    }
+
+    #[test_id(tt7c2zf)]
+    #[test]
+    fn a_long_question_with_rulings_still_fits_the_title_the_store_serves() {
+        let slugs: Vec<String> = (0..5).map(|i| format!("law-ruling-number-{i}")).collect();
+        for subject in ["q".repeat(500), "é".repeat(300)] {
+            let t = titled_with_rulings(&subject, &slugs);
+            assert!(t.len() <= TITLE_MAX, "{}", t.len());
+            assert!(t.contains("rulings found: law-ruling-number-0"), "{t}");
+        }
     }
 }

@@ -129,6 +129,16 @@ impl Rig {
 const COMMIT: &str =
     "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m 'sp-x: the session'";
 
+/// The pid in a session file, once the whole record is in it.
+fn session_pid(file: &std::path::Path) -> u32 {
+    await_file(file, WITHIN, |p| {
+        let text = std::fs::read_to_string(p).ok()?;
+        let (pid, start) = text.trim().split_once(' ')?;
+        start.parse::<u64>().ok()?;
+        pid.parse().ok()
+    })
+}
+
 #[test_id(t521h11)]
 #[test]
 fn a_verb_the_adapter_does_not_know_exits_non_zero() {
@@ -185,7 +195,7 @@ fn an_attempt_that_has_not_ended_is_running_and_one_never_started_here_is_ended(
         .unwrap();
     let session = rig.state().join("attempts/attempt-at-1/session");
     std::fs::create_dir_all(session.parent().unwrap()).unwrap();
-    await_file(&session, WITHIN, |p| p.is_file().then_some(()));
+    session_pid(&session);
     assert_eq!(rig.says("status", &req), "running");
     assert_eq!(
         rig.verb("tip", &req).status.code(),
@@ -217,12 +227,7 @@ fn stop_ends_the_agent_and_the_process_it_started() {
         .unwrap();
     let session_file = rig.state().join("attempts/attempt-at-1/session");
     std::fs::create_dir_all(session_file.parent().unwrap()).unwrap();
-    let session: u32 = await_file(&session_file, WITHIN, |p| {
-        let text = std::fs::read_to_string(p).ok()?;
-        let (pid, start) = text.trim().split_once(' ')?;
-        start.parse::<u64>().ok()?;
-        pid.parse().ok()
-    });
+    let session = session_pid(&session_file);
     let child_pid: u32 = await_file(&child_file, WITHIN, |p| {
         std::fs::read_to_string(p).ok()?.trim().parse().ok()
     });

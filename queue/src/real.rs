@@ -17,12 +17,13 @@ pub(crate) fn hang_guard_secs(cap: u64, preflight_limit: u64) -> u64 {
 const HANG_GUARD_FENCE_CLEANUP_SECS: u64 = 30;
 
 use spira_config::bounded::Counted as _;
+use spira_config::scratch_tree;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,9 +33,30 @@ use crate::model::{BeadRow, LandMode, LcBeadRow, RangeCommit};
 use crate::ports::*;
 use crate::records::Kv;
 use crate::seam::{self, Op};
+use file_watch::{Inotify, WatchMask};
 use spira_config::fact_kind::FactKind;
+use spira_provider_sdk::host::Raised;
 use spira_store::lc_call::LcClient;
 use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
+
+/// Runs a push; a failure names what was pushed where and what git, or the door, said.
+fn reported(
+    push: &mut spira_config::outside::Change,
+    remote: &str,
+    refspec: &str,
+) -> Result<(), String> {
+    let o = push
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if o.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "push {refspec} to {remote}: {}",
+        String::from_utf8_lossy(&o.stderr).trim()
+    ))
+}
 
 /// Close every fd >= 3 in the child before it execs. This process's own fds are already
 /// close-on-exec (Rust's std opens them that way), but a caller's lock fd this process
@@ -47,18 +69,7 @@ use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
 fn close_inherited_fds(cmd: &mut Command) {
     unsafe {
         cmd.pre_exec(|| {
-            const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                libc::c_uint::MAX,
-                CLOSE_RANGE_CLOEXEC,
-            );
-            if r != 0 {
-                for fd in 3..4096 {
-                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
-            }
+            spira_provider_sdk::host::cloexec_above_stderr();
             Ok(())
         });
     }
@@ -190,6 +201,15 @@ fn git(repo: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(repo);
     c
+}
+
+fn scratch_git(repo: &Path) -> impl FnMut(&[&OsStr]) -> Result<String, String> + '_ {
+    move |args| {
+        let mut c = git(repo);
+        c.args(args).stdin(Stdio::null());
+        close_inherited_fds(&mut c);
+        scratch_tree::answer(c.counted().output())
+    }
 }
 
 /// The queue's ref writes are the sanctioned ones: they pass the reference-transaction hook's
@@ -566,13 +586,8 @@ impl Git for RealGit {
     fn worktree_prune(&self, repo: &Path) {
         let _ = ok(git(repo).args(["worktree", "prune"]).stderr(Stdio::null()));
     }
-    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> bool {
-        ok(git(repo)
-            .args(["worktree", "add", "-q", "--detach"])
-            .arg(path)
-            .arg(sha)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()))
+    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> Result<(), String> {
+        scratch_tree::add(&mut scratch_git(repo), &["-q", "--detach"], path, sha)
     }
     fn worktree_remove(&self, repo: &Path, path: &Path) {
         let _ = ok(git(repo)
@@ -581,6 +596,9 @@ impl Git for RealGit {
             .stderr(Stdio::null()));
     }
     fn worktree_reset(&self, repo: &Path, wt: &Path, sha: &str) -> Result<(), String> {
+        if scratch_tree::half_made(wt) {
+            scratch_tree::clear_broken(&mut scratch_git(repo), wt)?;
+        }
         if wt.join(".git").exists() {
             git_checked(git(wt).args(["reset", "-q", "--hard", sha]))?;
             let _ = ok(git(wt).args(["clean", "-qfd"]).stderr(Stdio::null()));
@@ -590,12 +608,7 @@ impl Git for RealGit {
         if let Some(p) = wt.parent() {
             let _ = fs::create_dir_all(p);
         }
-        git_checked(
-            git(repo)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(wt)
-                .arg(sha),
-        )
+        self.worktree_add_detached(repo, wt, sha)
     }
     fn merge_no_ff(
         &self,
@@ -643,7 +656,8 @@ impl Git for RealGit {
     ) -> Result<String, Vec<String>> {
         self.worktree_prune(repo);
         self.worktree_remove(repo, scratch);
-        if !self.worktree_add_detached(repo, scratch, tip) {
+        if let Err(why) = self.worktree_add_detached(repo, scratch, tip) {
+            eprintln!("queue: cannot create {}: {why}", scratch.display());
             return Err(Vec::new());
         }
         let done = ok(git(scratch)
@@ -1243,11 +1257,15 @@ impl Lib for RealLib {
         // (`spira_git_push ... 2>/dev/null`) did for this call site specifically —
         // spira_git_push itself never redirected anything; that stays the caller's choice,
         // which is why the CLI shim for bash callers (below, in main.rs) does not.
-        ok(crate::ops::helpers::git_push_cmd(
+        // A timeout is still said, on this process's own stderr, by the door.
+        crate::ops::helpers::git_push_cmd(
             path,
             &["-q".to_string(), remote.to_string(), refspec.to_string()],
         )
-        .stderr(Stdio::null()))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
     }
     fn push_leased(
         &self,
@@ -1257,7 +1275,7 @@ impl Lib for RealLib {
         branch: &str,
         expect: &str,
     ) -> Result<(), String> {
-        let o = crate::ops::helpers::git_push_cmd(
+        let mut push = crate::ops::helpers::git_push_cmd(
             path,
             &[
                 "-q".to_string(),
@@ -1265,18 +1283,8 @@ impl Lib for RealLib {
                 remote.to_string(),
                 refspec.to_string(),
             ],
-        )
-        .stdin(Stdio::null())
-        .counted()
-        .output()
-        .map_err(|e| e.to_string())?;
-        if o.status.success() {
-            return Ok(());
-        }
-        Err(format!(
-            "push {refspec} to {remote}: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
+        );
+        reported(&mut push, remote, refspec)
     }
     fn rebase(&self, branch: &str, onto: &str, path: &Path, name: &str) -> Result<(), String> {
         let (rc, why) = self.answer(
@@ -1446,12 +1454,12 @@ fn suite_run_command(
     c
 }
 
-/// `systemctl --user show -p ActiveState --value`'s word for a unit's facts; empty when they
-/// could not be read, as the command printed nothing then.
+/// `systemctl --user show -p ActiveState --value`'s word for a unit's facts; `unknown` when they
+/// could not be read, which is not yet settled.
 pub fn active_state_of(facts: Option<runtime::units::UnitFacts>) -> String {
     use runtime::units::UnitState::*;
     match facts.map(|f| f.state) {
-        None => "",
+        None => "unknown",
         Some(Active) => "active",
         Some(Activating) => "activating",
         Some(Deactivating) => "deactivating",
@@ -1673,6 +1681,7 @@ impl Scripts for RealScripts {
                 .args(["build", "-q", "--profile", "release", "--workspace"])
                 .args(spira_config::build::one_shot("release"))
                 .envs(spira_config::build::cargo_home_env_from_process())
+                .envs(spira_config::build::base_dirs(wt, Some(&dir)))
                 .current_dir(wt)
                 .env("CARGO_TARGET_DIR", &dir),
         );
@@ -1737,16 +1746,13 @@ impl Scripts for RealScripts {
         log: &Path,
         fault_marker: Option<&Path>,
     ) -> Detached {
-        use runtime::units::{UnitHandle, UnitProps, UnitSpec, Units};
+        use runtime::units::{UnitHandle, UnitProps, UnitSpec};
         let fail = |why: String| Detached::Ended(cannot_run(why));
-        let units = match runtime::units::SystemdUnits::connect(std::sync::Arc::new(
-            runtime::ports::WallClock,
-        )) {
+        let units = match asked_session() {
             Ok(u) => u,
             Err(e) => {
                 return fail(format!(
-                    "cannot reach systemd to start the release in a unit of its own: {}",
-                    e.0
+                    "cannot reach systemd to start the release in a unit of its own: {e}"
                 ))
             }
         };
@@ -1778,7 +1784,7 @@ impl Scripts for RealScripts {
         };
         let started = std::time::Instant::now();
         await_detached(
-            &units,
+            &*units,
             &handle,
             log,
             &|| started.elapsed().as_secs(),
@@ -1786,44 +1792,30 @@ impl Scripts for RealScripts {
         )
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        let units =
-            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
-                .map_err(|e| e.0)?;
-        let cgroup = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF))
-            .unwrap_or_default();
-        runtime::units::stop_round_legs(&units, repo, batch, &|name| cgroup.contains(name))
+        let units = asked_session()?;
+        let cgroup = runtime::units::cgroup_of(std::process::id());
+        // Stopping a stopped unit does nothing, so the whole stop may be asked again.
+        runtime::units::asked_again(|| {
+            runtime::units::stop_round_legs(&*units, repo, batch, &|name| cgroup.contains(name))
+        })
     }
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {
-        runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
+        runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
             .map_err(|e| e.0)
-            .and_then(|u| runtime::units::live_round_units(&u, repo, batch, &|_| false))
+            .and_then(|u| runtime::units::live_round_units(&*u, repo, batch, &|_| false))
             .map_or(true, |live| !live.is_empty())
     }
     fn stop_pass_scopes(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        let units =
-            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
-                .map_err(|e| e.0)?;
-        runtime::units::stop_pass_scopes(&units, repo, batch)
+        let units = asked_session()?;
+        runtime::units::asked_again(|| runtime::units::stop_pass_scopes(&*units, repo, batch))
     }
     fn unit_active_state(&self, unit: &str) -> String {
-        #[cfg(target_os = "linux")]
-        {
-            let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(
-                runtime::ports::WallClock,
-            ));
-            active_state_of(
-                units
-                    .and_then(|u| {
-                        runtime::units::Units::facts(&u, &runtime::units::UnitHandle::named(unit))
-                    })
-                    .ok(),
-            )
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = unit;
-            active_state_of(None)
-        }
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock));
+        active_state_of(
+            units
+                .and_then(|u| u.facts(&runtime::units::UnitHandle::named(unit)))
+                .ok(),
+        )
     }
     fn round_vm(
         &self,
@@ -2151,11 +2143,8 @@ impl Scripts for RealScripts {
         }
     }
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
-        use runtime::units::Units;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let units =
-            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
-                .map_err(|e| e.0)?;
+        let units = asked_session()?;
         let spec = prebuild_spec(&exe, repo, head, std::env::vars().collect());
         let props = prebuild_props(log)?;
         units.start_with(&spec, &props).map(drop).map_err(|e| e.0)
@@ -2288,7 +2277,7 @@ fn run_round_vm(
         }
     };
     let _ = fs::write(handle, child.id().to_string());
-    let done = match new_done() {
+    let done = match Raised::new() {
         Ok(d) => Arc::new(d),
         Err(e) => {
             return RunOut {
@@ -2313,7 +2302,7 @@ fn run_round_vm(
         })
     };
     let waited = child.wait_with_output();
-    signal_done(&done);
+    done.raise();
     let cut = guard.join().ok().flatten();
     match waited {
         Ok(o) => RunOut {
@@ -2332,21 +2321,24 @@ fn run_round_vm(
 /// Ends the process group `group` once it has run `limit` without waiting for the host round
 /// slot: TERM, then KILL after `kill_after`. Time spent waiting for the slot, which `marker`
 /// shows, is not counted. Answers 124, or 137 when it had to kill, as `timeout -k` does; `None`
-/// when `done` was signalled first. Waits on the events themselves: `done` (an eventfd), the
-/// marker's directory (inotify), and one deadline.
+/// when `done` was signalled first. Waits on the events themselves: `done`, the marker's directory, and
+/// one deadline.
 fn hang_guard(
     group: i32,
     marker: &Path,
     limit: std::time::Duration,
     kill_after: std::time::Duration,
-    done: &OwnedFd,
+    done: &Raised,
 ) -> Option<i32> {
     let dir = marker.parent().unwrap_or(Path::new("."));
     let _ = fs::create_dir_all(dir);
-    let watch = watch_dir(dir);
-    if watch.is_none() {
-        eprintln!("queue: no inotify for the hang guard; the limit counts from the start");
-    }
+    let mut watch = watch_dir(dir)
+        .map_err(|why| {
+            eprintln!(
+                "queue: no inotify for the hang guard: {why}; the limit counts from the start"
+            )
+        })
+        .ok();
     let mut counted = std::time::Instant::now(); // clock-safe: the guard measures real elapsed time
     let mut held = watch.is_some() && marker.exists();
     loop {
@@ -2360,7 +2352,7 @@ fn hang_guard(
         if ready[0] {
             return None;
         }
-        if let (true, Some(watch)) = (ready[1], &watch) {
+        if let (true, Some(watch)) = (ready[1], &mut watch) {
             drain(watch);
             let now_held = marker.exists();
             if held && !now_held {
@@ -2374,33 +2366,27 @@ fn hang_guard(
     if poll_fds(&[done.as_raw_fd()], Some(kill_after))[0] {
         return Some(124);
     }
-    unsafe { libc::kill(-group, libc::SIGKILL) };
+    let _ = spira_provider_sdk::process::kill_group(group);
     Some(137)
 }
 
-fn watch_dir(dir: &Path) -> Option<OwnedFd> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    // SAFETY: plain syscalls; the descriptor is owned at once.
-    unsafe {
-        let fd = libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK);
-        if fd < 0 {
-            return None;
-        }
-        let fd = OwnedFd::from_raw_fd(fd);
-        let mask = libc::IN_CREATE
-            | libc::IN_DELETE
-            | libc::IN_MOVED_TO
-            | libc::IN_MOVED_FROM
-            | libc::IN_CLOSE_WRITE;
-        (libc::inotify_add_watch(fd.as_raw_fd(), c.as_ptr(), mask) >= 0).then_some(fd)
-    }
+fn watch_dir(dir: &Path) -> Result<Inotify, String> {
+    let watch = Inotify::init().map_err(|e| file_watch::explain(&e))?;
+    let mask = WatchMask::CREATE
+        | WatchMask::DELETE
+        | WatchMask::MOVED_TO
+        | WatchMask::MOVED_FROM
+        | WatchMask::CLOSE_WRITE;
+    watch
+        .watches()
+        .add(dir, mask)
+        .map_err(|e| format!("{}: {}", dir.display(), file_watch::explain(&e)))?;
+    Ok(watch)
 }
 
-fn drain(fd: &OwnedFd) {
+fn drain(watch: &mut Inotify) {
     let mut buf = [0u8; 4096];
-    // SAFETY: reads into a local buffer from a descriptor this function borrows.
-    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+    while watch.read_events(&mut buf).is_ok() {}
 }
 
 /// Blocks until one of `fds` is readable or `timeout` (forever when `None`) passes.
@@ -2428,21 +2414,6 @@ fn poll_fds(fds: &[i32], timeout: Option<std::time::Duration>) -> [bool; 2] {
         *o = f.revents != 0;
     }
     out
-}
-
-fn new_done() -> std::io::Result<OwnedFd> {
-    // SAFETY: eventfd returns a fresh descriptor or -1.
-    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-fn signal_done(fd: &OwnedFd) {
-    let one = 1u64;
-    // SAFETY: writes eight bytes from a local to an eventfd.
-    unsafe { libc::write(fd.as_raw_fd(), (&one as *const u64).cast(), 8) };
 }
 
 /// `timeout -k`'s exit. GNU's dies by SIGKILL when the kill-after fires; others exit 137.
@@ -3772,14 +3743,14 @@ impl Env for SysEnv {
         let instance = spira_config::resolve::resolve_instance(&ambient, &home)?;
         let unit = format!("spira-runtime-{instance}.service");
         let units =
-            runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
-                .map_err(|e| format!("cannot reach systemd to read {unit}: {}", e.0))?;
-        let facts = runtime::units::Units::facts(&units, &runtime::units::UnitHandle::named(&unit))
-            .map_err(|e| format!("cannot read {unit}: {}", e.0))?;
+            asked_session().map_err(|e| format!("cannot reach systemd to read {unit}: {e}"))?;
+        let handle = runtime::units::UnitHandle::named(&unit);
+        let facts = runtime::units::asked_again(|| units.facts(&handle).map_err(|e| e.0))
+            .map_err(|e| format!("cannot read {unit}: {e}"))?;
         let pid = facts
             .main_pid
             .ok_or_else(|| format!("{unit} has no running process"))?;
-        let environ = fs::read(format!("{}/{pid}/environ", system_paths::PROC))
+        let environ = spira_config::proc_table::environ(pid)
             .map_err(|e| format!("cannot read the environment of {unit} (pid {pid}): {e}"))?;
         Ok(unit_environment(&environ))
     }
@@ -4904,6 +4875,24 @@ mod tests {
     // prove RealLib's own implementation against real git, a fake `mail` and a fake forge
     // binary — not the TestLib fakes ops.rs tests use elsewhere.
 
+    #[test_id(tzzu23z)]
+    #[test]
+    fn a_push_to_a_remote_that_accepts_and_hangs_is_stopped_and_reported() {
+        let dir = testkit::TempDir::new("push-hang");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        // Listening and never accepting: the kernel completes the connection, nothing answers.
+        let remote = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r.git", remote.local_addr().unwrap());
+        let args = [url.clone(), "main".to_string()];
+        let mut push = crate::ops::helpers::push_command(&repo, &args, false);
+        push.at_most(std::time::Duration::from_secs(1));
+        let why = reported(&mut push, &url, "main").unwrap_err();
+        assert!(why.contains("git was killed at its 1s deadline"), "{why}");
+    }
+
     #[test_id(tm10b3t)]
     #[test]
     fn push_adds_app_credentials_only_when_configured() {
@@ -5109,7 +5098,9 @@ mod tests {
         let toml =
             spira_config::process::fixture_toml(d.path(), &[("SPIRA_BUILD_CPU_WEIGHT", "37")]);
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
-        let props = prebuild_props(Path::new("prebuild.log")).unwrap();
+        let props = spira_config::process::with_fresh(|| prebuild_props(Path::new("prebuild.log")))
+            .unwrap()
+            .unwrap();
         assert_eq!(props.cpu_weight, Some(37));
         assert_eq!(
             props.output_append.as_deref(),
@@ -5592,6 +5583,13 @@ fn cannot_run(why: String) -> RunOut {
     }
 }
 
+/// The host's units, the connection asked for again while the bus is silent.
+fn asked_session() -> Result<std::sync::Arc<dyn runtime::units::Units>, String> {
+    runtime::units::asked_again(|| {
+        runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)
+    })
+}
+
 /// Poll the unit until its own end, collecting it if the manager still holds it. A failed read
 /// says nothing about the unit, which may still be switching, so it is read again.
 fn await_detached(
@@ -5775,7 +5773,7 @@ mod hang_guard_tests {
             .process_group(0)
             .spawn()
             .expect("sleep starts");
-        let done = new_done().unwrap();
+        let done = Raised::new().unwrap();
         let group = child.id() as i32;
         std::thread::scope(|sc| {
             let guard =
@@ -5784,7 +5782,7 @@ mod hang_guard_tests {
             release();
             child.wait().unwrap();
             let lived = released.elapsed();
-            signal_done(&done);
+            done.raise();
             (guard.join().unwrap(), lived)
         })
     }

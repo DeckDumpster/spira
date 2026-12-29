@@ -378,8 +378,6 @@ pub fn names_here(run: &Path) -> Names {
         run: run.to_string_lossy().into_owned(),
         home,
         user,
-        host: std::fs::read_to_string(Path::new(system_paths::PROC_SYS).join("kernel/hostname"))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default(),
+        host: spira_config::host::name().unwrap_or_default(),
     }
 }

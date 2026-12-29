@@ -34,9 +34,7 @@ impl World {
     fn work(&self, verdict: &str, args: &[&str]) -> (Option<i32>, String) {
         let bin = self.dir.path().join("bin");
         std::fs::write(bin.join("verdict"), format!("{verdict}\n")).unwrap();
-        let mut path = bin.into_os_string();
-        path.push(":");
-        path.push(std::env::var_os("PATH").unwrap());
+        let path = format!("{}:{}", bin.display(), system_paths::USR_BIN);
         let o = Command::new(testkit::bin_exe("work"))
             .arg("test")
             .args(args)

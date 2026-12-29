@@ -1775,8 +1775,7 @@ mod tests {
     fn an_append_and_an_accepted_live_amendment_are_judged_as_the_whole_body_they_make() {
         let seen = |id: &str| (id == "sp-a").then(|| shown(&["builder-lane", "repo:spira"], &[]));
         let old = builder_body("Add the report.");
-        let joined =
-            bead::appended_body(&old, "Also delete the slow-query detector.", "2026-12-14");
+        let joined = bead::appended_body(&old, "Also delete the slow-query detector.", "op", 0);
         let judged =
             |args: &[&str]| filing_guard_seeing(&v(args), Some(&joined), &caller(&[]), &seen).0;
         let (code, text) = judged(&["update", "sp-a", "--body-file", "-"]).expect_err("append");
@@ -1791,7 +1790,7 @@ mod tests {
             "bead.sh amend",
         ]);
         assert!(live.expect_err("live").1.contains("Retires: none"));
-        let ok = bead::appended_body(&old, "Retires: none", "2026-12-14");
+        let ok = bead::appended_body(&old, "Retires: none", "op", 0);
         let allowed = filing_guard_seeing(
             &v(&["update", "sp-a", "--body-file", "-"]),
             Some(&ok),

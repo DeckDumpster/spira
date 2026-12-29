@@ -465,8 +465,9 @@ fn real() -> Result<(Real, PathBuf, String), String> {
         .ok_or("HOME is not set")?;
     let toml = spira_config::process::spec()?;
     std::env::set_var(spira_config::RELEASE_ENV, &release);
-    let path = spira_config::release_path_with_tail(
+    let path = spira_config::release_path_with_env_and_tail(
         &release.display().to_string(),
+        &spira_config::spira_env_bin(&home),
         &spira_config::process::cfg("SPIRA_PATH")?,
     )?;
     let mut env = vec![

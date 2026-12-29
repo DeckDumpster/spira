@@ -79,7 +79,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Runtime records | `journal turn\|state\|open-effects\|due\|done\|has-done\|poison\|poisoned\|sweep`, `fact add\|list`, `git-fact put\|get`, `unpublished <repo>`, `watch <prefix> --from-rev N [--wait-ms M]`, `event-seq`, `topics` | The scheduler's journal, per-bead facts, cached git answers, and a change feed |
 | Read models | `ops-view <view>`, `ops-refusals`, `ops-transitions`, `ops-bead`, `ops-graph`, `audits`, `dwell`, `stats`, `store-usage`, `ship-status`, `writer-grants`, `plane-bead`, `plane-ejected`, `plane-gate-red`, `planning-watermark`, `skew-check`, `plane-watermarks` | Answers for the cockpit and for watchers |
 | Local checks | `check-config`, `cite-check`, `content-landed <repo> <branch> <base>`, `deadline-check`, `deadline lower`, `events` (one event stream's records from VictoriaLogs; `-h`) | Run in the calling process; no store write |
-| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-history`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put`, `admin-backup-times` | Create, maintain, back up and restore the stores; never forwarded to the service |
+| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-ship-drain`, `admin-store-gc`, `admin-history`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put`, `admin-backup-times` | Create, maintain, back up and restore the stores; never forwarded to the service |
 
 An unknown verb exits 2 and prints the usage line, which lists every verb with its arguments.
 
@@ -125,6 +125,7 @@ Keys are read through `spira-config`. The ones that shape behaviour:
 | `SPIRA_LC_ASKERS` | Whether a request's `because` is kept on the changes it makes and its reply names them (`revs`, `seen`). Off: neither is done; nothing else changes |
 | `SPIRA_LC_REQUEST_LEDGER_SECS` | How long a write's recorded answer is kept for a resend |
 | `SPIRA_SLOW_QUERY_MS`, `SPIRA_SLOW_QUERY_LOG` | Threshold and file of the slow-query log |
+| `SPIRA_LEASE_URL`, `SPIRA_LEASE_KEY_FILE` | The active-installation lease and its credential (`src/lease/`); empty URL: none. See [operating](../docs/operating.md#the-active-installation-lease) |
 | `SPIRA_LC_BACKUP_URL`, `SPIRA_LC_SHIP_DIR`, `SPIRA_LC_SHIP_SECS`, `SPIRA_LC_SHIP_SNAPSHOT_SECS`, `SPIRA_LC_SHIP_MAX_AGE_SECS` | Off-box shipping of the control store |
 | `SPIRA_BEADS_SQL_HOST`, `_PORT`, `_USER`, `_PASSWORD_FILE`, `_WRITER_PASSWORD_FILE`, `SPIRA_DB` | The planning store's SQL server and the reader and writer accounts |
 | `SPIRA_VICTORIALOGS_URL`, `SPIRA_METRICS_ENDPOINT`, `SPIRA_OTEL_COLLECTOR_ENDPOINT` | Where transitions, counters and request spans are sent |
@@ -166,7 +167,7 @@ key has a revision, and a write names the revision it expects.
 | `locks/lifecycle/<id>` | The claim lock. The lock's creation revision is the claim's fencing token, and the row's `lease_until` is read from the lock. |
 | `deliveries/<id>`, `batches/<repo>/<id>` (and `/progress`), `batch-ids/<id>`, `batch-members/<bead>/<round>` | Delivery and batch rows and their indexes |
 | `asks/<id>`, `mendings/<batch#pass#suite>`, `mends/<bead>/...` | Ask and mending rows |
-| `gates/<id>`, `readiness/<id>` | The gate verdict per bead and the published claim decision |
+| `gates/<id>`, `readiness/<id>` | The gate verdict per bead and the published claim decision. A `stopped`, `occupied` or run-out `snoozed` decision never refuses a claim: each ends with no change in the store, and the claim view reads it afresh |
 | `events/<rev>` | The audit log: one entry per attempted transition, refusals included |
 | `history/<id>/...`, `facts/<bead>/<request>` | Per-bead history entries and facts (attempts, poison, kept logs) |
 | `stays/`, `edges/`, `refusals/`, `landed/at/` (each with a cursor) | Tallies folded from the audit log, which answer the `ops-*` views without reading the log |
@@ -364,7 +365,8 @@ newest snapshot and checking it against its sum; `--snapshot F --revlog D` names
 refuses a gap, a damaged run or an existing output. `admin-drill` restores the uploaded copies into a scratch
 directory and compares the result with a fold of the same log. `admin-dolt-ship` and `admin-dolt-assemble` do
 the equivalent for the planning store's backup directory (`admin-dolt-assemble --from D --db NAME` reads a
-downloaded copy; `lc-backup.sh restore` runs it), and `admin-archive-put` uploads one file once.
+downloaded copy; `lc-backup.sh restore` runs it), `admin-archive-put` uploads one file once, and
+`admin-ship-drain` uploads what the shipper has staged, for an installation whose scheduler is halted.
 `admin-backup-times` pushes what `lc-backup.sh`'s stamp files say to the metrics store.
 
 `admin-create-beads --prefix P --host H --port N --database D` creates the planning store on a SQL server from

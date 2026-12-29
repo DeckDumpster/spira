@@ -2356,7 +2356,7 @@ fn cmd_blocked(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 (Ok(c), Ok(b), Ok(r)) => (c, b, r),
                 (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
             };
-            crate::bd::ask_operator_classed(
+            crate::bd::ask_operator_unsent(
                 &from,
                 question,
                 &default,
@@ -2364,6 +2364,11 @@ fn cmd_blocked(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 bead_id,
                 &blocked_ask_body(question, &default, &class_basis, &read),
             )
+            .or_else(|u| {
+                unfiled_to_concierge(u, |e| {
+                    forwarded_to_concierge(&from, question, &default, bead_id, question, e)
+                })
+            })
         }
     };
     let said = match sent {
@@ -2470,7 +2475,7 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             let default = "the answer picked in the question";
             // Whoever filed it answers: the operator for an issue, and for anything in Spira itself.
             let sent = if issue.is_some() || repo == home {
-                crate::bd::ask_operator_classed(
+                let filed = crate::bd::ask_operator_unsent(
                     &from,
                     &subject,
                     default,
@@ -2482,7 +2487,12 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                         "two builders would build different things from the request as written",
                         "the request and everything it links to",
                     ),
-                )
+                );
+                filed.or_else(|u| {
+                    unfiled_to_concierge(u, |e| {
+                        forwarded_to_concierge(&from, &subject, default, bead_id, &sheet.said, e)
+                    })
+                })
             } else {
                 crate::bd::ask_concierge(
                     &from,
@@ -2716,6 +2726,40 @@ fn waits_on(
         out.extend(found.into_iter().filter(|id| id != bead_id));
     }
     Ok(out)
+}
+
+/// A repeat refusal goes back to the asker as it stands; only a question that could not be filed
+/// is forwarded.
+fn unfiled_to_concierge(
+    u: crate::bd::Unsent,
+    forward: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    if u.repeat {
+        return Err(u.said);
+    }
+    forward(&u.said)
+}
+
+/// A question meant for the operator that could not be filed goes to the Concierge in full, who
+/// answers it from the rulings or puts it to the operator; the caller holds the item on it.
+fn forwarded_to_concierge(
+    from: &str,
+    subject: &str,
+    default: &str,
+    bead_id: &str,
+    question: &str,
+    why: &str,
+) -> Result<String, String> {
+    let subject: String = format!("For the operator: {subject}")
+        .chars()
+        .take(200)
+        .collect();
+    let body = format!(
+        "{}\n## Meant for the operator\nThis question was meant for the operator and could not be filed to them: {}\n",
+        question_body(question, default),
+        why.trim()
+    );
+    crate::bd::ask_concierge(from, &subject, default, bead_id, &body)
 }
 
 /// The sections mail's "question" kind requires filled.
@@ -7171,6 +7215,100 @@ mod tests {
             body.contains("## What was read\nthe round design covers reds, not this\n"),
             "{body}"
         );
+    }
+
+    #[test_id(tfwd0op)]
+    #[test]
+    fn a_question_the_operator_cannot_be_sent_goes_to_the_concierge_in_full() {
+        let dir = testkit::TempDir::new("blocked-forwarded");
+        let log = dir.path().join("log");
+        let mail = dir.path().join("mail");
+        testkit::write_exe(
+            &mail,
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> '{0}'\ncat >> '{0}'\ncase \"$1 $2\" in 'send operator') echo refused >&2; exit 1;; esac\n",
+                log.display()
+            ),
+        );
+        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_STORE_PATH", "")]);
+        let _env = testkit::env(&[
+            ("SPIRA_MAIL_SH", Some(&mail.to_string_lossy())),
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+        ]);
+        let host = crate::control::served::Host::unconfigured(std::sync::Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        ));
+        let question = format!("{} Which way?", "a long question ".repeat(40));
+        let args: Vec<String> = [
+            question.as_str(),
+            "--default",
+            "wait",
+            "--class",
+            "policy",
+            "--class-basis",
+            "it is policy",
+            "--read",
+            "the statutes",
+            "--actor",
+            "builder",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        let (_, out) = super::cmd_blocked(&host, "sp-x", &args);
+        assert!(!out.contains("could not be delivered"), "{out}");
+        let seen = std::fs::read_to_string(&log).unwrap();
+        let to_concierge = seen.split("send concierge").nth(1).expect(&seen);
+        assert!(
+            to_concierge.contains(&question) && to_concierge.contains("meant for the operator"),
+            "{seen}"
+        );
+    }
+
+    #[test_id(trpt0op)]
+    #[test]
+    fn a_question_mail_refuses_as_a_repeat_goes_back_to_the_asker_and_not_to_the_concierge() {
+        let dir = testkit::TempDir::new("blocked-repeat");
+        let log = dir.path().join("log");
+        let mail = dir.path().join("mail");
+        testkit::write_exe(
+            &mail,
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> '{0}'\ncat >> '{0}'\ncase \"$1 $2\" in 'send operator') echo 'already out' >&2; exit {1};; esac\n",
+                log.display(),
+                mail::repeat::REFUSED_EXIT
+            ),
+        );
+        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_STORE_PATH", "")]);
+        let _env = testkit::env(&[
+            ("SPIRA_MAIL_SH", Some(&mail.to_string_lossy())),
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+        ]);
+        let host = crate::control::served::Host::unconfigured(std::sync::Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        ));
+        let args: Vec<String> = [
+            "Which way?",
+            "--default",
+            "wait",
+            "--class",
+            "policy",
+            "--class-basis",
+            "it is policy",
+            "--read",
+            "the statutes",
+            "--actor",
+            "builder",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        let (code, out) = super::cmd_blocked(&host, "sp-x", &args);
+        assert_ne!(code, 0, "{out}");
+        assert!(out.contains("already out"), "{out}");
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert!(seen.contains("send operator"), "{seen}");
+        assert!(!seen.contains("send concierge"), "{seen}");
     }
 
     #[test_id(tphowxs)]

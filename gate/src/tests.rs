@@ -187,6 +187,8 @@ struct Fake {
     kept_outs: RefCell<Vec<(PathBuf, String)>>,
     /// (seconds, a compiler line every n seconds, until this second; 0 = silent) a build phase takes.
     build_script: Cell<Option<(u64, u64, u64)>>,
+    /// (seconds compiling, seconds of checks) the gate command takes.
+    step_compile: Cell<Option<(u64, u64)>>,
     // ---- per-suite base judgement (sp-hh5h0)
     /// What `<landing ref>^{commit}` resolves to on each successive read; the last repeats.
     /// Empty: the ref is its own commit (the name).
@@ -447,6 +449,7 @@ impl Fake {
             removed: RefCell::new(Vec::new()),
             kept_outs: RefCell::new(Vec::new()),
             build_script: Cell::new(None),
+            step_compile: Cell::new(None),
             landref_tips: RefCell::new(Vec::new()),
             base_lacks: RefCell::new(HashSet::new()),
             covered_runs: RefCell::new(HashMap::new()),
@@ -493,6 +496,28 @@ impl Fake {
             published: RefCell::default(),
             publish_discards: Cell::new(false),
         }
+    }
+    /// A gate command that compiles. `timeout` counts every second; a `deadline`, which only a
+    /// caller that watches the compile can give, counts the checks alone.
+    fn compiling_step(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        deadline: Option<u64>,
+        cmd: &str,
+    ) -> (i32, String) {
+        let (compile, checks) = self.step_compile.get().unwrap_or_default();
+        let limit = timeout.parse::<u64>().unwrap_or(u64::MAX);
+        let over = deadline.map_or(u64::MAX, |d| compile + d);
+        let cut = limit.min(over);
+        self.phase_secs.set((compile + checks).min(cut));
+        let (rc, out) = self.plain_run(tree, env, timeout, cmd);
+        let rc = if compile + checks > cut { 124 } else { rc };
+        let mark = deadline.map_or(String::new(), |_| {
+            format!("\n{}{}", crate::stall::COMPILE_MARK, compile.min(cut))
+        });
+        (rc, format!("{out}{mark}"))
     }
     fn plain_run(
         &self,
@@ -1309,9 +1334,12 @@ impl World for Fake {
         timeout: &str,
         cmd: &str,
     ) -> (i32, String) {
+        if self.step_compile.get().is_some() {
+            return self.compiling_step(tree, env, timeout, None, cmd);
+        }
         self.scripted_build(tree, env, timeout, None, cmd)
     }
-    fn run_tests(
+    fn run_clocked(
         &self,
         tree: &Path,
         env: &[(String, String)],
@@ -1320,6 +1348,13 @@ impl World for Fake {
         _stall: u64,
         cmd: &str,
     ) -> (i32, String) {
+        if !cmd.contains(crate::compose::SUBSTEP_MARK) {
+            if self.step_compile.get().is_some() {
+                return self.compiling_step(tree, env, timeout, Some(deadline), cmd);
+            }
+            let limit = timeout.parse::<u64>().map_or(deadline, |t| t.min(deadline));
+            return self.scripted_build(tree, env, &limit.to_string(), None, cmd);
+        }
         self.test_phases
             .borrow_mut()
             .push((timeout.to_string(), deadline));
@@ -2994,8 +3029,12 @@ fn a_passing_gate_keeps_its_tree_and_a_red_one_removes_it() {
 #[test]
 fn a_tree_that_cannot_be_checked_out_is_no_verdict_tree_unidentified_and_is_removed() {
     let f = Fake::new();
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
     *f.checkout_err.borrow_mut() = Some("gate: worktree add failed".into());
     assert_eq!(f.run(), NOVERDICT);
+    let explained = f.kept_logs.borrow()[0].1[0].1.clone();
+    assert_eq!(explained, b"gate: worktree add failed");
+    assert!(f.stderr().contains("gate: worktree add failed"));
     assert!(
         f.verdict_line().contains("reason=tree-unidentified"),
         "{}",
@@ -4554,6 +4593,51 @@ fn capped_with_steps() -> Fake {
         .borrow_mut()
         .insert(MERGE_SHA.into(), (124, "== suites\n".into()));
     f
+}
+
+/// A gate under non-default clocks whose command compiles for `compile` seconds, then checks.
+fn compiling_gate(compile: u64, checks: u64) -> Fake {
+    let f = Fake::new();
+    f.put_var("SPIRA_GATE_DEADLINE", "900");
+    f.put_var("SPIRA_GATE_BUDGET", "260");
+    f.put_var("SPIRA_GATE_TIMEOUT", "3600");
+    f.step_compile.set(Some((compile, checks)));
+    *f.steps_written.borrow_mut() = vec![(0, "fences".into()), (20, "clippy".into())];
+    f
+}
+
+#[test_id(tq7w2nf)]
+#[test]
+fn a_slow_compile_inside_a_gate_step_is_charged_to_neither_clock() {
+    let f = compiling_gate(1000, 100);
+    assert_eq!(f.run(), PASS, "{}", f.verdict_line());
+    let row = meter(&f);
+    assert!(row.contains(" phases=gate-build:1000,gate:100"), "{row}");
+    assert!(row.contains("test_clock=100s"), "{row}");
+}
+
+#[test_id(th5d8rk)]
+#[test]
+fn checks_past_the_budget_beside_a_compile_are_a_phase_cap_that_names_the_step() {
+    let f = compiling_gate(400, 300);
+    assert_eq!(f.run(), NOVERDICT);
+    let row = meter(&f);
+    assert!(row.contains(" phase-cap "), "{row}");
+    let msg = f.stderr();
+    assert!(
+        msg.contains("ended in step `clippy`; time in each step: fences=20s, clippy=640s"),
+        "{msg}"
+    );
+}
+
+#[test_id(tz3m6vb)]
+#[test]
+fn a_compile_that_uses_up_the_whole_timeout_is_a_timeout_not_a_deadline() {
+    let f = compiling_gate(5000, 10);
+    f.put_var("SPIRA_GATE_TIMEOUT", "1200");
+    assert_eq!(f.run(), NOVERDICT);
+    let row = meter(&f);
+    assert!(row.contains(" timeout "), "{row}");
 }
 
 #[test_id(tprq5zk)]
@@ -7624,6 +7708,82 @@ fn the_runners_budget_knobs_reach_the_gate_command() {
     assert_eq!(f.env_of(0, "SPIRA_TESTENV_WARM_SLOTS"), "0");
 }
 
+#[test_id(tflt6g2)]
+#[test]
+fn the_same_runner_fault_ending_two_runs_in_a_row_raises_an_item_naming_its_reason() {
+    let fault = (
+        75,
+        "VERDICT FAULT rc=2 ran=0 reason=no-user-bus".to_string(),
+    );
+    let first = Fake::new();
+    first
+        .runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), fault.clone());
+    assert_eq!(first.run(), NOVERDICT);
+    assert!(first.fix_beads.borrow().is_empty());
+    let (path, held) = first
+        .written
+        .borrow()
+        .iter()
+        .find(|(p, _)| p.starts_with("run/gate-fault"))
+        .cloned()
+        .expect("the fault is remembered");
+    assert_eq!(held, "no-user-bus");
+
+    let second = Fake::new();
+    second.files.borrow_mut().insert(path.clone(), held.clone());
+    second
+        .runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), fault.clone());
+    assert_eq!(second.run(), NOVERDICT);
+    let filed = second.fix_beads.borrow().clone();
+    assert_eq!(filed.len(), 1);
+    assert!(filed[0].2.contains("reason=no-user-bus"), "{:?}", filed[0]);
+
+    let other = Fake::new();
+    other.files.borrow_mut().insert(path, held);
+    other.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (75, "VERDICT FAULT rc=2 ran=0 reason=container-up".into()),
+    );
+    other.run();
+    assert!(other.fix_beads.borrow().is_empty());
+}
+
+#[test_id(tbus6g3)]
+#[test]
+fn the_context_reads_the_user_bus_from_the_workers_environment() {
+    for k in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        assert!(crate::real::VARS.contains(&k), "{k}");
+    }
+    let f = Fake::new();
+    f.put_var("XDG_RUNTIME_DIR", "run/user/4711");
+    f.put_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=elsewhere/bus");
+    f.run();
+    assert_eq!(
+        f.env_of(0, "DBUS_SESSION_BUS_ADDRESS"),
+        "unix:path=elsewhere/bus"
+    );
+}
+
+#[test_id(tbus6g1)]
+#[test]
+fn the_gate_command_carries_the_user_bus_testenv_needs() {
+    let f = Fake::new();
+    f.put_var("XDG_RUNTIME_DIR", "run/user/4711");
+    f.run();
+    assert_eq!(f.env_of(0, "XDG_RUNTIME_DIR"), "run/user/4711");
+    assert_eq!(
+        f.env_of(0, "DBUS_SESSION_BUS_ADDRESS"),
+        "unix:path=run/user/4711/bus"
+    );
+    let g = Fake::new();
+    g.run();
+    assert_eq!(g.env_of(0, "XDG_RUNTIME_DIR"), "");
+}
+
 // ------------------------------------------------- tools keyed by the tree (sp-g9f3t)
 
 /// The 2026-09-30 base-red, as a fixture: the branch trial is red on its own, so the base
@@ -7855,6 +8015,8 @@ fn every_run_compiles_through_the_wrapper_resolved_on_the_commands_path() {
     assert!(asked[0].0.ends_with(":box/.cargo/bin"), "{asked:?}");
     assert_eq!(f.env_of(0, "RUSTC_WRAPPER"), "box/.cargo/bin/sccache");
     assert_eq!(f.env_of(0, "SCCACHE_IGNORE_SERVER_IO_ERROR"), "1");
+    assert_eq!(f.env_of(0, "RUSTC"), "rustc", "or clippy is never cached");
+    assert_ne!(f.env_of(0, "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"), "");
     // No CARGO_* variable: sccache hashes those into every key (DESIGN-build-cache.md §2.2).
     for e in f.ran.borrow().iter() {
         assert!(e.iter().all(|(k, _)| !k.starts_with("CARGO_")), "{e:?}");

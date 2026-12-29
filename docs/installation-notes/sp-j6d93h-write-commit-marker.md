@@ -1,0 +1,6 @@
+# sp-j6d93h: a write cut at its COMMIT is confirmed by a marker row
+
+- Every write transaction spira-lc makes now also writes one row to the beads database's `local_metadata` table, keyed `spira-write:<token>`, so a connection cut at COMMIT can be answered by asking the store whether the row is there. Rows older than a day are deleted by the next write. Nothing to provision: the writer already holds the grants. A store with no `local_metadata` table writes no marker, and a cut at COMMIT there is still "cannot tell".
+- A connection cut before COMMIT, or during the login, is now answered as the store refusing: the client waits for the store inside its restart bound and sends the write again.
+
+Where the cut came, from the code: the failing text is `Wire::read_packet` meeting end-of-stream. Three steps can meet it. (1) Connecting: the login's reads, after the socket was accepted; nothing was sent and nothing could be stored. (2) Sending: any statement before COMMIT; the open transaction ends with the connection and nothing is stored. (3) Waiting for COMMIT's reply: the write may or may not be stored, which only the marker row answers. Step (1) was the failing round's case: it is reproduced by closing four accepted connections in a row.

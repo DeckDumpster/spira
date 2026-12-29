@@ -16,6 +16,11 @@
     "intake.gh_closeout.observe"
   ],
   "default_answers": {
+    "intake.gh_closeout.drain": "{}",
+    "intake.gh.file_work": "{}",
+    "intake.gh.file_untrusted": "{}",
+    "intake.gh.digest": "{}",
+    "intake.gh.unverifiable": "{}",
     "intake.gh.observe": "{}",
     "watch.runtime.observe": "{}",
     "watch.runtime.file_bump": "sp-bump",

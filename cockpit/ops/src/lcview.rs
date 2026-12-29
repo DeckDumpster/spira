@@ -13,6 +13,7 @@
 
 use saga::{Body, Entry, Sort, Speaker};
 use serde::{Deserialize, Serialize};
+use spira_store::asks::Lookup;
 use std::collections::{BTreeMap, HashMap};
 
 /// Every running unit of work as the collector's `inflight` probe composed it: the headline
@@ -77,6 +78,9 @@ pub struct AccountUsage {
     /// Its kind reports no usage window at all.
     #[serde(default)]
     pub no_usage: bool,
+    /// What a session on it has been seen to use of each window, as words; empty until seen.
+    #[serde(default)]
+    pub costs: String,
 }
 
 impl AccountUsage {
@@ -113,6 +117,7 @@ impl AccountUsage {
                     kind: get("KIND").unwrap_or("?").to_string(),
                     out: get("OUT").is_some(),
                     no_usage: get("NOUSAGE").is_some(),
+                    costs: get("COSTS").filter(|c| *c != "-").unwrap_or("").to_string(),
                 }
             })
             .collect()
@@ -492,16 +497,25 @@ pub fn duty_page(out: &str) -> Result<(Vec<DutyRow>, Option<String>), String> {
     Ok((duties, v["next"].as_str().map(String::from)))
 }
 
-/// Fills each untitled ask from its decision bead's `plan items` row.
-pub fn fill_ask_titles(asks: &mut [AskRow], content: &[serde_json::Value]) {
-    for a in asks.iter_mut().filter(|a| a.title.is_empty()) {
-        if let Some(t) = content
-            .iter()
-            .find(|c| c["id"] == a.id.as_str())
-            .and_then(|c| c["title"].as_str())
-        {
+/// Adds what each ask's decision bead holds in its `plan items` row: the labels, and the title
+/// of an ask listed without one.
+pub fn fill_asks(
+    asks: &mut [AskRow],
+    meta: &mut HashMap<String, Meta>,
+    content: &[serde_json::Value],
+) {
+    for a in asks.iter_mut() {
+        let Some(c) = content.iter().find(|c| c["id"] == a.id.as_str()) else {
+            continue;
+        };
+        if let (true, Some(t)) = (a.title.is_empty(), c["title"].as_str()) {
             a.title = t.to_string();
         }
+        let labels = c["labels"].as_array().into_iter().flatten();
+        meta.entry(a.id.clone())
+            .or_default()
+            .labels
+            .extend(labels.filter_map(|l| l.as_str().map(String::from)));
     }
 }
 
@@ -784,6 +798,11 @@ pub struct Snapshot {
     /// Worktrees a reaper refused and nobody is on record for.
     #[serde(default)]
     pub unrecorded_trees: Vec<hel::refused::Unrecorded>,
+    /// What the units that ended lately used; `costs_error` names why it could not be read.
+    #[serde(default)]
+    pub costs: Option<spira_pub::costs::Costs>,
+    #[serde(default)]
+    pub costs_error: Option<String>,
     /// The open duties; `duties_error` names why they could not be read.
     #[serde(default)]
     pub duties: Vec<DutyRow>,
@@ -1017,6 +1036,82 @@ pub struct DutiesView {
     pub error: Option<String>,
 }
 
+/// Processor and disk use of the units that ended lately, per bead now being worked.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CostView {
+    pub head: String,
+    pub lines: Vec<String>,
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.1}G", b as f64 / f64::from(1u32 << 30)),
+        b if b >= 1 << 20 => format!("{:.1}M", b as f64 / f64::from(1u32 << 20)),
+        b => format!("{}K", b.div_ceil(1024)),
+    }
+}
+
+fn seconds(usec: u64) -> String {
+    match usec / 1_000_000 {
+        s if s >= 60 => hm(s as i64),
+        _ => format!("{:.1}s", usec as f64 / 1e6),
+    }
+}
+
+/// A group none of whose units is missing a counter; `?` otherwise, never a short sum.
+fn cost_line(group: &str, u: spira_pub::costs::Used, beads: usize) -> String {
+    let each = |n: u64| n / beads.max(1) as u64;
+    let shown = |n: u64, text: &dyn Fn(u64) -> String| match beads {
+        0 => text(n),
+        _ => format!("{}/{}", text(n), text(each(n))),
+    };
+    let cpu = match u.cpu_unread {
+        0 => shown(u.cpu_usec, &seconds),
+        _ => "?".into(),
+    };
+    let disk = match u.disk_unread {
+        0 => format!(
+            "read {} · write {}",
+            shown(u.read_bytes, &size),
+            shown(u.write_bytes, &size)
+        ),
+        _ => "disk ?".into(),
+    };
+    format!("{group:<8} cpu {cpu} · {disk} · file ops ?")
+}
+
+fn cost_view(s: &Snapshot, beads: usize) -> CostView {
+    let Some(costs) = &s.costs else {
+        let why = s.costs_error.as_deref().unwrap_or("not read");
+        return CostView {
+            head: format!("? {why}"),
+            lines: Vec::new(),
+        };
+    };
+    let (stretch, sums) = costs.over(s.now);
+    let beside = if beads == 0 {
+        "idle".to_string()
+    } else {
+        format!("total/per bead ({beads})")
+    };
+    let mut lines: Vec<String> = sums
+        .iter()
+        .map(|(g, u)| cost_line(g.name(), *u, beads))
+        .collect();
+    lines.extend(
+        [
+            "file ops ?: nothing counts file or folder operations",
+            "a running service is not counted until it stops",
+            "a session's and a round's tests and builds are in its own",
+        ]
+        .map(String::from),
+    );
+    CostView {
+        head: format!("{beside} · units ended in the last {}", hm(stretch)),
+        lines,
+    }
+}
+
 fn duties_view(s: &Snapshot) -> DutiesView {
     if let Some(e) = s.duties_error.clone().filter(|_| !s.not_running) {
         return DutiesView {
@@ -1166,6 +1261,9 @@ pub struct Item {
     pub holds: Vec<String>,
     #[serde(default)]
     pub class: String,
+    /// A decide item that is a question only; none when it records no ruling lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub law: Option<Lookup>,
     /// Under a bias, the rule the item falls under, or `rest`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
@@ -1591,6 +1689,8 @@ pub struct View {
     /// Why the asks could not be read; the section then says `?`, never 0.
     #[serde(default)]
     pub decide_error: Option<String>,
+    #[serde(default)]
+    pub cost: CostView,
     /// The open duties the operator is owed; never absent, `?` with `error` when unread.
     #[serde(default)]
     pub duties: DutiesView,
@@ -1826,6 +1926,9 @@ fn place(s: &Snapshot, r: &Row, in_batch: &HashMap<&str, &BatchRow>) -> (String,
             if let Some(b) = in_batch.get(r.id.as_str()) {
                 return ("in a round".into(), format!("in {} (should not be)", b.id));
             }
+            if let Some(p) = crate::blockers::paused(s, r) {
+                return ("paused".into(), p);
+            }
             if r.holds.iter().any(|h| h == "wait") {
                 let ids = bead_ids_in(r.reason.as_deref().unwrap_or(""));
                 let by = if ids.is_empty() {
@@ -1934,7 +2037,9 @@ fn state_machine(s: &Snapshot, on_base: &dyn Fn(&str) -> bool) -> Vec<SmState> {
                     ask += 1;
                 } else if r.holds.iter().any(|h| h == "poison") {
                     poison += 1;
-                } else if r.holds.iter().any(|h| h == "wait") {
+                } else if r.holds.iter().any(|h| h == "wait")
+                    && crate::blockers::paused(s, r).is_none()
+                {
                     blocked += 1;
                     for b in bead_ids_in(r.reason.as_deref().unwrap_or("")) {
                         *blockers.entry(b).or_default() += 1;
@@ -2874,6 +2979,10 @@ pub fn view(s: &Snapshot) -> View {
     // Ahead of the asks: few, and the overflow line would otherwise hide them.
     v.decide = trees
         .chain(asks.iter().map(|a| {
+            let titled = Some(a.title.clone())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| title(&a.id));
+            let labels = s.meta.get(&a.id).map_or(&[][..], |m| &m.labels);
             Item {
                 id: a.id.clone(),
                 age: a.opened_at.map_or_else(|| "?".into(), |at| age(s.now - at)),
@@ -2888,15 +2997,15 @@ pub fn view(s: &Snapshot) -> View {
                         format!("holds {}", held.join(" "))
                     }
                 },
-                title: Some(a.title.clone())
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| title(&a.id)),
+                law: Lookup::read(labels, &titled),
+                title: titled,
                 ..Default::default()
             }
         }))
         .collect();
     v.decide_error = s.asks_error.clone().filter(|_| !s.not_running);
     v.duties = duties_view(s);
+    v.cost = cost_view(s, v.working);
     v.programs = programs_view(s);
     v.batcher_stuck = s.batcher_stuck.clone().unwrap_or_default();
     let mut nx: Vec<&Row> = pool
@@ -2950,6 +3059,9 @@ pub fn view(s: &Snapshot) -> View {
     let claim_of = |r: &Row| -> String {
         if is_ask(&r.id) {
             return "ask: see WAITING ON YOU".into();
+        }
+        if let Some(p) = crate::blockers::paused(s, r) {
+            return p;
         }
         if let Some(b) = r.blocker.as_deref().filter(|b| !b.is_empty()) {
             return format!("blocked: {b} ({})", crate::blockers::state_words(s, b));
@@ -4045,6 +4157,56 @@ mod tests {
         );
     }
 
+    // covers: UC-cockpit-observability-56
+    #[test_id(tqdxo1a)]
+    #[test]
+    fn the_cost_section_divides_by_the_beads_worked_and_never_shows_a_short_sum() {
+        use spira_pub::costs::{Costs, Used};
+        let mut s = snap(vec![row("sp-1", "WORKING", 0), row("sp-2", "WORKING", 0)]);
+        s.now = 10_000;
+        let mut costs = Costs::listening_since(0);
+        costs.add(
+            "spira-a.service",
+            9_900,
+            Used::of(Some(4_000_000), Some(2 << 20), Some(0)),
+        );
+        costs.add(
+            "spira-round-1.scope",
+            9_900,
+            Used::of(Some(1_000_000), None, None),
+        );
+        s.costs = Some(costs);
+        let cost = view(&s).cost;
+        assert!(cost.head.contains("total/per bead (2)"), "{}", cost.head);
+        let line = |g: &str| cost.lines.iter().find(|l| l.starts_with(g)).unwrap();
+        assert!(line("spira").contains("cpu 4.0s/2.0s"), "{}", line("spira"));
+        assert!(
+            line("spira").contains("read 2.0M/1.0M"),
+            "{}",
+            line("spira")
+        );
+        assert!(line("builds").contains("disk ?"), "{}", line("builds"));
+        s.rows.clear();
+        let idle = view(&s).cost;
+        assert!(
+            idle.head.starts_with("idle") && idle.head.contains("1h"),
+            "{}",
+            idle.head
+        );
+        assert!(
+            idle.lines.iter().any(|l| l.contains("cpu 4.0s · ")),
+            "{:?}",
+            idle.lines
+        );
+        assert!(
+            cost.lines.iter().all(|l| l.chars().count() <= 76),
+            "the pane is 80 columns: {:?}",
+            cost.lines
+        );
+        s.costs = None;
+        assert!(view(&s).cost.head.starts_with('?'));
+    }
+
     #[test_id(tbc9bhd)]
     #[test]
     fn duties_a_failed_read_could_not_answer_are_carried_and_a_read_empty_answer_is_not() {
@@ -4760,7 +4922,7 @@ mod tests {
         }];
         let content: Vec<serde_json::Value> =
             serde_json::from_str(r#"[{"id":"sp-dec","title":"Fill credentials?"}]"#).unwrap();
-        fill_ask_titles(&mut s.asks, &content);
+        fill_asks(&mut s.asks, &mut s.meta, &content);
         let v = view(&s);
         assert_eq!(v.decide[0].title, "Fill credentials?");
     }

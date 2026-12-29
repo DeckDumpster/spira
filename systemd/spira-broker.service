@@ -13,5 +13,9 @@ ExecStart=@SPIRA_ENV_PATH@/mosquitto -c @SPIRA_RUN@/mosquitto.conf
 Restart=always
 RestartSec=5
 
+# Built for a Mac, mosquitto has no word for its supervisor.
+[X-Launchd]
+Type=simple
+
 [Install]
 WantedBy=default.target

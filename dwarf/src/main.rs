@@ -44,10 +44,13 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("bash-stdin", |_| run_bash_stdin()),
     ("stop", run_stop),
     ("capacity", run_capacity),
+    (dwarf::script_holders::VERB, dwarf::script_holders::main),
+    (dwarf::usage_reader::VERB, dwarf::usage_reader::main),
     ("transcript", run_transcript),
     ("convert-logs", run_convert_logs),
     ("ship-files", run_ship_files),
     ("ship-pass", run_ship_pass),
+    ("tidy-run", run_tidy_run),
     ("box-drill", dwarf::drill::main),
     ("lake-classes", run_lake_classes),
 ];
@@ -222,6 +225,27 @@ fn run_ship_files(args: &[String]) -> i32 {
         })
     };
     dwarf::ship_files::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+fn run_tidy_run(args: &[String]) -> i32 {
+    let host = || {
+        Ok(dwarf::tidy_run::Host {
+            run: spira_config::process::run_dir()?,
+            queue: spira_config::process::cfg("SPIRA_QUEUE_DIR")?.into(),
+            prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        })
+    };
+    let lc = || spira_config::release_env::tool("spira-lc").map(std::process::Command::new);
+    dwarf::tidy_run::run(
+        args,
+        host,
+        &|ids| dwarf::lake_jobs::read(&lc, ids),
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
 }
 
 fn run_ship_pass(_args: &[String]) -> i32 {
@@ -637,6 +661,9 @@ fn main() {
         timeout: None,
     };
     let sink = StdSink;
+    let readers = dwarf::restrict::SpawnReaders {
+        exe: std::env::current_exe().unwrap_or_else(|_| "dwarf".into()),
+    };
     let stop = Arc::new(Stop::default());
     session::watch_signals(Arc::clone(&stop));
     let clock = util::now_epoch;
@@ -653,6 +680,7 @@ fn main() {
             env: &env,
             clock: &clock,
             sleep: &|d| std::thread::sleep(d),
+            readers: &readers,
         },
         ledger: Ledger {
             path: conf.ledger(),
@@ -694,9 +722,7 @@ fn operation_of(args: &[String]) -> String {
 /// (`runtime::units::is_dwarf_unit`): `spira-dwarf-*` or the scheduler's
 /// `spira-run-sentinel_2dcall-*` (sp-li4zys).
 fn own_unit_from_cgroup() -> String {
-    own_unit_in(
-        &std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).unwrap_or_default(),
-    )
+    own_unit_in(&runtime::units::cgroup_of(std::process::id()))
 }
 
 fn own_unit_in(t: &str) -> String {

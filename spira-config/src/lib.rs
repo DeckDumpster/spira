@@ -49,6 +49,7 @@ pub mod branch_key;
 pub mod broker;
 pub mod build;
 pub mod build_dir;
+pub mod cargo_layout;
 pub mod check_policy;
 pub mod cite;
 pub mod claude_channel;
@@ -56,6 +57,7 @@ pub mod claude_signin;
 pub mod claude_usage;
 pub mod cockpit_hooks;
 pub mod compile_clock;
+pub mod config_delta;
 pub mod container_backend;
 pub mod containment;
 pub mod convert;
@@ -78,9 +80,11 @@ pub mod gate_owned;
 pub mod gate_source;
 pub mod git_lock;
 pub mod git_refs;
+pub mod history;
 pub mod hold_diagnosis;
 pub mod holds;
 pub mod host_disk;
+pub mod host_slot;
 pub mod hostaddr;
 pub mod init;
 pub mod input_hash;
@@ -88,6 +92,7 @@ pub mod legacy_map;
 pub mod local_pass;
 pub mod locate;
 pub mod mark;
+pub mod outside;
 mod test_daemon;
 pub mod tool_usage;
 pub mod toolbox;
@@ -130,6 +135,7 @@ pub mod runes;
 pub mod scheduler_link;
 pub mod scoped_stop;
 pub mod scratch;
+pub mod scratch_tree;
 pub mod seed_landing;
 pub mod send_back;
 pub mod sendback;
@@ -320,6 +326,7 @@ pub fn file_strict_refusals(path: &Path, doc: &SpiraToml) -> Vec<String> {
             let root = toml::Value::Table(root);
             refusals.extend(require_roster_covers_partitions(&root).err());
             refusals.extend(require_roster_declares_models(&root).err());
+            refusals.extend(require_listed_tools_read_usage(&root).err());
         }
         Err(e) => refusals.push(e),
     }
@@ -431,6 +438,10 @@ fn union_into(
 /// the release deploy lands (sp-gkfg1) the harness checkout's root, which has `bin/` and
 /// `spira/` in the same places.
 pub const RELEASE_ENV: &str = spira_provider_sdk::env_names::RELEASE;
+/// The checkout a program works from: an identity fact of the caller's, never a config key.
+pub const REPO_ENV: &str = "SPIRA_REPO";
+/// `1` in the Concierge's session, and set nowhere else.
+pub const CONCIERGE_ENV: &str = "SPIRA_CONCIERGE";
 
 /// The system directories every launcher's PATH ends with (the release's name-clash rule
 /// checks these, `release::SYSTEM_DIRS`).
@@ -679,8 +690,9 @@ pub struct ToolSection {
     pub dirs: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// The program and arguments that print the account's remaining usage as JSON; unset, the
-    /// tool's usage is not read. A leading `~/` is the sign-in.
+    /// The program and arguments that print the account's remaining usage as JSON, run in the
+    /// tool's box on its sign-in; a tool listed in `sign_ins` must set it. A leading `~/` is the
+    /// sign-in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_command: Vec<String>,
     /// Seconds in which `usage_command` is run at most once, however many sessions are given out
@@ -1324,11 +1336,42 @@ pub fn validate_strict(text: &str) -> Result<(SpiraToml, Vec<String>), String> {
     let root: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     require_roster_covers_partitions(&root)?;
     require_roster_declares_models(&root)?;
+    require_listed_tools_read_usage(&root)?;
     Ok((doc, warnings))
 }
 
 /// A rostered persona with no `persona.<name>.model` is called and dies before its session
 /// starts: refused here, naming the key, rather than at every call.
+/// A tool on a persona's `sign_ins` with no `usage_command` gets no builder, since its usage is
+/// never read: refused here, naming the tool and the command that sets it.
+fn require_listed_tools_read_usage(root: &toml::Value) -> Result<(), String> {
+    let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else {
+        return Ok(());
+    };
+    for (name, persona) in personas {
+        let listed: Vec<&str> = match persona.get("sign_ins") {
+            Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
+            Some(toml::Value::String(s)) => vec![s.as_str()],
+            _ => continue,
+        };
+        for entry in listed.into_iter().filter_map(SignInEntry::parse) {
+            let reads = root
+                .get("tool")
+                .and_then(|t| t.get(&entry.tool))
+                .and_then(|t| t.get("usage_command"))
+                .and_then(|u| u.as_array())
+                .is_some_and(|u| !u.is_empty());
+            if !entry.is_claude() && !reads {
+                return Err(format!(
+                    "persona.{name}.sign_ins lists tool {tool:?}, which declares no tool.{tool}.usage_command — its usage is never read, so no session starts on it; run `spira-config set tool.{tool}.usage_command '[\"<program>\", \"usage\", \"--json\"]' \"$SPIRA_TOML\"`",
+                    tool = entry.tool
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
     let Some(spira) = root.get("spira").and_then(|v| v.as_table()) else {
         return Ok(());
@@ -1591,6 +1634,7 @@ fn require_roster_covers_partitions(root: &toml::Value) -> Result<(), String> {
 }
 
 pub use spira_provider_sdk::ids::valid_id_prefix;
+pub use spira_provider_sdk::{host, process as proc_table};
 
 /// THE ID PREFIX FAILS CLOSED (sp-k6m1m). A `[spira]` table that sets anything must name
 /// `id_prefix`, and it must be a usable prefix. It used to be derived in conf.sh from the
@@ -2181,7 +2225,7 @@ pub fn export_sh(doc: &SpiraToml) -> String {
     out
 }
 
-pub(crate) fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

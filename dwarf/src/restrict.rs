@@ -132,6 +132,10 @@ const CONDITIONAL: &[&str] = &[
     env_names::RUNE,
     "TERM",
     "LANG",
+    // Claude Code keeps its sign-in in the login keychain on a Mac, filed under this name:
+    // without it a session is signed out. Elsewhere the sign-in is a file under `HOME`.
+    #[cfg(target_os = "macos")]
+    "USER",
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
     "GIT_COMMITTER_NAME",
@@ -160,9 +164,12 @@ const CONDITIONAL: &[&str] = &[
     "RUST_TEST_THREADS",
     "TF_PLUGIN_CACHE_DIR",
     "RUSTC_WRAPPER",
+    "RUSTC",
     "SCCACHE_IGNORE_SERVER_IO_ERROR",
     "SCCACHE_WEBDAV_ENDPOINT",
     "SCCACHE_WEBDAV_KEY_PREFIX",
+    spira_config::build::BASEDIRS_ENV,
+    spira_config::build::VERBATIM_KEY,
     // Fences, not credentials: each value only refuses.
     "GH_CONFIG_DIR",
     "GIT_SSH_COMMAND",
@@ -186,10 +193,21 @@ fn cargo_bin(base: &BTreeMap<String, String>) -> Option<String> {
         .map(|h| format!("{h}/.cargo/bin"))
 }
 
+/// The directory podman's own program sits in, found from the dwarf's own PATH. On a Mac podman is
+/// no system program, and the link it is reached by may sit beside bd, so the link is followed and
+/// a directory that holds bd is never given.
+#[cfg(target_os = "macos")]
+fn podman_bin(base: &BTreeMap<String, String>) -> Option<String> {
+    let linked = spira_config::deps::which(base.get("PATH")?, "podman")?;
+    let dir = linked.canonicalize().ok()?.parent()?.display().to_string();
+    let holds = |name| spira_config::deps::which(&dir, name).is_some();
+    (holds("podman") && !holds("bd")).then_some(dir)
+}
+
 /// The child environment the model runs under, given the bead it is bound to, the
 /// dwarf's own (unrestricted) child environment, and the model's release PATH entry
 /// ([`model_bin_dir`] — never the release `bin/`). Its PATH is `$HOME`'s spira-env, the
-/// system directories, that entry, and the cargo toolchain.
+/// system directories, that entry, the cargo toolchain and, on a Mac, podman's own directory.
 pub fn restricted_env(
     bead_id: &str,
     base: &BTreeMap<String, String>,
@@ -264,7 +282,19 @@ pub fn sign_in_dir(
             "{rune}: persona.{rune}.sign_ins lists no {CLAUDE_TOOL}:<dir> sign-in, and this call runs on Claude Code alone"
         ));
     }
-    sign_in_checked(rune, spec, &claude, run, default_pause, now, None, true).map_err(|e| e.text)
+    sign_in_checked(
+        rune,
+        spec,
+        &claude,
+        run,
+        default_pause,
+        now,
+        None,
+        true,
+        &NoReaders,
+        &crate::account_pick::Params::read(&spira_config::process::cfg)?,
+    )
+    .map_err(|e| e.text)
 }
 
 /// Why a rune has no sign-in to start on: the line, and for a missing Claude sign-in the typed
@@ -293,11 +323,8 @@ pub fn sign_in_open(
             ))
 }
 
-/// The longest a start waits for the first usage reading of a tool, which it cannot be started
-/// without.
-const USAGE_FIRST_READING_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
-
-/// The tools among `entries` whose account's usage is read, each with its call.
+/// The sign-ins among `entries` whose account's usage is read, each with its call. The call is
+/// made in the box on the sign-in; the host only reads what the box kept.
 pub fn usage_sources(
     entries: &[SignInEntry],
     spec: &str,
@@ -315,30 +342,71 @@ pub fn usage_sources(
             .get(&e.tool)
             .filter(|t| !t.usage_command.is_empty())
         {
-            out.insert(e.tool.clone(), usage_source(&e.tool, section, &e.path));
+            out.insert(
+                spira_config::tool_usage::key(e),
+                usage_source(&e.tool, section, &e.path),
+            );
         }
     }
     out
 }
 
+/// `sign_in` is the entry's own path, as listed.
 pub fn usage_source(
     tool: &str,
     section: &spira_config::ToolSection,
     sign_in: &std::path::Path,
 ) -> spira_config::tool_usage::Source {
     spira_config::tool_usage::Source {
-        tool: tool.to_string(),
+        key: spira_config::tool_usage::key(&SignInEntry {
+            tool: tool.to_string(),
+            path: sign_in.to_path_buf(),
+        }),
         command: section.usage_command.clone(),
-        home: sign_in.to_path_buf(),
+        env: BTreeMap::new(),
+        home: system_paths::boxed::SIGNIN.into(),
         window_secs: section
             .usage_window_secs
             .map_or(spira_config::tool_usage::DEFAULT_WINDOW_SECS, |s| s as i64),
     }
 }
 
+/// Starts the box that only reads one sign-in's usage. It is never waited for.
+pub trait UsageReaders {
+    fn start(&self, entry: &SignInEntry);
+}
+
+pub struct NoReaders;
+
+impl UsageReaders for NoReaders {
+    fn start(&self, _: &SignInEntry) {}
+}
+
+/// Runs `dwarf usage-reader <entry>` in a process of its own.
+pub struct SpawnReaders {
+    pub exe: std::path::PathBuf,
+}
+
+impl UsageReaders for SpawnReaders {
+    fn start(&self, entry: &SignInEntry) {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let spawned = std::process::Command::new(&self.exe)
+            .args([crate::usage_reader::VERB, &entry.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn();
+        if let Ok(mut child) = spawned {
+            std::thread::spawn(move || child.wait());
+        }
+    }
+}
+
 /// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
-/// sign-in); [`crate::account_pick::pick_with`] takes the open one with
-/// the most room in sessions, less the builders running on it; with none able to carry one it is an
+/// sign-in); [`crate::account_pick::pick_with`] takes the open one whose capacity is worth most;
+/// with none able to carry a session it is an
 /// `Err`. With `check`, the chosen one must hold its
 /// tool's sign-in, else an `Err` refusal: it never moves on to the next. `tools` asks a podman
 /// volume; it is not needed for a directory. Never read from the dwarf's own environment.
@@ -352,6 +420,8 @@ pub fn sign_in_checked(
     now: i64,
     tools: Option<&dyn Exec>,
     check: bool,
+    readers: &dyn UsageReaders,
+    params: &crate::account_pick::Params,
 ) -> Result<Option<SignIn>, SignInRefused> {
     let untyped = |text: String| SignInRefused {
         text,
@@ -368,16 +438,15 @@ pub fn sign_in_checked(
             .all(|e| sign_in_open(rune, e, default_pause, now))
     };
     let usage = usage_sources(entries, spec);
-    for src in usage.values() {
-        let handle = spira_config::tool_usage::refresh_detached(run, src.clone(), now);
-        let current = spira_config::tool_usage::read(run, &src.tool).is_some_and(|t| {
-            [t.reading.five_hour, t.reading.seven_day]
-                .iter()
-                .flatten()
-                .any(|h| now < h.reset)
-        });
-        if !current {
-            spira_config::tool_usage::wait(handle, USAGE_FIRST_READING_WAIT);
+    for e in entries {
+        let owed = usage
+            .get(&spira_config::tool_usage::key(e))
+            .is_some_and(|src| {
+                spira_config::tool_usage::owed(run, src, now)
+                    && spira_config::tool_usage::claim_reader(run, src, now)
+            });
+        if owed {
+            readers.start(e);
         }
     }
     let by_path = |d: &std::path::Path| entries.iter().find(|e| e.path == d).cloned();
@@ -385,8 +454,10 @@ pub fn sign_in_checked(
         &paths,
         &crate::account_pick::Basis {
             reading: &|d| match by_path(d) {
-                Some(e) if usage.contains_key(&e.tool) => {
-                    spira_config::tool_usage::read(run, &e.tool).map(|t| t.reading)
+                Some(e) if usage.contains_key(&spira_config::tool_usage::key(&e)) => {
+                    spira_config::tool_usage::read(run, &spira_config::tool_usage::key(&e))
+                        .filter(|t| t.failed.is_none())
+                        .map(|t| t.reading)
                 }
                 _ => spira_config::claude_usage::read(run, d),
             },
@@ -394,18 +465,20 @@ pub fn sign_in_checked(
             lasting: &|_| true,
             first_by_session: &|d| by_path(d).is_some_and(|e| e.is_claude()),
             why_unknown: &|d| match by_path(d) {
-                Some(e) if !usage.contains_key(&e.tool) => "no usage_command configured",
+                Some(e) if !usage.contains_key(&spira_config::tool_usage::key(&e)) => {
+                    "no usage_command configured"
+                }
                 _ => "no usage reading: the call failed, was unreadable, or has not answered yet",
             },
             running: &|d| {
                 by_path(d).map_or(0, |e| crate::builder_load::running(run, &e.to_string()))
             },
-            use_of: &|d| {
-                crate::builder_load::use_of(
-                    run,
-                    by_path(d).as_ref().map_or("", |e| e.tool.as_str()),
-                )
+            costs: &|d| {
+                by_path(d).map_or_else(Default::default, |e| {
+                    crate::builder_load::costs(run, &e.to_string())
+                })
             },
+            params: *params,
         },
         now,
     );
@@ -570,12 +643,17 @@ pub fn unbound_env(base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<
         env.insert(k.to_string(), base.get(*k).cloned().unwrap_or_default());
     }
     // spira-env leads so host programs resolve to the pinned ones; it carries no bd. The cargo
-    // toolchain is the only other addition: without it the model cannot build or verify.
+    // toolchain, and podman where no system directory holds it, are the only other additions:
+    // without them the model cannot build or verify.
     // ~/.local/bin stays out: it holds bd.
     let env_bin = spira_config::spira_env_bin(base.get("HOME").map_or("", String::as_str));
     let mut path = format!("{env_bin}:{}:{work_dir}", system_paths::SYSTEM_PATH_MIN);
     if let Some(c) = cargo_bin(base) {
         path = format!("{path}:{c}");
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(p) = podman_bin(base) {
+        path = format!("{path}:{p}");
     }
     env.insert("PATH".to_string(), path);
     for k in CONDITIONAL {
@@ -764,6 +842,32 @@ mod tests {
             !e.get("PATH").unwrap().contains(".local/bin"),
             "bd lives in ~/.local/bin; it must stay out"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test_id(txy8atk)]
+    #[test]
+    fn a_mac_session_finds_podman_and_never_the_directory_that_holds_bd() {
+        let dir = testkit::TempDir::new("restrict-podman");
+        let [package, links] = ["package", "links"].map(|d| dir.join(d));
+        for d in [&package, &links] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        testkit::write_exe(&package.join("podman"), "#!/bin/sh\n");
+        testkit::write_exe(&links.join("bd"), "#!/bin/sh\n");
+        std::os::unix::fs::symlink(package.join("podman"), links.join("podman")).unwrap();
+        let session = || {
+            let b = base(&[("HOME", "h"), ("PATH", &links.display().to_string())]);
+            restricted_env("sp-x", &b, "rel/bin")["PATH"].clone()
+        };
+        let own = package.canonicalize().unwrap();
+        assert_eq!(
+            session(),
+            path_for("h", &format!("rel/bin:h/.cargo/bin:{}", own.display()))
+        );
+
+        testkit::write_exe(&package.join("bd"), "#!/bin/sh\n");
+        assert_eq!(session(), path_for("h", "rel/bin:h/.cargo/bin"));
     }
 
     #[test_id(t0z5yr3)]
@@ -989,6 +1093,15 @@ mod tests {
         for k in ["SPIRA_PROD", "SPIRA_DB", "GH_TOKEN"] {
             assert!(declared_env("ops", &[k.to_string()], &b).is_err(), "{k}");
         }
+    }
+
+    #[test_id(tncl40m)]
+    #[test]
+    fn a_session_is_told_the_user_name_only_where_its_sign_in_is_filed_under_it() {
+        let b = base(&[("HOME", "h"), ("USER", "someone")]);
+        let e = restricted_env("sp-x", &b, "rel/bin");
+        let told = cfg!(target_os = "macos").then_some("someone");
+        assert_eq!(e.get("USER").map(String::as_str), told);
     }
 
     #[test_id(to0x9s0)]

@@ -11,7 +11,7 @@ pub struct Section {
     pub view_field: &'static str,
 }
 
-pub const SECTIONS: [Section; 16] = [
+pub const SECTIONS: [Section; 17] = [
     Section {
         key: "capacity",
         view_field: "accounts",
@@ -75,6 +75,10 @@ pub const SECTIONS: [Section; 16] = [
     Section {
         key: "recent",
         view_field: "recent",
+    },
+    Section {
+        key: "cost",
+        view_field: "cost",
     },
 ];
 

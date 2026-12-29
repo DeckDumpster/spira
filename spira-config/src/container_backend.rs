@@ -87,6 +87,9 @@ impl Backend {
 
 pub const CLEANUP_KEY: &str = "SPIRA_CONTAINER_CLEANUP";
 
+/// The only volumes disk cleanup removes: those created carrying this label.
+pub const THROWAWAY_LABEL: &str = "spira.throwaway=1";
+
 /// Who removes the backend's unused images and volumes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cleanup {

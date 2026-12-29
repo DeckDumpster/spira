@@ -5,6 +5,8 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod account_pick;
+#[cfg(test)]
+mod account_sim;
 pub mod acp;
 pub mod bash_stdin;
 pub mod bd;
@@ -38,6 +40,7 @@ pub mod ports;
 pub mod restrict;
 pub mod run;
 pub mod rune_keys;
+pub mod script_holders;
 pub mod seam;
 pub mod search_fence;
 pub mod session;
@@ -49,9 +52,11 @@ pub mod signed_out;
 pub mod stack;
 pub mod stop;
 pub mod teardown;
+pub mod tidy_run;
 pub mod tools_fence;
 pub mod trace;
 pub mod transcript;
+pub mod usage_reader;
 pub mod util;
 pub mod verdict;
 pub mod worktree;

@@ -34,6 +34,7 @@ pub struct Stop {
     pub harness_wait: AtomicI64,
     sent_back: std::sync::Mutex<Option<String>>,
     executor_failure: std::sync::Mutex<Option<String>>,
+    usage_refusal: std::sync::Mutex<Option<spira_config::tool_usage::Gate>>,
     result_pending: std::sync::Mutex<Option<String>>,
     result_synced: AtomicBool,
     signaller: Signaller,
@@ -82,6 +83,16 @@ impl Stop {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(|| why.to_string());
+    }
+    /// The box ended before its tool started: the sign-in's usage is used up or unreadable.
+    pub fn refuse_usage(&self, why: spira_config::tool_usage::Gate) {
+        *self.usage_refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+    }
+    pub fn usage_refusal(&self) -> Option<spira_config::tool_usage::Gate> {
+        self.usage_refusal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The session's completed result could not be synced to Home: the attempt waits as pending.
     pub fn hold_result_pending(&self, why: &str) {
@@ -417,13 +428,13 @@ pub trait Beat: Send + Sync {
 /// capacity slot free within this window.
 const IDENTITY_TTL_FLOOR: i64 = 90;
 
-/// One process under the agent, as `/proc` tells it.
+/// One process under the agent, as the kernel tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
     pub pid: u32,
-    /// `stat` field 22: clock ticks after boot. With `pid`, names the process across reuse.
+    /// [`spira_config::proc_table::Info::start`]. With `pid`, names the process across reuse.
     pub start: u64,
-    /// Bytes it has written, to files, pipes and sockets alike; `None` when unreadable.
+    /// [`spira_config::proc_table::written`]; `None` when unreadable.
     pub wchar: Option<u64>,
     pub argv: String,
 }
@@ -431,15 +442,10 @@ pub struct Proc {
 const ARGV_MAX: usize = 200;
 
 /// `None` when the process is gone.
-fn read_proc(pid: u32) -> Option<Proc> {
-    let file = |name: &str| std::fs::read(format!("{}/{pid}/{name}", system_paths::PROC)).ok();
+pub(crate) fn read_proc(pid: u32) -> Option<Proc> {
     let start = RealProcs.start_of(pid)?;
-    let wchar = file("io").and_then(|io| {
-        String::from_utf8_lossy(&io)
-            .lines()
-            .find_map(|l| l.strip_prefix("wchar:")?.trim().parse().ok())
-    });
-    let cmdline = file("cmdline").unwrap_or_default();
+    let wchar = spira_config::proc_table::written(pid);
+    let cmdline = spira_config::proc_table::cmdline(pid).unwrap_or_default();
     let mut argv: String = String::from_utf8_lossy(&cmdline)
         .trim_end_matches('\0')
         .chars()
@@ -474,19 +480,7 @@ pub fn descendants(agent: i32) -> Vec<Proc> {
 
 /// How long a process of this host has been running, in seconds.
 pub fn local_age_secs(p: &Proc) -> Option<i64> {
-    // SAFETY: sysconf reads a constant.
-    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    age_from(
-        &std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?,
-        p.start,
-        hz,
-    )
-}
-
-/// Seconds since a process that started `start` ticks after boot, from `/proc/uptime`'s text.
-fn age_from(uptime: &str, start: u64, hz: u64) -> Option<i64> {
-    let up = uptime.split_whitespace().next()?.parse::<f64>().ok()? as i64;
-    Some((up - i64::try_from(start.checked_div(hz)?).ok()?).max(0))
+    spira_config::proc_table::age_secs(p.start)
 }
 
 /// Whether the reading shows a new process, or output from one that was there before.
@@ -1686,32 +1680,13 @@ mod tests {
         }
     }
 
-    #[test_id(t09i5ag)]
-    #[test]
-    fn an_age_is_uptime_less_the_start_and_unreadable_uptime_is_no_age() {
-        assert_eq!(age_from("5000.75 9000.00\n", 200_000, 100), Some(3000));
-        assert_eq!(
-            age_from("10.00 1.00", 200_000, 100),
-            Some(0),
-            "a start after the reading"
-        );
-        assert_eq!(age_from("", 200_000, 100), None);
-        assert_eq!(age_from("5000.75", 200_000, 0), None);
-    }
-
     #[test_id(tds2j1d)]
     #[test]
     fn the_proc_reader_sees_this_process_write_and_keeps_its_start() {
         let pid = std::process::id();
+        let dir = testkit::TempDir::new("proc-write");
         let before = read_proc(pid).unwrap();
-        std::io::Write::write_all(
-            &mut std::fs::OpenOptions::new()
-                .write(true)
-                .open(system_paths::DEV_NULL)
-                .unwrap(),
-            &[0u8; 4096],
-        )
-        .unwrap();
+        std::fs::write(dir.join("written"), [0u8; 4096]).unwrap();
         let after = read_proc(pid).unwrap();
         assert!(
             after.wchar.unwrap() >= before.wchar.unwrap() + 4096,

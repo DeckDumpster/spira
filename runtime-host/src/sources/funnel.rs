@@ -127,7 +127,7 @@ impl Source for Funnel {
             let Some(socket) = self.socket.clone() else {
                 return tx.closed().await;
             };
-            let watch = super::watch::platform().ok();
+            let watch = super::watch::platform();
             follow(
                 LocalApi::new(socket, self.funnel_port, self.hook_port, self.io, watch),
                 tx,
@@ -304,11 +304,12 @@ impl LocalApi {
         funnel_port: u16,
         hook_port: u16,
         io: Duration,
-        mut watch: Option<Box<dyn Watch>>,
+        watch: Result<Box<dyn Watch>, String>,
     ) -> Self {
-        let mut unwatched = watch
-            .is_none()
-            .then(|| "this host has no directory watch".to_string());
+        let (mut watch, mut unwatched) = match watch {
+            Ok(watch) => (Some(watch), None),
+            Err(why) => (None, Some(why)),
+        };
         if let (Some(w), Some(dir)) = (watch.as_mut(), socket.parent()) {
             if let Err(e) = w.add_all(dir) {
                 unwatched = Some(e);
@@ -517,7 +518,13 @@ mod tests {
     }
 
     async fn heard_once(socket: PathBuf) -> FunnelState {
-        let mut api = LocalApi::new(socket, 8443, 8123, Duration::from_secs(5), None);
+        let mut api = LocalApi::new(
+            socket,
+            8443,
+            8123,
+            Duration::from_secs(5),
+            Err("unwatched".into()),
+        );
         api.heard().await
     }
 

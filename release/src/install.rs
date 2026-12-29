@@ -31,6 +31,14 @@ pub trait Unpack {
     fn peek_manifest(&self, tarball: &Path) -> Option<String>;
 }
 
+/// The one directory a release tarball holds, which it is named for. Members are asked for by
+/// whole name: tars differ on wildcards, and the first install has only the host's own.
+fn top_of(tarball: &Path) -> String {
+    let base = tarball.file_name().unwrap_or_default().to_string_lossy();
+    let stem = base.strip_suffix(".tar.gz").or(base.strip_suffix(".tgz"));
+    stem.unwrap_or(&base).to_string()
+}
+
 pub struct RealUnpack;
 
 impl Unpack for RealUnpack {
@@ -55,7 +63,7 @@ impl Unpack for RealUnpack {
         let out = Command::new("tar")
             .arg("-xzOf")
             .arg(tarball)
-            .args(["--wildcards", "--no-wildcards-match-slash", "*/MANIFEST"])
+            .arg(format!("{}/MANIFEST", top_of(tarball)))
             .counted()
             .output()
             .ok()?;
@@ -85,12 +93,7 @@ pub fn tarball_home(tarball: &Path) -> Result<(Scratch, PathBuf), String> {
         .arg(tarball)
         .arg("-C")
         .arg(&scratch.0)
-        .args([
-            "--wildcards",
-            "*/spira/conf.d/*",
-            "*/spira/conf.toml.d/*",
-            "*/spira/runes/*",
-        ])
+        .args(["conf.d", "conf.toml.d", "runes"].map(|d| format!("{}/spira/{d}", top_of(tarball))))
         .counted()
         .status()
         .map_err(|e| format!("cannot run tar: {e}"))?;

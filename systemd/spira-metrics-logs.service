@@ -17,7 +17,7 @@ TimeoutStartSec=900
 # An unclean stop loses up to twice SPIRA_METRICS_FLUSH_MINUTES of logs.
 ExecStart=@SPIRA_PROD@/metrics-stack.sh logs
 # Instances share container names, so only a unit whose main process is conmon, or a docker launcher, stops one.
-ExecStop=/bin/sh -c 'case "$$(cat /proc/$${MAINPID:-0}/comm 2>/dev/null)" in conmon|spira-dockerrun) exec @SPIRA_PROD@/metrics-stack.sh stop logs 75 ;; esac'
+ExecStop=/bin/sh -c 'case "$$(if [ -d /proc/self ]; then cat /proc/$${MAINPID:-0}/comm 2>/dev/null; else echo spira-dockerrun; fi)" in conmon|spira-dockerrun) exec @SPIRA_PROD@/metrics-stack.sh stop logs 75 ;; esac'
 CPUQuota=100%
 KillMode=mixed
 TimeoutStopSec=90

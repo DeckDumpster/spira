@@ -1,6 +1,7 @@
 //! Space actually available to this user on a path: the smaller of the filesystem's free
 //! space and the user's quota headroom. A per-user quota binds before statvfs does.
 
+#[cfg(target_os = "linux")]
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
@@ -26,6 +27,12 @@ pub fn statvfs_mib(p: &Path) -> Option<u64> {
 
 /// The calling user's block quota on `p`'s filesystem, via quotactl_fd (Linux 5.14+, the only
 /// call that reaches a tmpfs quota). None: no quota, unsupported, or unreadable.
+#[cfg(not(target_os = "linux"))]
+pub fn user_quota(_: &Path) -> Option<Quota> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 pub fn user_quota(p: &Path) -> Option<Quota> {
     #[repr(C)]
     #[derive(Default)]

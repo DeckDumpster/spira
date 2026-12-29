@@ -1,0 +1,14 @@
+# The one item's pass is recorded with no answer, and nothing else moves to wake the sift.
+id = "tq96s0a"
+driver = "loop"
+until = 14400000
+goal = "sp-a:LANDED"
+
+[[bead]]
+id = "sp-a"
+at = 30000
+
+[[fail]]
+on = "sift.record_pass"
+at = 120000
+failure = "no-answer"

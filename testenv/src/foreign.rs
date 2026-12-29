@@ -5,9 +5,7 @@
 //! code it tests.
 
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -429,9 +427,9 @@ const PUBLISH_ATTEMPTS: u32 = 20;
 pub const DEFAULT_CAP: u64 = 900;
 
 /// A repository's warm build state on the host, kept between runs: cargo's target dir and
-/// registry. A testenv run never builds in the warm target and never copies it: the target is
-/// mounted as an overlay lower layer and the run writes to its own upper layer, whose files the
-/// merge moves into the warm target only when the run passes. The lock is shared for the life of a run and
+/// registry. A testenv run never builds in the warm target and never copies its data: the target is
+/// mounted as an overlay lower layer ([`Overlay`] says what a Mac does instead) and the run writes
+/// to its own upper layer, whose files the merge moves into the warm target only when the run passes. The lock is shared for the life of a run and
 /// exclusive to write the target, so runs overlap and only a writer waits for them to finish.
 /// The other writer is a round-vm host round, which builds in the target directly under the
 /// exclusive lock, so the target also holds what a red or stopped round compiled.
@@ -761,18 +759,20 @@ impl Cache {
                 self.remove(&run);
             }
         }
-        if std::fs::create_dir_all(&upper).is_err() || std::fs::create_dir_all(&work).is_err() {
+        let overlay = Overlay {
+            lower: self.dir.join("target"),
+            upper,
+            work,
+            ctr: CACHE_TARGET.into(),
+        };
+        if let Err(e) = overlay.lay() {
+            log(&format!("{cname}: cannot make its layer: {e}"));
             self.remove(&run);
             return Err("cache-dir");
         }
         Ok(Attached {
             _shared: shared,
-            overlay: Overlay {
-                lower: self.dir.join("target"),
-                upper,
-                work,
-                ctr: CACHE_TARGET.into(),
-            },
+            overlay,
             waited,
         })
     }
@@ -866,10 +866,20 @@ fn move_into(from: &Path, to: &Path) -> Result<(), (PathBuf, std::io::Error)> {
     Ok(())
 }
 
+/// Only Linux's overlay leaves attributes to strip.
+#[cfg(not(target_os = "linux"))]
+fn strip_xattrs(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Removes every extended attribute of `path` itself but the host's `security.*` labels, which
 /// an unprivileged process may not remove: a rootless overlay may leave
 /// `user.overlay.*` on a file it copied up, which must not reach the next run's lower layer.
+#[cfg(target_os = "linux")]
 fn strip_xattrs(path: &Path) -> std::io::Result<()> {
+    use std::ffi::{CStr, CString};
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+
     let c = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: a NUL-terminated path; a zero size only asks for the length.
     let size = unsafe { libc::llistxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
@@ -1389,6 +1399,10 @@ mod tests {
     }
 
     use super::*;
+    use std::ffi::CStr;
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(not(target_os = "macos"))]
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
     fn run_dir_in(root: &Path, name: &str) -> PathBuf {
         let d = root.join("repo/runs").join(name);
@@ -1848,13 +1862,26 @@ mod tests {
         assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn c_path(p: &Path) -> CString {
         CString::new(p.as_os_str().as_bytes()).unwrap()
     }
 
     const PLANTED: &CStr = c"user.t";
 
+    /// `strip_xattrs` has nothing to do on a Mac, so there is nothing to plant.
+    #[cfg(target_os = "macos")]
+    fn set_user_xattr(_: &Path) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn planted_xattr_errno(_: &Path) -> Option<i32> {
+        None
+    }
+
     /// False when the temp filesystem refuses user xattrs.
+    #[cfg(not(target_os = "macos"))]
     fn set_user_xattr(p: &Path) -> bool {
         // SAFETY: NUL-terminated strings and a value of the stated length.
         unsafe {
@@ -1869,6 +1896,7 @@ mod tests {
     }
 
     /// Why reading the planted key failed; `None` when the file still carries it.
+    #[cfg(not(target_os = "macos"))]
     fn planted_xattr_errno(p: &Path) -> Option<i32> {
         let (path, none) = (c_path(p), std::ptr::null_mut());
         // SAFETY: NUL-terminated strings; a size query writes nothing.
@@ -1907,7 +1935,9 @@ mod tests {
         std::os::unix::fs::symlink("a.o", upper.join("deps/link")).unwrap();
         std::fs::write(target.join("deps/a.o"), "old").unwrap();
         std::fs::write(target.join("deps/gone.o"), "kept").unwrap();
-        // The kernel lets anyone make the 0:0 device, which is what an overlay whiteout is.
+        // The kernel lets anyone make the 0:0 device, which is what an overlay whiteout is; macOS has
+        // neither.
+        #[cfg(target_os = "linux")]
         // SAFETY: a NUL-terminated path.
         assert_eq!(
             unsafe {

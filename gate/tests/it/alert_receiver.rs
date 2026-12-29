@@ -14,7 +14,7 @@ fn posts_that_arrive_together_are_all_taken_and_each_stays_one_whole_line() {
     let dir = TempDir::new("alert-receiver");
     // Copied by another process, so no fork in this one carries a write descriptor on what is run.
     let (written, binary) = (dir.join("written"), dir.join("stand-in"));
-    std::fs::write(&written, gate::alert_drill::RECEIVER).unwrap();
+    std::fs::write(&written, gate::alert_drill::RECEIVER_HERE).unwrap();
     let copied = Command::new("install")
         .args(["-m", "755"])
         .args([&written, &binary])

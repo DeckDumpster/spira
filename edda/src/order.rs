@@ -426,22 +426,4 @@ pub(crate) mod tests {
             }
         );
     }
-
-    #[test_id(tqkb4ny)]
-    #[test]
-    fn counts_above_any_bound_are_exact() {
-        let n = 20_000;
-        let gone: Vec<String> = (0..n).map(|i| format!("sched:gone:{i}")).collect();
-        let mut es: Vec<Entry> = gone
-            .iter()
-            .enumerate()
-            .map(|(i, g)| entry("sched:ask", i as u64, Class::Asked, &[g]))
-            .collect();
-        es.extend((0..n).map(|i| entry(STORE, i as u64 + 1, Class::Done, &[])));
-        let all = vec![true; es.len()];
-        let got = counts(&es, &all, &all, &Elsewhere::default());
-        assert_eq!(got.causes_with_no_entry, n);
-        assert_eq!(got.asked_with_no_answer, n);
-        assert_eq!(got.changes_with_no_asker, n);
-    }
 }

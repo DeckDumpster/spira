@@ -178,6 +178,55 @@ pub struct Overlay {
     pub ctr: String,
 }
 
+/// A run's writable layer over `lower`. A Mac shares its folders with the containers' Linux VM
+/// over a filesystem that cannot hold an overlay's upper layer: the kernel mounts such an overlay
+/// read-only. There the layer is a copy-on-write clone of `lower`, mounted as it is.
+impl Overlay {
+    /// Makes the layers a run writes to; an upper layer already there is kept as it stands.
+    pub fn lay(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if !self.upper.exists() {
+            if let Some(dir) = self.upper.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            clone_tree(&self.lower, &self.upper)?;
+        }
+        std::fs::create_dir_all(&self.upper)?;
+        std::fs::create_dir_all(&self.work)
+    }
+
+    /// What podman's `-v` is given.
+    #[cfg(not(target_os = "macos"))]
+    fn volume(&self) -> String {
+        format!(
+            "{}:{}:O,upperdir={},workdir={}",
+            self.lower.display(),
+            self.ctr,
+            self.upper.display(),
+            self.work.display()
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn volume(&self) -> String {
+        format!("{}:{}:z", self.upper.display(), self.ctr)
+    }
+}
+
+/// Clones the tree `from` to `to`, which must not exist: the files share their blocks until one
+/// side is written, and keep the modification times cargo judges freshness by.
+#[cfg(target_os = "macos")]
+fn clone_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: both strings are NUL-terminated.
+    match unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
 pub use spira_config::check_policy::OFFLINE_FLAGS;
 use spira_config::check_policy::{NEVER_PULL, PODMAN_NO_PROXY};
 pub const PIDS_LIMIT_FLAG: &str = "--pids-limit";
@@ -236,13 +285,7 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     }
     for o in req.overlay_mounts() {
         a.push("-v".into());
-        a.push(format!(
-            "{}:{}:O,upperdir={},workdir={}",
-            o.lower.display(),
-            o.ctr,
-            o.upper.display(),
-            o.work.display()
-        ));
+        a.push(o.volume());
     }
     if let Some(c) = &req.cpus {
         a.push("--cpus".into());
@@ -421,6 +464,11 @@ pub(crate) fn tree_remover_through(
         if !run.exists() {
             return true;
         }
+        if cfg!(target_os = "macos") {
+            open_folders(run);
+            let _ = fs::remove_dir_all(run);
+            return !run.exists();
+        }
         // batch-job: removing a multi-gigabyte run directory takes as long as its size
         match podman() {
             Ok(mut c) => {
@@ -430,6 +478,19 @@ pub(crate) fn tree_remover_through(
         }
         !run.exists()
     })
+}
+
+/// Gives the owner every folder under `dir`. A Mac's containers run in a virtual machine, so what
+/// they write there is the caller's own, but overlayfs leaves its work folder closed to everyone.
+fn open_folders(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        // Not followed: a link's target is not this tree's.
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            open_folders(&entry.path());
+        }
+    }
 }
 
 /// The run-directory remover of the backend the config file selects.
@@ -479,6 +540,7 @@ fn live_deadline(
 /// Run `cmd` with stdout+stderr into `out` (created), bounded by `timeout` and `deadline`;
 /// SIGTERM then, 10 s later, SIGKILL on expiry (rc 124), on the deadline (rc
 /// [`RC_DEADLINE`]; the timeout wins a tie) or on cancellation (rc 130).
+/// A program that cannot be started is [`RC_BACKEND`], never a code a test could have given.
 pub fn run_bounded(
     cmd: Command,
     out: &Path,
@@ -499,13 +561,18 @@ fn run_bounded_live(
         Ok(f) => f,
         Err(_) => return 127,
     };
-    let Ok(err) = file.try_clone() else {
+    let (Ok(err), Ok(mut said)) = (file.try_clone(), file.try_clone()) else {
         return 127;
     };
     cmd.stdin(Stdio::null()).stdout(file).stderr(err);
     let mut child = match cmd.counted().spawn() {
         Ok(c) => c,
-        Err(_) => return 127,
+        Err(e) => {
+            let program = cmd.get_program().to_string_lossy();
+            use std::io::Write as _;
+            let _ = writeln!(said, "testenv: cannot start {program}: {e}");
+            return RC_BACKEND;
+        }
     };
     let start = Instant::now();
     let mut killed: Option<(i32, Instant)> = None;
@@ -941,8 +1008,7 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
     {
         Ok(r) => r,
         Err(e) => {
-            // SAFETY: signalling the process group of a child we spawned.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = spira_provider_sdk::process::kill_group(child.id() as i32);
             let _ = child.wait();
             return ExecOutcome {
                 rc: 127,
@@ -957,8 +1023,7 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
             Err(_) => break 127,
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // SAFETY: signalling the process group of a child we spawned.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = spira_provider_sdk::process::kill_group(child.id() as i32);
             let _ = child.wait();
             break RC_DEADLINE;
         }
@@ -978,6 +1043,44 @@ mod tests {
             .find(|(k, _)| *k == "TMPDIR")
             .and_then(|(_, v)| v)
             .map(std::path::PathBuf::from)
+    }
+
+    #[test_id(t0rfbce)]
+    #[test]
+    fn a_container_program_that_is_not_there_is_the_backends_fault_and_the_log_names_it() {
+        let root = testkit::TempDir::new("no-client");
+        let out = root.join("log");
+        let absent = std::process::Command::new(root.join("podman"));
+        assert_eq!(
+            super::run_bounded(absent, &out, None, None),
+            super::RC_BACKEND
+        );
+        let log = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            log.contains("cannot start") && log.contains("podman"),
+            "{log}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test_id(tgfhplb)]
+    #[test]
+    fn a_mac_removes_a_closed_overlay_work_folder_without_podman_and_follows_no_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = testkit::TempDir::new("closed-work");
+        let (run, outside) = (root.join("run"), root.join("outside"));
+        let closed = run.join("work/work");
+        std::fs::create_dir_all(closed.join("inner")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::set_permissions(&outside, PermissionsExt::from_mode(0o500)).unwrap();
+        std::os::unix::fs::symlink(&outside, run.join("link")).unwrap();
+        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+        let remove = super::tree_remover_through(|| panic!("a Mac's podman has no unshare"));
+        assert!(remove(&run));
+        assert_eq!(
+            std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+            0o500
+        );
     }
 
     #[test_id(th30drm)]
@@ -1075,6 +1178,43 @@ mod tests {
         .contains(&"--rootfs".into()));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test_id(tavw6rb)]
+    #[test]
+    fn a_mac_run_writes_to_its_own_clone_of_the_lower_layer_and_a_second_call_keeps_it() {
+        let dir = testkit::TempDir::new("overlay-clone");
+        let o = Overlay {
+            lower: dir.join("target"),
+            upper: dir.join("runs/c/upper"),
+            work: dir.join("runs/c/work"),
+            ctr: "c".into(),
+        };
+        std::fs::create_dir_all(o.lower.join("deps")).unwrap();
+        let built = o.lower.join("deps/a.o");
+        std::fs::write(&built, "warm").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&built)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        o.lay().unwrap();
+        let cloned = o.upper.join("deps/a.o");
+        assert_eq!(std::fs::read_to_string(&cloned).unwrap(), "warm");
+        assert_eq!(
+            cloned.metadata().unwrap().modified().unwrap(),
+            old,
+            "cargo judges freshness by it"
+        );
+        std::fs::write(&cloned, "the run's").unwrap();
+        assert_eq!(std::fs::read_to_string(&built).unwrap(), "warm");
+
+        o.lay().unwrap();
+        assert_eq!(std::fs::read_to_string(&cloned).unwrap(), "the run's");
+    }
+
     #[test_id(tlxs0hc)]
     #[test]
     fn an_overlay_volume_names_its_own_layers() {
@@ -1103,7 +1243,11 @@ mod tests {
             rootfs: false,
             tmpfs: Vec::new(),
         };
-        assert!(podman_run_args(&req).contains(&"l:c:O,upperdir=u,workdir=k".to_string()));
+        #[cfg(not(target_os = "macos"))]
+        let volume = "l:c:O,upperdir=u,workdir=k";
+        #[cfg(target_os = "macos")]
+        let volume = "u:c:z";
+        assert!(podman_run_args(&req).contains(&volume.to_string()));
         let a = podman_run_args(&req);
         let i = a.iter().position(|x| x == "--cpus").expect("--cpus passed");
         assert_eq!(a[i + 1], "1.5");

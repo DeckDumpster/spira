@@ -18,7 +18,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: (((time() - ((((max by (repo, edge, item) (last_over_time(spira_lifecycle_wait_since[2m])) + 0) > 0) >= on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or (((max by (repo, edge, item) (last_over_time(spira_lifecycle_wait_since[2m])) + 0) > 0) * 0 + on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or ((max by (repo, edge, item) (last_over_time(spira_lifecycle_wait_since[2m])) + 0) > 0))) unless on (repo) (max by (repo) (last_over_time(spira_lane_stopped{lane=~"land|rounds|pr"}[5m])) == 1)) > on (edge) group_left () (label_replace(vector(${SPIRA_TRANSITIONS_CUT_BOUND}), "edge", "SUBMITTED→CERTIFIED", "", "") or label_replace(vector(${SPIRA_TRANSITIONS_CUT_BOUND}), "edge", "CERTIFIED→IN_DELIVERY", "", "") or label_replace(vector(${SPIRA_TRANSITIONS_PR_BOUND}), "edge", "SUBMITTED→LANDED", "", ""))) unless on (repo, item) (last_over_time(spira_lifecycle_prerequisite_live[2m]) == 1) unless on (repo, edge) label_replace((max by (repo) (last_over_time(spira_lifecycle_rounds_open[2m])) >= ${SPIRA_ROUND_MAX_OPEN}) > 0, "edge", "CERTIFIED→IN_DELIVERY", "", "")
+              expr: (((time() - ((((max by (repo, edge, item, round) (last_over_time(spira_lifecycle_wait_since[2m])) + 0) > 0) >= on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or (((max by (repo, edge, item, round) (last_over_time(spira_lifecycle_wait_since[2m])) + 0) > 0) * 0 + on (repo) group_left () max by (repo) (last_over_time(spira_lane_resumed_at[5m]))) or ((max by (repo, edge, item, round) (last_over_time(spira_lifecycle_wait_since[2m])) + 0) > 0))) unless on (repo) (max by (repo) (last_over_time(spira_lane_stopped{lane=~"land|rounds|pr"}[5m])) == 1)) > on (edge) group_left () (label_replace(vector(${SPIRA_TRANSITIONS_CUT_BOUND}), "edge", "SUBMITTED→CERTIFIED", "", "") or label_replace(vector(${SPIRA_TRANSITIONS_CUT_BOUND}), "edge", "CERTIFIED→IN_DELIVERY", "", "") or label_replace(vector(${SPIRA_TRANSITIONS_PR_BOUND}), "edge", "SUBMITTED→LANDED", "", ""))) unless on (repo, item) (last_over_time(spira_lifecycle_prerequisite_live[2m]) == 1) unless on (repo, item) ((last_over_time(spira_lifecycle_gave_way[2m]) > 0) <= ${SPIRA_TRANSITIONS_GAVE_WAY_MAX}) unless on (repo, edge) label_replace((max by (repo) (last_over_time(spira_lifecycle_rounds_open[2m])) >= ${SPIRA_ROUND_MAX_OPEN}) > 0, "edge", "CERTIFIED→IN_DELIVERY", "", "")
           - refId: C
             datasourceUid: __expr__
             model:
@@ -32,7 +32,7 @@ groups:
           spira_rule: spira-lifecycle-edge-stalled
           spira_escalate_after: 1h
         annotations:
-          summary: '{{ $labels.item }} in {{ $labels.repo }} has waited on {{ $labels.edge }} for {{ printf "%.0f" $values.A.Value }}s with nothing in the store explaining it'
+          summary: '{{ $labels.item }} in {{ $labels.repo }} has waited on {{ $labels.edge }} for {{ printf "%.0f" $values.A.Value }}s{{ if $labels.round }} after its gate gave way to round {{ $labels.round }}{{ else }} with nothing in the store explaining it{{ end }}'
           runbook: sop-alarm-lifecycle-edge-stalled
       - uid: spira-lifecycle-edge-stalled-no-series
         title: Nothing says what is waiting

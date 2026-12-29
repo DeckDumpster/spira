@@ -52,8 +52,10 @@ heartbeat_seconds = 30
 # "<name>:<sign-in>" in its sign_ins; the sign-in is the podman volume or host directory that is the
 # tool's HOME. `ask_mode` is the session mode in which the tool asks before acting; `signed_in` is the
 # file its login writes there; `left_out_repos` names repositories whose items never run on it;
-# `addresses` is every host:port the box opens. `usage_command` prints the account's remaining usage as JSON;
-# it is run at most once per `usage_window_secs` (60), when a session is given out or one on the tool ends.
+# `addresses` is every host:port the box opens. `usage_command` prints the account's remaining usage as JSON and
+# is required of every tool a rune lists in `sign_ins`; it runs inside the tool's box, on its sign-in,
+# at most once per `usage_window_secs` (60) however many sessions start. A box that finds the quota used
+# up, or the usage unreadable, starts no session and the item goes straight back.
 # `quota_window_secs` (18000) is how long a quota the tool reports used up lasts when its message gives no reset time.
 # [tool.agy]
 # command = ["agy", "acp"]
@@ -62,3 +64,4 @@ heartbeat_seconds = 30
 # hook = "agy"               # agy reads without asking: its own hook puts each call to the fences
 # addresses = ["agy.example.com:443"]
 # dirs = ["/opt/agy"]
+# usage_command = ["agy", "usage", "--json"]

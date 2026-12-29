@@ -8,13 +8,9 @@ use std::process::Command;
 
 use crate::schema::ProcId;
 
-/// Start time of `pid` (field 22 of /proc/<pid>/stat), or None if it does not exist.
+/// [`spira_config::proc_table::Info::start`] of `pid`, or None if it does not exist.
 pub fn start_time(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    // comm (field 2) may contain spaces and parentheses; everything after the LAST ')' is
-    // fields 3.. separated by single spaces.
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19)?.parse().ok()
+    spira_config::proc_table::info(pid).map(|i| i.start)
 }
 
 impl ProcId {

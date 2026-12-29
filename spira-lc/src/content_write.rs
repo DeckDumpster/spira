@@ -972,6 +972,24 @@ fn priority_of(text: &str) -> Option<u8> {
     digits.parse().ok().filter(|p| *p <= 4)
 }
 
+const TITLE_MAX: usize = 500;
+
+/// The argument of a `create` that this writer does not serve, when it is one.
+pub(crate) fn create_refusal(args: &[String]) -> Option<String> {
+    if args.first().map(String::as_str) != Some("create") {
+        return None;
+    }
+    let title = match args.get(1).map(String::as_str) {
+        Some(t) if !t.starts_with('-') => Some(t),
+        _ => args
+            .iter()
+            .position(|a| a == "--title")
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str),
+    }?;
+    (title.len() > TITLE_MAX).then(|| format!("title is {} bytes, over {TITLE_MAX}", title.len()))
+}
+
 /// The `create` the filing flags describe; `None` for any flag, value or combination this
 /// port does not make exactly as bd does.
 fn create_spec(args: &[&str], body: Option<&str>) -> Option<Create> {
@@ -1069,7 +1087,7 @@ fn create_spec(args: &[&str], body: Option<&str>) -> Option<Create> {
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty() && seen.insert(l.clone()))
         .collect();
-    let bounded = c.title.len() <= 500
+    let bounded = c.title.len() <= TITLE_MAX
         && c.labels.iter().all(|l| l.chars().count() <= 255)
         && c.assignee.chars().count() <= 255;
     let consistent = c.id.is_none() || c.parent.is_none();
@@ -1103,6 +1121,9 @@ pub enum Fail {
     Conflict,
     /// A statement was refused for want of a privilege (MySQL 1142); carries Dolt's text.
     Denied(String),
+    /// The connection ended under the statement: a transaction not yet committed is rolled back
+    /// with it, and a COMMIT's outcome is unknown.
+    Lost(String),
     Other(String),
 }
 
@@ -1191,7 +1212,7 @@ pub fn apply(what: &str, script: &[String], tx: &mut dyn Tx) -> Result<(), Strin
             }
             other => other.map_err(|f| format!("{f:?}")),
         },
-        Err(Fail::Other(e) | Fail::Denied(e)) => Err(e),
+        Err(Fail::Other(e) | Fail::Denied(e) | Fail::Lost(e)) => Err(e),
         Ok(()) => Ok(()),
     }
 }

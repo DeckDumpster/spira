@@ -1,6 +1,8 @@
 //! The count over real processes: each program is started as a caller starts it and is read back
 //! from `/proc`. Only the kernel's notice of its exec and exit is stood in for.
 
+#![cfg(target_os = "linux")]
+
 #[macro_use]
 extern crate spira_test_id;
 

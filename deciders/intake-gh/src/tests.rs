@@ -125,15 +125,15 @@ fn observed(carry: &Carry, s: &Snapshot) -> Decision<Carry> {
     turn_with(event, carry, NOW_MS, Ok(&Facts::default()), &[])
 }
 
-fn refs_fact(rows: serde_json::Value) -> Facts {
+fn rows_fact(rows: serde_json::Value) -> Facts {
     Facts {
-        reads: [(REFS.to_string(), serde_json::json!({ "items": rows }).to_string())].into(),
+        reads: [(LIFECYCLE.to_string(), rows.to_string())].into(),
         ..Facts::default()
     }
 }
 
 fn woke(carry: &Carry, delivered: &[&str]) -> Decision<Carry> {
-    turn_with(Event::Woke, carry, NOW_MS, Ok(&refs_fact(serde_json::json!([]))), delivered)
+    turn_with(Event::Woke, carry, NOW_MS, Ok(&Facts::default()), delivered)
 }
 
 fn requests(d: &Decision<Carry>) -> Vec<&Request> {
@@ -183,17 +183,13 @@ fn held_lines(d: &Decision<Carry>) -> Vec<(String, String)> {
 
 #[test_id(txgavwg)]
 #[test]
-fn a_wake_asks_the_observe_for_the_carry_the_config_and_the_refs_the_store_holds() {
-    let rows = serde_json::json!([
-        {"id": "b-1", "external_ref": "github:org/repo#1", "labels": ["l"]},
-        {"id": "b-2", "external_ref": "github-untrusted:org/repo#2", "labels": []},
-        {"id": "b-3", "external_ref": "github-other:org/repo#3", "labels": []},
-    ]);
+fn a_wake_asks_the_observe_for_the_carry_the_config_and_the_rows_read() {
+    let rows = serde_json::json!([{"bead_id": "b-1", "state": "LANDED", "updated_at": "200"}]);
     let carry = Carry {
         open: BTreeMap::from([(SLUG.to_string(), vec![1])]),
         ..seen(&[1])
     };
-    let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&refs_fact(rows)), &["forge:issue:org/repo"]);
+    let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&rows_fact(rows)), &["forge:issue:org/repo"]);
     let Effect::Probe(p) = &d.effects[0] else {
         panic!("{:?}", d.effects)
     };
@@ -203,45 +199,25 @@ fn a_wake_asks_the_observe_for_the_carry_the_config_and_the_refs_the_store_holds
     assert_eq!((asked.seen, asked.open), (carry.seen.clone(), carry.open.clone()));
     assert!(asked.offline && !asked.catch_up);
     assert_eq!(asked.delivered, BTreeSet::from(["org/repo".to_string()]));
-    let held: Vec<_> = asked.refs.iter().map(|r| (r.id.as_str(), r.ext_ref.as_str())).collect();
-    assert_eq!(
-        held,
-        [("b-1", "github:org/repo#1"), ("b-2", "github-untrusted:org/repo#2")]
-    );
+    assert_eq!(asked.rows, [("b-1".to_string(), "LANDED".to_string(), 200)]);
     let asking = Carry { reading: Some(NOW_MS), ..carry };
     assert_eq!((d.carry, d.next_wake_ms), (asking, None));
 }
 
 #[test_id(t4cfxp8)]
 #[test]
-fn the_ref_read_asks_the_store_for_every_github_ref_and_nothing_else() {
+fn no_listing_of_the_stores_items_is_declared_and_the_wakes_that_are_no_store_change_are() {
     let asks = Decide::default().asks;
-    let Ask::Read { fact, argv } = &asks[0] else {
+    let [Ask::Read { fact, argv }] = &asks[..] else {
         panic!("{asks:?}")
     };
-    assert_eq!(fact, REFS);
+    assert_eq!(fact, LIFECYCLE);
+    assert_eq!(argv[0], decider::Arg::text("list"));
+    assert_eq!(Decide::TOPICS, ["world/state"]);
     assert_eq!(
-        argv,
-        &["plan", "items", "--external-prefix", "github", "--full"].map(decider::Arg::text)
+        Decide::WATCHES,
+        [Watch::File(Root::Run, STARTED_FILE), Watch::RepoMap, Watch::ConfigLayers]
     );
-    assert_eq!(asks.len(), 2);
-}
-
-#[test_id(tu71v0e)]
-#[test]
-fn a_wake_whose_facts_did_not_arrive_asks_nothing_and_arms_a_retry() {
-    let carry = seen(&[1]);
-    let d = turn_with(Event::Woke, &carry, NOW_MS, Err("the store is down"), &[]);
-    assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS));
-    assert_eq!(d.carry.look_at, d.next_wake_ms, "a read is owed");
-    let unreadable = Facts {
-        reads: [(REFS.to_string(), "not json".to_string())].into(),
-        ..Facts::default()
-    };
-    let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&unreadable), &[]);
-    assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS));
 }
 
 #[test_id(tfluuqf)]
@@ -267,7 +243,7 @@ fn a_wake_reads_whole_only_on_a_due_reached_and_a_delivery_reads_the_repository_
     let armed = observed(&Carry::default(), &rate_limited(NOW + 90)).carry;
     let due = armed.look_at.expect("the reset is armed");
     let at = |now| {
-        turn_with(Event::Woke, &armed, now, Ok(&refs_fact(serde_json::json!([]))), &["store:*"])
+        turn_with(Event::Woke, &armed, now, Ok(&Facts::default()), &["store:*"])
     };
     assert!(asked(at(due - 1)));
     assert!(!asked(at(due)));
@@ -283,7 +259,7 @@ fn a_read_the_observe_owes_is_asked_once_by_its_own_due_and_not_again_while_that
     assert_eq!((armed.carry.owed_at, due), (Some(NOW_MS + 1), NOW_MS + 1));
 
     let at = |carry: &Carry, now| {
-        turn_with(Event::Woke, carry, now, Ok(&refs_fact(serde_json::json!([]))), &["store:*"])
+        turn_with(Event::Woke, carry, now, Ok(&Facts::default()), &["store:*"])
     };
     let asked = |d: &Decision<Carry>| -> ObserveIn {
         let Effect::Probe(p) = &d.effects[0] else { panic!("{:?}", d.effects) };
@@ -306,8 +282,7 @@ fn a_read_the_observe_owes_is_asked_once_by_its_own_due_and_not_again_while_that
 }
 
 fn woke_at(carry: &Carry, now_ms: u64) -> Decision<Carry> {
-    let facts = refs_fact(serde_json::json!([]));
-    turn_with(Event::Woke, carry, now_ms, Ok(&facts), &["store:*"])
+    turn_with(Event::Woke, carry, now_ms, Ok(&Facts::default()), &["store:*"])
 }
 
 fn asked_by(d: &Decision<Carry>) -> (ObserveIn, String) {
@@ -748,12 +723,6 @@ fn a_reopened_issue_whose_beads_have_settled_is_filed_again_naming_the_earlier_b
     assert_eq!(d.carry.filing[SLUG], [9]);
 }
 
-fn facts_of(refs: serde_json::Value, rows: serde_json::Value) -> Facts {
-    let mut facts = refs_fact(refs);
-    facts.reads.insert(LIFECYCLE.to_string(), rows.to_string());
-    facts
-}
-
 fn reopened_nine() -> (Snapshot, Reopened) {
     let mut i = issue(9);
     i.reopened = true;
@@ -770,13 +739,6 @@ fn reopened_nine() -> (Snapshot, Reopened) {
         comments: vec![],
     };
     (s, reopen)
-}
-
-fn both_beads() -> serde_json::Value {
-    serde_json::json!([
-        {"id": "b-9", "external_ref": "github:org/repo#9", "labels": []},
-        {"id": "b-8", "external_ref": "github:org/repo#9", "labels": []},
-    ])
 }
 
 fn both_rows(state: &str) -> serde_json::Value {
@@ -800,7 +762,7 @@ fn asking(ids: &str) -> Carry {
 fn a_reopened_issue_whose_beads_are_all_terminal_in_the_declared_read_is_filed_again_oldest_first() {
     let (mut s, reopen) = reopened_nine();
     s.reopens = vec![reopen];
-    let facts = facts_of(both_beads(), both_rows("DONE"));
+    let facts = rows_fact(both_rows("DONE"));
     let d = observed_with(&asking("b-8,b-9"), &s, &facts);
     let f: Filing = act(&only(&d, FILE_WORK));
     assert_eq!(f.reopen_of, ["b-8", "b-9"]);
@@ -810,19 +772,8 @@ fn a_reopened_issue_whose_beads_are_all_terminal_in_the_declared_read_is_filed_a
 #[test_id(tc5ayi9)]
 #[test]
 fn the_turn_that_first_sees_a_reopen_names_none_to_read_files_nothing_and_asks_for_its_own_next_turn() {
-    let (s, reopen) = reopened_nine();
-    let first = turn_with(
-        Event::Woke,
-        &seen(&[9]),
-        NOW_MS,
-        Ok(&facts_of(both_beads(), serde_json::json!([]))),
-        &[],
-    );
-    let Effect::Probe(p) = &first.effects[0] else { panic!("{:?}", first.effects) };
-    assert!(serde_json::from_str::<ObserveIn>(&p.input).unwrap().settled.is_empty());
-
-    let facts = facts_of(both_beads(), serde_json::json!([]));
-    let mut s = s;
+    let (mut s, reopen) = reopened_nine();
+    let facts = rows_fact(serde_json::json!([]));
     s.reopens = vec![];
     let d = observed_with(&seen(&[9]), &s, &facts);
     assert!(names(&d).is_empty(), "{:?}", names(&d));
@@ -832,46 +783,22 @@ fn the_turn_that_first_sees_a_reopen_names_none_to_read_files_nothing_and_asks_f
     let asks = Decide::default().declares().to_vec();
     let own = serde_json::to_string(&d.carry).unwrap();
     let settled = runtime::facts::settle(&asks, Some(&own), |_| None).unwrap();
-    let decider::Ask::Read { argv, .. } = &settled.fetch[1] else { panic!("{:?}", settled.fetch) };
+    let decider::Ask::Read { argv, .. } = &settled.fetch[0] else { panic!("{:?}", settled.fetch) };
     assert_eq!(argv, &["list", "--ids", "b-8,b-9"].map(decider::Arg::text));
 
-    let facts = facts_of(both_beads(), both_rows("LANDED"));
-    let next = turn_with(Event::Woke, &d.carry, NOW_MS, Ok(&facts), &[]);
-    let Effect::Probe(p) = &next.effects[0] else { panic!("{:?}", next.effects) };
-    let named = serde_json::from_str::<ObserveIn>(&p.input).unwrap().settled;
-    assert_eq!(named, [Settled { slug: SLUG.into(), number: 9, last_write: 200 }]);
-
     s.reopens = vec![reopen];
-    let filed = observed_with(&d.carry, &s, &facts);
+    let filed = observed_with(&d.carry, &s, &rows_fact(both_rows("LANDED")));
     assert_eq!(names(&filed), [FILE_WORK]);
     assert_eq!(filed.next_wake_ms, None);
 }
 
 #[test_id(t66ilgf)]
 #[test]
-fn a_reopened_issue_with_a_bead_in_flight_in_the_declared_read_is_tracked_and_no_reopen_is_named() {
+fn a_reopened_issue_with_a_bead_in_flight_in_the_declared_read_is_tracked() {
     let (s, _) = reopened_nine();
-    let facts = facts_of(both_beads(), both_rows("WORKING"));
-    let woke = turn_with(Event::Woke, &asking("b-8,b-9"), NOW_MS, Ok(&facts), &[]);
-    let Effect::Probe(p) = &woke.effects[0] else { panic!("{:?}", woke.effects) };
-    assert!(serde_json::from_str::<ObserveIn>(&p.input).unwrap().settled.is_empty());
-    let d = observed_with(&asking("b-8,b-9"), &s, &facts);
-    assert!(!names(&d).contains(&FILE_WORK), "{:?}", names(&d));
+    let d = observed_with(&asking("b-8,b-9"), &s, &rows_fact(both_rows("WORKING")));
     assert!(names(&d).is_empty(), "{:?}", names(&d));
     assert!(d.carry.filing.get(SLUG).is_none_or(|f| f.is_empty()));
-}
-
-#[test_id(tvspvro)]
-#[test]
-fn a_reopened_issue_whose_beads_the_declared_read_covers_only_in_part_names_no_reopen() {
-    let (s, _) = reopened_nine();
-    let partly = serde_json::json!([{"bead_id": "b-9", "state": "LANDED", "updated_at": "200"}]);
-    let facts = facts_of(both_beads(), partly);
-    let woke = turn_with(Event::Woke, &asking("b-8,b-9"), NOW_MS, Ok(&facts), &[]);
-    let Effect::Probe(p) = &woke.effects[0] else { panic!("{:?}", woke.effects) };
-    assert!(serde_json::from_str::<ObserveIn>(&p.input).unwrap().settled.is_empty());
-    let d = observed_with(&asking("b-8,b-9"), &s, &facts);
-    assert!(names(&d).is_empty(), "{:?}", names(&d));
 }
 
 #[test_id(teblxil)]
@@ -882,8 +809,10 @@ fn a_failed_declared_read_leaves_the_reopen_for_a_later_turn_and_decides_the_res
     let Pages::Issues(page) = s.pages.get_mut(SLUG).unwrap() else { panic!() };
     page.push(issue(10));
     s.accept = vec![accept(10, true)];
-    let mut facts = refs_fact(both_beads());
-    facts.reads.insert(LIFECYCLE.into(), "not json".into());
+    let facts = Facts {
+        reads: [(LIFECYCLE.to_string(), "not json".to_string())].into(),
+        ..Facts::default()
+    };
     let carry = Carry { seen: BTreeMap::from([(SLUG.to_string(), vec![9])]), ..asking("b-8,b-9") };
     let d = observed_with(&carry, &s, &facts);
     let filed: Vec<_> = requests(&d).iter().filter(|r| r.name == FILE_WORK).map(|r| r.key.clone()).collect();
@@ -983,11 +912,26 @@ fn filed_answer(name: &str, ext_ref: &str, outcome: Outcome, at: u64) -> Decisio
 
 #[test_id(tc7phw7)]
 #[test]
-fn a_work_filing_that_failed_or_a_door_that_refused_is_remembered_and_arms_no_read() {
+fn a_work_filing_that_failed_or_a_door_that_refused_is_remembered_and_said_by_one_more_pass() {
     let failed = filed_answer(FILE_WORK, "github:org/repo#1", Outcome::Failed("no".into()), NOW_MS);
     let r = &failed.carry.refused["github:org/repo#1"];
     assert_eq!((r.why.as_str(), r.door, r.bead_repo.as_str()), ("no", false, "brepo"));
-    assert_eq!(failed.next_wake_ms, None);
+    assert_eq!(failed.next_wake_ms, Some(NOW_MS), "the refusal is said by a pass of its own");
+    let input = Pinned {
+        cfg: config().0,
+        act: Filing {
+            title: "t".into(),
+            ext_ref: "github:org/repo#1".into(),
+            bead_repo: "brepo".into(),
+            author: "a".into(),
+            text: "b".into(),
+            reopen_of: vec![],
+            reopen: None,
+        },
+    };
+    let again = answer(FILE_WORK, &serde_json::to_string(&input).unwrap(), Outcome::Failed("no".into()));
+    let repeated = turn_with(again, &failed.carry, NOW_MS, Ok(&Facts::default()), &[]);
+    assert_eq!(repeated.next_wake_ms, None, "one already held arms nothing");
     let door = filed_answer(
         FILE_UNTRUSTED,
         "github-untrusted:org/repo#2",
@@ -1200,18 +1144,16 @@ fn a_failing_slug_a_rate_limit_stopped_the_read_before_keeps_a_due() {
 
 #[test_id(tg3mp6a)]
 #[test]
-fn a_store_wake_between_dues_does_not_spend_a_retry_on_a_fact_that_is_still_unread() {
-    let carry = seen(&[1]);
-    let first = turn_with(Event::Woke, &carry, NOW_MS, Err("the store is down"), &[]);
-    let between = turn_with(Event::Woke, &first.carry, NOW_MS + 1, Err("the store is down"), &[]);
+fn an_offline_observe_that_fails_between_dues_does_not_spend_a_retry() {
+    let failed = |carry: &Carry, input: &str, now| {
+        let event = answer(OBSERVE, input, Outcome::Failed("the store is down".into()));
+        turn_with(event, carry, now, Ok(&Facts::default()), &[])
+    };
+    let offline = serde_json::to_string(&ObserveIn { offline: true, ..ObserveIn::default() }).unwrap();
+    let first = failed(&seen(&[1]), "", NOW_MS);
+    let between = failed(&first.carry, &offline, NOW_MS + 1);
     assert_eq!((&between.carry, between.next_wake_ms), (&first.carry, first.next_wake_ms));
-    let due = turn_with(
-        Event::Woke,
-        &first.carry,
-        NOW_MS + decider::RETRY_BASE_MS,
-        Err("the store is down"),
-        &[],
-    );
+    let due = failed(&first.carry, "", NOW_MS + decider::RETRY_BASE_MS);
     assert_eq!(due.next_wake_ms, Some(NOW_MS + 3 * decider::RETRY_BASE_MS));
 }
 
@@ -1363,3 +1305,13 @@ fn a_passed_retry_held_by_a_read_is_kept_when_an_offline_answer_moves_the_failin
     assert_eq!((d.carry.look_at, d.next_wake_ms), (retry.due, Some(NOW_MS - 5 + OBSERVE_DEADLINE_MS)));
 }
 
+
+#[test_id(tw8k3qd)]
+#[test]
+fn a_failing_read_no_longer_made_is_forgotten_by_the_next_read() {
+    let mut carry = seen(&[]);
+    let spent = Failing { count: 9, since: 1, why: "w".into(), ..Failing::default() };
+    carry.failing.insert("refs".into(), spent);
+    let d = observed(&carry, &snap(Some(ExistingIssues::File), vec![]));
+    assert!(d.carry.failing.is_empty() && d.carry.watch.held.is_empty());
+}

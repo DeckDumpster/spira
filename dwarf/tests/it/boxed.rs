@@ -12,7 +12,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use dwarf::box_review::Reviewer;
-use dwarf::boxed::{Address, BoxSpec, Builds, Declares, COMMAND_UID, NOT_SET_UP};
+use dwarf::boxed::{
+    Address, BoxSpec, Builds, Declares, UsageCheck, COMMAND_UID, NOT_SET_UP, USAGE_REFUSED,
+};
 use dwarf::session::{Launcher, RealLauncher, SessionSpec, Stop};
 use spira_store::session_door::{Binding, SessionDoor};
 use spira_test_id::test_id;
@@ -47,6 +49,7 @@ struct Rig {
     door: SessionDoor,
     seen: Seen,
     addresses: Vec<Address>,
+    usage: Option<UsageCheck>,
 }
 
 fn serve(mut client: UnixStream, seen: &Seen, repo: &Path) {
@@ -152,6 +155,7 @@ impl Rig {
             door,
             seen,
             addresses: Vec::new(),
+            usage: None,
         }
     }
 
@@ -212,6 +216,7 @@ impl Rig {
                 read_only: false,
                 reviewer: None,
                 builds: None,
+                usage: self.usage.clone(),
             }),
         }
     }
@@ -532,6 +537,56 @@ fn a_box_that_cannot_be_set_up_starts_no_tool_and_says_what_failed() {
         assert!(!log.contains("the-tool-reads"), "{log}");
         rig.assert_no_box();
         std::fs::write(rig.work.join("after"), "the tree is still the host's").unwrap();
+    }
+}
+
+#[test_id(tbx0u5e)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_box_whose_sign_in_has_no_usage_left_or_unreadable_starts_no_tool_and_says_why() {
+    require_backend();
+    use spira_config::tool_usage::Gate;
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3_600;
+    let used = format!(r#"printf '{{"five_hour":{{"utilization":1.0,"resets_at":{reset}}}}}'"#);
+    let cases = [
+        (used.as_str(), true),
+        ("echo 'Error: Please sign in' >&2; exit 1", false),
+    ];
+    for (command, spent) in cases {
+        let mut rig = Rig::new();
+        rig.usage = Some(UsageCheck {
+            dir: rig.run.join(spira_config::tool_usage::DIR),
+            source: spira_config::tool_usage::Source {
+                key: "stand:signin".into(),
+                command: vec![
+                    format!("{}/bash", system_paths::boxed::REAL_SHELLS),
+                    "-c".into(),
+                    command.into(),
+                ],
+                window_secs: 60,
+                ..Default::default()
+            },
+        });
+        let spec = rig.spec("touch ran");
+        let (rc, log, stop) = rig.launch(&spec);
+        assert_eq!(rc, USAGE_REFUSED, "{log}");
+        match (stop.usage_refusal(), spent) {
+            (Some(Gate::UsedUp { until }), true) => assert_eq!(until as u64, reset),
+            (Some(Gate::Unreadable(why)), false) => {
+                assert!(why.contains("Please sign in"), "{why}")
+            }
+            (other, _) => panic!("{other:?}\n{log}"),
+        }
+        assert_eq!(stop.executor_failure(), None, "{log}");
+        assert!(
+            !rig.work.join("ran").exists() && !log.contains("the-tool-reads"),
+            "{log}"
+        );
+        rig.assert_no_box();
     }
 }
 

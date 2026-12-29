@@ -250,7 +250,7 @@ launcher = { site = "cockpit/ops/src/layout.rs", needle = "lc-view tui" }
 [[use_case]]
 id = "UC-cockpit-observability-52"
 tier = "T1"
-statement = "The ops pane and lifecycle page show the builder sign-ins as one group, collapsible and held under the banner: its header counts those in rotation and out and names the tightest, and a row per sign-in, grouped by kind when there is more than one, says its kind, each live window's use and US Pacific reset time, the 7-day time-to-full and the reading's age, or that it is out, reports no usage, is unread or failed its last read; an unread sign-in list is `?`."
+statement = "The ops pane shows the builder sign-ins as one group, collapsible and held under the banner: its header counts those in rotation and out and names the tightest, and a row per sign-in, grouped by kind when there is more than one, says its kind, each live window's use and US Pacific reset time, the 7-day time-to-full and the reading's age, or that it is out, reports no usage, is unread or failed its last read; an unread sign-in list is `?`."
 
 [[use_case]]
 id = "UC-cockpit-observability-53"
@@ -261,3 +261,13 @@ statement = "`spira-lc events` reads one event stream's records from VictoriaLog
 id = "UC-cockpit-observability-54"
 tier = "T1"
 statement = "The ops pane and Loom's overview list every registered repository with its open items counted once each and its landings in the last day and week, and narrow to one repository, naming it and marking what belongs to none; an unread figure is `?`"
+
+[[use_case]]
+id = "UC-cockpit-observability-55"
+tier = "T2"
+statement = "A program's file opens, file checks, folder reads and program starts, counted from the kernel, are a small constant with no bead being worked, at most linear in the beads being worked, and the same for any size of history; a program that breaks a line is named with its counts."
+
+[[use_case]]
+id = "UC-cockpit-observability-56"
+tier = "T1"
+statement = "The ops pane shows the processor time and disk bytes of the units that ended in the last hour, grouped as Spira's own, sessions, tests and builds, as total/per bead being worked, or totals alone when none is; a group with an unread counter is `?`, as are file and folder operations."

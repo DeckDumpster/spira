@@ -181,6 +181,7 @@ after one key (`SPIRA_RUN`, `COCKPIT_...`; upper case, digits and `_`) and holds
 | `SCHEMA=` | A value starting `REQUIRED:` marks the key required. |
 | `MAX=` | A hard ceiling for numeric keys. |
 | `DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'` ... | A block holding at most one `: "${KEY:=EXPR}"` statement, the default expression. |
+| `DEFAULT_MACOS<<'SPIRA_CONF_DEFAULT_EOF'` ... | The same, taken on a Mac in place of `DEFAULT`; only for a default that names something a Mac lacks. |
 
 The field name in `[spira]` is the key name without `SPIRA_`, lower-cased (`SPIRA_RUN` is `spira.run`;
 `COCKPIT_FOO` is `spira.cockpit_foo`). A key in both directories, or two files giving the same field, is
@@ -358,7 +359,8 @@ ask it for the compiler wrapper and the cargo switches; none of them spells eith
 | Entry point | What it returns |
 |---|---|
 | `wrapper(path, setting)` | `Wrapper::Sccache(<absolute path>)`, `Wrapper::Off`, or a refusal. `path` is the `PATH` the build will run under and `setting` is `SPIRA_BUILD_CACHE`. |
-| `Wrapper::env(store)` | The environment for a cargo call: `RUSTC_WRAPPER` and `SCCACHE_IGNORE_SERVER_IO_ERROR=1`, plus `SCCACHE_WEBDAV_ENDPOINT` and `SCCACHE_WEBDAV_KEY_PREFIX` when a shared store is configured. |
+| `base_dirs(checkout, build)` | `SCCACHE_BASEDIRS` naming both folders, so the same code elsewhere is a hit, and the variables a crate reads with `env!` that stay part of its key. Every build adds it; `base_dirs_words!` is the same for a shell script. |
+| `Wrapper::env(store)` | The environment for a cargo call: `RUSTC_WRAPPER`, `RUSTC=rustc` and `SCCACHE_IGNORE_SERVER_IO_ERROR=1`, plus `SCCACHE_WEBDAV_ENDPOINT` and `SCCACHE_WEBDAV_KEY_PREFIX` when a shared store is configured. |
 | `one_shot(profile)` | `--config profile.<profile>.incremental=false`, for a build that is not repeated in place. |
 | `session_env()` | `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` for a building dwarf's session, from the sizes in `admission`. |
 | `cargo_home_env(get)` | `CARGO_HOME` from `SPIRA_CARGO_HOME`, or nothing when the key is empty. |
@@ -377,12 +379,17 @@ variable and the literal compiler arguments, so:
   off with a `--config` switch, not `CARGO_INCREMENTAL`, so that a dependency built by a one-shot build and the
   same dependency built interactively share one cache entry. For the same reason a cached build is given its
   target directory with `--target-dir` or a link, not the `CARGO_TARGET_DIR` variable.
-- Dependency crates are shared across trees and across machines only when the path under `CARGO_HOME` and the
-  compiler version are identical on both sides, which is why every site that starts cargo appends
-  `cargo_home_env`.
-- A workspace crate is compiled once per tree, because its key includes the tree's absolute path, and a
-  binary's link step is never cached at all. The module carries no path-remapping switch: remapping would be
-  hashed literally and would lose the dependency hits.
+- Dependency crates are shared across machines only when the compiler version is identical on both sides and
+  the path under `CARGO_HOME` is, which is why every site that starts cargo appends `cargo_home_env`.
+- A library is shared across folders because every build names its checkout and build directory as base
+  folders. A crate that reads `CARGO_MANIFEST_DIR`, `CARGO_MANIFEST_PATH` or `SPIRA_HOME` with `env!` is
+  keyed by the folder itself, and so is one whose generated source spells a path out. A procedural macro is
+  linked, so it is built per folder: a workspace one used only by tests is a dev-dependency, or every crate
+  above it misses. A binary's link step is never cached.
+
+The lint pass is cached for `cargo clippy` through `RUSTC=rustc`. `cargo clippy --fix`, the form the
+repository's own check runs, is not: cargo puts its fix proxy in front of the compiler and `sccache` calls
+every such invocation non-cacheable, with or without that setting.
 
 `SCCACHE_IGNORE_SERVER_IO_ERROR=1` makes a compile whose cache server vanished run the compiler locally instead
 of failing the build.

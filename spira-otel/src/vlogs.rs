@@ -548,6 +548,7 @@ pub mod fake {
     pub struct FakeLogs {
         addr: String,
         inserts: Arc<Mutex<Vec<(String, String)>>>,
+        arrived: Arc<std::sync::Condvar>,
         queries: Arc<Mutex<Vec<String>>>,
         answers: Arc<Mutex<Vec<(String, Script)>>>,
         stop: Arc<AtomicBool>,
@@ -561,12 +562,14 @@ pub mod fake {
             let f = FakeLogs {
                 addr,
                 inserts: Arc::default(),
+                arrived: Arc::default(),
                 queries: Arc::default(),
                 answers: Arc::default(),
                 stop: Arc::default(),
             };
-            let (ins, qs, ans, stop) = (
+            let (ins, arrived, qs, ans, stop) = (
                 f.inserts.clone(),
+                f.arrived.clone(),
                 f.queries.clone(),
                 f.answers.clone(),
                 f.stop.clone(),
@@ -586,6 +589,7 @@ pub mod fake {
                     let script = if target.starts_with("/insert") {
                         // not a path: VictoriaLogs URL path
                         ins.lock().unwrap().push((target, body));
+                        arrived.notify_all();
                         Script {
                             status: 200,
                             ..Script::default()
@@ -638,12 +642,7 @@ pub mod fake {
 
         /// Every JSON line inserted so far, parsed.
         pub fn records(&self) -> Vec<Value> {
-            self.inserts
-                .lock()
-                .unwrap()
-                .iter()
-                .flat_map(|(_, b)| b.lines().filter_map(|l| serde_json::from_str(l).ok()))
-                .collect()
+            lines_of(&self.inserts.lock().unwrap())
         }
 
         /// The request targets (path and query) of every insert.
@@ -660,27 +659,27 @@ pub mod fake {
             self.queries.lock().unwrap().clone()
         }
 
-        /// Records inserted once `done` holds of them, waiting up to `wait` for that.
+        /// Records inserted once `done` holds of them, woken by each insert, or after `wait`.
         pub fn wait_until(&self, done: impl Fn(&[Value]) -> bool, wait: Duration) -> Vec<Value> {
-            let end = Instant::now() + wait; // clock-safe: a cap on the wait for the shipper's own delivery
-            loop {
-                let got = self.records();
-                if done(&got) || Instant::now() >= end {
-                    // clock-safe: same cap
-                    return got;
-                }
-                std::thread::sleep(Duration::from_millis(5)); // clock-safe: polling a fixture listener for the shipper's delivery
-            }
+            let held = self.inserts.lock().unwrap();
+            let (held, _) = self
+                .arrived
+                .wait_timeout_while(held, wait, |ins| !done(&lines_of(ins)))
+                .unwrap();
+            lines_of(&held)
         }
 
         /// Records inserted, waiting up to `wait` for at least `n`.
         pub fn wait_records(&self, n: usize, wait: Duration) -> Vec<Value> {
-            let end = Instant::now() + wait;
-            while self.records().len() < n && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            self.records()
+            self.wait_until(|all| all.len() >= n, wait)
         }
+    }
+
+    fn lines_of(inserts: &[(String, String)]) -> Vec<Value> {
+        inserts
+            .iter()
+            .flat_map(|(_, b)| b.lines().filter_map(|l| serde_json::from_str(l).ok()))
+            .collect()
     }
 
     impl Drop for FakeLogs {

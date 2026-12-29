@@ -1,0 +1,19 @@
+[package]
+name = "round-lima"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+description = "round-lima — the round executor of a Mac: a Linux VM of its own, run by Lima, in which round-vm's worker runs each pass."
+
+[features]
+integration = ["round-vm/integration", "spira-config/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
+
+[dependencies]
+round-vm = { path = "../round-vm" }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+system-paths = { path = "../system-paths" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

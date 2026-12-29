@@ -467,6 +467,17 @@ pub fn first_wait_end(rows: &[Value], now: i64) -> Option<u64> {
         .map(|t| t as u64)
 }
 
+/// The repositories whose identity pages were read; none are when only one is registered, which
+/// has no other to be confused with. Err names the setting that keeps every item out of a cut.
+pub fn identity_pages(r: &Reads) -> Result<Vec<String>, String> {
+    let names = r.reg.names();
+    if names.len() < 2 {
+        return Ok(vec![]);
+    }
+    let pages = sift::identity::load(r.wiki, r.identity_projects, &names)?;
+    Ok(pages.into_keys().collect())
+}
+
 /// One repository's facts, read in-process: the store over `lc`, the open round from the
 /// views, and git for the branch tips, the base fetch and each candidate. An empty pool reads
 /// no git past the branch list and fetches nothing.
@@ -551,9 +562,7 @@ pub fn observe_repo(r: &Reads, name: &str, local: bool) -> Result<RepoFacts, Str
     if !f.fetched {
         return Ok(f);
     }
-    f.identity_pages = sift::identity::load(r.wiki, r.identity_projects, &r.reg.names())
-        .ok()
-        .map(|m| m.keys().cloned().collect());
+    f.identity_pages = Some(identity_pages(r)?);
     let probe = GitProbe {
         repo: repo.path.clone(),
         name: repo.name.clone(),

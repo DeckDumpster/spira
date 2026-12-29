@@ -1025,7 +1025,7 @@ impl<'w, W: World> Trial<'w, W> {
     /// What every command a trial runs in its tree gets, and so what a unit's fingerprint reads:
     /// the gate's compiles and the prebuild's are one environment, or no unit one made is fresh
     /// to the other.
-    fn compile_env(&self, ctx: &Ctx, tmpdir: &Path) -> Vec<(String, String)> {
+    fn compile_env(&self, ctx: &Ctx, tree: &Path, tmpdir: &Path) -> Vec<(String, String)> {
         let e = |k: &str, v: &str| (k.to_string(), v.to_string());
         [
             // Set outright from SPIRA_RELEASE (sp-31gtu): the release's bin/ and spira/, the
@@ -1048,6 +1048,10 @@ impl<'w, W: World> Trial<'w, W> {
         ]
         .into_iter()
         .chain(self.s.build_env.iter().cloned())
+        .chain(spira_config::build::base_dirs(
+            tree,
+            Some(&tree.join("target")),
+        ))
         .collect()
     }
 
@@ -1065,7 +1069,7 @@ impl<'w, W: World> Trial<'w, W> {
         let crates: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
         let test_bins = compose::test_bins_of(&crates, &members);
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
-        let env = self.compile_env(ctx, tmpdir);
+        let env = self.compile_env(ctx, tree, tmpdir);
         let run = |cmd: &str| match w.run_build(tree, &env, timeout, stall, cmd) {
             (0, _) => Ok(()),
             (rc, out) => Err(format!(
@@ -1796,8 +1800,7 @@ impl<'w, W: World> Trial<'w, W> {
             .rev_parse(&repo, &format!("{rev}^{{commit}}"))
             .unwrap_or_default();
         if let Err(e) = self.gate_at(&repo, &tree, &rev, &want) {
-            w.eprint(&e);
-            return v(NOVERDICT, "tree-unidentified", "");
+            return v(NOVERDICT, "tree-unidentified", e);
         }
         mv!(
             self,
@@ -1858,7 +1861,7 @@ impl<'w, W: World> Trial<'w, W> {
         w.eprint(&describe(&comp));
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
 
-        let compiling = self.compile_env(&ctx, &tmpdir);
+        let compiling = self.compile_env(&ctx, &tree, &tmpdir);
         let image_record = Path::new(&self.s.run)
             .join("gate-image")
             .join(format!("{rev}.json"));
@@ -1882,7 +1885,7 @@ impl<'w, W: World> Trial<'w, W> {
                         .unwrap_or_default(),
                 ),
                 e(
-                    "SPIRA_GATE_STEPS",
+                    STEPS_ENV,
                     &self
                         .s
                         .steps_file
@@ -1929,7 +1932,12 @@ impl<'w, W: World> Trial<'w, W> {
                     ctx.var(spira_config::build::CACHE_ENV),
                 ),
             ];
-            compiling.iter().cloned().chain(rest).collect()
+            compiling
+                .iter()
+                .cloned()
+                .chain(user_bus(&ctx))
+                .chain(rest)
+                .collect()
         };
 
         // A TRIAL THAT BUILDS IN THE TREE (the tools phase, the unit phases, --release-bins)
@@ -2305,7 +2313,11 @@ impl<'w, W: World> Trial<'w, W> {
                 "gate: {name}'s unit nextest run printed no `Summary [` line — no test was judged, so this is the harness, not {br}.\ngate: command: {cmd}\n{}",
                 parse::tail_bytes(&out, 4000)));
         }
-        if rc == 124 && by_deadline && last_phase_charged(&self.s.phases) {
+        if rc == 124
+            && by_deadline
+            && last_phase_charged(&self.s.phases)
+            && !timeout_spent_compiling(&self.s.phases, budget, self.s.test_secs, deadline)
+        {
             return killed_verdict(
                 &self.s.phases,
                 budget,
@@ -2514,7 +2526,16 @@ impl<'w, W: World> Trial<'w, W> {
                     if stall::is_stall(r, &o) {
                         return stall_verdict(&self.s.phases, &o);
                     }
-                    if r == 124 && by_deadline && last_phase_charged(&self.s.phases) {
+                    if r == 124
+                        && by_deadline
+                        && last_phase_charged(&self.s.phases)
+                        && !timeout_spent_compiling(
+                            &self.s.phases,
+                            budget,
+                            self.s.test_secs,
+                            deadline,
+                        )
+                    {
                         return killed_verdict(
                             &self.s.phases,
                             budget,
@@ -2591,7 +2612,11 @@ impl<'w, W: World> Trial<'w, W> {
             if stall::is_stall(r, &o) {
                 return stall_verdict(&self.s.phases, &o);
             }
-            if r == 124 && by_deadline && last_phase_charged(&self.s.phases) {
+            if r == 124
+                && by_deadline
+                && last_phase_charged(&self.s.phases)
+                && !timeout_spent_compiling(&self.s.phases, budget, self.s.test_secs, deadline)
+            {
                 return killed_verdict(
                     &self.s.phases,
                     budget,
@@ -3750,6 +3775,10 @@ impl<'w, W: World> Trial<'w, W> {
             env.push(e("TMPDIR", &t.to_string_lossy()));
         }
         env.extend(self.s.build_env.iter().cloned());
+        env.extend(spira_config::build::base_dirs(
+            &tree,
+            Some(&tree.join("target")),
+        ));
         let cmd = release_bins_command(self.s.jobs.max(1));
         let t0 = w.now();
         let (rc, out) = w.run_gate(&tree, &env, &self.s.timeout, &cmd);
@@ -3885,6 +3914,45 @@ impl<'w, W: World> Trial<'w, W> {
         }
     }
 
+    /// A repository whose gate ends twice running on one runner fault has a gate that cannot
+    /// run: the second raises an item naming the `reason=` line, the first only remembers it.
+    fn watch_faults(&self, vd: &Verdict) {
+        let w = self.w;
+        let name = &self.s.repo_name;
+        if name.is_empty() || self.s.run.is_empty() || self.s.replayed {
+            return;
+        }
+        let dir = Path::new(&self.s.run).join("gate-fault");
+        let last = dir.join(name);
+        let reason = (vd.status == NOVERDICT && vd.reason == "harness-fault")
+            .then(|| parse::testenv_fault_reason(&vd.msg))
+            .flatten();
+        let Some(reason) = reason else {
+            w.remove(&last);
+            return;
+        };
+        let before = w.read(&last);
+        w.write_atomic(&dir, name, &reason);
+        if before.as_deref().map(str::trim) != Some(reason.as_str()) {
+            return;
+        }
+        let key = format!("gate-fault:{name}:{reason}");
+        let title = format!("{name}'s gate faults on every run: reason={reason}");
+        let body = format!(
+            "The last two gate runs of {name} ended in the same runner fault, `reason={reason}`, so its tests are not being run by its own gate.\n\n{}",
+            parse::fault_detail(&vd.msg)
+        );
+        let records = w.fix_records();
+        let filed = crate::flip::fix_item(&*records, name, &key, &mut || {
+            w.file_flip_fix(&self.s.bead, name, &key, &title, &body)
+        });
+        if let Err(e) = filed {
+            w.eprint(&format!(
+                "gate: the repeated fault reason={reason} of {name} could not be raised: {e}"
+            ));
+        }
+    }
+
     fn finish(&mut self, vd: Verdict) -> i32 {
         let mut vd = vd;
         let w = self.w;
@@ -3940,6 +4008,7 @@ impl<'w, W: World> Trial<'w, W> {
         if !self.s.replayed && crate::redcache::recordable(vd.status, &vd.reason) {
             self.record_red(&vd);
         }
+        self.watch_faults(&vd);
         if vd.status == PASS {
             self.certify();
             if self.a.release_bins {
@@ -4222,12 +4291,42 @@ pub fn left_field(left: &[(String, f64)]) -> String {
 pub fn charged(name: &str) -> bool {
     !matches!(
         name.strip_prefix("base-").unwrap_or(name),
-        "tools" | "fences" | "build" | "publish"
+        "tools" | "fences" | "build" | "gate-build" | "publish"
     )
 }
 
 pub fn last_phase_charged(phases: &[(String, u64)]) -> bool {
     phases.last().is_none_or(|(n, _)| charged(n))
+}
+
+const STEPS_ENV: &str = "SPIRA_GATE_STEPS";
+
+/// The step a gate command was in when it was ended, and each step's wall, from its steps file.
+fn steps_note(steps: &str, now: u64) -> String {
+    let (steps, _) = parse::step_secs(steps, now);
+    let Some((last, _)) = steps.last() else {
+        return String::new();
+    };
+    let each: Vec<String> = steps.iter().map(|(n, s)| format!("{n}={s}s")).collect();
+    format!(
+        "\ngate: ended in step `{last}`; time in each step: {}",
+        each.join(", ")
+    )
+}
+
+/// The command was ended under its clocks only because compiling used SPIRA_GATE_TIMEOUT up.
+fn timeout_spent_compiling(
+    phases: &[(String, u64)],
+    budget: u64,
+    spent: u64,
+    deadline: u64,
+) -> bool {
+    let compiled = phases
+        .iter()
+        .rev()
+        .nth(1)
+        .is_some_and(|(n, _)| n.ends_with("gate-build"));
+    compiled && phase_cap_hit(phases, budget).is_none() && spent < deadline
 }
 
 /// NO_VERDICT: a build phase showed no progress for SPIRA_GATE_BUILD_STALL seconds.
@@ -4241,6 +4340,7 @@ pub fn stall_verdict(phases: &[(String, u64)], out: &str) -> Verdict {
 pub struct Limits {
     pub deadline: u64,
     /// `SPIRA_GATE_BUDGET`: the suites' share of the deadline, and the gate phase's cutoff.
+    /// Compiling counts against neither.
     pub budget: u64,
     pub stall: u64,
     /// One unit test's deadline: the period in seconds and the periods before it is terminated.
@@ -4558,6 +4658,25 @@ fn add_timing<W: World>(
     };
 }
 
+/// The user bus testenv starts its scope on, named in the trial's clean environment; both
+/// variables or neither, since testenv refuses on either one empty.
+fn user_bus(ctx: &Ctx) -> Vec<(String, String)> {
+    let dir = ctx.var("XDG_RUNTIME_DIR");
+    if dir.is_empty() {
+        return Vec::new();
+    }
+    let addr = ctx.var_or("DBUS_SESSION_BUS_ADDRESS", "");
+    let addr = if addr.is_empty() {
+        format!("unix:path={dir}/bus")
+    } else {
+        addr.to_string()
+    };
+    vec![
+        ("XDG_RUNTIME_DIR".into(), dir.into()),
+        ("DBUS_SESSION_BUS_ADDRESS".into(), addr),
+    ]
+}
+
 /// Whether the trial's builds compile through sccache.
 pub(crate) fn cache_in_force(env: &[(String, String)]) -> bool {
     env.iter()
@@ -4654,37 +4773,31 @@ pub fn run_composed<W: World>(
     };
     let budget = key::digits(timeout);
     let start = w.now();
-    let bound = |name: &str, deadline: Option<u64>| {
-        let outer = budget.map(|b| b.saturating_sub(w.now().saturating_sub(start)).max(1));
-        [outer, deadline, phase_cap(name, limits.budget)]
-            .into_iter()
-            .flatten()
-            .min()
-            .map_or(timeout.to_string(), |r| r.to_string())
+    let outer = || {
+        let left = budget.map(|b| b.saturating_sub(w.now().saturating_sub(start)).max(1));
+        left.map_or(timeout.to_string(), |r| r.to_string())
     };
-    let deadline_left = |name: &str, spent: u64| {
-        charged(name).then(|| limits.deadline.saturating_sub(spent).max(1))
+    // What a charged phase may run for, compiles aside.
+    let clock = |name: &str, spent: u64| {
+        let left = limits.deadline.saturating_sub(spent).max(1);
+        phase_cap(name, limits.budget).map_or(left, |c| c.min(left))
     };
-    let left = |name: &str, spent: u64| bound(name, deadline_left(name, spent));
     let unit_comp = matches!(comp, Composition::Unit { .. });
     let go = |name: &str, env: &[(String, String)], cmd: &str, spent: &mut u64| {
         let t = w.now();
-        let defers = name == "test" && unit_comp;
-        let (rc, out) = if defers {
-            let deadline = deadline_left(name, *spent).unwrap_or(limits.deadline);
-            w.run_tests(tree, env, &bound(name, None), deadline, limits.stall, cmd)
-        } else if charged(name) {
-            w.run_gate(tree, env, &left(name, *spent), cmd)
+        let (rc, out) = if charged(name) {
+            let cut = clock(name, *spent);
+            w.run_clocked(tree, env, &outer(), cut, limits.stall, cmd)
         } else {
-            w.run_build(tree, env, &left(name, *spent), limits.stall, cmd)
+            w.run_build(tree, env, &outer(), limits.stall, cmd)
         };
         let wall = w.now().saturating_sub(t);
+        let compile = match name {
+            "test" if unit_comp => parse::test_compile_secs(&out, wall),
+            "gate" => parse::step_compile_secs(&out, wall),
+            _ => 0,
+        };
         if charged(name) {
-            let compile = if defers {
-                parse::test_compile_secs(&out, wall)
-            } else {
-                0
-            };
             *spent += wall - compile;
         }
         (rc, out, wall)
@@ -4838,9 +4951,34 @@ pub fn run_composed<W: World>(
             o
         }
         None => {
-            let (rc, out, wall) = go(first, env, cmd, test_secs);
-            phases.push((format!("{prefix}{first}"), wall));
+            let steps_file = env
+                .iter()
+                .find(|(k, v)| k == STEPS_ENV && !v.is_empty())
+                .map(|(_, v)| PathBuf::from(v));
+            // The base trial's command writes to the branch's file.
+            if let Some((dir, name)) = steps_file
+                .as_deref()
+                .filter(|f| w.read(f).is_some_and(|t| !t.is_empty()))
+                .and_then(|f| Some((f.parent()?, f.file_name()?.to_str()?)))
+            {
+                w.write_atomic(dir, name, "");
+            }
+            let (rc, mut out, wall) = go(first, env, cmd, test_secs);
+            let compile = if first == "gate" {
+                parse::step_compile_secs(&out, wall)
+            } else {
+                0
+            };
+            if compile > 0 {
+                phases.push((format!("{prefix}{first}-build"), compile));
+            }
+            phases.push((format!("{prefix}{first}"), wall - compile));
             rebuilt.fences(prefix, &out);
+            if rc == 124 || stall::is_stall(rc, &out) {
+                if let Some(text) = steps_file.and_then(|f| w.read(&f)) {
+                    out.push_str(&steps_note(&text, w.now()));
+                }
+            }
             if w.signalled()
                 || rc == 124
                 || rc == NOVERDICT
