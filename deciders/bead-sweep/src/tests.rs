@@ -71,6 +71,7 @@ fn listed_row(r: &Row) -> Value {
         "holder": r.holder, "claim_view": view, "express": r.express,
         "unheld_at": r.unheld_at, "ask_since": r.ask_since,
         "claimable_since": r.claimable_at.map(|t| iso(t as u64)),
+        "tip": r.tip,
         "claim": if r.claim_unset { Value::Null } else { json!({}) },
     });
     if r.holds.iter().any(|h| h == "manual") {

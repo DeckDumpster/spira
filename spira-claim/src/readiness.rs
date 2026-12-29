@@ -82,6 +82,7 @@ mod occupied_tests {
             tip: None,
             snoozed_until: None,
             stack_conflict: false,
+            waits: Vec::new(),
             known_red: false,
             stack: Stack::new(),
             reason: None,
