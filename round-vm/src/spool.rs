@@ -183,11 +183,11 @@ unit)
     [ -f "$HOME/round-nextest.toml" ] || { echo "round-vm: no round-nextest.toml on this VM: the round's unit tier has not run here" >&2; exit 2; }
     mkdir -p "$HOME/attr-target"
     CARGO_TARGET_DIR="$HOME/attr-target" unit_env "#,
-    spira_config::unit_tier_wrapper_build!("unittest"),
+    spira_config::unit_tier_wrapper_build!("dev"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/unit-tests.out"
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
-    spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"),
+    spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "dev", "$scope"),
     r#" $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/unit-tests.out" >&2
     rc=${PIPESTATUS[0]}
     cd "$HOME" && rm -rf "$d"
@@ -206,12 +206,12 @@ integration)
         bins=$("$tenv" test-bins ${scope//-p /}) || { cd "$HOME" && rm -rf "$d"; exit 4; }
         if [ -n "$bins" ]; then
             bin_scope=""; for b in $bins; do bin_scope="$bin_scope -p $b"; done
-            CARGO_TARGET_DIR="$HOME/attr-target" unit_env build --profile unittest --config profile.unittest.incremental=false $bin_scope >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
+            CARGO_TARGET_DIR="$HOME/attr-target" unit_env build --profile dev --config profile.dev.incremental=false $bin_scope >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
         fi
     fi
     mkdir -p "$HOME/attr-target"
     CARGO_TARGET_DIR="$HOME/attr-target" unit_env "#,
-    spira_config::unit_tier_wrapper_build!("unittest"),
+    spira_config::unit_tier_wrapper_build!("dev"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
     daemon_host="" daemon_scope="$scope"
@@ -232,7 +232,7 @@ integration)
     rc=0
     if [ -n "$run_own" ]; then
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
-    spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"),
+    spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "dev", "$scope"),
     r#" $own 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
         rc=${PIPESTATUS[0]}
     fi
@@ -830,7 +830,7 @@ mod tests {
             fs::create_dir_all(home.join("round-work/target/release")).unwrap();
             testkit::write_exe(home.join("round-work/target/release/testenv"), "#!/bin/bash\necho \"$*\" >> \"$HOME/testenv.calls\"; [ ! -e \"$HOME/listing-fails\" ] || exit 1; for a in \"$@\"; do sed -n \"s/^$a //p\" \"$HOME/test-bins\" 2>/dev/null; done; exit 0\n");
         }
-        stub("cargo", &format!("echo \"$*\" >> \"$HOME/cargo.calls\"; case \"$*\" in \"build --profile unittest\"*) env > \"$HOME/build.env\"; [ ! -e \"$HOME/build-fails\" ]; exit $?;; esac; echo \"$*\" > \"$HOME/cargo.args\"; env > \"$HOME/cargo.env\"; [ ! -f \"$HOME/skip-lines\" ] || cat \"$HOME/skip-lines\"; {said}exit {cargo_rc}"));
+        stub("cargo", &format!("echo \"$*\" >> \"$HOME/cargo.calls\"; case \"$*\" in \"build --profile dev\"*) env > \"$HOME/build.env\"; [ ! -e \"$HOME/build-fails\" ]; exit $?;; esac; echo \"$*\" > \"$HOME/cargo.args\"; env > \"$HOME/cargo.env\"; [ ! -f \"$HOME/skip-lines\" ] || cat \"$HOME/skip-lines\"; {said}exit {cargo_rc}"));
         let status = std::process::Command::new("bash")
             .args([
                 "-c",
@@ -1098,7 +1098,7 @@ mod tests {
         assert!(
             unit_arm.contains(&spira_config::unit_tier::unit_words(
                 cfg,
-                Some("unittest"),
+                Some("dev"),
                 "$scope",
                 lib_bins
             )),
@@ -1107,7 +1107,7 @@ mod tests {
         assert!(
             round_cmd.contains(&spira_config::unit_tier::unit_words(
                 cfg,
-                Some("unittest"),
+                Some("dev"),
                 "--workspace",
                 lib_bins
             )),
@@ -1247,14 +1247,13 @@ mod tests {
         let calls: Vec<&str> = calls.lines().collect();
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(
-            calls[0].starts_with(
-                "build --profile unittest --config profile.unittest.incremental=false"
-            ) && calls[0].contains("-p spira-lc"),
+            calls[0].starts_with("build --profile dev --config profile.dev.incremental=false")
+                && calls[0].contains("-p spira-lc"),
             "{calls:?}"
         );
         assert_eq!(
             calls[1],
-            spira_config::unit_tier::wrapper_build_words(Some("unittest")),
+            spira_config::unit_tier::wrapper_build_words(Some("dev")),
             "{calls:?}"
         );
         assert!(
@@ -1413,7 +1412,7 @@ mod tests {
         assert!(
             arm.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
-                Some("unittest"),
+                Some("dev"),
                 "$scope"
             )),
             "{arm}"
@@ -1421,7 +1420,7 @@ mod tests {
         assert!(
             round_cmd.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
-                Some("unittest"),
+                Some("dev"),
                 "--workspace"
             )),
             "{round_cmd}"
