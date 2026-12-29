@@ -333,7 +333,7 @@ mod tests {
         std::fs::write(&toml, "not toml [").unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
         let made = dir.path().join("made");
-        let run = crate::process::with_fresh(|| change("touch").arg(&made).status()).unwrap();
+        let run = change("touch").arg(&made).status();
         let said = run.unwrap_err().to_string();
         assert!(said.contains("unreadable"), "{said}");
         assert!(!made.exists());
