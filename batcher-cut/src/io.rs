@@ -4527,7 +4527,7 @@ pub fn round_open(env: &Env, repo: &Repo, wt: &Path, members: &[Member]) -> Resu
 }
 
 /// One member a refused `queue round open` named as not admitted, from its typed stdout record
-/// (`refused=<id> kind=<kind> [image=<tag> rev=<sha> of=<ids>] [executor=<adapter>] why=<line>`, `queue::ops::round::refused_record`).
+/// (`refused=<id> kind=<kind> [image=<tag> rev=<sha> of=<ids>] [executor=<adapter>] [again=next-cut] why=<line>`, `queue::ops::round::refused_record`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub id: String,
@@ -4540,6 +4540,8 @@ pub struct Refused {
     pub of: Vec<String>,
     /// The round executor that lacks that image, when the repository names one.
     pub executor: Option<String>,
+    /// Out of this cut only, not remembered against the tip and base.
+    pub again: bool,
     pub why: String,
 }
 
@@ -4550,6 +4552,9 @@ pub fn parse_refused(out: &str) -> Vec<Refused> {
             let rest = l.strip_prefix("refused=")?;
             let (id, rest) = rest.split_once(" kind=")?;
             let (kind, why) = rest.split_once(" why=").unwrap_or((rest, ""));
+            let (kind, again) = kind
+                .split_once(" again=")
+                .map_or((kind, false), |(k, _)| (k, true));
             let (kind, executor) = kind
                 .split_once(" executor=")
                 .map_or((kind, None), |(k, ex)| (k, Some(ex.trim().to_string())));
@@ -4569,6 +4574,7 @@ pub fn parse_refused(out: &str) -> Vec<Refused> {
                 rev,
                 of,
                 executor,
+                again,
                 id: id.trim().to_string(),
                 kind: kind.trim().to_string(),
                 why: why.trim().to_string(),
@@ -7050,7 +7056,7 @@ mod refused_record_tests {
     #[test_id(tzmz4t6)]
     #[test]
     fn a_refusal_record_carries_the_image_and_the_executor_that_lacks_it() {
-        let out = "refused=sp-a kind=image-absent image=tagz rev=c0de of=sp-a,sp-b executor=adapter-x why=sp-a: needs it\nrefused=sp-b kind=image-absent image=tagy why=sp-b: needs it\n";
+        let out = "refused=sp-a kind=image-absent image=tagz rev=c0de of=sp-a,sp-b executor=adapter-x why=sp-a: needs it\nrefused=sp-b kind=image-absent image=tagy why=sp-b: needs it\nrefused=sp-c kind=image-unknown again=next-cut why=sp-c: unnamed\n";
         let got = parse_refused(out);
         assert_eq!(
             got.iter()
@@ -7058,12 +7064,18 @@ mod refused_record_tests {
                 .collect::<Vec<_>>(),
             [
                 ("sp-a", Some("tagz"), Some("adapter-x")),
-                ("sp-b", Some("tagy"), None)
+                ("sp-b", Some("tagy"), None),
+                ("sp-c", None, None)
             ]
         );
         assert_eq!(got[0].kind, "image-absent");
         assert_eq!(got[0].rev.as_deref(), Some("c0de"));
         assert_eq!(got[0].of, ["sp-a", "sp-b"]);
+        assert_eq!(
+            got.iter().map(|r| r.again).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        assert_eq!(got[2].kind, "image-unknown");
     }
 }
 

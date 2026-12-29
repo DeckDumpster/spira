@@ -74,6 +74,7 @@ impl<'a> OwnGate<'a> {
             kind: KIND,
             image: None,
             executor: None,
+            again: false,
             why,
         })
     }

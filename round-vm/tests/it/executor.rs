@@ -366,6 +366,20 @@ impl Fixture {
         ])
     }
 
+    fn image_build_check(&self, repo: &str) -> Output {
+        let tree = self.tree();
+        self.round_vm(&[
+            "image-check",
+            "--build",
+            "--repo",
+            repo,
+            "--tree",
+            tree.to_str().unwrap(),
+            "--rev",
+            "HEAD",
+        ])
+    }
+
     fn tag(&self) -> String {
         let said = String::from_utf8_lossy(&self.image_check(REPO).stdout).into_owned();
         said.split_whitespace()
@@ -2386,4 +2400,91 @@ fn a_cache_server_that_cannot_start_is_tried_twice_then_the_pass_builds_without_
         "{out}"
     );
     assert!(!out.contains("server started"), "{out}");
+}
+
+/// A commit that names the image in a file this binary holds another copy of, and the fake
+/// `cargo` that "builds" its testenv: the built one names every image `retagged`.
+fn renaming_commit(f: &Fixture) {
+    let naming = f.tree().join("spira-config/src/recipe.rs");
+    let text = std::fs::read_to_string(&naming).unwrap();
+    std::fs::write(&naming, format!("{text}\n// renamed\n")).unwrap();
+    testkit::git(&f.tree(), &["commit", "-qam", "rename"]);
+    testkit::write_exe(
+        f.controller().join("bin/cargo"),
+        &format!(
+            r#"#!/bin/sh
+echo "$@" >> {calls:?}
+[ ! -e {fails:?} ] || {{ echo "it does not compile" >&2; exit 101; }}
+while [ $# -gt 0 ]; do [ "$1" != --target-dir ] || target=$2; shift; done
+mkdir -p "$target/release"
+printf '#!/bin/sh\necho retagged\n' > "$target/release/testenv"
+chmod +x "$target/release/testenv"
+"#,
+            calls = f.controller().join("cargo-calls"),
+            fails = f.controller().join("cargo-fails"),
+        ),
+    );
+}
+
+#[test_id(tc9leo4)]
+#[test]
+fn a_commit_that_names_its_image_differently_is_asked_of_its_own_testenv_built_once() {
+    let f = Fixture::new("exec-renamed");
+    renaming_commit(&f);
+    let unbuilt = f.image_check(REPO);
+    assert_eq!(unbuilt.status.code(), Some(2), "{}", said(&unbuilt));
+    assert!(
+        !f.controller().join("cargo-calls").exists(),
+        "a check not asked to build compiled"
+    );
+    let absent = f.image_build_check(REPO);
+    assert_eq!(
+        String::from_utf8_lossy(&absent.stdout).trim(),
+        format!("absent retagged executor={}", f.adapter().display()),
+        "{}",
+        said(&absent)
+    );
+    put(&f.executor().join("images"), "retagged");
+    let present = f.image_check(REPO);
+    assert_eq!(
+        String::from_utf8_lossy(&present.stdout).trim(),
+        "present",
+        "{}",
+        said(&present)
+    );
+    let builds = std::fs::read_to_string(f.controller().join("cargo-calls")).unwrap();
+    assert_eq!(builds.lines().count(), 1, "{builds}");
+}
+
+#[test_id(t8d6uqp)]
+#[test]
+fn a_commit_whose_testenv_does_not_build_cannot_be_told_and_says_why() {
+    let f = Fixture::new("exec-renamed-broken");
+    renaming_commit(&f);
+    put(&f.controller(), "cargo-fails");
+    let out = f.image_build_check(REPO);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    let said = said(&out);
+    assert!(
+        said.contains("cannot tell") && said.contains("it does not compile"),
+        "{said}"
+    );
+}
+
+#[test_id(txtym6q)]
+#[test]
+fn a_tree_that_carries_no_harness_needs_no_testenv_image() {
+    let f = Fixture::new("exec-foreign");
+    testkit::git(
+        &f.tree(),
+        &["rm", "-q", spira_config::recipe::CONTAINERFILE],
+    );
+    testkit::git(&f.tree(), &["commit", "-qm", "foreign"]);
+    let out = f.image_check(REPO);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "present",
+        "{}",
+        said(&out)
+    );
 }

@@ -93,7 +93,7 @@ pub const OUTCOME_WAIT_MS: u64 = 1_200_000;
 pub const ACTS: &[(&str, u64)] = &[
     (FETCH, 60_000),
     (ASSEMBLE, 120_000),
-    (ROUND_OPEN, 30_000),
+    (ROUND_OPEN, 900_000),
     (CORPUS, UNIT_START_DEADLINE_MS),
     (STAGE, UNIT_START_DEADLINE_MS),
     (STAGE_TEST, UNIT_START_DEADLINE_MS),
@@ -1480,6 +1480,9 @@ pub struct Opened {
     /// The round executor that lacks each image-absent member's image, by member id.
     #[serde(default)]
     pub executors: BTreeMap<String, String>,
+    /// The refused members that leave this cut only: none is remembered.
+    #[serde(default)]
+    pub again: BTreeSet<String>,
     /// What each refused tag is built from, by tag.
     #[serde(default)]
     pub built: BTreeMap<String, ImageOf>,
@@ -4443,7 +4446,7 @@ impl Machine<'_> {
     }
 
     /// `round open` refused the members it names (typed, sp-822b8l): each is set aside at its tip
-    /// and the round's base (but not a `LEG_ONLY_REFUSALS` kind, which only leaves this leg), and the round is asked for again with the rest; with none left the
+    /// and the round's base (but not a `LEG_ONLY_REFUSALS` kind or an `again` one, which only leave this leg), and the round is asked for again with the rest; with none left the
     /// cut is over, nothing opened and nothing abandoned. The queue has already routed them (a
     /// base conflict back to rework, a round conflict into an integration that carries it).
     pub fn refused_some(&mut self, opened: &Opened, leg: &Leg) {
@@ -4459,10 +4462,9 @@ impl Machine<'_> {
             self.finish(pace::Outcome::Quiet, "");
             return;
         }
-        for (id, kind, _) in refused
-            .iter()
-            .filter(|(_, kind, _)| !LEG_ONLY_REFUSALS.contains(&kind.as_str()))
-        {
+        for (id, kind, _) in refused.iter().filter(|(id, kind, _)| {
+            !LEG_ONLY_REFUSALS.contains(&kind.as_str()) && !opened.again.contains(id)
+        }) {
             let tip = self
                 .rc
                 .members

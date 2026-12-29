@@ -13928,33 +13928,71 @@ fn open_asks_for_one_image_of_the_round_head_when_two_members_change_two_inputs(
             format!("refused={id} kind=image-absent image=tagz rev=merged-tb of=sp-a,sp-b why=");
         assert!(o.lines().any(|l| l.starts_with(&want)), "{o}");
     }
-    let asked = |c: &String| c.starts_with("image-check ");
+    let calls = t.scripts.calls.borrow();
+    let asked: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.starts_with("image-check "))
+        .collect();
     assert_eq!(
-        t.scripts.calls.borrow().iter().filter(|c| asked(c)).count(),
-        1
+        asked,
+        ["image-check merged-tb --build"],
+        "a round's check may build the testenv that names its image"
     );
 }
 
 #[test_id(tnhn7bh)]
 #[test]
-fn open_admits_a_mover_whose_image_check_cannot_be_read_and_says_so() {
+fn open_leaves_out_of_this_cut_a_mover_whose_image_check_cannot_be_read_and_says_why() {
     let t = image_world(&[("ta", "flake.lock")]);
     t.scripts.image_check.borrow_mut().insert(
         "merged-tb".into(),
-        ImageCheck::Unreadable("no testenv".into()),
+        ImageCheck::Unreadable("no testenv\nbuild failed".into()),
     );
     assert_eq!(
         t.run(&["round", "open", "--members", "sp-a,sp-b"]),
-        0,
+        1,
         "{}",
         t.err()
     );
-    assert!(
-        t.err()
-            .contains("cannot check sp-a's testenv image (no testenv)"),
+    let o = t.out();
+    let line = o
+        .lines()
+        .find(|l| l.starts_with("refused=sp-a kind=image-unknown again=next-cut why="))
+        .unwrap_or_else(|| panic!("{o}"));
+    assert!(line.contains("no testenv | build failed"), "{line}");
+    assert!(!o.contains("refused=sp-b"), "the others are cut: {o}");
+}
+
+/// Two movers whose round head's image cannot be named; `own` is what the first's own is.
+fn open_two_with_an_unnameable_joint_image(own: ImageCheck) -> String {
+    let t = image_world(&[("ta", "spira/testenv/Containerfile"), ("tb", "flake.lock")]);
+    let mut answers = t.scripts.image_check.borrow_mut();
+    answers.insert("merged-tb".into(), ImageCheck::Unreadable("joint".into()));
+    answers.insert("ta".into(), own);
+    drop(answers);
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a,sp-b"]),
+        1,
         "{}",
         t.err()
     );
+    t.out()
+}
+
+#[test_id(tmj6xu0)]
+#[test]
+fn open_leaves_out_only_the_member_whose_own_image_cannot_be_named_either() {
+    let o = open_two_with_an_unnameable_joint_image(ImageCheck::Unreadable("own".into()));
+    assert!(o.contains("refused=sp-a kind=image-unknown"), "{o}");
+    assert!(!o.contains("refused=sp-b"), "{o}");
+}
+
+#[test_id(thsi8xw)]
+#[test]
+fn open_tries_the_first_alone_when_only_the_joint_image_cannot_be_named() {
+    let o = open_two_with_an_unnameable_joint_image(ImageCheck::Present);
+    assert!(o.contains("refused=sp-b kind=image-unknown"), "{o}");
+    assert!(!o.contains("refused=sp-a"), "{o}");
 }
 
 #[test_id(tkyspre)]

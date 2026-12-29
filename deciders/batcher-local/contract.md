@@ -92,7 +92,7 @@ Illegal: any leg event whose `round_key` is not the carried round's is refused n
 | `batcher.local.observe` | store | 10 s | tick | — (Probe) |
 | `batcher.local.fetch` | git | 60 s | repo + base sha | — (`io.rs:672`) |
 | `batcher.local.assemble` | git | 120 s | repo + round_key | dirty lock (`io.rs:698-753`) |
-| `batcher.local.round_open` | store | 30 s | repo + round_key | members ≠ named (`io.rs:1574-1597`) |
+| `batcher.local.round_open` | store | 900 s (it may build a `testenv`) | repo + round_key | members ≠ named (`io.rs:1574-1597`) |
 | `unit.stop` | unit | `UNIT_START_DEADLINE_MS` | `batcher.local:stop:<leg key>` | — (the leg's later `unit.ran` changes nothing) |
 | `batcher.local.corpus` | unit (`unit.start`) | `SPIRA_BATCHER_WALL_SECS` | batch + run n | 2nd run while one live (`vm.rs:370`) |
 | `batcher.local.stage` / `.stage_test` | unit | wall secs | staged batch | hypervisor full (`io.rs:1881`, `:1906`) |
@@ -117,7 +117,7 @@ Illegal: any leg event whose `round_key` is not the carried round's is refused n
 | `batcher.local.pause` | store | 5 s | repo + lane | — (`pace.rs:248`) |
 | `batcher.local.pause_ask` | store | 15 s | `<repo>:pause:<since>` | open duplicate ask (`mail`) |
 
-An image is built from the commit the refusal names. When the image of more than one member's changes fails, nothing is sent back: the members are cut one at a time in rank order, each until it has landed or gone back.
+An image is built from the commit the refusal names. A commit that names its image differently from the running release is built by its own `testenv` (`cargo run`). A refusal marked `again` (an image that cannot be named) is not remembered: the next cut asks again. When the image of more than one member's changes fails, nothing is sent back: the members are cut one at a time in rank order, each until it has landed or gone back.
 
 Metrics (`tsd-write --family batch-round`, `io.rs:2104-2118`) become in-process `spira-otel` pushes, not an effect.
 

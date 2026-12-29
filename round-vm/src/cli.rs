@@ -13,7 +13,7 @@ use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, refuse, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|worker (batch|attr|image)|reap-checks|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--executor <path>] [--ack]";
+pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|worker (batch|attr|image)|reap-checks|image-check --repo <name> --tree <dir> --rev <sha> [--build]|end-pass --repo <name> --pass <id> [--executor <path>] [--ack]";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -535,6 +535,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 std::process::exit(128 + sig);
             });
             let host = GitHost {
+                build_testenv: true,
                 state_dir: cfg.state_dir.clone(),
                 mirror_port: cfg.mirror_port,
                 listen: cfg.host_addr.clone().unwrap_or_default(),
@@ -582,6 +583,7 @@ fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool
     use crate::run::Host;
     use crate::template::Record;
     let host = GitHost {
+        build_testenv: true,
         state_dir: cfg.state_dir.clone(),
         mirror_port: cfg.mirror_port,
         listen: cfg.host_addr.clone().unwrap_or_default(),
@@ -895,17 +897,38 @@ fn settle_replaced(state_dir: &std::path::Path, asked: &std::path::Path) {
 }
 
 const IMAGE_CHECK_USAGE: &str =
-    "round-vm image-check: usage: round-vm image-check --repo NAME --tree DIR --rev SHA";
+    "round-vm image-check: usage: round-vm image-check --repo NAME --tree DIR --rev SHA [--build]";
 
-/// `round-vm image-check --repo NAME --tree DIR --rev SHA`: `present` or `absent <tag>` on
+/// Whether `rev` reads and holds no testenv Containerfile: no testenv image is built from it.
+fn carries_no_harness(tree: &std::path::Path, rev: &str) -> bool {
+    let holds = |object: String| {
+        crate::procs::command("git")
+            .arg("-C")
+            .arg(tree)
+            .args(["cat-file", "-e", &object])
+            .stderr(std::process::Stdio::null())
+            .counted()
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    holds(format!("{rev}^{{tree}}"))
+        && !holds(format!("{rev}:{}", spira_config::recipe::CONTAINERFILE))
+}
+
+/// `round-vm image-check --repo NAME --tree DIR --rev SHA [--build]`: `present` or `absent <tag>` on
 /// stdout, exit 0; the repository's round executor answers when it names one, and its absence
 /// is `absent <tag> executor=<adapter>`. Exit 2 when the tag cannot be computed, the executor
 /// cannot be reached or its setting is refused.
 fn image_check_verb(args: &[String]) -> i32 {
     let (mut repo, mut tree, mut rev) = (None, None, None);
+    let mut build = false;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let slot = match flag.as_str() {
+            "--build" => {
+                build = true;
+                continue;
+            }
             "--repo" => &mut repo,
             "--tree" => &mut tree,
             "--rev" => &mut rev,
@@ -934,11 +957,16 @@ fn image_check_verb(args: &[String]) -> i32 {
         }
     };
     let host = GitHost {
+        build_testenv: build,
         state_dir: std::env::temp_dir(),
         mirror_port: 0,
         listen: String::new(),
     };
     let tree = std::path::Path::new(tree);
+    if carries_no_harness(tree, rev) {
+        println!("present");
+        return 0;
+    }
     let checked = match executor {
         None => crate::run::image_check(&host, tree, rev),
         Some(program) => crate::run::executor_image_check(
