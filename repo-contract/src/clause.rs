@@ -787,7 +787,7 @@ mod tests {
             &mut |l| lines.push(l.to_string()),
         );
         assert_eq!(lines[0], "cannot tell deploy: git unreadable");
-        assert!(lines[1].starts_with("met landing"));
+        assert_eq!(lines[1], "cannot tell landing: git unreadable");
         assert_eq!(code, 2);
     }
 
