@@ -51,10 +51,10 @@ done
 DRILL_GATE=("${GATE[@]}")
 if [ ${#GATE[@]} = 0 ]; then
     # batch-job: compiles the tree's gate, then drills every rule's stack at its cutoff
-    DRILL_GATE=(timeout 600 cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+    DRILL_GATE=(timeout 600 cargo run --manifest-path "$TREE/Cargo.toml" -p gate --)
     # batch-job: compiles the tree's own gate, which a release older than this step lacks the subcommand of
     # outlives the log follower's $LIMIT, so the limit is never reported as the reader failing
-    GATE=(timeout "$((LIMIT + 30))" cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+    GATE=(timeout "$((LIMIT + 30))" cargo run --manifest-path "$TREE/Cargo.toml" -p gate --)
 fi
 INPUTS=(spira/metrics/grafana/ spira/metrics/alert-routes/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/grafana-load.sh gate/src/run_guard.rs)
 DRILL_INPUTS=(spira/metrics/grafana/provisioning/alerting/ spira/metrics/alert-routes/ spira/metrics/alert-drills/ spira/grafana-load.sh gate/src/alert_drill.rs gate/src/run_guard.rs)
