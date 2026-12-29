@@ -3798,7 +3798,7 @@ fn a_machine_with_no_github_repository_is_asked_for_no_sign_in() {
 fn a_sandbox_that_does_not_start_is_a_lack_and_apparmor_names_its_setting() {
     let f = Fake::default();
     *f.sandbox.borrow_mut() = Err("setting up uid map: Permission denied".into());
-    lacks(check_sandbox(&f), "bubblewrap");
+    lacks(check_sandbox(&f), "user namespaces");
     f.contents.borrow_mut().insert(
         system_paths::APPARMOR_USERNS_RESTRICTION.into(),
         "1\n".into(),
@@ -3807,6 +3807,8 @@ fn a_sandbox_that_does_not_start_is_a_lack_and_apparmor_names_its_setting() {
         check_sandbox(&f),
         "kernel.apparmor_restrict_unprivileged_userns=0",
     );
+    *f.sandbox.borrow_mut() = Err("cannot start bwrap: not found".into());
+    lacks(check_sandbox(&f), "apt install bubblewrap");
 }
 
 #[test_id(tmwfej2)]
@@ -3829,6 +3831,8 @@ fn a_round_repository_without_its_landing_test_image_is_a_lack() {
         .borrow_mut()
         .push("spira/testenv/Containerfile".into());
     lacks(check_round_image(&f), "container image --tree .");
+    *f.image.borrow_mut() = Err("the executor did not answer".into());
+    assert_eq!(levels(&check_round_image(&f)), vec![Level::Warn]);
     *f.image.borrow_mut() = Ok("present".into());
     assert_eq!(levels(&check_round_image(&f)), vec![Level::Ok]);
 }
@@ -3836,13 +3840,13 @@ fn a_round_repository_without_its_landing_test_image_is_a_lack() {
 fn disk_fake(declared: &str, answer: DeclaredDisk) -> Fake {
     let f = Fake::default();
     f.placements.borrow_mut().push((
-        "tmp".into(),
+        "SPIRA_CARGO_HOME".into(),
         "tmp".into(),
         crate::ports::Placement::Elsewhere,
     ));
     f.declared_disks
         .borrow_mut()
-        .insert("tmp".into(), declared.into());
+        .insert("cargo_home".into(), declared.into());
     f.disk_answers
         .borrow_mut()
         .insert(("tmp".into(), declared.into()), answer);
@@ -3854,7 +3858,7 @@ fn disk_fake(declared: &str, answer: DeclaredDisk) -> Fake {
 fn a_root_off_its_declared_disk_is_a_lack() {
     lacks(
         check_declared_disks(&disk_fake("memory", DeclaredDisk::Elsewhere)),
-        "disk.tmp",
+        "\"cargo_home\"",
     );
     lacks(
         check_declared_disks(&disk_fake("srv/ssd", DeclaredDisk::NotMounted)),
@@ -3930,4 +3934,19 @@ fn a_declared_disk_is_judged_by_the_device_the_root_lands_on() {
         judge_declared(Path::new(system_paths::PROC_SELF), system_paths::PROC),
         DeclaredDisk::Yes
     );
+}
+
+#[test_id(tmf0nqx)]
+#[test]
+fn a_directory_declared_by_its_path_is_a_root_of_its_own() {
+    let f = Fake::default();
+    let dir = system_paths::TMP;
+    f.declared_disks
+        .borrow_mut()
+        .insert(dir.into(), "memory".into());
+    lacks(check_declared_disks(&f), "memory");
+    f.disk_answers
+        .borrow_mut()
+        .insert((dir.into(), "memory".into()), DeclaredDisk::Yes);
+    assert_eq!(levels(&check_declared_disks(&f)), vec![Level::Ok]);
 }

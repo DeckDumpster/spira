@@ -69,5 +69,5 @@ heartbeat_seconds = 30
 # The disk each root must be on: a mount point, or "memory". `world start` refuses while a declared
 # root is elsewhere; an undeclared one is a warning. Names are in doctor/README.md, "Machine needs".
 # [disk]
-# tmp = "memory"
+# "/tmp" = "memory"
 # cargo_home = "/srv/fast"

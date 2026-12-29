@@ -68,17 +68,18 @@ alone and refuses on a `FAIL`. A running Spira is only reported on. On a fixture
 | GitHub sign-in | For each registered repository whose publish remote is on github.com, `SPIRA_GH` asks to open a pull request from a branch that does not exist; GitHub checks the permission first, so none is opened. | `FAIL` when not signed in or refused (401, 403, 404); `warn` when GitHub cannot be asked. |
 | sandbox | A `bwrap` sandbox (Seatbelt on a Mac) is started as the user running the check. | `FAIL`, with the AppArmor setting when that restricts user namespaces. |
 | landing-test image | For each `queue.local` repository whose landing ref carries `spira/testenv/Containerfile`: `round-vm image-check`. | `FAIL` when absent or not told, with the build command. |
-| declared disks | `[disk]` in the config: for each root of [disk placement](#builds-and-disks), a mount point or `memory` (comma-separated when the root has several directories). | `FAIL` when a root lands elsewhere or the mount point is not mounted; `warn` for roots with none declared. During install a declared root with no path yet is a `warn`. |
+| declared disks | `[disk]` in the config: for each root of [disk placement](#builds-and-disks), and each directory the table names by its path, a mount point or `memory` (comma-separated when the root has several directories). | `FAIL` when a root lands elsewhere or the mount point is not mounted; `warn` for roots with none declared. During install a declared root with no path yet is a `warn`. |
 
 ```toml
 [disk]
-tmp = "memory"
+"/tmp" = "memory"
 cargo_home = "/srv/fast"
 ```
 
 The names are the roots' own: a `SPIRA_` key without the prefix in lower case (`gate_target_root`,
-`dwarf_build_base`, `lc_store_path`), `tmp`, and `podman_graphroot`, `podman_volume_path` or
-`docker_root_dir`.
+`dwarf_build_base`, `lc_store_path`), `podman_graphroot`, `podman_volume_path` or
+`docker_root_dir`. A key that
+begins with `/` is that directory, `/tmp` for one; an undeclared directory of this kind is not warned about.
 
 ### Releases and configuration
 
@@ -116,7 +117,7 @@ The names are the roots' own: a `SPIRA_` key without the prefix in lower case (`
 | compilation cache backend | Only when `SPIRA_SCCACHE_DAV_ADDR` is set: the `Cache location` line of `sccache --show-stats`. | `FAIL` unless it names `webdav`: `systemctl --user restart spira-sccache-server`; `warn` on a fixture. |
 | host cargo config | `config.toml` and `config` under the cargo home and under each ancestor `.cargo` of `<run>/worktree`. | `warn <file> sets <keys>` for keys the harness states on every cargo call: delete them. |
 | dwarf build directories | The configured build bases. | `FAIL SPIRA_DWARF_BUILD_BASE is not set`; `warn` for a base on a memory filesystem. |
-| disk placement | For each heavy-write directory, and `/tmp`, with no `[disk]` entry: the filesystem its canonical path (symlinks followed) lands on, and the mounted disks. | `FAIL` when it lands on the root filesystem and the machine mounts more than one disk, or the disks cannot be counted. `ok` when the machine has one disk. `warn` when the path is unknown or unresolvable, and for `/tmp` on the root filesystem. |
+| disk placement | For each heavy-write directory with no `[disk]` entry: the filesystem its canonical path (symlinks followed) lands on, and the mounted disks. | `FAIL` when it lands on the root filesystem and the machine mounts more than one disk, or the disks cannot be counted. `ok` when the machine has one disk. `warn` when the path is unknown or unresolvable |
 | root-disk writers | Open files of live processes on the root filesystem, grouped by unit, command and directory; cargo target directories on it. | `FAIL` when the writer is a build or test; `warn` for other writers and for a target directory no live process holds; `warn` when the process table cannot be read. |
 | identity pages | With two repositories registered: `SPIRA_IDENTITY_PROJECTS` under `SPIRA_WIKI`. | `FAIL` when either is not set or the directory is missing: the pre-landing screen holds every item. |
 | round-vm mirror | The base path of any git daemon on `SPIRA_ROUND_VM_MIRROR_PORT` (default 9430), against `SPIRA_ROUND_VM_STATE_DIR` (default `<run>/round-vm`). | `warn` when a daemon serves a different directory: stop it. |

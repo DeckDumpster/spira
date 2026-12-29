@@ -139,13 +139,19 @@ pub fn check_sandbox(w: &dyn World) -> Vec<Line> {
     let Err(why) = w.sandbox() else {
         return vec![ok("a sandbox starts")];
     };
+    // What `usable` says when the program itself is absent.
+    let absent = why.starts_with("cannot start");
     let restricted = w
         .read_file(Path::new(system_paths::APPARMOR_USERNS_RESTRICTION))
         .is_some_and(|v| v.trim() == "1");
-    let fix = if restricted {
+    let fix = if cfg!(target_os = "macos") {
+        "check that /usr/bin/sandbox-exec runs for this user"
+    } else if absent {
+        "sudo apt install bubblewrap"
+    } else if restricted {
         "echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-spira-userns.conf && sudo sysctl --system"
     } else {
-        "sudo apt install bubblewrap, and allow this user to create user namespaces"
+        "allow this user to create user namespaces"
     };
     vec![lack(w, why, fix)]
 }
@@ -181,10 +187,10 @@ pub fn check_round_image(w: &dyn World) -> Vec<Line> {
                 format!("{name}: the landing-test image is not there ({said})"),
                 build,
             ),
-            Err(e) => lack(
-                w,
-                format!("{name}: cannot tell whether the landing-test image is there: {e}"),
-                build,
+            // Not shown to be lacking, so it stops nothing.
+            Err(e) => warn(
+                format!("{name}: cannot tell whether the landing-test image is there"),
+                e,
             ),
         });
     }
@@ -230,9 +236,7 @@ pub fn check_declared_disks(w: &dyn World) -> Vec<Line> {
             }
             continue;
         };
-        let change = format!(
-            "or declare where it is: spira-config set disk.{name} <mount point|memory> {file}"
-        );
+        let change = format!("or declare where it is: [disk] \"{name}\" in {file}");
         let Some(path) = path else {
             // What install has yet to set up cannot be asked where it lands.
             let msg = format!("{root}: declared on {disks}, but cannot tell where it lands");
