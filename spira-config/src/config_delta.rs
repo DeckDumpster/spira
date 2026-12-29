@@ -525,6 +525,23 @@ pub fn complete(
     active: Option<&Path>,
     delta: Option<Delta>,
 ) -> Result<Option<Delta>, String> {
+    let (d, unset) = completion(original, rel, active, delta)?;
+    if !unset.is_empty() {
+        return Err(format!(
+            "this release makes config keys REQUIRED that this box does not set, and its config delta does not set them; set each in the config (or ship the value in config-delta.toml) and retry; nothing changed:\n  {}",
+            unset.join("\n  ")
+        ));
+    }
+    Ok((!d.is_empty()).then_some(d))
+}
+
+/// [`complete`]'s delta, and the REQUIRED keys nothing sets.
+pub fn completion(
+    original: &[Table],
+    rel: &Path,
+    active: Option<&Path>,
+    delta: Option<Delta>,
+) -> Result<(Delta, Vec<String>), String> {
     let mut d = delta.unwrap_or_default();
     let mut unset = Vec::new();
     let known: std::collections::BTreeSet<String> = match active {
@@ -583,13 +600,7 @@ pub fn complete(
         roster_new_personas(original, rel, active, &mut d);
     }
     unroster_retired_personas(original, rel, &mut d);
-    if !unset.is_empty() {
-        return Err(format!(
-            "this release makes config keys REQUIRED that this box does not set, and its config delta does not set them; set each in the config (or ship the value in config-delta.toml) and retry; nothing changed:\n  {}",
-            unset.join("\n  ")
-        ));
-    }
-    Ok((!d.is_empty()).then_some(d))
+    Ok((d, unset))
 }
 
 /// The tasks the release at `rel` declares; `None` for a tree that declares none.

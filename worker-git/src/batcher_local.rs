@@ -400,7 +400,13 @@ fn push_oldest_owed(repo: &str, owing: &[bl::Owing]) {
 fn overrides(run: &Path, repo: &str, rc: Option<&bl::RepoCarry>) -> Vec<pace::Recut> {
     let files = pace::Files::new(run, repo);
     if let Some(rc) = rc {
-        files.prune_recuts(|r| rc.unjudged.iter().any(|u| u.usable(r)));
+        files.prune_recuts(|r| {
+            if r.members.is_empty() {
+                rc.unjudged.iter().any(|u| u.usable(r))
+            } else {
+                !rc.recut_done.contains(&bl::recut_key(r))
+            }
+        });
     }
     files.recuts()
 }

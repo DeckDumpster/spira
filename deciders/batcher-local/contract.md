@@ -73,7 +73,9 @@ Pure, no IO. Reuses: `screen::cut_pool` (`batcher-cut/src/screen.rs:50`), `base_
 | Landing | observe: batch settled LANDED in the lifecycle | forgotten, after `supersede_reds` with the round's members (ABANDONED: forgotten, nothing asked) |
 | Landing | land exit 0 / 3 | Promoting if staged else Done (verdict green) |
 | Landing | land refused (lock busy ×N, or any other refusal) | Done (output kept, round left open, no pause) |
-| Landing | land refused because `release verify` failed only on programs still running past their limit | Landing with no `land` asked, then `land` again: waits of 2 minutes, doubling, [`LAND_ATTEMPTS`] attempts per batch and head; after the last the round stays green and unlanded. A moved head or a round no longer green is forgotten and taken up again |
+| Landing | land refused for a cause on the host: a REQUIRED setting unfilled, a program past its limit, an executable only the host has | Landing with no `land` asked, then `land` again until it lands: waits of 2 minutes, doubling up to 10. No other round is cut or lands meanwhile. A moved head or a round no longer green is forgotten and taken up again |
+| Idle | the pool holds members of a round that passed, at those tips, and no base fix | they are cut alone; a red pass or a refused release proves them no longer |
+| Idle | an unused `batcher recut` | its members are cut and no others; if one cannot be, nothing is cut that pass and the reason is said |
 | any | an `abandon` that did not end its round, the round still green | `abandon` again on the same waits and bound; the round is not landed meanwhile |
 | Promoting | promotion named | Certifying for the staged round (`main.rs:1069`) |
 | Done | — | Idle (`pace.advance` writes carry) |

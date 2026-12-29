@@ -826,6 +826,7 @@ struct FScripts {
     /// `release <sub>` exit status by subcommand (absent = 0), and the stderr line it prints.
     release_rc: RefCell<BTreeMap<String, (i32, String)>>,
     /// What `release build` answers on stdout (absent = the commit it was asked for).
+    unfilled: RefCell<String>,
     build_answers: RefCell<Option<String>>,
     /// When set, `release activate` records whether `spira`'s queue lock was free under it.
     lock_probe: RefCell<Option<PathBuf>>,
@@ -1507,6 +1508,8 @@ impl Scripts for FScripts {
                     .clone()
                     .unwrap_or_else(|| args[1].clone())
             )
+        } else if args[0] == "host-settings" {
+            self.unfilled.borrow().clone()
         } else {
             String::new()
         };

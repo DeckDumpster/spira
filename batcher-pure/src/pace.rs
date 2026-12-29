@@ -205,8 +205,11 @@ pub struct Orphans<'a> {
 /// One override of the refusal to cut an unjudged round again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Recut {
-    /// The latest round that ended unjudged on the identity.
+    /// The round to cut again.
     pub batch: String,
+    /// Its members at their tips: the cut takes these and no others.
+    #[serde(default)]
+    pub members: Vec<(String, String)>,
     pub by: String,
     /// What changed since.
     pub reason: String,

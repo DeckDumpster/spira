@@ -5,6 +5,11 @@ use std::path::{Path, PathBuf};
 
 pub use round_codes::ROUND_UNJUDGED;
 
+/// The round record's keys for a green round `round land` left waiting on this host: why, and
+/// since when (epoch seconds). While they stand, no other round of the repo lands.
+pub const HOST_WAIT: &str = "host_wait";
+pub const HOST_WAIT_SINCE: &str = "host_wait_since";
+
 fn marker(run: &Path, batch: &str) -> PathBuf {
     run.join("rounds").join(format!("{batch}.abandoned"))
 }
