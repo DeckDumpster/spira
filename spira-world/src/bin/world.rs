@@ -12,7 +12,6 @@
 //!   world.sh stop [--why "..."] [--work] [--observability] [--maintenance] [--all]
 //!                 [--hard] [--round-drain] [--round-drain-timeout SECS]
 //!   world.sh start [--work] [--observability] [--maintenance] [--all] [--if-held] [--without-restored-stops WHY]
-//!                  [--without-restored-stops WHY]
 //!   world.sh drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT]
 //!                  [--timeout SECS | --for SECS | --deadline SECS]
 //!   world.sh drain-check
