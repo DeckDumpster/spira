@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use lifecycle::mending::MendingState;
+use lifecycle::mending::{MendingRow, MendingState};
 use runtime::ports::VirtualClock;
 use state_store::{Backend, Config, Contract, MemBackend, Object, Ports, Request, Txn};
 
@@ -624,6 +624,44 @@ fn an_overdue_mend_expires_on_sweep_and_a_waiting_failure_of_an_ended_round_is_r
         .map(|v| v["state"].as_str().unwrap())
         .collect();
     assert_eq!(states, ["RETURNED", "RETURNED"]);
+}
+
+#[test_id(thies77)]
+#[test]
+fn what_list_prints_loads_as_mending_rows_in_every_state() {
+    use MendingState::*;
+    let r = Rig::new();
+    let all = [
+        Waiting,
+        Mending,
+        Mended,
+        Environment,
+        Flaky,
+        Returned,
+        Unsure,
+        Unreached,
+    ];
+    for state in all {
+        let mut m = MendingRecord::failed("b-1", 1, state.as_str(), 10);
+        m.row.state = state;
+        let key = keys::mending(&m.row.key());
+        let req = Request::new(&format!("put-{}", state.as_str()), "t", "t");
+        r.s.contract()
+            .txn(
+                &Txn::new().put(&key, Object::new(encode(&m).unwrap())),
+                &req,
+            )
+            .unwrap();
+    }
+    let listed = |argv: &[&str]| {
+        let rows: Vec<MendingRow> = serde_json::from_str(&r.ok(argv)).unwrap();
+        let mut states: Vec<MendingState> = rows.iter().map(|row| row.state).collect();
+        states.sort();
+        states
+    };
+    assert_eq!(listed(&["mending", "list"]), all);
+    assert_eq!(listed(&["mending", "list", "--batch", "b-1"]), all);
+    assert_eq!(listed(&["mending", "list", "--live"]), [Waiting, Mending]);
 }
 
 #[test_id(ttnq2za)]

@@ -607,7 +607,7 @@ mod tests {
             ..Default::default()
         };
         let asked = r#"{"now":100,"runs":[{"batch":"bt","repo":"nowhere","branch":"queue/b"}]}"#;
-        let row = r#"[{"batch_id":"bt","pass":1,"suite":"unit-tests","state":"Waiting","picked_at":null,"deadline":null,"triage_ended_at":null,"diagnosis":null,"version":1}]"#;
+        let row = r#"[{"batch_id":"bt","pass":1,"suite":"unit-tests","state":"WAITING","picked_at":null,"deadline":null,"triage_ended_at":null,"diagnosis":null,"returned":[],"probes":[],"expired":false,"version":1,"failed_at":90,"mender":null}]"#;
         let said = Alerted::new(world)
             .throughput_observed(asked, || Ok("sp".into()), || Ok(row.into()))
             .unwrap();

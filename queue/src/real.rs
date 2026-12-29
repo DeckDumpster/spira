@@ -2917,6 +2917,10 @@ fn json_str(v: &serde_json::Value, k: &str) -> Option<String> {
     }
 }
 
+fn parse_mendings(json: &str) -> Result<Vec<lifecycle::mending::MendingRow>, String> {
+    serde_json::from_str(json).map_err(|e| format!("spira-lc mending list: {e}"))
+}
+
 fn parse_live_mends(json: &str) -> Result<Vec<(u32, String)>, String> {
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(json).map_err(|e| format!("spira-lc mending list: {e}"))?;
@@ -3485,7 +3489,7 @@ impl Lc for RealLc {
     }
     fn mendings(&self, batch: &str) -> Result<Vec<lifecycle::mending::MendingRow>, String> {
         let out = self.stdout(&["mending", "list", "--batch", batch])?;
-        serde_json::from_str(&out).map_err(|e| format!("spira-lc mending list: {e}"))
+        parse_mendings(&out)
     }
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String> {
         let out = self.stdout(&[
@@ -5647,7 +5651,17 @@ fn unit_of_cgroup(cgroup: &str) -> Option<String> {
 
 #[cfg(test)]
 mod live_mends_tests {
-    use super::parse_live_mends;
+    use super::{parse_live_mends, parse_mendings};
+    use lifecycle::mending::MendingState;
+
+    #[test_id(tprj7tl)]
+    #[test]
+    fn a_printed_mending_row_loads_with_the_state_as_the_listing_spells_it() {
+        let json = r#"[{"batch_id":"b","pass":2,"suite":"s","state":"RETURNED","picked_at":10,"deadline":310,"triage_ended_at":null,"diagnosis":"d","returned":["sp-a"],"probes":[],"expired":false,"version":3,"failed_at":5,"mender":"m"}]"#;
+        let rows = parse_mendings(json).unwrap();
+        assert_eq!(rows[0].state, MendingState::Returned);
+        assert!(parse_mendings(&json.replace("RETURNED", "GONE")).is_err());
+    }
 
     #[test_id(t9maypp)]
     #[test]

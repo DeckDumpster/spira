@@ -11,6 +11,7 @@ use crate::{Outcome, Refusal, Version};
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
+#[serde(try_from = "String")]
 pub enum MendingState {
     Waiting,
     Mending,
@@ -53,6 +54,16 @@ impl MendingState {
             "UNREACHED" => MendingState::Unreached,
             _ => return None,
         })
+    }
+}
+
+/// Stored rows hold the variant names and `mending list` prints `as_str`, so both are read.
+impl TryFrom<String> for MendingState {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        Self::from_str(&s.to_ascii_uppercase())
+            .ok_or_else(|| format!("unknown mending state `{s}`"))
     }
 }
 
