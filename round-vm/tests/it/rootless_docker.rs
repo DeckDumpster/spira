@@ -1066,7 +1066,7 @@ mod check_containers {
         let to = FOREIGN_SCRIPT.find("exec 2> >(round_copy").unwrap();
         let entry = FOREIGN_SCRIPT.find("\nphase entry\n").unwrap();
         let script = format!(
-            "set -euo pipefail\numask 000\n{}phase() {{ :; }}\ntimeout() {{ shift 3; \"$@\"; }}\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint={}\nset -- 1 2 3 4 5 6 7 8 600\nimage={} workdir=/work pids_limit=64 on_host=- entry='echo up; sleep 600' cache=() deny=()\nctr_init\n{}",
+            "set -euo pipefail\numask 000\n{}phase() {{ :; }}\ntimeout() {{ shift 3; \"$@\"; }}\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint={}\nset -- 1 2 3 4 5 6 7 8 600\nimage={} workdir=/work pids_limit=64 on_host=- entry='echo up; sleep 600' cache=() deny=() sccache_endpoint= check_sccache_endpoint=\nctr_init\n{}",
             &FOREIGN_SCRIPT[from..to],
             shell_quote(endpoint),
             shell_quote(image),
