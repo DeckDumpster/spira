@@ -2839,8 +2839,8 @@ fn open_with_steps(
         of.extend(changers.iter().cloned());
         let head = w.git.rev_parse(&wt, "HEAD").unwrap_or_default();
         skips.extend(image_absent(w, (&repo_name, &path), &head, &changers, &of));
+        steps.lap("image");
     }
-    steps.lap("image");
     if !skips.is_empty() {
         w.git.worktree_remove(&path, &wt);
         return refuse_open(w, label, &repo_name, named_count, &skips);
