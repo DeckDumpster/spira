@@ -47,9 +47,10 @@ Flags of `run`:
 | `--only STEP` | after set-up run that one step whole and nothing else |
 | `--place host` | run on this host or not at all; `host` is the only value, and any other is a usage error; refused for a repository that names a round executor |
 
-The integration tiers leave out the tests `testenv/container-tests.txt` lists. The round then runs them all
-with `testenv --runner container --tests <names>`, as part of its integration step: a failure makes that step
-red, and a run that judged none of them ends the pass with exit 3.
+The integration tiers leave out the tests marked `#[ignore = "needs nested containers"]`; the mark is enough,
+and their names are read from the tiers' skip lines. The round then runs them all with
+`testenv --runner container --nested-containers <names> --tests <names>`, as part of its integration step: a failure makes
+that step red, and a run that judged none of them, found none marked, or found one name marked twice ends the pass with exit 3.
 
 Exit codes of `run`:
 

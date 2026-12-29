@@ -3963,28 +3963,14 @@ fn fixture_start(kept: &Path) -> String {
         .to_string()
 }
 
-/// Commits a container-tests list naming `name` on the branch `topic`.
-fn list_on(branch: &str, root: &Path, name: &str) {
-    admission_wait::git(
-        &root.join("repo"),
-        &format!("git checkout -q {branch} && mkdir testenv && echo {name} > {} && git add testenv && git commit -qm listed && git checkout -q main", crate::sandbox::CONTAINER_TESTS_REL),
-    )
-}
-
 #[test_id(tt1f4yc)]
 #[test]
-fn a_sandboxed_run_names_a_listed_test_it_left_out_and_does_not_count_it_as_run() {
+fn a_sandboxed_run_names_a_marked_test_it_left_out_and_does_not_count_it_as_run() {
     let name = "needs_a_backend";
     let stub = format!(
-        "echo '        SKIP [         ] (───) a::it m::{name}::t000000'; echo '        PASS [   0.010s] (1/1) a::it m::other::t000001'"
+        "echo '        SKIP [         ] (───) a::it m::{name}::needs_nested_containers::t000000'; echo '        PASS [   0.010s] (1/1) a::it m::other::t000001'"
     );
-    let (lines, _) = sandboxed_unit_run_seeded(
-        &[],
-        &[],
-        &stub,
-        &|_, root| list_on("topic", root, name),
-        &|_| {},
-    );
+    let (lines, _) = sandboxed_unit_run_seeded(&[], &[], &stub, &|_, _| {}, &|_| {});
     assert!(
         lines
             .iter()
@@ -4005,11 +3991,11 @@ fn a_fixture_whose_inner_podman_cannot_start_is_a_fault_and_no_red_branch() {
     let name = "needs_a_backend";
     let lines = container_unit_run(
         "unit-tests.sh",
-        &["--tests", name],
+        &["--tests", name, "--nested-containers", name],
         &[],
         None,
         name,
-        &|root| list_on("shell", root, name),
+        &|_| {},
         (crate::unit::NESTED_SETUP_RC, ""),
         kept.path(),
     );
@@ -4026,14 +4012,19 @@ fn a_fixture_whose_inner_podman_cannot_start_is_a_fault_and_no_red_branch() {
 #[test]
 fn a_named_test_the_deny_list_leaves_out_does_not_end_the_run_unjudged() {
     let kept = testkit::TempDir::new("testenv-container-denied");
-    let output = "        SKIP [         ] (───) a::it m::needs_a_backend::t000000\n     Summary [   0.010s] 0 tests run: 0 passed, 1 skipped\n";
+    let output = "        SKIP [         ] (───) a::it m::needs_a_backend::needs_nested_containers::t000000\n     Summary [   0.010s] 0 tests run: 0 passed, 1 skipped\n";
     let lines = container_unit_run(
         "unit-tests.sh",
-        &["--tests", "needs_a_backend"],
+        &[
+            "--tests",
+            "needs_a_backend",
+            "--nested-containers",
+            "needs_a_backend",
+        ],
         &[],
         Some("disabled\ttest:t000000\tsp-x\t-\n"),
         "needs_a_backend",
-        &|root| list_on("shell", root, "needs_a_backend"),
+        &|_| {},
         (0, output),
         kept.path(),
     );
@@ -4047,7 +4038,6 @@ fn a_named_test_the_deny_list_leaves_out_does_not_end_the_run_unjudged() {
 #[test]
 fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container() {
     let name = "a_run_pushes_its_invocation_duration_and_outcome";
-    let listed = |root: &Path| list_on("shell", root, name);
     let kept = testkit::TempDir::new("testenv-container-named");
     let mut keys = ROUND_STEP_KEYS.to_vec();
     keys.push(("SPIRA_TESTENV_UNIT_RUNNER", "sandbox"));
@@ -4056,11 +4046,11 @@ fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container(
     );
     let lines = container_unit_run(
         "unit-tests.sh",
-        &["--tests", name],
+        &["--tests", name, "--nested-containers", name],
         &keys,
         None,
         name,
-        &listed,
+        &|_| {},
         (0, &output),
         kept.path(),
     );
@@ -4659,5 +4649,36 @@ fn a_unit_runs_clean_report_is_pushed_under_mode_unit_tests_and_its_copy_removed
     assert!(
         !copy.exists(),
         "a read copy is removed, so no later run pushes it again"
+    );
+}
+
+#[test_id(tmn7x2k)]
+#[test]
+fn a_marked_test_a_filtered_run_left_out_is_run_again_where_it_can_run() {
+    let args = |tests: Option<&[&str]>, nested: &[&str]| {
+        let mut a = match crate::cli::parse(&["b".to_string()]).unwrap() {
+            crate::cli::Invocation::Run(a) => *a,
+            other => panic!("{other:?}"),
+        };
+        a.tests = tests.map(|t| t.iter().map(|s| s.to_string()).collect());
+        a.nested_containers = nested.iter().map(|s| s.to_string()).collect();
+        a
+    };
+    let left = Finish {
+        named: Named::boxed(None, Some("one,two".into())),
+        ..Finish::green(1)
+    };
+    assert_eq!(
+        left_out_by_name(&args(Some(&["one"]), &[]), &left),
+        Some(vec!["one".to_string(), "two".to_string()])
+    );
+    assert_eq!(left_out_by_name(&args(None, &[]), &left), None);
+    assert_eq!(
+        left_out_by_name(&args(Some(&["one"]), &["one"]), &left),
+        None
+    );
+    assert_eq!(
+        left_out_by_name(&args(Some(&["one"]), &[]), &Finish::green(1)),
+        None
     );
 }

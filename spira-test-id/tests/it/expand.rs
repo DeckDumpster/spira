@@ -37,3 +37,21 @@ fn an_attribute_beside_the_id_is_kept() {
 fn a_test_returning_a_result_runs_under_its_id() -> Result<(), String> {
     Ok(())
 }
+
+#[test_id(tjzemt1)]
+#[ignore = "needs nested containers"]
+pub fn marked_probe() -> &'static str {
+    module_path!()
+}
+
+#[test_id(tos5zbo)]
+#[test]
+fn a_marked_test_is_listed_under_the_module_the_harness_reads() {
+    let path = marked_probe::needs_nested_containers::tjzemt1();
+    assert!(
+        path.ends_with("::marked_probe::needs_nested_containers"),
+        "{path}"
+    );
+    assert_eq!(crate::mark::MODULE, "needs_nested_containers");
+    assert_eq!(crate::mark::marks(crate::mark::NESTED_CONTAINERS), Ok(true));
+}

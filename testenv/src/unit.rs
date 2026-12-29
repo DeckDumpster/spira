@@ -424,18 +424,29 @@ pub fn denied(output: &str, filter: &str, deny: &[String]) -> bool {
         .any(|n| n.contains(filter) && deny.iter().any(|d| n.ends_with(d.as_str())))
 }
 
-/// The `listed` tests the run's output reports as skipped: left out, so neither run nor passed.
-/// `filters` is `--tests`: a skip no filter selected was not asked for.
-pub fn left_out(output: &str, listed: &[String], filters: Option<&[String]>) -> Vec<String> {
-    let mut skipped = skipped(output);
-    if let Some(f) = filters {
-        skipped.retain(|n| f.iter().any(|f| n.contains(f.as_str())));
+/// The tests marked as needing nested containers that the run's output reports as skipped: left
+/// out, so neither run nor passed. `filters` is `--tests`: a skip no filter selected was not asked
+/// for. Two marked tests of one name are an error naming it, since a name selects both.
+pub fn left_out(output: &str, filters: Option<&[String]>) -> Result<Vec<String>, String> {
+    let mut paths: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        Default::default();
+    for path in skipped(output) {
+        if filters.is_some_and(|f| !f.iter().any(|f| path.contains(f.as_str()))) {
+            continue;
+        }
+        if let Some(name) = spira_config::unit_tier::nested_containers_name(&path) {
+            paths.entry(name.to_string()).or_default().insert(path);
+        }
     }
-    listed
-        .iter()
-        .filter(|l| skipped.iter().any(|n| n.split("::").any(|s| s == *l)))
-        .cloned()
-        .collect()
+    if let Some((name, at)) = paths.iter().find(|(_, at)| at.len() > 1) {
+        let at: Vec<&str> = at.iter().map(String::as_str).collect();
+        return Err(format!(
+            "marked as needing nested containers in {} places: {name}: {}",
+            at.len(),
+            at.join(" ")
+        ));
+    }
+    Ok(paths.into_keys().collect())
 }
 
 /// Workspace crates whose binaries the selected crates' tests launch, declared as
@@ -884,12 +895,20 @@ mod tests {
 
     #[test_id(tgm5d1a)]
     #[test]
-    fn a_filtered_run_left_out_only_the_listed_tests_its_filters_select() {
-        let out = "  SKIP [         ] (───) c::it m::boxed_one::t000000\n";
-        let listed = ["boxed_one".to_string()];
-        let f = |w: &str| left_out(out, &listed, Some(&[w.to_string()]));
-        assert_eq!(f("m::"), listed);
+    fn a_filtered_run_left_out_only_the_marked_tests_its_filters_select() {
+        let out = "  SKIP [         ] (───) c::it m::boxed_one::needs_nested_containers::t000000\n  SKIP [         ] (───) c::it m::slow_one::t000001\n";
+        let f = |w: &str| left_out(out, Some(&[w.to_string()])).unwrap();
+        assert_eq!(f("m::"), ["boxed_one"]);
         assert!(f("other").is_empty());
+        assert_eq!(left_out(out, None).unwrap(), ["boxed_one"]);
+    }
+
+    #[test_id(tok26jn)]
+    #[test]
+    fn two_marked_tests_of_one_name_are_named_as_an_error() {
+        let out = "  SKIP [         ] (───) c::it a::same::needs_nested_containers::t000000\n  SKIP [         ] (───) c::it b::same::needs_nested_containers::t000001\n  SKIP [         ] (───) c::it a::same::needs_nested_containers::t000000\n";
+        let e = left_out(out, None).unwrap_err();
+        assert!(e.contains("same") && e.contains("2 places"), "{e}");
     }
 
     #[test_id(t67ut3s)]

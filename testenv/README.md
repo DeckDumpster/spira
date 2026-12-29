@@ -20,7 +20,7 @@ The default invocation is a run:
 ```
 testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--direct]
         [--artifacts <dir>] [--deadline <secs>] [--repeat-reason <why>] [--tests ...] [--crates ...]
-        [--runner container|sandbox] [--record <path>]
+        [--runner container|sandbox] [--nested-containers <names>] [--record <path>]
         [--share-keep <key> | --share <key> | --share-publish <key>] [--report [N]] [--bare-tip]
         <branch> [<repo-name>]
 ```
@@ -348,9 +348,11 @@ under the `SPIRA_UNIT_TEST_DEADLINE_*` and `SPIRA_INTEGRATION_TEST_DEADLINE_*` p
 doctests. A sandbox or container that cannot start nextest ends `reason=unit-no-nextest`.
 
 The sandbox is used only when the unit tier is the whole selection and the runner setting or `--runner` asks
-for it. The file `testenv/container-tests.txt` lists the tests that need a container backend; each carries
-`#[ignore = "needs nested containers"]`, so no other runner counts it as a pass. A run whose `--tests` names one
-goes to the container whatever the runner setting, takes every crate that holds the names, and starts the
+for it. A test that needs a container backend carries `#[ignore = "needs nested containers"]` and nothing
+else: no other runner counts it as a pass, and no list names it. `#[test_id]` lists it under a
+`needs_nested_containers` module, which is how a run recognises it, and refuses a near-miss reason at compile
+time. A run whose `--tests` names one is run again by the container, whatever the runner setting (the round
+passes `--nested-containers <names>` and starts there), takes every crate that holds the names, and starts the
 container with nested containers. There the tests run one at a time, outside the test sandbox, with
 `SPIRA_VM_CONTAINER_TEST` set, a vfs inner podman and the metrics images pulled; if that setup fails the run
 is `reason=nested-containers`. Every other run leaves them out and names those its selection skipped in a
