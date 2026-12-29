@@ -299,12 +299,12 @@ impl Real {
                 }
                 termed = true;
             }
-            let (compiling, compiled_secs) = {
+            let (compiling, compiled_secs, own, own_secs) = {
                 let c = compiles.lock().unwrap();
-                (c.compiling(), c.finished_secs)
+                (c.compiling(), c.finished_secs, c.own_clock(), c.own_secs)
             };
-            if let Some(limit) = deadline.filter(|_| !cut && !compiling) {
-                let ran = began.elapsed().as_secs_f64() - compiled_secs;
+            if let Some(limit) = deadline.filter(|_| !cut && !compiling && !own) {
+                let ran = began.elapsed().as_secs_f64() - compiled_secs - own_secs;
                 if ran >= limit as f64 {
                     cut = true;
                     end_group(child.id() as i32);
@@ -316,7 +316,10 @@ impl Real {
                     >= Duration::from_millis(stall.as_ref().map_or(0, |w| w.sample_ms))
                 {
                     last_sample = at;
-                    if deadline.is_some() && !compiling {
+                    if own {
+                        wt.line(at.as_millis() as u64, "");
+                    }
+                    if own || (deadline.is_some() && !compiling) {
                         std::thread::sleep(Duration::from_millis(100));
                         continue;
                     }
@@ -350,10 +353,15 @@ impl Real {
         if deadline.is_some() {
             let mut c = compiles.lock().unwrap();
             c.close(began.elapsed().as_secs_f64());
+            c.close_own(began.elapsed().as_secs_f64());
             // Truncated, so a phase cut at its deadline never reads as under it.
             let secs = c.finished_secs as u64;
             if secs > 0 {
                 out = format!("{out}\n{}{secs}", crate::stall::COMPILE_MARK);
+            }
+            let secs = c.own_secs as u64;
+            if secs > 0 {
+                out = format!("{out}\n{}{secs}", crate::stall::OWN_MARK);
             }
         }
         if cut && !stalled {
@@ -2989,6 +2997,44 @@ mod tests {
     fn a_compile_in_a_clocked_phase_that_makes_no_progress_is_a_stall() {
         let (rc, out) = clocked(1_000, 30, "echo '   Compiling a v0.1'; exec sleep 30");
         assert!(crate::stall::is_stall(rc, &out), "{rc} {out}");
+    }
+
+    #[test_id(tmabhn0)]
+    #[test]
+    fn a_step_under_its_own_clock_outlasts_the_deadline_and_ends_in_its_own_status() {
+        for rc in [0, 1] {
+            let (got, out) = tested_for(
+                1,
+                &format!(
+                    "echo 'gate-own-clock begin'; sleep 2; echo 'gate-own-clock end'; exit {rc}"
+                ),
+            );
+            assert_eq!(got, rc, "{out}");
+            assert!(crate::parse::step_own_secs(&out, 60) >= 2, "{out}");
+        }
+    }
+
+    #[test_id(th12yo0)]
+    #[test]
+    fn the_deadline_runs_again_once_a_steps_own_clock_ends() {
+        for end in ["gate-own-clock end", "gate-step RED rc=1 :: a"] {
+            let (rc, out) = tested_for(
+                1,
+                &format!("echo 'gate-own-clock begin'; echo '{end}'; exec sleep 30"),
+            );
+            assert_eq!(rc, 124, "{end}: {out}");
+        }
+    }
+
+    #[test_id(t1he15f)]
+    #[test]
+    fn a_silent_step_under_its_own_clock_is_no_build_stall() {
+        let (rc, out) = watched_cpu(
+            500,
+            &|| Some(0),
+            "echo 'gate-own-clock begin'; sleep 2; echo 'gate-own-clock end'",
+        );
+        assert_eq!(rc, 0, "{out}");
     }
 
     fn watched(stall: Option<super::StallWatch>, cmd: &str) -> (i32, String) {
