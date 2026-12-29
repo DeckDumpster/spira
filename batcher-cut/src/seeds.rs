@@ -219,7 +219,8 @@ impl Plan {
 pub trait World {
     fn present(&self, scenario: &str) -> bool;
     fn play(&mut self, tree: Tree, scenario: &str, seed: u64) -> Played;
-    fn file(&mut self, seeds: &[Mistake]) -> Result<(), String>;
+    /// The id of the item the seeds are now on.
+    fn file(&mut self, seeds: &[Mistake]) -> Result<String, String>;
     fn out_of_time(&self) -> bool;
 }
 
@@ -348,7 +349,7 @@ fn file(plan: &Plan, world: &mut dyn World, out: &mut Outcome) {
             continue;
         }
         match world.file(&seeds) {
-            Ok(()) => out.filed.push(key),
+            Ok(id) => out.filed.push(format!("{id} {key}")),
             Err(e) => out.notes.push(format!("{key} not filed: {e}")),
         }
     }
@@ -502,8 +503,8 @@ impl World for Live<'_> {
         }
     }
 
-    fn file(&mut self, seeds: &[Mistake]) -> Result<(), String> {
-        io::file_sim_mistake(self.env, self.repo, seeds).map(|_| ())
+    fn file(&mut self, seeds: &[Mistake]) -> Result<String, String> {
+        io::file_sim_mistake(self.env, self.repo, seeds)
     }
 
     fn out_of_time(&self) -> bool {
@@ -681,12 +682,12 @@ mod tests {
                 None => Played::Passed,
             }
         }
-        fn file(&mut self, seeds: &[Mistake]) -> Result<(), String> {
+        fn file(&mut self, seeds: &[Mistake]) -> Result<String, String> {
             if self.refuse_filing {
                 return Err("the store did not answer".into());
             }
             self.filed.push(seeds.to_vec());
-            Ok(())
+            Ok(format!("it-{}", self.filed.len()))
         }
         fn out_of_time(&self) -> bool {
             self.late_after.is_some_and(|n| self.plays >= n)
@@ -901,7 +902,10 @@ mod tests {
             );
         }
         let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
-        assert_eq!(out.filed, vec!["world-a:nothing lands twice".to_string()]);
+        assert_eq!(
+            out.filed,
+            vec!["it-1 world-a:nothing lands twice".to_string()]
+        );
         assert_eq!(
             f.filed[0].iter().map(|m| m.seed).collect::<Vec<_>>(),
             vec![41, 43]
