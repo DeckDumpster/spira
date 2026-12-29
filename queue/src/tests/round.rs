@@ -13928,10 +13928,15 @@ fn open_asks_for_one_image_of_the_round_head_when_two_members_change_two_inputs(
             format!("refused={id} kind=image-absent image=tagz rev=merged-tb of=sp-a,sp-b why=");
         assert!(o.lines().any(|l| l.starts_with(&want)), "{o}");
     }
-    let asked = |c: &String| c.starts_with("image-check ");
+    let calls = t.scripts.calls.borrow();
+    let asked: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.starts_with("image-check "))
+        .collect();
     assert_eq!(
-        t.scripts.calls.borrow().iter().filter(|c| asked(c)).count(),
-        1
+        asked,
+        ["image-check merged-tb --build"],
+        "a round's check may build the testenv that names its image"
     );
 }
 
