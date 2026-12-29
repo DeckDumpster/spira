@@ -147,8 +147,8 @@ the issue; once it has its cover sheet it is an ordinary item, and landing it co
 
 A filing `--for builder` enters through Skuld's queue and gets its cover sheet first: what was expected, what
 "done" means, limits, what it waits for and a priority, added to the same item above the request, which is never
-rewritten. Skuld can instead ask a question or retire the request. Replacing or appending to the body of a
-builder item that is still waiting sends it back to Skuld.
+rewritten. Skuld can instead ask a question or retire the request. Nothing added after a ready sheet sends the
+item back to Skuld: the next builder reads it.
 
 Three more flags shape a work bead. `--parent <id>` files it under a parent bead. `--stack-after <id>` says it
 builds on another bead's unlanded work. `--target "<metric> <op> <value>"` writes a `Target:` line into the

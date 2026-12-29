@@ -2553,7 +2553,6 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "system-paths",
- "task-declaration",
  "testkit",
  "toml",
  "unit-run",
@@ -3473,6 +3472,7 @@ dependencies = [
  "spira-provider-sdk",
  "spira-test-id",
  "system-paths",
+ "task-declaration",
  "testkit",
  "toml",
  "toml_edit",
@@ -3526,6 +3526,7 @@ dependencies = [
  "ports",
  "rumqttc",
  "runtime",
+ "saga-claude",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -3826,12 +3827,14 @@ dependencies = [
 name = "statute-check"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "saga",
  "saga-claude",
  "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-store",
  "spira-test-id",
  "testkit",
  "toml",
