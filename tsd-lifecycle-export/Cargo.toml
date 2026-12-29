@@ -18,6 +18,7 @@ spira-store = { path = "../spira-store" }
 [[bin]]
 name = "tsd-lifecycle-export"
 path = "src/main.rs"
+test = false
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

@@ -775,6 +775,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/bin_tests_skipped.rs", r)),
     );
     all.extend(
+        rules::bin_without_tests::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/bin_without_tests.rs", r)),
+    );
+    all.extend(
         rules::chmod_exec_leak::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/chmod_exec_leak.rs", r)),

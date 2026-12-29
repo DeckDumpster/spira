@@ -330,7 +330,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "test",
         does: "Run tests; plain test commands are refused.",
-        when: "To run tests; bare `cargo test` is refused. In a worktree that holds `tools/test-sandbox/runner` it runs Rust tests: with no target flag `--lib --bins`, the gate's unit tier; to run the `tests/` targets pass `--features integration` or a target flag such as `--test <name>`. In any other repository it takes no arguments and runs the repository's declared suite with `testenv`.",
+        when: "To run tests; bare `cargo test` is refused. In a worktree that holds `tools/test-sandbox/runner` it runs Rust tests: with no target flag the library and each bin that holds tests, the gate's unit tier; to run the `tests/` targets pass `--features integration` or a target flag such as `--test <name>`. In any other repository it takes no arguments and runs the repository's declared suite with `testenv`.",
         args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo nextest run` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)"],
         checks: &[
             "run it inside your worktree",
@@ -340,7 +340,7 @@ pub static ENTRIES: &[Entry] = &[
             "a compile (the test-bins build, or the test compile up to nextest's `Starting` line) still running at `SPIRA_TESTENV_BUILD_HANG_SECS` seconds is ended with its process tree, named with the seconds and the key, and exits 124 with no test run; a missing or zero key is refused before any cargo command",
             "in a session with a wall-clock cap, the cap's clock stands still while a compile step runs",
             "in a mender's session, a whole-crate run (`-p <crate> --features integration`, no target or filter, committed tree) holds the mending row's deadline off for its tests as well and is recorded on the row when green; any other run holds it off only while a compile step runs",
-            "a test that runs past the gate's per-test deadline for its kind (the unit keys for `--lib`/`--bins`, the integration keys for `tests/` targets, `SPIRA_*_TEST_DEADLINE_*`) is ended with its process tree, named with the seconds, and the run exits non-zero; a missing or zero key is refused",
+            "a test that runs past the gate's per-test deadline for its kind (the unit keys for `--lib`/`--bin`, the integration keys for `tests/` targets, `SPIRA_*_TEST_DEADLINE_*`) is ended with its process tree, named with the seconds, and the run exits non-zero; a missing or zero key is refused",
             "tests run under nextest, as the gate runs them: doctests are not run, and `--doc` is nextest's to refuse",
             "with no `-p` and a diff that touches no crate, it says so and exits 0",
             "without `tools/test-sandbox/runner`: `testenv <last commit> <repo>` runs what it runs when no suite is named (the check policy's gate checks, else the default tiers of `.spira/testenv.toml`) and the exit code is testenv's verdict: 0 only for green; uncommitted changes are named as not tested; a session's wall-clock cap stands still for the whole run; a repository that declares no suite is not a pass; a box has the host run it; the other rows here are about the sandbox",

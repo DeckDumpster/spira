@@ -183,6 +183,8 @@ struct State {
     tools_from: String,
     build_dir: String,
     cold_reason: String,
+    /// Why a gate that prepared a build directory did not build in its builder's.
+    builder_unused: std::cell::RefCell<String>,
     /// What a unit gate's kept build directory compiled anyway, and cargo's reasons.
     rebuilt: crate::rebuilt::Rebuilt,
     /// The tree certificate (cert.rs) a PASS writes: the merged tree judged, the revision
@@ -263,10 +265,7 @@ fn after_gate_steps(out: &str) -> String {
 /// The command that runs the failing tests of a red unit test phase once more; empty for any other red.
 fn red_rerun_command(comp: &Composition, out: &str) -> String {
     let Composition::Unit {
-        crates,
-        targets,
-        read_check,
-        ..
+        crates, read_check, ..
     } = comp
     else {
         return String::new();
@@ -283,13 +282,7 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
         .filter(|t| rerunnable(t))
         .cloned()
         .collect();
-    compose::unit_rerun_command(
-        crates,
-        *targets,
-        &nextest,
-        &parse::cargo_reruns(out),
-        &libtest,
-    )
+    compose::unit_rerun_command(crates, &nextest, &parse::cargo_reruns(out), &libtest)
 }
 
 /// A test name that can be quoted into a rerun's filter.
@@ -3678,14 +3671,19 @@ impl<'w, W: World> Trial<'w, W> {
     }
 
     /// Where the bead's builder built at its last submit, when the bead has one and the wait is configured.
-    fn builders_dir(&self, ctx: &Ctx) -> Option<crate::ports::Builder> {
-        let wait = key::digits(ctx.var("SPIRA_GATE_BUILDER_DIR_WAIT_SECS"))?;
+    fn builders_dir(&self, ctx: &Ctx) -> Result<crate::ports::Builder, &'static str> {
+        let wait =
+            key::digits(ctx.var("SPIRA_GATE_BUILDER_DIR_WAIT_SECS")).ok_or("no-wait-configured")?;
         if self.s.bead.is_empty() {
-            return None;
+            return Err("no-bead");
         }
-        let (tip, dir) = self.w.lc_build_dir(&self.s.bead)?;
-        Some(crate::ports::Builder {
+        let (tip, dir) = self
+            .w
+            .lc_build_dir(&self.s.bead)
+            .ok_or("no-build-dir-recorded")?;
+        Ok(crate::ports::Builder {
             bead: self.s.bead.clone(),
+            tested: tip == self.s.branch_tip,
             tip,
             dir,
             wait: std::time::Duration::from_secs(wait),
@@ -3724,8 +3722,10 @@ impl<'w, W: World> Trial<'w, W> {
         let builder = if in_builders_dir {
             self.builders_dir(ctx)
         } else {
-            None
+            Err("not-a-unit-gate")
         };
+        let not_tried = builder.as_ref().err().map(|why| why.to_string());
+        let builder = builder.ok();
         let began = w.now();
         let prepared = w.target_on_tmpfs(
             tree,
@@ -3746,6 +3746,8 @@ impl<'w, W: World> Trial<'w, W> {
             .set(Some(took.saturating_sub(waited.unwrap_or(0))));
         match prepared {
             Ok(out) => {
+                *self.s.builder_unused.borrow_mut() =
+                    not_tried.or(out.builder_unused).unwrap_or_default();
                 w.eprint(&out.line);
                 Ok(out.build_dir)
             }
@@ -4117,7 +4119,12 @@ impl<'w, W: World> Trial<'w, W> {
                     if self.s.build_dir.is_empty() {
                         String::new()
                     } else {
-                        crate::telemetry::build_dir_meter(&self.s.build_dir)
+                        let unused = self.s.builder_unused.borrow();
+                        let why = match unused.as_str() {
+                            "" => String::new(),
+                            why => format!(" builder_unused={why}"),
+                        };
+                        crate::telemetry::build_dir_meter(&self.s.build_dir) + &why
                     },
                     crate::telemetry::GateRun::default()
                         .with_compile(&self.s.compile)
@@ -4958,7 +4965,7 @@ pub fn run_composed<W: World>(
             go("build", env, &build_cmd, test_secs)
         });
         if metered_unit {
-            compile.add_build(read, "");
+            compile.add_build(read, "", None);
         }
         phases.push(("build".to_string(), wall));
         if rc != 0 || w.signalled() {
@@ -5134,11 +5141,18 @@ pub fn run_composed<W: World>(
         if timed {
             w.remove(&report);
         }
+        let mark = (timed && metered_unit)
+            .then(|| w.build_mark(tree))
+            .flatten();
         let (ran, read) = crate::compile_meter::metered(w, timed && metered_unit, tree, || {
             go(name, asked.as_deref().unwrap_or(step_env), &c, test_secs)
         });
         if timed && metered_unit {
-            compile.add_build(read, if c.contains("--no-run") { &ran.1 } else { "" });
+            let listed = if c.contains("--no-run") { &ran.1 } else { "" };
+            let reused = mark.and_then(|m| {
+                w.written_before(tree, &crate::compile_meter::executables(listed), m)
+            });
+            compile.add_build(read, listed, reused);
         }
         let (mut r, mut o, wall) = ran;
         let cut = unit_test && r == 124 && budget.is_none_or(|b| limits.deadline <= b);
@@ -5276,6 +5290,7 @@ pub fn run_composed<W: World>(
             built_secs += wall;
             if steps.first().is_none_or(|(next, _)| *next != "build") {
                 w.note_first_build(&tree.join("target").join("debug"), built_secs);
+                w.note_built(tree);
             }
         }
         if w.signalled() {

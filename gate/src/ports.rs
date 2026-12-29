@@ -72,6 +72,8 @@ pub struct TargetOutcome {
     pub build_dir: crate::telemetry::BuildDir,
     /// Seconds spent waiting for a running prebuild; the caller leaves them out of `take_on`.
     pub prebuild_wait_secs: Option<u64>,
+    /// Why the builder's directory it was handed is not the one built in.
+    pub builder_unused: Option<String>,
 }
 
 /// The build directory a bead's builder submitted from, which a unit gate builds in when it can lease it.
@@ -79,6 +81,8 @@ pub struct TargetOutcome {
 pub struct Builder {
     pub bead: String,
     pub tip: String,
+    /// `tip` is the branch tip under judgement.
+    pub tested: bool,
     pub dir: PathBuf,
     pub wait: std::time::Duration,
     /// The PATH cargo is found on, for the selective clean.
@@ -367,6 +371,20 @@ pub trait World {
     fn dir_bytes(&self, _p: &Path) -> Option<u64> {
         None
     }
+    /// The filesystem's time now, taken before a build so what it wrote can be told apart.
+    fn build_mark(&self, _tree: &Path) -> Option<std::time::SystemTime> {
+        None
+    }
+    /// How many of `paths` under `tree` were last written before `mark`; `None` when one
+    /// cannot be read.
+    fn written_before(
+        &self,
+        _tree: &Path,
+        _paths: &[&str],
+        _mark: std::time::SystemTime,
+    ) -> Option<u64> {
+        None
+    }
     /// Sends one finished operation to the log store; a world with none sends nothing.
     fn emit_op(&self, _op: &spira_otel::ops::Op) {}
     /// `spira-lc certify <bead> <tip> <outcome> <detail> gate ...`: its exit code and stdout, or why
@@ -524,6 +542,8 @@ pub trait World {
     fn absent_bins(&self, tree: &Path, bins: &[String]) -> Vec<String>;
     /// Records `secs` as the first unit build of the lease `profile_dir` belongs to; the first note wins.
     fn note_first_build(&self, profile_dir: &Path, secs: u64);
+    /// The build of `tree` is done and nothing has run yet: what a shared copy may hold.
+    fn note_built(&self, _tree: &Path) {}
     /// Drop the tmpfs build output of a finished trial (target::release_tree); `keep_release`
     /// spares `release` for a caller that still has to stage it; a trial whose build directory is sound — judged, or cut at a cap — has its
     /// `debug` join the warm pool, which is held under `cap_mib`.

@@ -867,9 +867,10 @@ daemon_tests() {
             spira_config::unit_tier_integration!(
                 "\"$HOME/round-nextest.toml\"",
                 "dev",
-                "$daemon_scope"
+                "$daemon_scope",
+                "test(~rootless_docker::)"
             ),
-            r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=fail "$@" 9<&- || rc=$?
+            r#" --features round-vm/docker-rootless --no-tests=fail "$@" 9<&- || rc=$?
     [ "$listed" -eq 0 ] || daemon_clear "$held"
     test_daemon_unlock
     return "$rc"
@@ -1283,6 +1284,14 @@ drop_unit_binaries_without_dep_info() {
     done
     [ "$n" -eq 0 ] || echo "round-vm: removed ${n} unit-build binaries without dep-info; cargo relinks them" >&2
 }
+# Cargo lists every test program it built or found built; one older than the build's mark was reused.
+report_test_programs() {
+    local f linked=0 reused=0
+    while IFS= read -r f; do
+        if [ "$f" -ot "$2" ]; then reused=$((reused + 1)); else linked=$((linked + 1)); fi
+    done < <(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$1")
+    echo "round-vm: TEST-PROGRAMS linked=$linked reused=$reused"
+}
 # Cargo never deletes a superseded artifact, so the profile grows by a generation a round. Keep the files
 # the build just reported, anything hard-linked to one (a binary is named by its uplifted link,
 # which carries no hash) and the siblings (.d, .rmeta) of every hash so kept; a failed or empty
@@ -1362,11 +1371,17 @@ unit_nextest() {
 unit_build_secs=0
 if [ -z "$setup_only" ]; then
 phase unit-build
+# A host round takes the gates' build first, so it links only what differs from it.
+if [ -s ~/round-take ]; then
+    mapfile -t take < ~/round-take
+    "${take[@]}" >&2 || echo "round-vm: nothing taken from the gates: every test program that differs from this round's own directory is linked here" >&2
+fi
 unit_build_mark="$HOME/round-work/.runtime/spira/batch-results/unit-build"
 mkdir -p "$(dirname "$unit_build_mark")"
 echo building > "$unit_build_mark"
 drop_unit_binaries_without_dep_info
 t_ut=$(date +%s)
+: > ~/round-unit-build.mark
 if ! unit_cargo > ~/round-unit-build.log 2>&1; then
     echo "round-vm: the round's unit-test build failed:" >&2
     tail -60 ~/round-unit-build.log >&2
@@ -1386,6 +1401,7 @@ echo built > "$unit_build_mark"
 unit_build_secs=$(( $(date +%s) - t_ut ))
 unit_total=$(grep -c '^ *Executable ' ~/round-unit-build.log)
 echo "round-vm: built ${unit_total} unit-test binaries in $(( $(date +%s) - t_ut ))s" >&2
+report_test_programs ~/round-unit-build.log ~/round-unit-build.mark >&2
 prune_superseded_unit
 # A host round's clippy build is handed on too: cover every crate, not only the ones this round touched.
 if [ -L target/spawn-tally ] && [ -d gate/spawn-tally ]; then
@@ -1862,7 +1878,7 @@ write_integration_timings() {
     r#"' ~/round-integration-tests.log; } > "$rdir/integration-timings" || true
 }
 # THE WORKSPACE'S OWN TESTS, once per round (per Ryan 2026-10-05: no suite invokes cargo), in the
-# standard two phases (sp-cddf76). UNIT FIRST: the tests inside src/ (--lib --bins) run to the end
+# standard two phases (sp-cddf76). UNIT FIRST: the tests inside src/ run to the end
 # BEFORE any suite. They are the cheapest red the round can find, so a red there ends the pass:
 # unit.json records it and no suite is run. THEN THE INTEGRATION TESTS (every crate's tests/) run beside the suites, and a red there makes the round red: integration.json.
 # No suite has run when either record is written, so both go at the top of the results, where
@@ -1971,7 +1987,7 @@ wait "$unit_pid"; unit_rc=$?
 unit_secs=$(( $(date +%s) - unit_t0 ))
 wait "$stream_pid"
 [ ! -s "$unit_hung" ] || [ "$unit_rc" -ne 0 ] || unit_rc=1
-echo "round-vm: UNIT-TESTS took ${unit_secs}s (--lib --bins, ${unit_lib_total} test binaries)" >&2
+echo "round-vm: UNIT-TESTS took ${unit_secs}s (${unit_lib_total} test binaries)" >&2
 write_unit_timings
 unit_registry_skips ~/round-deny-list ~/round-unit-tests.log
 if [ "$unit_rc" -eq 0 ]; then
@@ -4665,6 +4681,7 @@ fn run_pass_in(
                 }
                 linked.is_ok()
             });
+        write_take(&plan.home, keeps, args, &work);
         let code = on_vm(
             &henv,
             args,
@@ -4798,6 +4815,33 @@ fn on_executor(
         &keep,
         facts,
     )
+}
+
+/// The command [`REMOTE_SCRIPT`] runs at `~/round-take` before its test build, one word a line;
+/// no file, nothing to take.
+fn write_take(home: &Path, root: Option<&Path>, args: &RunArgs, work: &Path) {
+    let file = home.join("round-take");
+    let _ = fs::remove_file(&file);
+    let (Some(root), Some(repo), Ok(me)) =
+        (root, args.round_repo.as_deref(), std::env::current_exe())
+    else {
+        return;
+    };
+    let words = [
+        me.as_path(),
+        Path::new("take-programs"),
+        root,
+        Path::new(repo),
+        &args.tree_dir,
+        work,
+    ];
+    let text: String = words.iter().map(|w| format!("{}\n", w.display())).collect();
+    if let Err(e) = fs::write(&file, text) {
+        eprintln!(
+            "round-vm run: the round takes nothing from the gates: {}: {e}",
+            file.display()
+        );
+    }
 }
 
 /// The round is judged against a landing ref, so it runs the lint and the tree's fences.
@@ -6902,6 +6946,37 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} is in the script"));
         let end = a + REMOTE_SCRIPT[a..].find("\n}\n").unwrap() + 3;
         REMOTE_SCRIPT[a..end].to_string()
+    }
+
+    #[test_id(tg3r9cq)]
+    #[test]
+    fn a_test_program_older_than_the_build_mark_is_reported_reused() {
+        let d = TempDir::new();
+        let at = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (name, secs) in [("kept-1", 10), ("mark", 20), ("linked-2", 30)] {
+            let f = fs::File::create(d.path().join(name)).unwrap();
+            f.set_modified(at(secs)).unwrap();
+        }
+        fs::write(
+            d.path().join("log"),
+            "  Executable unittests src/lib.rs (kept-1)\n   Compiling x\n  Executable tests/it.rs (linked-2)\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new("bash")
+            .current_dir(d.path())
+            .args([
+                "-c",
+                &format!(
+                    "{}report_test_programs log mark",
+                    script_fn("report_test_programs")
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "round-vm: TEST-PROGRAMS linked=1 reused=1\n"
+        );
     }
 
     #[test_id(tmjb8qo)]
@@ -9250,7 +9325,7 @@ mod tests {
             "\"$HOME/round-nextest.toml\"",
             Some("dev"),
             "--workspace",
-            spira_config::unit_tier::LIB_BINS,
+            None,
         );
         assert!(
             body.contains(&format!("test_env {words}")),
@@ -9275,7 +9350,8 @@ mod tests {
             integ.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
                 Some("dev"),
-                "--workspace"
+                "--workspace",
+                None
             )),
             "the integration tier runs under the same deadline: {integ}"
         );
@@ -9972,7 +10048,8 @@ mod tests {
             integ.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
                 Some("dev"),
-                "--workspace"
+                "--workspace",
+                None
             )),
             "{integ}"
         );
@@ -11030,8 +11107,9 @@ sleep() {{ :; }}
             "\"$HOME/round-nextest.toml\"",
             Some("dev"),
             "--workspace",
+            None,
         )
-        .replace("'*'", "*");
+        .replace('\'', "");
         let home = std::env::var("HOME").unwrap();
         assert_eq!(
             first,
@@ -13829,6 +13907,34 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .find("bash spira/target-clean.sh --stamp")
             .expect("stamps");
         assert!(clean < build && unit < stamp);
+    }
+
+    #[test_id(tn4d7ha)]
+    #[test]
+    fn a_host_round_takes_the_gates_build_between_its_release_and_test_builds() {
+        let at = |needle: &str| REMOTE_SCRIPT.find(needle).expect(needle);
+        let take = at("\"${take[@]}\"");
+        assert!(at("cargo build -j") < take && take < at("if ! unit_cargo"));
+
+        let home = testkit::TempDir::new("round-take");
+        let file = home.path().join("round-take");
+        let args = parse_run_args(&["t".into(), "--round-repo".into(), "r".into()]).unwrap();
+        write_take(
+            home.path(),
+            Some(Path::new("root")),
+            &args,
+            Path::new("work"),
+        );
+        let words = fs::read_to_string(&file).unwrap();
+        assert!(
+            words.ends_with("\ntake-programs\nroot\nr\nt\nwork\n"),
+            "{words}"
+        );
+        write_take(home.path(), None, &args, Path::new("work"));
+        assert!(
+            !file.exists(),
+            "a round with nothing to take keeps no stale command"
+        );
     }
 
     fn go_with_host(

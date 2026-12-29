@@ -299,6 +299,21 @@ pub fn main_with(args: Vec<String>) -> i32 {
     if args.first().map(String::as_str) == Some("worker") {
         return crate::worker::verb(&args[1..]);
     }
+    if let [verb, root, repo, from, work] = args.as_slice() {
+        if verb == "take-programs" {
+            let path = std::path::Path::new;
+            return match gate::handoff::take(path(root), repo, path(from), path(work)) {
+                Ok(line) => {
+                    println!("round-vm: {line}");
+                    0
+                }
+                Err(why) => {
+                    eprintln!("round-vm: {why}");
+                    1
+                }
+            };
+        }
+    }
     if args.as_slice() == ["reap-checks"] {
         return reap_checks_verb();
     }

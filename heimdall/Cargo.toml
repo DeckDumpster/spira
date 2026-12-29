@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "spira-heimdall"
 path = "src/main.rs"
+test = false
 
 [[test]]
 name = "it"

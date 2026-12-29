@@ -6,6 +6,11 @@ edition = "2021"
 publish = false
 description = "fake-acp — one of the simulation's fakes, speaking the Agent Client Protocol in place of a tool."
 
+[[bin]]
+name = "fake-acp"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 spira-sim = { path = "../spira/sim" }
 spira-otel = { path = "../spira-otel" }
