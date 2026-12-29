@@ -185,8 +185,8 @@ fn two_different_questions_on_one_item_both_go_out_and_a_repeat_does_not() {
         assert!(taken, "{said}");
     }
     let waiting = store.ok(&["list-asks"]);
-    for question in questions {
-        assert!(waiting.contains(question), "{waiting}");
+    for subject in ["Should the card be blue?", "Should the card have a border?"] {
+        assert!(waiting.contains(subject), "{waiting}");
     }
     let (taken, said) = ask(questions[0]);
     assert!(!taken && said.contains("do not send it again"), "{said}");
@@ -428,16 +428,29 @@ fn a_question_goes_to_the_concierge_unless_it_is_the_operators_and_a_reply_lifts
         let id = out.lines().last().expect("an id").trim().to_string();
         store.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
         claim(&store, &id, "skuld");
-        let question = format!("Question {n}? I would pick yes.");
+        let question = format!("1. Blue {n}? I would pick blue.\n2. A border? I would pick none.");
+        let pickless = READY.replace("#8", "none").replace(
+            "Verdict: ready",
+            &format!("Verdict: {verdict}\nQuestion: Blue or red?"),
+        );
+        let (taken, said) = hand_in(&store, &id, &pickless);
+        assert!(!taken && said.contains("holds no pick"), "{said}");
+        assert!(!delivered(to).contains("Blue or red?"), "{said}");
+        let holds = |id: &str| row(&store, &["show", id])["bead"]["holds"].to_string();
+        assert!(!holds(&id).contains("ask"), "{}", holds(&id));
         let asked = READY.replace("#8", "none").replace(
             "Verdict: ready",
             &format!("Verdict: {verdict}\nQuestion: {question}"),
         );
         let (taken, said) = hand_in(&store, &id, &asked);
         assert!(taken, "{said}");
-        assert!(delivered(to).contains(&question), "{to}: {said}");
+        let sent = delivered(to);
+        assert!(sent.contains(&question), "{to}: {said}");
+        assert!(
+            sent.contains("X-Spira-Default: 1. I would pick blue. 2. I would pick none.\n"),
+            "{sent}"
+        );
         assert!(!delivered(not_to).contains(&question), "{not_to}");
-        let holds = |id: &str| row(&store, &["show", id])["bead"]["holds"].to_string();
         assert!(holds(&id).contains("ask"), "{}", holds(&id));
         event(&store, &id, json!("Release"));
         store.ok(&["reply", &id, "answer-1", "h"]);
