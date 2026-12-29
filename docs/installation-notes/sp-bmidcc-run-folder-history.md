@@ -21,3 +21,6 @@ While no landing round is running:
 
 It removes `ctx-operator.ptr.*` and `sweep-ops-*`, which nothing reads; undo does not bring those
 back. A finished item whose saga is not yet shipped stays, and leaves after ship-pass ships it.
+
+A builder's name is now claimed in `<SPIRA_RUN>/.dwarf-name.<name>`. Builders already running when
+this activates have no claim, so a new builder can take one of their names until they finish.

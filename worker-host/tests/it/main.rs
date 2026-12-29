@@ -20,6 +20,8 @@ mod pending;
 mod reconcile;
 #[cfg(target_os = "linux")]
 mod run_listings;
+#[cfg(target_os = "linux")]
+mod run_scaling;
 mod sentinel_call;
 mod slay_attempts;
 mod watchers;
