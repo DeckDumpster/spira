@@ -149,6 +149,7 @@ fn take_into(
             )
             .arg(work)
             .env("CARGO_TARGET_DIR", beside)
+            .envs(spira_config::release_env::child_path_env_for_process())
             .stdout(Stdio::null())
             .counted()
             .status() // batch-job: the selective clean, under the round's own cap
