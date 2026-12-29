@@ -120,6 +120,9 @@ pub(crate) trait Facts: Send + Sync {
 struct Record {
     boot: String,
     nonces: Vec<String>,
+    /// The deadline then in force, in seconds of this boot's clock.
+    #[serde(default)]
+    until: u64,
 }
 
 struct Sent {
@@ -149,6 +152,8 @@ pub(crate) struct Lease {
     id: String,
     boot: String,
     record: PathBuf,
+    /// An earlier process of this boot held the lease, and its deadline has not passed.
+    carried: bool,
     bucket: Box<dyn Bucket>,
     clock: Arc<dyn Awake>,
     facts: Box<dyn Facts>,
@@ -201,6 +206,7 @@ impl Lease {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        let carried = kept.boot == boot && clock.now().as_secs() < kept.until;
         let sent = if kept.boot == boot {
             kept.nonces
                 .into_iter()
@@ -215,6 +221,7 @@ impl Lease {
             id: installation_id(run)?,
             boot,
             record,
+            carried,
             bucket,
             clock,
             facts,
@@ -232,6 +239,11 @@ impl Lease {
         !self.state().sent.is_empty()
     }
 
+    /// Whether the holding reached this process unbroken, so no claim lapsed for want of it.
+    pub(crate) fn carried(&self) -> bool {
+        self.carried
+    }
+
     pub(crate) fn now(&self) -> Duration {
         self.clock.now()
     }
@@ -245,9 +257,13 @@ impl Lease {
     }
 
     fn persist(&self) -> Result<(), String> {
-        let record = Record {
-            boot: self.boot.clone(),
-            nonces: self.state().sent.iter().map(|s| s.nonce.clone()).collect(),
+        let record = {
+            let s = self.state();
+            Record {
+                boot: self.boot.clone(),
+                nonces: s.sent.iter().map(|s| s.nonce.clone()).collect(),
+                until: s.held.as_ref().map_or(0, |h| h.until.as_secs()),
+            }
         };
         let text = serde_json::to_string(&record).map_err(|e| e.to_string())?;
         write_atomically(&self.record, &text)

@@ -193,7 +193,7 @@ impl Edges {
             run_dir,
             store,
             off_box,
-            lease: crate::lease::served::Edge::from_process(),
+            lease: crate::lease::served::Edge::from_process()?,
             broker,
             tap: (
                 crate::control::topic_tap::FLUSH,
@@ -334,13 +334,15 @@ pub(crate) fn compose(
     };
     mark("shipper");
     if let Some(edge) = &edges.lease {
-        let installed = edges.run_dir.clone().and_then(|run| {
-            let alarm = edges.publisher("lc-lease");
-            crate::lease::served::install(edge, &run, host, edges.pace.clone(), alarm)
-        });
-        if let Err(e) = installed {
-            eprintln!("spira-lc serve: the lease is not watched: {e}");
-        }
+        // Serving without it would let every change through.
+        let alarm = edges.publisher("lc-lease");
+        edges
+            .run_dir
+            .clone()
+            .and_then(|run| {
+                crate::lease::served::install(edge, &run, host, edges.pace.clone(), alarm)
+            })
+            .map_err(|e| format!("the lease is not enforced, so nothing is served: {e}"))?;
     }
     if let Some(store) = &control {
         crate::control::bridge::serve(

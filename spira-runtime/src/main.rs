@@ -190,6 +190,10 @@ async fn serve(
     let leased = !spira_config::process::cfg("SPIRA_LEASE_URL")?.is_empty();
     if leased {
         engine.stand_by_at_boot();
+    } else {
+        engine
+            .release_stranded_at_boot()
+            .map_err(|e| e.to_string())?;
     }
     let repos = runtime::offload::offload("forge repos", None, || {
         runtime_host::sources::forge_hook::repositories(&|k: &str| spira_config::process::cfg(k))

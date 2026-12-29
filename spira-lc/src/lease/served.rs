@@ -31,13 +31,17 @@ pub(crate) struct Edge {
 }
 
 impl Edge {
-    /// `None` while `lease_url` is empty: there is no lease.
-    pub(crate) fn from_process() -> Option<Edge> {
+    /// `None` while `lease_url` is empty: there is no lease. A key that cannot be read is not
+    /// an empty one.
+    pub(crate) fn from_process() -> Result<Option<Edge>, String> {
         let cfg = spira_config::process::cfg;
-        let url = cfg("SPIRA_LEASE_URL").ok().filter(|u| !u.is_empty())?;
-        Some(Edge {
-            url,
-            key_file: cfg("SPIRA_LEASE_KEY_FILE").unwrap_or_default(),
+        let url = cfg("SPIRA_LEASE_URL")?;
+        Ok(match url.is_empty() {
+            true => None,
+            false => Some(Edge {
+                url,
+                key_file: cfg("SPIRA_LEASE_KEY_FILE")?,
+            }),
         })
     }
 }
@@ -61,10 +65,14 @@ pub(crate) struct Gate {
 
 impl Gate {
     pub(crate) fn new(lease: Arc<Lease>, restore: Restore) -> Gate {
+        let resumed = Mutex::new(Resumed {
+            held: lease.carried(),
+            reclaim_from: None,
+        });
         Gate {
             lease,
             restore,
-            resumed: Default::default(),
+            resumed,
             extended: Default::default(),
         }
     }
@@ -89,7 +97,9 @@ impl Gate {
         let status = self.lease.status();
         let mut resumed = self.resumed.lock().unwrap_or_else(|p| p.into_inner());
         if status.is_err() {
-            resumed.held = false;
+            // Before the first extension a restarted holder does not yet know it lost nothing.
+            let extended = *self.extended.0.lock().unwrap_or_else(|p| p.into_inner());
+            resumed.held &= !extended;
         } else if !resumed.held {
             let restored = (self.restore)()
                 .map_err(|e| format!("the running sessions' claims are not restored: {e}"))?;
@@ -120,10 +130,13 @@ impl Gate {
 }
 
 fn is_reclaim(argv: &[String]) -> bool {
-    argv.first().is_some_and(|v| v == "event")
-        && argv
+    match argv.first().map(String::as_str) {
+        Some("holder-dead") => true,
+        Some("event") => argv
             .windows(2)
-            .any(|w| w[0] == "--kind" && w[1].contains("HolderDead"))
+            .any(|w| w[0] == "--kind" && w[1].contains("HolderDead")),
+        _ => false,
+    }
 }
 
 struct Served {
@@ -326,7 +339,6 @@ const NOT_WORK: &[&str] = &[
     "change-duty",
     "close-duty",
     "mark-duty",
-    "holder-dead",
     "unclaim",
     "disposition",
     "phase",
@@ -388,6 +400,10 @@ pub(crate) fn is_change(argv: &[String]) -> bool {
         return false;
     }
     match verb {
+        // The hold a session ended by `world stop` resumes from.
+        "hold" => {
+            !(at(2) == "wait" && argv.iter().any(|a| spira_store::lc_state::is_checkpoint(a)))
+        }
         "work" => match at(2) {
             "show" | "logs" | "cite-check" => false,
             "sheet" => !matches!(at(3), "read" | "list" | "search" | "open-items"),
@@ -503,7 +519,7 @@ pub(crate) fn release_wait(answer: &str) -> Option<u64> {
 /// `release` also needs the planning store's backup complete, which only the operator's
 /// database credential can say: asked here, in the caller's process, before lc-serve is.
 pub(crate) fn planning_backup_complete() -> Result<(), String> {
-    if Edge::from_process().is_none() {
+    if Edge::from_process()?.is_none() {
         return Ok(());
     }
     let script = spira_config::process::spira_home().join("lc-backup.sh");

@@ -1935,6 +1935,15 @@ impl Engine {
         self.standby = true;
     }
 
+    /// With no lease and no halt, releases what an earlier process held while it stood by.
+    pub fn release_stranded_at_boot(&mut self) -> Result<()> {
+        if self.holding() || self.held.is_empty() {
+            return Ok(());
+        }
+        let id = format!("boot-unheld/{}", self.clock.now_ms());
+        self.submit(&id, HALT_STREAM, EventKind::new(SCHEDULER_LEASE, ""))
+    }
+
     /// Hands the boot tick again to the named task, or to every task, as a run begun by a look.
     fn look(&mut self, ev: &Event) {
         let Some(look) = Look::parse(&ev.kind.body) else {

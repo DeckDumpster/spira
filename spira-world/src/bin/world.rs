@@ -10,7 +10,7 @@
 //!
 //!   world.sh stop [--why "..."] [--work] [--observability] [--maintenance] [--all]
 //!                 [--hard] [--round-drain] [--round-drain-timeout SECS]
-//!   world.sh start [--work] [--observability] [--maintenance] [--all]
+//!   world.sh start [--work] [--observability] [--maintenance] [--all] [--if-held]
 //!   world.sh drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT]
 //!                  [--timeout SECS | --for SECS | --deadline SECS]
 //!   world.sh drain-check
@@ -353,7 +353,7 @@ fn notify_dwarves(
     });
 }
 
-const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
+const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] [--if-held] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
 
 fn cmd_stop(args: &[String]) -> i32 {
     let cause = cause_or_die(args, tsd::stop::Reason::Operator);
@@ -600,20 +600,28 @@ fn cmd_stop(args: &[String]) -> i32 {
     0
 }
 
-/// Nothing where no lease is configured.
-fn take_lease() -> Result<(), String> {
+/// Nothing where no lease is configured. `if_held` asks for no lease it does not already hold.
+fn take_lease(if_held: bool) -> Result<(), String> {
     if spira_config::process::cfg("SPIRA_LEASE_URL")?.is_empty() {
         return Ok(());
     }
     let client =
         spira_store::lc_call::LcClient::socket(spira_config::process::cfg("SPIRA_LC_SOCKET")?);
+    let ask = |verb: &str| {
+        client
+            .call(&["lease", verb])
+            .map(|r| (r.code, r.out))
+            .map_err(|e| e.to_string())
+    };
+    if if_held {
+        let (code, said) = ask("check")?;
+        return match code {
+            0 => Ok(()),
+            _ => Err(said.trim().to_string()),
+        };
+    }
     spira_world::lease::take(
-        || {
-            client
-                .call(&["lease", "acquire"])
-                .map(|r| (r.code, r.out))
-                .map_err(|e| e.to_string())
-        },
+        || ask("acquire"),
         std::thread::sleep,
         |line| println!("spira: {line}"),
     )
@@ -633,7 +641,7 @@ fn cmd_start(args: &[String]) -> i32 {
         }
     }
     if planes.contains(&Plane::Work) {
-        if let Err(why) = take_lease() {
+        if let Err(why) = take_lease(args.iter().any(|a| a == "--if-held")) {
             eprintln!("spira: REFUSING to start — the active-installation lease: {why}");
             return 1;
         }
@@ -1654,7 +1662,13 @@ fn shape_of(cmd: &str) -> Option<Shape> {
             words: 0,
         },
         "start" => Shape {
-            flags: planes,
+            flags: &[
+                "--work",
+                "--observability",
+                "--maintenance",
+                "--all",
+                "--if-held",
+            ],
             ..NO_ARGS
         },
         "resume" | "drain-check" | "release-incoming" | "status" | "cockpit-age" => NO_ARGS,

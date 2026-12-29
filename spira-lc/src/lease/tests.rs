@@ -549,6 +549,10 @@ fn a_change_to_work_is_told_apart_from_reads_and_a_standbys_own_bookkeeping() {
         &["work", "sp-a", "submit"],
         &["reconcile-asks", "--apply"],
         &["a-verb-added-later"],
+        // `dwarf direct` begins with these: refused, so nothing is slain or started.
+        &["takeover", "sp-a", "me", "owner"],
+        &["holder-dead", "sp-a"],
+        &["hold", "sp-a", "wait", "snooze-until:1"],
     ] {
         assert!(is_change(&argv(change)), "{change:?}");
     }
@@ -563,6 +567,13 @@ fn a_change_to_work_is_told_apart_from_reads_and_a_standbys_own_bookkeeping() {
         &["reconcile-asks"],
         &["lease", "acquire"],
         &["admin-store-gc"],
+        &[
+            "hold",
+            "sp-a",
+            "wait",
+            &spira_store::lc_state::checkpoint_reason(9),
+            "dwarf",
+        ],
     ] {
         assert!(!is_change(&argv(not)), "{not:?}");
     }
@@ -636,6 +647,22 @@ fn through_a_cut_no_two_installations_may_change_anything_and_the_claims_come_ba
         "the old holder claims nothing"
     );
     assert!(a.lease.admit().is_err(), "and pushes nothing");
+}
+
+#[test_id(tr2k8vd)]
+#[test]
+fn a_restart_of_a_holder_that_never_lapsed_restores_nothing() {
+    let (_s3, mut a) = held();
+    a.restart();
+    let (gate, restores) = gate(&a, 1);
+    gate.held().unwrap();
+    assert_eq!(restores.load(Ordering::SeqCst), 0);
+
+    a.pass(HOLD_FOR.as_secs());
+    a.restart();
+    let (gate, restores) = self::gate(&a, 1);
+    gate.held().unwrap();
+    assert_eq!(restores.load(Ordering::SeqCst), 1, "it had lapsed");
 }
 
 #[test_id(tq8d3nf)]

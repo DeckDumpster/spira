@@ -44,7 +44,13 @@ const ASK_WAIT: Duration = Duration::from_secs(12);
 /// Asks lc-serve, which holds the lease, to let a change outside through. No answer is no.
 fn admit(what: &str) -> io::Result<()> {
     let cfg = crate::process::cfg;
-    if !cfg("SPIRA_LEASE_URL").is_ok_and(|u| !u.is_empty()) {
+    // Only a lease read as empty is no lease.
+    let url = cfg("SPIRA_LEASE_URL").map_err(|why| {
+        io::Error::other(format!(
+            "outside change not made, lease_url is unreadable: {why}"
+        ))
+    })?;
+    if url.is_empty() {
         return Ok(());
     }
     let what = crate::redact::redact_line(&what.replace('\n', " "))
@@ -312,6 +318,18 @@ mod tests {
             "{}",
             asked[0]
         );
+    }
+
+    #[test_id(tu7m3qa)]
+    #[test]
+    fn a_lease_that_cannot_be_read_is_not_an_empty_one() {
+        let _env = testkit::env(&[("SPIRA_TOML", None)]);
+        let dir = testkit::TempDir::new("outside-unread");
+        let made = dir.path().join("made");
+        let run = crate::process::with_fresh(|| change("touch").arg(&made).status()).unwrap();
+        let said = run.unwrap_err().to_string();
+        assert!(said.contains("unreadable"), "{said}");
+        assert!(!made.exists());
     }
 
     #[test_id(tcd34py)]
