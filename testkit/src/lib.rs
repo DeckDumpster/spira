@@ -1657,7 +1657,7 @@ mod tests {
         assert!(dead, "the unreaped child {pid} was reported alive");
     }
 
-    #[test_id(tq7n4wd)]
+    #[test_id(ttlppva)]
     #[test]
     fn a_git_started_through_the_script_path_is_the_one_in_spira_env() {
         let own = std::env::var_os("PATH").unwrap();
