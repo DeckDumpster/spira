@@ -772,7 +772,7 @@ container_run() {
     shift 2
     rm -rf "$res"
     # No cached verdict: a rerun of this tree runs them again.
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" "$tenv" --runner container --suites unit-tests --tests "$names" "$@" || rc=$?
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" TESTENV_SUITES_AT_ONCE=1 "$tenv" --runner container --suites unit-tests --tests "$names" "$@" || rc=$?
     cat "$res"/*/unit-tests.sh.out 2>/dev/null
     case "$rc" in 0 | 1) return "$rc" ;; *) return 3 ;; esac
 }
@@ -926,6 +926,7 @@ unset SPIRA_HOME
     system_path!(),
     pass_home_export!(),
     r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
+export TESTENV_SUITES_AT_ONCE="$maxpar"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
 deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}" resume_pass="${34:-}" upgrade_item="${35:-}"
 probe_fixture=""
@@ -1783,7 +1784,7 @@ fence_excerpt() {
 fence_run() {
     local name="$1" cmd="$2" t0 frc
     t0=$(date +%s)
-    ( cd "$HOME/round-work" && env -u RUSTC_WRAPPER SPIRA_GATE_BASE=origin/base SPIRA_GATE_BRANCH=HEAD STEP_INPUTS_FILE="$fence_res/step-inputs.jsonl" bash -c "$cmd" ) < /dev/null > ~/round-fence-"$name".out 2>&1
+    ( cd "$HOME/round-work" && env -u RUSTC_WRAPPER CARGO_BUILD_JOBS="$(nproc)" SPIRA_GATE_BASE=origin/base SPIRA_GATE_BRANCH=HEAD STEP_INPUTS_FILE="$fence_res/step-inputs.jsonl" bash -c "$cmd" ) < /dev/null > ~/round-fence-"$name".out 2>&1
     frc=$?
     mkdir -p "$fence_res"
     echo "$name $(( $(date +%s) - t0 )) $frc" >> "$fence_res/fence-times"
@@ -5789,7 +5790,9 @@ fn stream_pull(
         copy_present(
             scratch,
             results_dir,
-            PROGRESS_FILES.into_iter().chain([CI_STARTED_FILE]),
+            PROGRESS_FILES
+                .into_iter()
+                .chain([CI_STARTED_FILE, PHASE_TIMES]),
         );
     }
     tally.elapsed += t0.elapsed();
@@ -7704,6 +7707,7 @@ mod tests {
             vec![
                 ("unit-progress", "3 9\n"),
                 ("integration-progress", "0 4\n"),
+                (PHASE_TIMES, "build 1 - -\n"),
             ],
         );
         let mut tally = PullTally::default();
@@ -7716,10 +7720,14 @@ mod tests {
             std::fs::read_to_string(results.join("integration-progress")).unwrap(),
             "0 4\n"
         );
-        assert_eq!((tally.pulls, tally.bytes), (1, 8));
+        assert!(
+            results.join(PHASE_TIMES).is_file(),
+            "the build's steps are read while it runs"
+        );
+        assert_eq!((tally.pulls, tally.bytes), (1, 20));
         assert_eq!(
             tally.line(),
-            "round-vm: PROGRESS-PULL pulls=1 bytes=8 secs=0"
+            "round-vm: PROGRESS-PULL pulls=1 bytes=20 secs=0"
         );
         let pulled = d.path().join("pulled");
         std::fs::create_dir_all(&pulled).unwrap();

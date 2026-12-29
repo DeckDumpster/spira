@@ -12,37 +12,36 @@
 //! pane, in `bd` history and in the commit graph. Named for the dwarves of Spira. The prefix
 //! stays `dwarf-` so every existing count that greps for it still works.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const NAMES: &[&str] = &[
     "brokkr", "eitri", "dvalin", "andvari", "alviss", "fjalar", "galar", "regin", "nordri",
     "austri",
 ];
 
-/// Names currently held by a LIVE dwarf: for every `dwarf-*.name` file under `run`, its
-/// content counts only if the sibling `.pid` file names a live dwarf (lib.sh:
-/// `dwarf_name_take`'s own live-name scan — a dead dwarf's name is free immediately, not
-/// reused by its own cursor advance either).
-fn live_names(run: &Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(run) else {
-        return Vec::new();
+/// Which builder last took `name`, so that asking about one name reads one builder's files.
+fn claim_file(run: &Path, name: &str) -> PathBuf {
+    run.join(format!(".dwarf-name.{name}"))
+}
+
+/// Record that the dwarf at `pidfile` goes by `name`.
+pub fn claim_name(pidfile: &Path, name: &str) {
+    let _ = std::fs::write(pidfile.with_extension("name"), name);
+    if let (true, Some(run), Some(file)) =
+        (NAMES.contains(&name), pidfile.parent(), pidfile.file_name())
+    {
+        let _ = std::fs::write(claim_file(run, name), file.as_encoded_bytes());
+    }
+}
+
+/// Held only while the claiming dwarf lives and still goes by it: a dead dwarf's name is free at
+/// once.
+fn held(run: &Path, name: &str) -> bool {
+    let Ok(file) = std::fs::read_to_string(claim_file(run, name)) else {
+        return false;
     };
-    rd.filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("dwarf-") && n.ends_with(".name"))
-        })
-        .filter_map(|p| {
-            let pidfile = p.with_extension("pid");
-            if pidfile.is_file() && strand::probe::dwarf_alive(&pidfile) {
-                std::fs::read_to_string(&p).ok()
-            } else {
-                None
-            }
-        })
-        .collect()
+    let pidfile = run.join(file);
+    dwarf_named(&pidfile) == name && pidfile.is_file() && strand::probe::dwarf_alive(&pidfile)
 }
 
 /// `dwarf_name_take <rune>` — a name not currently held by a live dwarf. `rune` is accepted
@@ -53,7 +52,6 @@ fn live_names(run: &Path) -> Vec<String> {
 /// were both "brokkr", hiding the fact that a bead had been dropped with work in flight —
 /// a cursor makes consecutive dwarves distinguishable even when nothing else is running.
 pub fn dwarf_name_take(run: &Path, _rune: &str) -> String {
-    let live = live_names(run);
     let cursor_path = run.join(".dwarf-name-cursor");
     let last: usize = std::fs::read_to_string(&cursor_path)
         .ok()
@@ -63,7 +61,7 @@ pub fn dwarf_name_take(run: &Path, _rune: &str) -> String {
     for tries in 0..total {
         let cursor = (last + 1 + tries) % total;
         let name = NAMES[cursor];
-        if !live.iter().any(|n| n == name) {
+        if !held(run, name) {
             let _ = std::fs::write(&cursor_path, cursor.to_string());
             return name.to_string();
         }
@@ -121,9 +119,9 @@ mod tests {
     #[test]
     fn a_name_held_by_a_dead_pid_is_free_immediately() {
         let run = fresh("dead");
-        std::fs::write(run.join("dwarf-builder-sp-1.name"), "eitri").unwrap();
+        claim_name(&run.join("dwarf-builder-sp-1.pid"), "eitri");
         std::fs::write(run.join("dwarf-builder-sp-1.pid"), "999999999").unwrap();
-        // last=0 -> first try is "eitri", but that name file's pid is dead, so it is NOT
+        // last=0 -> first try is "eitri", but the claiming pid is dead, so it is NOT
         // live and "eitri" remains available.
         assert_eq!(dwarf_name_take(&run, "builder"), "eitri");
     }
@@ -132,8 +130,8 @@ mod tests {
     #[test]
     fn a_name_held_by_a_live_dwarf_is_skipped() {
         let run = fresh("live");
-        std::fs::write(run.join("dwarf-builder-sp-1.name"), "eitri").unwrap();
         let pidfile = run.join("dwarf-builder-sp-1.pid");
+        claim_name(&pidfile, "eitri");
         std::fs::write(&pidfile, "1").unwrap();
         strand::probe::write_lease(&pidfile, i64::MAX);
         let name = dwarf_name_take(&run, "builder");

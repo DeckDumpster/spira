@@ -15,8 +15,12 @@ fn run_git(git: &dyn Git, repo: &Path, args: &[&str]) -> (i32, String) {
 
 /// The fast tier's commands, in order. The lint is the gate's own step with the gate's inputs
 /// (`gate lint-run`), which charges the branch only what the base does not already carry. The build fence gets the base through
-/// SPIRA_GATE_BASE.
-pub fn steps(base_fq: &str, bead: &str) -> Vec<(&'static str, Vec<String>)> {
+/// SPIRA_GATE_BASE, and the caller's `handed` numbers (`spira_config::shares`).
+pub fn steps(
+    base_fq: &str,
+    bead: &str,
+    handed: &[(String, String)],
+) -> Vec<(&'static str, Vec<String>)> {
     let base = format!("SPIRA_GATE_BASE={base_fq}");
     let mut lint_args = git_env_unset();
     lint_args.push(base.clone());
@@ -33,6 +37,7 @@ pub fn steps(base_fq: &str, bead: &str) -> Vec<(&'static str, Vec<String>)> {
             "env",
             git_env_unset()
                 .into_iter()
+                .chain(handed.iter().map(|(k, v)| format!("{k}={v}")))
                 .chain([base, "bash".to_string(), "spira/build-fence.sh".to_string()])
                 .collect(),
         ),
@@ -106,6 +111,7 @@ pub fn red(
     base_fq: &str,
     bead: &str,
     strict: bool,
+    handed: &[(String, String)],
 ) -> Option<Red> {
     let head = git.git(work, &["rev-parse", "HEAD"]);
     let tip = if head.success() && !head.stdout.trim().is_empty() {
@@ -132,7 +138,7 @@ pub fn red(
             ),
         });
     }
-    for (prog, args) in steps(base_fq, bead) {
+    for (prog, args) in steps(base_fq, bead, handed) {
         let o = exec.exec(prog, &args, None, Some(work));
         if o.code != 0 && (o.code != 127 || strict) {
             let name = if args.iter().any(|a| a == "spira/build-fence.sh") {
@@ -344,6 +350,7 @@ mod tests {
             "base",
             "sp-a",
             false,
+            &[],
         )
         .unwrap()
     }
@@ -412,7 +419,9 @@ mod tests {
     #[test_id(t955k19)]
     #[test]
     fn spira_lint_and_the_build_fence_both_run_against_the_branch_base() {
-        let steps = steps("refs/heads/local/main", "sp-a");
+        let handed = [("CARGO_BUILD_JOBS".to_string(), "5".to_string())];
+        let steps = steps("refs/heads/local/main", "sp-a", &handed);
+        assert!(steps[1].1.contains(&"CARGO_BUILD_JOBS=5".to_string()));
         assert_eq!(steps.len(), 2);
         for (prog, args) in &steps {
             assert_eq!(*prog, "env");
@@ -458,7 +467,8 @@ mod tests {
                 "b",
                 "base",
                 "sp-a",
-                true
+                true,
+                &[],
             ),
             None
         );
@@ -483,7 +493,8 @@ mod tests {
                 "b",
                 "base",
                 "sp-a",
-                true
+                true,
+                &[],
             ),
             None
         );
@@ -503,6 +514,7 @@ mod tests {
             "base",
             "sp-a",
             false,
+            &[],
         )
         .unwrap();
         assert!(r.text.starts_with("spira-lint failed (rc=3)"), "{r:?}");
@@ -522,6 +534,7 @@ mod tests {
             "base",
             "sp-a",
             false,
+            &[],
         )
         .unwrap();
         assert!(r.harness && r.could_not_run && certify_anyway(&r), "{r:?}");
@@ -541,6 +554,7 @@ mod tests {
             "base",
             "sp-a",
             false,
+            &[],
         )
         .unwrap();
         assert!(r.harness, "{r:?}");
@@ -557,6 +571,7 @@ mod tests {
             "base",
             "sp-a",
             false,
+            &[],
         )
         .unwrap();
         assert!(!r.harness, "{r:?}");
@@ -575,6 +590,7 @@ mod tests {
             "base",
             "sp-a",
             false,
+            &[],
         )
         .unwrap();
         assert!(
@@ -611,7 +627,8 @@ mod tests {
                 "b",
                 "base",
                 "sp-a",
-                false
+                false,
+                &[],
             ),
             None
         );
@@ -623,7 +640,8 @@ mod tests {
             "b",
             "base",
             "sp-a",
-            true
+            true,
+            &[],
         )
         .is_some());
     }
@@ -642,7 +660,8 @@ mod tests {
                 "b",
                 "base",
                 "sp-a",
-                false
+                false,
+                &[],
             ),
             None
         );
@@ -654,7 +673,8 @@ mod tests {
             "b",
             "base",
             "sp-a",
-            true
+            true,
+            &[],
         )
         .unwrap()
         .text
@@ -796,6 +816,7 @@ mod tests {
             "base",
             "sp-a",
             false,
+            &[],
         );
         assert!(g
             .0

@@ -172,7 +172,6 @@ struct Fake {
     ops: RefCell<Vec<spira_otel::ops::Op>>,
     otlp_endpoint: RefCell<String>,
     ls_tree_inputs: RefCell<String>,
-    load_reads: Cell<u32>,
     repo_build_secs: Cell<Option<u64>>,
     publish_run: Cell<(i32, u64)>,
     repo_build_result: RefCell<Option<(i32, String)>>,
@@ -187,6 +186,8 @@ struct Fake {
     kept_outs: RefCell<Vec<(PathBuf, String)>>,
     /// (seconds, a compiler line every n seconds, until this second; 0 = silent) a build phase takes.
     build_script: Cell<Option<(u64, u64, u64)>>,
+    /// (seconds compiling, seconds of checks) the gate command takes.
+    step_compile: Cell<Option<(u64, u64)>>,
     // ---- per-suite base judgement (sp-hh5h0)
     /// What `<landing ref>^{commit}` resolves to on each successive read; the last repeats.
     /// Empty: the ref is its own commit (the name).
@@ -284,6 +285,8 @@ fn ctx() -> Ctx {
         ("SPIRA_RUN", RUN),
         ("SPIRA_VERDICT_TTL", "86400"),
         ("SPIRA_CERTIFY_PAR", "2"),
+        ("CARGO_BUILD_JOBS", "8"),
+        ("TESTENV_SUITES_AT_ONCE", "3"),
         ("HOME", "fixture-home"),
         ("SPIRA_RELEASE", "rel"),
         // The box's own tool tail (sp-c7b85) — cargo, for the tree builds a gate step runs.
@@ -310,7 +313,6 @@ fn ctx() -> Ctx {
         landref: Some(BASE.into()),
         declared_base: String::new(),
         gate_cmd: "bash spira/fence.sh && run-suites".into(),
-        host_cores: "8".into(),
         land: "push".into(),
     }
 }
@@ -436,7 +438,6 @@ impl Fake {
             marks: RefCell::new(Default::default()),
             otlp_endpoint: RefCell::new(String::new()),
             ls_tree_inputs: RefCell::new(String::new()),
-            load_reads: Cell::new(0),
             ops: RefCell::new(Vec::new()),
             repo_build_secs: Cell::new(None),
             publish_run: Cell::new((0, 0)),
@@ -447,6 +448,7 @@ impl Fake {
             removed: RefCell::new(Vec::new()),
             kept_outs: RefCell::new(Vec::new()),
             build_script: Cell::new(None),
+            step_compile: Cell::new(None),
             landref_tips: RefCell::new(Vec::new()),
             base_lacks: RefCell::new(HashSet::new()),
             covered_runs: RefCell::new(HashMap::new()),
@@ -493,6 +495,28 @@ impl Fake {
             published: RefCell::default(),
             publish_discards: Cell::new(false),
         }
+    }
+    /// A gate command that compiles. `timeout` counts every second; a `deadline`, which only a
+    /// caller that watches the compile can give, counts the checks alone.
+    fn compiling_step(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        deadline: Option<u64>,
+        cmd: &str,
+    ) -> (i32, String) {
+        let (compile, checks) = self.step_compile.get().unwrap_or_default();
+        let limit = timeout.parse::<u64>().unwrap_or(u64::MAX);
+        let over = deadline.map_or(u64::MAX, |d| compile + d);
+        let cut = limit.min(over);
+        self.phase_secs.set((compile + checks).min(cut));
+        let (rc, out) = self.plain_run(tree, env, timeout, cmd);
+        let rc = if compile + checks > cut { 124 } else { rc };
+        let mark = deadline.map_or(String::new(), |_| {
+            format!("\n{}{}", crate::stall::COMPILE_MARK, compile.min(cut))
+        });
+        (rc, format!("{out}{mark}"))
     }
     fn plain_run(
         &self,
@@ -1107,12 +1131,6 @@ impl World for Fake {
     fn harness_hash(&self) -> Option<String> {
         Some(self.harness.get().into())
     }
-    fn nproc_all(&self) -> u64 {
-        8
-    }
-    fn mem_avail_mib(&self) -> u64 {
-        4000
-    }
     fn certify_par_live(&self) -> Option<u64> {
         let left = self.certify_par_live_after.get();
         if left > 0 {
@@ -1309,9 +1327,12 @@ impl World for Fake {
         timeout: &str,
         cmd: &str,
     ) -> (i32, String) {
+        if self.step_compile.get().is_some() {
+            return self.compiling_step(tree, env, timeout, None, cmd);
+        }
         self.scripted_build(tree, env, timeout, None, cmd)
     }
-    fn run_tests(
+    fn run_clocked(
         &self,
         tree: &Path,
         env: &[(String, String)],
@@ -1320,6 +1341,13 @@ impl World for Fake {
         _stall: u64,
         cmd: &str,
     ) -> (i32, String) {
+        if !cmd.contains(crate::compose::SUBSTEP_MARK) {
+            if self.step_compile.get().is_some() {
+                return self.compiling_step(tree, env, timeout, Some(deadline), cmd);
+            }
+            let limit = timeout.parse::<u64>().map_or(deadline, |t| t.min(deadline));
+            return self.scripted_build(tree, env, &limit.to_string(), None, cmd);
+        }
         self.test_phases
             .borrow_mut()
             .push((timeout.to_string(), deadline));
@@ -1375,10 +1403,6 @@ impl World for Fake {
     }
     fn otlp_endpoint(&self) -> String {
         self.otlp_endpoint.borrow().clone()
-    }
-    fn load1(&self) -> Option<f64> {
-        self.load_reads.set(self.load_reads.get() + 1);
-        Some(3.25)
     }
     fn input_trees(&self, _: &Path, tree: &str) -> Result<String, String> {
         assert_eq!(tree, "mergedtree", "the hashes read the merged tree");
@@ -1616,6 +1640,7 @@ fn a_step_command_path_holds_the_spira_env_bin_after_the_release_and_before_the_
     let f = Fake::new();
     f.ancestor.set(true);
     assert_eq!(f.run(), PASS);
+    assert_eq!(f.env_of(0, "GATE_STEP_JOBS"), "8");
     let path = f.env_of(0, "PATH");
     let env_bin = spira_config::spira_env_bin("fixture-home");
     let dirs: Vec<&str> = path.split(':').collect();
@@ -4558,6 +4583,51 @@ fn capped_with_steps() -> Fake {
         .borrow_mut()
         .insert(MERGE_SHA.into(), (124, "== suites\n".into()));
     f
+}
+
+/// A gate under non-default clocks whose command compiles for `compile` seconds, then checks.
+fn compiling_gate(compile: u64, checks: u64) -> Fake {
+    let f = Fake::new();
+    f.put_var("SPIRA_GATE_DEADLINE", "900");
+    f.put_var("SPIRA_GATE_BUDGET", "260");
+    f.put_var("SPIRA_GATE_TIMEOUT", "3600");
+    f.step_compile.set(Some((compile, checks)));
+    *f.steps_written.borrow_mut() = vec![(0, "fences".into()), (20, "clippy".into())];
+    f
+}
+
+#[test_id(tq7w2nf)]
+#[test]
+fn a_slow_compile_inside_a_gate_step_is_charged_to_neither_clock() {
+    let f = compiling_gate(1000, 100);
+    assert_eq!(f.run(), PASS, "{}", f.verdict_line());
+    let row = meter(&f);
+    assert!(row.contains(" phases=gate-build:1000,gate:100"), "{row}");
+    assert!(row.contains("test_clock=100s"), "{row}");
+}
+
+#[test_id(th5d8rk)]
+#[test]
+fn checks_past_the_budget_beside_a_compile_are_a_phase_cap_that_names_the_step() {
+    let f = compiling_gate(400, 300);
+    assert_eq!(f.run(), NOVERDICT);
+    let row = meter(&f);
+    assert!(row.contains(" phase-cap "), "{row}");
+    let msg = f.stderr();
+    assert!(
+        msg.contains("ended in step `clippy`; time in each step: fences=20s, clippy=640s"),
+        "{msg}"
+    );
+}
+
+#[test_id(tz3m6vb)]
+#[test]
+fn a_compile_that_uses_up_the_whole_timeout_is_a_timeout_not_a_deadline() {
+    let f = compiling_gate(5000, 10);
+    f.put_var("SPIRA_GATE_TIMEOUT", "1200");
+    assert_eq!(f.run(), NOVERDICT);
+    let row = meter(&f);
+    assert!(row.contains(" timeout "), "{row}");
 }
 
 #[test_id(tprq5zk)]
@@ -11933,7 +12003,7 @@ fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_
             r.attr("duration_ms"),
             Some(&spira_otel::logs::Attr::Int(ms))
         );
-        assert_eq!(r.attr("load1"), Some(&spira_otel::logs::Attr::Float(3.25)));
+        assert_eq!(r.attr("load1"), None);
         assert_eq!(text("input_hash"), hashes[krate]);
         assert_eq!(
             [
@@ -11953,11 +12023,6 @@ fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_
         );
         assert_eq!(text("runner"), crate::telemetry::host());
     }
-    assert_eq!(
-        f.load_reads.get(),
-        1,
-        "the load is read once, when the step ends"
-    );
 }
 
 #[test_id(tv3r03f)]
@@ -11982,17 +12047,12 @@ fn an_empty_otlp_endpoint_sends_nothing_and_leaves_the_verdict_and_meter_as_they
         "{}",
         meter(&off)
     );
-    assert_eq!(off.load_reads.get(), 0);
 }
 
 #[test_id(tkb5ea2)]
 #[test]
 fn a_collector_that_is_down_leaves_the_verdict_a_pass_and_says_what_was_lost() {
-    let down = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let down = "127.0.0.1:0".to_string();
     let f = tested_fake(&down);
     assert_eq!(f.run(), PASS);
     assert!(

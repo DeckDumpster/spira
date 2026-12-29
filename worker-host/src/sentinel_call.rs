@@ -753,8 +753,8 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         None => {
             let _held_reads = claim_fact::begin(req.claimable.clone());
             let _one_view = sentinel::claim::TickView::begin();
-            let published = read_claims(pinned, &roster, &task, express_parts, &mut snap);
-            let reusable = answered(published, &snap);
+            let counted = read_claims(pinned, &roster, &task, express_parts, &mut snap);
+            let reusable = answered(counted, &snap);
             snap.read_at = rev.filter(|_| reusable).map(|rev| ReadAt {
                 rev,
                 local,
@@ -785,15 +785,16 @@ fn as_decided<T: serde::Serialize, D: serde::de::DeserializeOwned>(v: &T) -> Res
 }
 
 /// Whether every claim read answered; only such a reading is carried to the next tick.
-fn answered(published: bool, snap: &Snapshot) -> bool {
-    published
+fn answered(counted: bool, snap: &Snapshot) -> bool {
+    counted
         && snap.urgent.is_some()
         && snap.express_ready.is_some()
         && snap.ready_by_rune.values().all(Option::is_some)
 }
 
 /// The ready counts, the urgent list and whether express work waits, as spira-claim answers
-/// them. `false` when the next tick must read them again.
+/// them. `false` when the ready counts were not read, so the next tick must read them again.
+/// Publishes nothing: an observe cannot read what a publish reads.
 fn read_claims(
     pinned: &BTreeMap<String, String>,
     roster: &[String],
@@ -801,7 +802,10 @@ fn read_claims(
     express_parts: Vec<(String, sentinel::claim::Outcome)>,
     snap: &mut Snapshot,
 ) -> bool {
-    let bulk = claim(pinned, &["bulk-ready-by-rune".into()]);
+    let bulk = claim(
+        pinned,
+        &["bulk-ready-by-rune".into(), "--no-publish".into()],
+    );
     let counts: BTreeMap<String, usize> = if bulk.code == 0 {
         plan::parse_cache(&bulk.out).into_iter().collect()
     } else {
@@ -849,8 +853,7 @@ fn read_claims(
         })
     };
     snap.express_ready = express_waiting(express_parts, |args| claim(pinned, args));
-    // Not the NOT_PUBLISHED warning: an observe's publish is always refused, so no retry mends it.
-    bulk.code == 0 && !sentinel::claim::readiness_publish_refused()
+    bulk.code == 0
 }
 
 /// What the claim reads turn on that no store change reports: the roster and its settings, the
@@ -1364,6 +1367,43 @@ mod tests {
         s.express_ready = Some(0);
         s.ready_by_rune.insert("x".into(), None);
         assert!(!answered(true, &s));
+    }
+
+    #[test_id(tpsrm95)]
+    #[test]
+    fn the_claim_reads_of_an_observe_answer_in_full_and_ask_for_nothing_it_is_refused() {
+        let dir = testkit::TempDir::new("sentinel-call-claim-reads");
+        let runes = dir.path().join("runes");
+        std::fs::create_dir_all(&runes).unwrap();
+        std::fs::write(
+            runes.join("builder.rune"),
+            "RUNE_NAME=builder\nRUNE_LABELS=plan\n",
+        )
+        .unwrap();
+        let store = dir.path().join("control.db");
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_LC_STORE_PATH", store.to_str().unwrap())],
+        );
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_HOME", dir.path().to_str()),
+            ("SPIRA_RUNES_DIR", runes.to_str()),
+            ("SPIRA_RELEASE", dir.path().to_str()),
+        ]);
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        testkit::write_exe(dir.path().join("bin/spira-lc"), "#!/bin/sh\nexit 1\n");
+        let _held = claim_fact::begin(Some(r#"{"rev":4,"beads":[]}"#.to_string()));
+        let mut snap = Snapshot::default();
+        let pinned = BTreeMap::from([("SPIRA_RUNES".to_string(), "builder".to_string())]);
+        let roster = ["builder".to_string()];
+        assert!(read_claims(&pinned, &roster, &[], vec![], &mut snap));
+        assert_eq!(snap.ready_by_rune["builder"], Some(0));
+        let refused = claim_fact::refused::take();
+        assert!(
+            !refused.iter().any(|r| r.starts_with("list ")),
+            "{refused:?}"
+        );
     }
 
     #[test_id(t08uhw5)]

@@ -50,6 +50,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("convert-logs", run_convert_logs),
     ("ship-files", run_ship_files),
     ("ship-pass", run_ship_pass),
+    ("tidy-run", run_tidy_run),
     ("box-drill", dwarf::drill::main),
     ("lake-classes", run_lake_classes),
 ];
@@ -226,6 +227,27 @@ fn run_ship_files(args: &[String]) -> i32 {
     dwarf::ship_files::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
 }
 
+fn run_tidy_run(args: &[String]) -> i32 {
+    let host = || {
+        Ok(dwarf::tidy_run::Host {
+            run: spira_config::process::run_dir()?,
+            queue: spira_config::process::cfg("SPIRA_QUEUE_DIR")?.into(),
+            prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        })
+    };
+    let lc = || spira_config::release_env::tool("spira-lc").map(std::process::Command::new);
+    dwarf::tidy_run::run(
+        args,
+        host,
+        &|ids| dwarf::lake_jobs::read(&lc, ids),
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+}
+
 fn run_ship_pass(_args: &[String]) -> i32 {
     use state_store_sqlite::durability::put::{Dest, S3Creds, Uploader};
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -376,6 +398,7 @@ fn run_fast_tier(args: &[String]) -> i32 {
         base,
         branch.strip_prefix("spira/").unwrap_or_default(),
         true,
+        &spira_config::shares::configured().map_or(Vec::new(), Vec::from),
     ) {
         Some(red) => {
             println!("{}", red.text);

@@ -920,6 +920,7 @@ fn gate_command(branch: &str, repo: &str, bead: &str, lock_wait: &str) -> Comman
         .arg(repo)
         .env("SPIRA_GATE_BEAD", bead)
         .env("SPIRA_GATE_LOCK_WAIT", lock_wait);
+    spira_config::shares::hand_to(&mut c);
     c
 }
 
@@ -1469,23 +1470,17 @@ pub fn active_state_of(facts: Option<runtime::units::UnitFacts>) -> String {
     .to_string()
 }
 
-/// A release build's lease and the item it reports, and the bases it was leased under.
-struct HeldBuild(
-    Option<(spira_config::build_dir::Lease, String)>,
-    Vec<PathBuf>,
-);
+/// A release build's lease and the item it reports.
+struct HeldBuild(Option<(spira_config::build_dir::Lease, String)>);
 
 impl Drop for HeldBuild {
     fn drop(&mut self) {
         use spira_config::build_dir as bd;
         if let Some((l, item)) = self.0.take() {
             let report = l.report(&item);
-            let released = l.release();
+            l.release();
             eprintln!("{report}");
             bd::meter_report(&report);
-            released.deleted.iter().for_each(|d| eprintln!("{d}"));
-            bd::meter_evictions(&released.deleted);
-            bd::reap_in_background(&self.1);
         }
     }
 }
@@ -1644,7 +1639,7 @@ impl Scripts for RealScripts {
         let built_tree = lease.last_built_tree().map(String::from);
         lease.note_root(wt);
         let dir = lease.dir().to_path_buf();
-        let mut held = HeldBuild(Some((lease, who.to_string())), bases);
+        let mut held = HeldBuild(Some((lease, who.to_string())));
         let script = spira_config::resolve::locate_home_for_process()?.join(bd::CLEAN_SCRIPT);
         let path = std::env::var("PATH").unwrap_or_default();
         let cleaned = bd::clean(&script, wt, &dir, &path, false, who, Some(repo));
@@ -2145,7 +2140,12 @@ impl Scripts for RealScripts {
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let units = asked_session()?;
-        let spec = prebuild_spec(&exe, repo, head, std::env::vars().collect());
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        match spira_config::shares::configured() {
+            Ok(handed) => env.extend(handed),
+            Err(why) => eprintln!("shares: {why}"),
+        }
+        let spec = prebuild_spec(&exe, repo, head, env.into_iter().collect());
         let props = prebuild_props(log)?;
         units.start_with(&spec, &props).map(drop).map_err(|e| e.0)
     }
@@ -2332,10 +2332,13 @@ fn hang_guard(
 ) -> Option<i32> {
     let dir = marker.parent().unwrap_or(Path::new("."));
     let _ = fs::create_dir_all(dir);
-    let mut watch = watch_dir(dir);
-    if watch.is_none() {
-        eprintln!("queue: no inotify for the hang guard; the limit counts from the start");
-    }
+    let mut watch = watch_dir(dir)
+        .map_err(|why| {
+            eprintln!(
+                "queue: no inotify for the hang guard: {why}; the limit counts from the start"
+            )
+        })
+        .ok();
     let mut counted = std::time::Instant::now(); // clock-safe: the guard measures real elapsed time
     let mut held = watch.is_some() && marker.exists();
     loop {
@@ -2367,15 +2370,18 @@ fn hang_guard(
     Some(137)
 }
 
-fn watch_dir(dir: &Path) -> Option<Inotify> {
-    let watch = Inotify::init().ok()?;
+fn watch_dir(dir: &Path) -> Result<Inotify, String> {
+    let watch = Inotify::init().map_err(|e| file_watch::explain(&e))?;
     let mask = WatchMask::CREATE
         | WatchMask::DELETE
         | WatchMask::MOVED_TO
         | WatchMask::MOVED_FROM
         | WatchMask::CLOSE_WRITE;
-    watch.watches().add(dir, mask).ok()?;
-    Some(watch)
+    watch
+        .watches()
+        .add(dir, mask)
+        .map_err(|e| format!("{}: {}", dir.display(), file_watch::explain(&e)))?;
+    Ok(watch)
 }
 
 fn drain(watch: &mut Inotify) {
@@ -4187,47 +4193,6 @@ mod tests {
             .expect("builds");
         let linked = fs::read_link(wt.join("target/release")).unwrap();
         assert_eq!(linked, one_dir.join("release"), "not {}", two_dir.display());
-    }
-
-    #[test_id(txojjt7)]
-    #[test]
-    fn dropping_a_held_release_build_deletes_the_repositorys_surplus_folder_and_reaps_it() {
-        let d = testkit::TempDir::new("queue-held-surplus");
-        let bases = vec![d.path().join("base")];
-        let [held, other] = ["a", "b"].map(|w| {
-            spira_config::build_dir::lease_for(
-                &bases,
-                w,
-                "spira",
-                2,
-                spira_config::build_dir::HolderKind::Hand,
-            )
-            .unwrap()
-        });
-        other.release();
-        // A day whose newest lease is in the far future and held one folder.
-        fs::write(
-            bases[0].join("spira/peaks.json"),
-            r#"{"version":1,"peaks":[{"at":"2999-01-01T00:00:00.000000000Z","live":1}]}"#,
-        )
-        .unwrap();
-        drop(super::HeldBuild(
-            Some((held, "a".to_string())),
-            bases.clone(),
-        ));
-        assert_eq!(
-            ["spira/1", "spira/2"]
-                .iter()
-                .filter(|n| bases[0].join(n).exists())
-                .count(),
-            1
-        );
-        let waiting = || fs::read_dir(bases[0].join(".reap")).map_or(0, Iterator::count);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20); // clock-safe: a cap on waiting for the reaper
-        while waiting() > 0 && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert_eq!(waiting(), 0);
     }
 
     #[test_id(t7r78p6)]

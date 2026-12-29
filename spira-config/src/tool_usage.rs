@@ -419,22 +419,31 @@ mod tests {
     fn a_failed_or_unreadable_call_keeps_the_last_reading_and_is_not_retried_in_the_window() {
         let d = testkit::TempDir::new("tool-usage-fail");
         let run = d.path().join("run");
-        let ok = command(d.path(), &good(), 0, "0");
-        assert!(refresh(&run, &ok, T0));
+        let src = command(d.path(), &good(), 0, "0");
+        assert!(refresh_with(&run, &src, T0, || Ok(good())));
         let before = read(&run, "t").unwrap();
-        for (at, body, exit, why) in [
-            (T0 + 60, "{}", 1, "call failed"),
-            (T0 + 120, "not json", 0, "unreadable answer"),
+        let home = d.path().display().to_string();
+        let leaky = format!("boom at {home}/secret");
+        for (at, answer, why) in [
+            (T0 + 60, Err("call failed".to_string()), "call failed"),
+            (T0 + 120, Ok("not json".to_string()), "unreadable answer"),
+            (
+                T0 + 180,
+                Err(failure_line(leaky.as_bytes(), d.path())),
+                "call failed: boom at ~/secret",
+            ),
         ] {
-            let bad = command(d.path(), body, exit, "0");
-            assert!(refresh(&run, &bad, at));
-            assert!(!refresh(&run, &bad, at + 1));
+            assert!(refresh_with(&run, &src, at, || answer));
+            assert!(!refresh_with(&run, &src, at + 1, || panic!(
+                "retried in the window"
+            )));
             let now = read(&run, "t").unwrap();
             assert_eq!(now.reading, before.reading);
             assert_eq!(now.failed.as_deref(), Some(why));
+            let kept = std::fs::read_to_string(dir(&run).join("t")).unwrap();
+            assert!(!kept.contains(&home), "{kept}");
         }
-        let ok = command(d.path(), &good(), 0, "0");
-        assert!(refresh(&run, &ok, T0 + 180));
+        assert!(refresh_with(&run, &src, T0 + 240, || Ok(good())));
         assert_eq!(read(&run, "t").unwrap().failed, None);
     }
 

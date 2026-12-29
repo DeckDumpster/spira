@@ -52,6 +52,7 @@ pub mod signed_out;
 pub mod stack;
 pub mod stop;
 pub mod teardown;
+pub mod tidy_run;
 pub mod tools_fence;
 pub mod trace;
 pub mod transcript;

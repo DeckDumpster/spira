@@ -1247,6 +1247,14 @@ pub fn test_compile_secs(out: &str, wall: u64) -> u64 {
     (secs.round() as u64).min(wall)
 }
 
+/// The seconds a clocked phase's runner saw it compile, at most `wall`.
+pub fn step_compile_secs(out: &str, wall: u64) -> u64 {
+    out.lines()
+        .rev()
+        .find_map(|l| l.strip_prefix(crate::stall::COMPILE_MARK)?.parse().ok())
+        .map_or(0, |s: u64| s.min(wall))
+}
+
 /// [`test_compile_secs`] of the compiles that named a unit: the `test-build` phase.
 pub fn test_build_secs(out: &str, wall: u64) -> u64 {
     let mut named = false;

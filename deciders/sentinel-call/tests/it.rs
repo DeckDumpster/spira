@@ -111,12 +111,12 @@ fn a_call_wanted_heard_from_another_tasks_stream_is_observed_and_its_answers_rea
 
 #[test_id(t4nv2ke)]
 #[test]
-fn the_claim_rows_are_a_declared_fact_the_observe_is_handed_and_no_request_of_the_task_is_a_control_store_call(
+fn the_claim_rows_are_a_declared_fact_the_observe_is_handed_and_a_view_refusing_nothing_asks_the_store_for_nothing(
 ) {
     let view = claim_view(2);
     let given = Arc::new(Given::of(&[(sc::CLAIMABLE, &view)]));
     let (mut rig, stream, tick, declared) = composed(given.clone());
-    assert!(declared.effects.iter().all(|e| e != decider::STORE_CALL));
+    assert!(declared.effects.iter().any(|e| e == decider::STORE_CALL));
     rig.tick(&stream, tick).expect("the tick runs");
     let asked = given.asked.lock().unwrap().clone();
     assert!(

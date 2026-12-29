@@ -16,7 +16,7 @@ use rig::{ask_reload, client, Rig, MAIL_ID};
 #[test]
 fn an_accepted_message_is_in_its_mailbox_and_journaled_before_the_client_reads_250() {
     let rig = Rig::serving();
-    let said = client(rig.port(), "hunter2", MAIL_ID);
+    let said = client(rig.at(), "hunter2", MAIL_ID);
     assert!(said.contains("250 2.0.0 queued"), "{said}");
     assert!(rig.in_mailbox(MAIL_ID), "the message is in a mailbox");
     let journaled = rig.journal();
@@ -33,14 +33,14 @@ fn an_accepted_message_is_in_its_mailbox_and_journaled_before_the_client_reads_2
 fn a_message_the_scheduler_does_not_journal_is_451_and_its_retry_leaves_one_copy() {
     let rig = Rig::serving();
     rig.journals.store(false, Ordering::SeqCst);
-    let said = client(rig.port(), "hunter2", MAIL_ID);
+    let said = client(rig.at(), "hunter2", MAIL_ID);
     assert!(said.contains("451 4.3.0"), "{said}");
     assert!(
         rig.in_mailbox(MAIL_ID),
         "the delivery had landed before the refusal"
     );
     rig.journals.store(true, Ordering::SeqCst);
-    let said = client(rig.port(), "hunter2", MAIL_ID);
+    let said = client(rig.at(), "hunter2", MAIL_ID);
     assert!(said.contains("250 2.0.0 queued"), "{said}");
     assert_eq!(rig.copies(MAIL_ID), 1);
 }
@@ -49,7 +49,7 @@ fn a_message_the_scheduler_does_not_journal_is_451_and_its_retry_leaves_one_copy
 #[test]
 fn a_wrong_password_is_journaled_as_refused_and_nothing_is_delivered() {
     let rig = Rig::serving();
-    let said = client(rig.port(), "not-the-password", MAIL_ID);
+    let said = client(rig.at(), "not-the-password", MAIL_ID);
     assert!(said.contains("535 5.7.8"), "{said}");
     rig.wait_for_journal("submission.refused");
     assert!(!rig.in_mailbox(MAIL_ID));
@@ -59,13 +59,13 @@ fn a_wrong_password_is_journaled_as_refused_and_nothing_is_delivered() {
 #[test]
 fn a_reload_moves_the_listener_to_the_new_address_and_names_it_while_an_open_session_completes() {
     let rig = Rig::serving();
-    let mut open = rig::Session::begin(rig.port());
-    let next = rig::free_port();
-    rig.configure(next);
+    let mut open = rig::Session::begin(rig.at());
+    let next = testkit::own_loopback();
+    rig.configure(&next.ip().to_string(), next.port());
     let answer = ask_reload(&rig.hosted).expect("the reload is answered");
-    assert!(answer.contains(&format!("127.0.0.1:{next}")), "{answer}");
+    assert!(answer.contains(&next.to_string()), "{answer}");
     assert!(
-        !rig::connects(rig.port()),
+        !rig::connects(rig.at()),
         "the old address no longer listens"
     );
     let said = client(next, "hunter2", MAIL_ID);
@@ -83,7 +83,7 @@ fn a_reload_to_an_address_already_in_use_fails_with_the_bind_error() {
     let rig = Rig::serving();
     let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = held.local_addr().unwrap().port();
-    rig.configure(port);
+    rig.configure("127.0.0.1", port);
     let why = ask_reload(&rig.hosted).expect_err("the address is held");
     assert!(
         why.contains("bind") && why.contains(&port.to_string()),
@@ -107,7 +107,7 @@ fn a_listener_that_was_killed_listens_again_with_no_message_sent() {
     rig.kill_program();
     assert!(testkit::gone(killed), "the killed listener is gone");
     rig.wait_for_listeners(2);
-    let said = client(rig.port(), "hunter2", MAIL_ID);
+    let said = client(rig.at(), "hunter2", MAIL_ID);
     assert!(said.contains("250 2.0.0 queued"), "{said}");
     assert_eq!(rig.starts.load(Ordering::SeqCst), 2);
 }
@@ -115,17 +115,17 @@ fn a_listener_that_was_killed_listens_again_with_no_message_sent() {
 #[test_id(tl70069)]
 #[test]
 fn an_address_held_when_the_program_starts_and_released_later_is_listened_on_with_no_reload() {
-    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = held.local_addr().unwrap().port();
-    let rig = Rig::on_port(port);
+    let at = testkit::own_loopback();
+    let held = std::net::TcpListener::bind(at).unwrap();
+    let rig = Rig::on_address(at);
     rig.wait_for_program_up();
     assert!(
-        !rig::speaks_smtp(port),
+        !rig::speaks_smtp(at),
         "the held address is not the listener"
     );
     drop(held);
     rig.wait_for_listeners(1);
-    let said = client(port, "hunter2", MAIL_ID);
+    let said = client(at, "hunter2", MAIL_ID);
     assert!(said.contains("250 2.0.0 queued"), "{said}");
 }
 
@@ -133,13 +133,13 @@ fn an_address_held_when_the_program_starts_and_released_later_is_listened_on_wit
 #[test]
 fn the_release_check_of_the_same_configuration_passes_and_the_serving_listener_keeps_accepting() {
     let rig = Rig::serving();
-    let first = client(rig.port(), "hunter2", MAIL_ID);
+    let first = client(rig.at(), "hunter2", MAIL_ID);
     assert!(first.contains("250 2.0.0 queued"), "{first}");
     let release = rig.release_of_the_binary();
     let problems =
         release::programs::problems(release.path(), &rig.program_env(), release::programs::HUNG);
     assert_eq!(problems, Vec::<String>::new());
-    let after = client(rig.port(), "hunter2", "<after-check@spira>");
+    let after = client(rig.at(), "hunter2", "<after-check@spira>");
     assert!(after.contains("250 2.0.0 queued"), "{after}");
     assert_eq!(rig.starts.load(Ordering::SeqCst), 1);
 }
@@ -154,7 +154,7 @@ fn a_wildcard_address_leaves_the_program_dormant_and_nothing_listens() {
         answer.contains("dormant") && answer.contains("wildcard"),
         "{answer}"
     );
-    assert!(!rig::connects(rig.port()));
+    assert!(!rig::connects(rig.at()));
 }
 
 #[test_id(tvpu4d8)]
@@ -171,6 +171,6 @@ fn the_program_exits_when_the_schedulers_end_of_the_socket_closes() {
 fn a_program_with_no_settings_listens_once_they_are_written_with_no_message_sent() {
     let rig = Rig::with_address("");
     rig.wait_for_said("dormant: the submission settings are empty");
-    rig.configure_address("127.0.0.1");
+    rig.configure_address(&rig.at().ip().to_string());
     rig.wait_for_listeners(1);
 }

@@ -1,6 +1,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+#[cfg(target_os = "linux")]
+mod blind_machine;
 mod boxed;
 mod capacity_topics;
 mod command_bounds;
@@ -22,5 +24,6 @@ mod session_tmp_ignored;
 mod ship_files;
 mod ship_pass;
 mod shipped_core;
+mod tidy_run;
 mod transcript;
 mod verbs;

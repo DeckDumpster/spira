@@ -439,6 +439,25 @@ fn the_drills_restore_set_is_bounded_by_the_current_data_not_by_how_much_the_sto
     );
 }
 
+#[test_id(tk5p2wn)]
+#[test]
+fn complete_holds_only_while_the_last_upload_has_everything_the_database_does() {
+    let b = Backup::new();
+    let complete = || b.lc_backup_said(&["complete"], &[]);
+    let (ok, said) = complete();
+    assert!(!ok && said.contains("never been uploaded"), "{said}");
+    b.lc_backup(&["run"]);
+    b.lc_backup(&["complete"]);
+    b.served("INSERT INTO t VALUES (900001, 'uncommitted')");
+    let (ok, said) = complete();
+    assert!(!ok && said.contains("changed since"), "{said}");
+    b.served("CALL DOLT_COMMIT('-Am', 'committed')");
+    let (ok, said) = complete();
+    assert!(!ok && said.contains("changed since"), "{said}");
+    b.lc_backup(&["run"]);
+    b.lc_backup(&["complete"]);
+}
+
 #[test_id(tpyxrn1)]
 #[test]
 fn a_backup_dir_grown_past_twice_its_built_size_is_rebuilt_by_the_next_run() {

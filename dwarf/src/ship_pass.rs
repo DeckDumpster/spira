@@ -11,6 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use spira_config::history;
 use state_store_sqlite::durability::put::{PutNew, Uploader};
 
 pub const DIR: &str = "ship";
@@ -171,7 +172,7 @@ pub(crate) struct Jobs<'a> {
 }
 
 impl<'a> Jobs<'a> {
-    fn new(store: Show<'a>) -> Self {
+    pub(crate) fn new(store: Show<'a>) -> Self {
         Jobs {
             store,
             got: BTreeMap::new(),
@@ -568,6 +569,7 @@ pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
     }
     let mut kept = Vec::new();
     crate::ship_remove::run(host, &mut jobs, &mut out, &mut kept);
+    retire(host, &mut jobs, &load(&state), &mut out, &mut kept);
     let (files, bytes) = READ.with(Cell::get);
     out.files_read = files;
     out.bytes_read = bytes;
@@ -579,6 +581,40 @@ pub fn pass(host: &Host, show: Show, err: &mut dyn Write) -> Pass {
         writeln!(err, "{line}").ok();
     }
     out
+}
+
+/// An item leaves the run folder once its job's record is shipped and no raw log of it is left to
+/// remove; one with no session has nothing to ship and leaves when it is finished.
+fn retire(
+    host: &Host,
+    jobs: &mut Jobs,
+    done: &HashSet<String>,
+    out: &mut Pass,
+    err: &mut dyn Write,
+) {
+    let Ok(items) = history::by_item(&host.run, &host.prefix) else {
+        return;
+    };
+    let bare: Vec<String> = items
+        .iter()
+        .filter(|(_, files)| !history::has_session(files))
+        .map(|(id, _)| id.clone())
+        .collect();
+    jobs.load(&bare);
+    for (id, files) in items {
+        let due = if history::has_session(&files) {
+            done.contains(&format!("job {id}")) && !history::has_raw_log(&id, &files)
+        } else {
+            matches!(jobs.get(&id), Some(Ok(Some(j))) if settled(&j.show) == Ok(true))
+        };
+        if !due || history::has_holder_record(&files) && strand::probe::holder_alive(&host.run, &id)
+        {
+            continue;
+        }
+        if let Err(e) = history::retire(&host.run, &id, &files) {
+            out.keep("not retired", &id, &e.to_string(), err);
+        }
+    }
 }
 
 /// Ships what is due of one job; 1 when it was an old job that shipped, else 0.

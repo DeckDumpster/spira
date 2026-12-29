@@ -11,11 +11,8 @@ LIST="$ROOT/target/unit-tests.crates"
 words=()
 while IFS= read -r c; do [ -n "$c" ] && words+=(-p "$c"); done < "$LIST"
 [ "${#words[@]}" -gt 0 ] || { echo "unit-tests: the diff touches no crate — nothing to run"; exit 0; }
-# sp-mgmjhy: a build and its tests share the host with other builders, so neither
-# claims every core. nproc inside a container reports the whole host.
-cores="$(nproc 2>/dev/null || echo 2)"
+# sp-mgmjhy: a build and its tests share the host with other builders, so neither claims every core.
 jobs="${CARGO_BUILD_JOBS:-6}"
-[ "$jobs" -le "$cores" ] 2>/dev/null || jobs="$cores"
 threads="${RUST_TEST_THREADS:-4}"
 # Test temp files go to the container's tmpfs /tmp, never the checkout's disk. A Mac's sandbox
 # has no /tmp of its own and names the directory it made.

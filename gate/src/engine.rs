@@ -1041,6 +1041,8 @@ impl<'w, W: World> Trial<'w, W> {
             // Everything the trial runs is on the gate's admission (sp-f4ig1): its testenv and
             // cargo take no compile or test slot of their own (no hold-and-wait, no deadlock).
             e(spira_config::admission::INHERIT_ENV, "gate"),
+            // The caller's jobs, for build-fence. Not as CARGO_*: sccache hashes those into keys.
+            e("GATE_STEP_JOBS", ctx.var(spira_config::shares::JOBS_ENV)),
             e("HOME", ctx.var("HOME")),
             e("TMPDIR", &tmpdir.to_string_lossy()),
             e("TERM", "dumb"),
@@ -1068,7 +1070,7 @@ impl<'w, W: World> Trial<'w, W> {
         let members = self.members(ctx, tree)?;
         let crates: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
         let test_bins = compose::test_bins_of(&crates, &members);
-        let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
+        let jobs = handed_jobs(ctx)?;
         let env = self.compile_env(ctx, tree, tmpdir);
         let run = |cmd: &str| match w.run_build(tree, &env, timeout, stall, cmd) {
             (0, _) => Ok(()),
@@ -1673,7 +1675,10 @@ impl<'w, W: World> Trial<'w, W> {
             // captured once when lib.sh sourced conf.sh at this process's start — cannot.
             // `admission_wait_line` below takes this same `par`, never re-deriving its
             // own: one source for the pool's size, not two.
-            let par = self.admission_par(&ctx);
+            let par = match self.admission_par(&ctx) {
+                Ok(n) => n,
+                Err(why) => return v(NOVERDICT, "config", why),
+            };
             for slot in 1..=par {
                 if w.admission_try(&dir, slot, &br) {
                     if said.is_some() {
@@ -1808,7 +1813,10 @@ impl<'w, W: World> Trial<'w, W> {
             &format!("{br} merged onto {base}; the merge is checked out in the gate tree")
         );
 
-        self.s.jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
+        self.s.jobs = match handed_jobs(&ctx) {
+            Ok(n) => n,
+            Err(why) => return v(NOVERDICT, "config", format!("gate: {why}")),
+        };
         // A cached PASS keeps its verdict, but --release-bins still needs the judged tree's binaries.
         if let Some(hit) = cached {
             match self.prepare_build_tree(&ctx, &tree, false) {
@@ -1859,7 +1867,7 @@ impl<'w, W: World> Trial<'w, W> {
         ))
         .into();
         w.eprint(&describe(&comp));
-        let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
+        let jobs = self.s.jobs;
 
         let compiling = self.compile_env(&ctx, &tree, &tmpdir);
         let image_record = Path::new(&self.s.run)
@@ -1885,7 +1893,7 @@ impl<'w, W: World> Trial<'w, W> {
                         .unwrap_or_default(),
                 ),
                 e(
-                    "SPIRA_GATE_STEPS",
+                    STEPS_ENV,
                     &self
                         .s
                         .steps_file
@@ -1907,7 +1915,10 @@ impl<'w, W: World> Trial<'w, W> {
                     &image_record.to_string_lossy(),
                 ),
                 e("SPIRA_GATE_ALL", ctx.var_or("SPIRA_GATE_ALL", "0")),
-                e("SPIRA_BATCH_MAXPAR", ctx.var("SPIRA_BATCH_MAXPAR")),
+                e(
+                    spira_config::shares::TESTS_ENV,
+                    ctx.var(spira_config::shares::TESTS_ENV),
+                ),
                 e("SPIRA_VERDICT_REPEAT_CONSIDERED", repeat),
                 e("SPIRA_GATE_BUDGET", ctx.var("SPIRA_GATE_BUDGET")),
                 e(
@@ -2047,7 +2058,7 @@ impl<'w, W: World> Trial<'w, W> {
         let tiers_file = self.s.tiers_file.clone();
         self.s.ran_testenv =
             build_phase.is_some() || compose::gate_string(&comp, &cmd).0.contains("testenv");
-        let mut test_steps: Vec<(String, Option<f64>)> = Vec::new();
+        let mut test_steps: Vec<String> = Vec::new();
         let (rc, out, ph, tiers) = {
             let (run_dir, machine, op_marks) = (
                 Path::new(&self.s.run),
@@ -2069,10 +2080,9 @@ impl<'w, W: World> Trial<'w, W> {
                 }
             };
             self.s.setup_secs = w.now().saturating_sub(self.s.start);
-            let report = !w.otlp_endpoint().trim().is_empty();
             let steps = &mut test_steps;
             let mut tested = |o: &str| {
-                steps.push((o.to_string(), if report { w.load1() } else { None }));
+                steps.push(o.to_string());
             };
             let mut run = |envs: Vec<(String, String)>| {
                 run_composed(
@@ -2132,7 +2142,7 @@ impl<'w, W: World> Trial<'w, W> {
                 gate: &self.s.key,
                 tree: &merged_tree,
             };
-            for (step, load1) in test_steps
+            for step in test_steps
                 .iter()
                 .filter(|_| !w.otlp_endpoint().trim().is_empty())
             {
@@ -2143,7 +2153,6 @@ impl<'w, W: World> Trial<'w, W> {
                     *targets,
                     &judged,
                     step,
-                    *load1,
                     &mut self.s.test_events,
                 );
             }
@@ -2313,7 +2322,11 @@ impl<'w, W: World> Trial<'w, W> {
                 "gate: {name}'s unit nextest run printed no `Summary [` line — no test was judged, so this is the harness, not {br}.\ngate: command: {cmd}\n{}",
                 parse::tail_bytes(&out, 4000)));
         }
-        if rc == 124 && by_deadline && last_phase_charged(&self.s.phases) {
+        if rc == 124
+            && by_deadline
+            && last_phase_charged(&self.s.phases)
+            && !timeout_spent_compiling(&self.s.phases, budget, self.s.test_secs, deadline)
+        {
             return killed_verdict(
                 &self.s.phases,
                 budget,
@@ -2522,7 +2535,16 @@ impl<'w, W: World> Trial<'w, W> {
                     if stall::is_stall(r, &o) {
                         return stall_verdict(&self.s.phases, &o);
                     }
-                    if r == 124 && by_deadline && last_phase_charged(&self.s.phases) {
+                    if r == 124
+                        && by_deadline
+                        && last_phase_charged(&self.s.phases)
+                        && !timeout_spent_compiling(
+                            &self.s.phases,
+                            budget,
+                            self.s.test_secs,
+                            deadline,
+                        )
+                    {
                         return killed_verdict(
                             &self.s.phases,
                             budget,
@@ -2599,7 +2621,11 @@ impl<'w, W: World> Trial<'w, W> {
             if stall::is_stall(r, &o) {
                 return stall_verdict(&self.s.phases, &o);
             }
-            if r == 124 && by_deadline && last_phase_charged(&self.s.phases) {
+            if r == 124
+                && by_deadline
+                && last_phase_charged(&self.s.phases)
+                && !timeout_spent_compiling(&self.s.phases, budget, self.s.test_secs, deadline)
+            {
                 return killed_verdict(
                     &self.s.phases,
                     budget,
@@ -3536,20 +3562,15 @@ impl<'w, W: World> Trial<'w, W> {
     }
 
     /// The config document's own `certify_par`, read fresh; else `SPIRA_CERTIFY_PAR` as this
-    /// trial's `Ctx` froze it at start; else derived from the box. Called on every pass of the
-    /// admission wait (sp-q20wb): the live config read is what lets a limit raised in the
-    /// file admit a gate that is already waiting — the frozen `Ctx` value cannot change
-    /// mid-trial, since conf.sh exported it once, before this process's `exec`.
-    fn admission_par(&self, ctx: &Ctx) -> u64 {
+    /// trial's `Ctx` froze it at start. Read on every pass of the admission wait (sp-q20wb): a
+    /// limit raised in the file admits a gate that is already waiting.
+    fn admission_par(&self, ctx: &Ctx) -> Result<u64, String> {
         if let Some(n) = self.w.certify_par_live() {
-            return n.max(1);
+            return Ok(n.max(1));
         }
-        if let Some(n) = key::digits(ctx.var("SPIRA_CERTIFY_PAR")) {
-            return n;
-        }
-        let par = (self.w.nproc_all() / 4).max(1);
-        let par_mem = (self.w.mem_avail_mib() / 400).max(1);
-        par.min(par_mem)
+        key::digits(ctx.var("SPIRA_CERTIFY_PAR")).ok_or_else(|| {
+            "gate: SPIRA_CERTIFY_PAR and certify_par are both missing — no number is worked out from the box".to_string()
+        })
     }
 
     /// Every PASS certifies the merged tree it judged (cert.rs; queue/DESIGN.md §8 D12): the
@@ -4274,12 +4295,42 @@ pub fn left_field(left: &[(String, f64)]) -> String {
 pub fn charged(name: &str) -> bool {
     !matches!(
         name.strip_prefix("base-").unwrap_or(name),
-        "tools" | "fences" | "build" | "publish"
+        "tools" | "fences" | "build" | "gate-build" | "publish"
     )
 }
 
 pub fn last_phase_charged(phases: &[(String, u64)]) -> bool {
     phases.last().is_none_or(|(n, _)| charged(n))
+}
+
+const STEPS_ENV: &str = "SPIRA_GATE_STEPS";
+
+/// The step a gate command was in when it was ended, and each step's wall, from its steps file.
+fn steps_note(steps: &str, now: u64) -> String {
+    let (steps, _) = parse::step_secs(steps, now);
+    let Some((last, _)) = steps.last() else {
+        return String::new();
+    };
+    let each: Vec<String> = steps.iter().map(|(n, s)| format!("{n}={s}s")).collect();
+    format!(
+        "\ngate: ended in step `{last}`; time in each step: {}",
+        each.join(", ")
+    )
+}
+
+/// The command was ended under its clocks only because compiling used SPIRA_GATE_TIMEOUT up.
+fn timeout_spent_compiling(
+    phases: &[(String, u64)],
+    budget: u64,
+    spent: u64,
+    deadline: u64,
+) -> bool {
+    let compiled = phases
+        .iter()
+        .rev()
+        .nth(1)
+        .is_some_and(|(n, _)| n.ends_with("gate-build"));
+    compiled && phase_cap_hit(phases, budget).is_none() && spent < deadline
 }
 
 /// NO_VERDICT: a build phase showed no progress for SPIRA_GATE_BUILD_STALL seconds.
@@ -4293,6 +4344,7 @@ pub fn stall_verdict(phases: &[(String, u64)], out: &str) -> Verdict {
 pub struct Limits {
     pub deadline: u64,
     /// `SPIRA_GATE_BUDGET`: the suites' share of the deadline, and the gate phase's cutoff.
+    /// Compiling counts against neither.
     pub budget: u64,
     pub stall: u64,
     /// One unit test's deadline: the period in seconds and the periods before it is terminated.
@@ -4725,37 +4777,31 @@ pub fn run_composed<W: World>(
     };
     let budget = key::digits(timeout);
     let start = w.now();
-    let bound = |name: &str, deadline: Option<u64>| {
-        let outer = budget.map(|b| b.saturating_sub(w.now().saturating_sub(start)).max(1));
-        [outer, deadline, phase_cap(name, limits.budget)]
-            .into_iter()
-            .flatten()
-            .min()
-            .map_or(timeout.to_string(), |r| r.to_string())
+    let outer = || {
+        let left = budget.map(|b| b.saturating_sub(w.now().saturating_sub(start)).max(1));
+        left.map_or(timeout.to_string(), |r| r.to_string())
     };
-    let deadline_left = |name: &str, spent: u64| {
-        charged(name).then(|| limits.deadline.saturating_sub(spent).max(1))
+    // What a charged phase may run for, compiles aside.
+    let clock = |name: &str, spent: u64| {
+        let left = limits.deadline.saturating_sub(spent).max(1);
+        phase_cap(name, limits.budget).map_or(left, |c| c.min(left))
     };
-    let left = |name: &str, spent: u64| bound(name, deadline_left(name, spent));
     let unit_comp = matches!(comp, Composition::Unit { .. });
     let go = |name: &str, env: &[(String, String)], cmd: &str, spent: &mut u64| {
         let t = w.now();
-        let defers = name == "test" && unit_comp;
-        let (rc, out) = if defers {
-            let deadline = deadline_left(name, *spent).unwrap_or(limits.deadline);
-            w.run_tests(tree, env, &bound(name, None), deadline, limits.stall, cmd)
-        } else if charged(name) {
-            w.run_gate(tree, env, &left(name, *spent), cmd)
+        let (rc, out) = if charged(name) {
+            let cut = clock(name, *spent);
+            w.run_clocked(tree, env, &outer(), cut, limits.stall, cmd)
         } else {
-            w.run_build(tree, env, &left(name, *spent), limits.stall, cmd)
+            w.run_build(tree, env, &outer(), limits.stall, cmd)
         };
         let wall = w.now().saturating_sub(t);
+        let compile = match name {
+            "test" if unit_comp => parse::test_compile_secs(&out, wall),
+            "gate" => parse::step_compile_secs(&out, wall),
+            _ => 0,
+        };
         if charged(name) {
-            let compile = if defers {
-                parse::test_compile_secs(&out, wall)
-            } else {
-                0
-            };
             *spent += wall - compile;
         }
         (rc, out, wall)
@@ -4909,9 +4955,34 @@ pub fn run_composed<W: World>(
             o
         }
         None => {
-            let (rc, out, wall) = go(first, env, cmd, test_secs);
-            phases.push((format!("{prefix}{first}"), wall));
+            let steps_file = env
+                .iter()
+                .find(|(k, v)| k == STEPS_ENV && !v.is_empty())
+                .map(|(_, v)| PathBuf::from(v));
+            // The base trial's command writes to the branch's file.
+            if let Some((dir, name)) = steps_file
+                .as_deref()
+                .filter(|f| w.read(f).is_some_and(|t| !t.is_empty()))
+                .and_then(|f| Some((f.parent()?, f.file_name()?.to_str()?)))
+            {
+                w.write_atomic(dir, name, "");
+            }
+            let (rc, mut out, wall) = go(first, env, cmd, test_secs);
+            let compile = if first == "gate" {
+                parse::step_compile_secs(&out, wall)
+            } else {
+                0
+            };
+            if compile > 0 {
+                phases.push((format!("{prefix}{first}-build"), compile));
+            }
+            phases.push((format!("{prefix}{first}"), wall - compile));
             rebuilt.fences(prefix, &out);
+            if rc == 124 || stall::is_stall(rc, &out) {
+                if let Some(text) = steps_file.and_then(|f| w.read(&f)) {
+                    out.push_str(&steps_note(&text, w.now()));
+                }
+            }
             if w.signalled()
                 || rc == 124
                 || rc == NOVERDICT
@@ -5259,4 +5330,10 @@ pub fn definition_answer<W: World>(w: &W, repo: Option<&str>) -> Result<Definiti
 fn replay_exits(bead: &str, base: &str, tip: &str) -> String {
     let bead = if bead.is_empty() { "<bead>" } else { bead };
     format!("gate: judged again when {base} moves (the key carries the merged tree), or once the red is absolved: queue absolve {bead} --by concierge --reason … --evidence … --evidence-tip {tip}\n")
+}
+
+/// The cargo jobs the gate's caller handed it.
+fn handed_jobs(ctx: &Ctx) -> Result<u64, String> {
+    use spira_config::shares::{handed, JOBS_ENV};
+    handed(JOBS_ENV, Some(ctx.var(JOBS_ENV))).map(u64::from)
 }

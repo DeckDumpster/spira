@@ -61,3 +61,35 @@ fn republish_dependents_refuses_a_call_naming_more_records_than_one_takes() {
     assert!(!asked.status.success(), "{said}");
     assert!(said.contains("at most 100"), "{said}");
 }
+
+#[test_id(tu3d8rx)]
+#[test]
+fn with_a_lease_it_cannot_reach_every_change_still_goes_through_and_is_logged() {
+    let dir = testkit::TempDir::new("lease-unreachable");
+    let key = dir.path().join("lease.env");
+    std::fs::write(
+        &key,
+        "AWS_ACCESS_KEY_ID=k\nAWS_SECRET_ACCESS_KEY=s\nAWS_DEFAULT_REGION=r\nAWS_ENDPOINT_URL_S3=http://127.0.0.1:9\n",
+    )
+    .unwrap();
+    let w = World::new(&[
+        ("SPIRA_LEASE_URL", "s3://b/lease/active.json"),
+        ("SPIRA_LEASE_KEY_FILE", key.to_str().unwrap()),
+    ]);
+    let _server = Server::start(&w);
+    let made = w.run(&["create-bead", "sp-a", "--ready"]);
+    assert!(made.status.success(), "{}", text(&made.stderr));
+    let checked = w.run(&["lease", "check"]);
+    assert_eq!(checked.status.code(), Some(3), "{}", text(&checked.stdout));
+    // The line is queued, so it can land after the answer.
+    let log = w.dir.join("run/lease.log");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let said = std::fs::read_to_string(&log).unwrap_or_default();
+        if said.contains("would refuse change to work: create-bead sp-a --ready") {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "lease.log says: {said:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

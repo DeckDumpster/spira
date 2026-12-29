@@ -1522,7 +1522,6 @@ mod pass_fixture {
                 ("SPIRA_TESTENV_SCRATCH_ROOT", &at("scratch")),
                 ("SPIRA_RUN", &at("run")),
                 ("SPIRA_TESTENV_RUN_SCOPE", "false"),
-                ("SPIRA_TESTENV_LOAD_MAX_PCT", "0"),
             ],
         );
         let tagged = Command::new(testkit::bin_exe("testenv"))

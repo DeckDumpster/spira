@@ -284,6 +284,7 @@ impl Env {
         let args: Vec<&str> = std::iter::once("push")
             .chain(args.iter().copied())
             .collect();
-        spira_config::outside::within(PUSH_DEADLINE, |limit| self.git(dir, &args, limit))
+        let what = format!("git -C {} {}", dir.display(), args.join(" "));
+        spira_config::outside::within(&what, PUSH_DEADLINE, |limit| self.git(dir, &args, limit))
     }
 }

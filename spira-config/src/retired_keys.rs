@@ -392,4 +392,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "transitions_period", bead: "sp-95nmg3" },
     RetiredKey { key: "transitions_heartbeat_bound", bead: "sp-95nmg3" },
     RetiredKey { key: "land_stale", bead: "sp-95nmg3" },
+    RetiredKey { key: "batch_psi_threshold", bead: "sp-s0kpdu" },
+    RetiredKey { key: "testenv_load_max_pct", bead: "sp-s0kpdu" },
+    RetiredKey { key: "testenv_load_wait", bead: "sp-s0kpdu" },
+    RetiredKey { key: "batch_peak_warn_frac", bead: "sp-s0kpdu" },
 ];

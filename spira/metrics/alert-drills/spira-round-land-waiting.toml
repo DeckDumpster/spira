@@ -1,0 +1,4 @@
+# The value is when the round began to wait: any time long past is past the bound.
+samples = [
+    { series = 'spira_round_land_waiting_since{repo="drill",batch="drill-1",cause="drill"}', value = 1, age = 40 },
+]

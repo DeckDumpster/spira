@@ -23,6 +23,8 @@ pub const STATE: &str = "sentinel-call.state";
 pub const CALL_WANTED: &str = "call.wanted";
 /// Why the call refused, said when the reason changes.
 pub const REFUSED: &str = "sentinel-call.refused";
+/// A [`REPUBLISH`] call that failed, said when the reason changes.
+pub const PUBLISH_FAILED: &str = "sentinel-call.publish_failed";
 /// A dwarf's refusal to start that stands until its input changes, said when it first stands.
 pub const START_REFUSED: &str = "sentinel-call.start_refused";
 pub const OBSERVE: &str = "sentinel-call.observe";
@@ -37,6 +39,12 @@ pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 /// The control store's claim view, as the decider declares it.
 pub const CLAIMABLE: &str = "claimable";
 
+/// The verb that judges records again and publishes their readiness.
+pub const REPUBLISH: &str = "republish-dependents";
+pub const REPUBLISH_DEADLINE_MS: u64 = 120_000;
+/// The most records one [`REPUBLISH`] call names; a later call names the rest.
+pub const MOST_REPUBLISHED: usize = 100;
+
 /// Each request and its deadline.
 pub const ACTS: &[(&str, u64)] = &[
     (UNIT_START, 10_000),
@@ -45,7 +53,15 @@ pub const ACTS: &[(&str, u64)] = &[
     (METRIC, 1_000),
     (HOLD_LIFT, 1_000),
 ];
-pub const EFFECTS: &[&str] = &[OBSERVE, UNIT_START, PREEMPT, PREEMPT_LOG, METRIC, HOLD_LIFT];
+pub const EFFECTS: &[&str] = &[
+    OBSERVE,
+    UNIT_START,
+    PREEMPT,
+    PREEMPT_LOG,
+    METRIC,
+    HOLD_LIFT,
+    decider::STORE_CALL,
+];
 /// The config keys the observe reads the world with.
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
@@ -336,6 +352,12 @@ pub struct Carry {
     pub last_start: Option<LastStart>,
     /// The refusals to start that stand, as the last pass read them.
     pub start_refusals: Vec<Refusal>,
+    /// When the [`REPUBLISH`] call still unanswered was asked.
+    pub publishing_since_ms: Option<u64>,
+    /// Each record still marked that a [`REPUBLISH`] call named, with the judgement it was named at.
+    pub asked: BTreeMap<String, u64>,
+    /// Why the last [`REPUBLISH`] call failed.
+    pub publish_failure: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -743,6 +765,17 @@ fn rechecking(asked: &Asked) -> bool {
     serde_json::from_str::<ObserveIn>(&asked.input).is_ok_and(|o| o.recheck.is_some())
 }
 
+/// The items the claim view marks for publishing again, each with the judgement it marks.
+fn stale_readiness(view: &str) -> Vec<(String, u64)> {
+    let view: serde_json::Value = serde_json::from_str(view).unwrap_or_default();
+    view["beads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| Some((b["bead_id"].as_str()?.to_string(), b["republish"].as_u64()?)))
+        .collect()
+}
+
 fn json<T: Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
@@ -753,14 +786,11 @@ impl Decide {
         if !turn.step(trigger) {
             return;
         }
+        let view = input.facts.ok().and_then(|f| f.read(CLAIMABLE).ok());
         let observe = ObserveIn {
             pinned: input.config.pinned.clone(),
             reading: turn.carry.reading.clone(),
-            claimable: input
-                .facts
-                .ok()
-                .and_then(|f| f.read(CLAIMABLE).ok())
-                .map(str::to_string),
+            claimable: view.map(str::to_string),
             recheck: None,
         };
         turn.effects.push(Effect::Probe(Request {
@@ -769,6 +799,68 @@ impl Decide {
             input: json(&observe),
             deadline_ms: OBSERVE_DEADLINE_MS,
         }));
+        if let Some(view) = view {
+            self.republish(input.now_ms, turn, stale_readiness(view));
+        }
+    }
+
+    /// One call at a time; one unanswered past its deadline is taken as lost. A judgement is
+    /// named once: one that judging again left as it was is not asked about on every wake.
+    fn republish(&self, now_ms: u64, turn: &mut Turn, marked: Vec<(String, u64)>) {
+        let still: BTreeSet<&String> = marked.iter().map(|(id, _)| id).collect();
+        turn.carry.asked.retain(|id, _| still.contains(id));
+        if let Some(since) = turn.carry.publishing_since_ms {
+            if now_ms < since.saturating_add(REPUBLISH_DEADLINE_MS) {
+                return;
+            }
+            turn.carry.asked.clear();
+        }
+        let new: Vec<(String, u64)> = marked
+            .into_iter()
+            .filter(|(id, rev)| turn.carry.asked.get(id) != Some(rev))
+            .take(MOST_REPUBLISHED)
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let ids: Vec<&str> = new.iter().map(|(id, _)| id.as_str()).collect();
+        turn.effects.push(Effect::Request(Request::store_call(
+            &format!("{NAME}:republish:{now_ms}"),
+            &[REPUBLISH, "--changed", &ids.join(",")],
+            REPUBLISH_DEADLINE_MS,
+        )));
+        turn.carry.publishing_since_ms = Some(now_ms);
+        turn.carry.asked.extend(new);
+    }
+
+    fn republish_answered(&self, turn: &mut Turn, asked: &Asked, outcome: &Outcome) {
+        turn.carry.publishing_since_ms = None;
+        // A call that did not succeed is asked again.
+        if !matches!(outcome, Outcome::Succeeded(_)) {
+            let argv = decider::store_argv(&asked.input).unwrap_or_default();
+            for id in argv.last().map_or("", String::as_str).split(',') {
+                turn.carry.asked.remove(id);
+            }
+        }
+        let failure = match outcome {
+            Outcome::Succeeded(_) => None,
+            Outcome::Failed(why) => Some(why.clone()),
+            Outcome::TimedOut {
+                lost_at_restart: false,
+            } => Some("timed out".to_string()),
+            Outcome::TimedOut {
+                lost_at_restart: true,
+            }
+            | Outcome::Shadowed => return,
+        };
+        if let Some(why) = failure.as_ref().filter(|_| failure != turn.carry.publish_failure) {
+            turn.effects.push(Effect::Emit {
+                stream: STREAM.into(),
+                tag: PUBLISH_FAILED.into(),
+                body: format!("readiness not published: {why}"),
+            });
+        }
+        turn.carry.publish_failure = failure;
     }
 
     fn ran(&self, input: &Input<'_, Carry, Config>, turn: &mut Turn, body: &str) {
@@ -794,6 +886,7 @@ impl Decide {
             OBSERVE if rechecking(asked) => self.rechecked(input.now_ms, turn, outcome),
             OBSERVE => self.observed(input, turn, outcome),
             UNIT_START => self.start_answered(input.now_ms, turn, asked, outcome),
+            decider::STORE_CALL => self.republish_answered(turn, asked, outcome),
             _ => {}
         }
     }
@@ -1006,7 +1099,7 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
     const HEARS: &'static [&'static str] = &[CALL_WANTED, UNIT_RAN];
-    const NOTES: &'static [&'static str] = &[REFUSED, START_REFUSED];
+    const NOTES: &'static [&'static str] = &[REFUSED, START_REFUSED, PUBLISH_FAILED];
     const TOPICS: &'static [&'static str] = &["world/state", "stop/#", "throttle/queue"];
     const ROWS: &'static [Row] = &[
         Row::Field("state"),
@@ -1021,6 +1114,9 @@ impl Decider for Decide {
         Row::Field("reading"),
         Row::Field("last_start"),
         Row::Field("start_refusals"),
+        Row::Field("publishing_since_ms"),
+        Row::Map("asked"),
+        Row::Field("publish_failure"),
         Row::Field("starting"),
         Row::Map("in_flight"),
         Row::Map("legs"),
