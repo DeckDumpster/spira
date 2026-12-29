@@ -67,13 +67,15 @@ Pure, no IO. Reuses: `screen::cut_pool` (`batcher-cut/src/screen.rs:50`), `base_
 | Attributing | `unit.ran` land | Certifying, certify held until no pass of the round is running (a scope its pass has left is stopped, not waited on) |
 | Certifying | `unit.ran` exit 75, the VM lost under the pass | Certifying (`certify` again: same head, a new VM), at most [`LOST_VM_RECERTIFIES`] times; then Done (pace Infra, the round left open, never abandoned) |
 | Certifying | `unit.ran` exit 77, the VM produced no output | Certifying (`certify` again, a fresh VM), at most [`NO_OUTPUT_RECERTIFIES`] times; then Done (pace Infra, the round parked open, never abandoned) |
-| Certifying | `unit.ran` exit 81, a mender of the last pass is still working on the same tips | Attributing, `after_certify` (the leg waits for the mender; no pass is run) |
+| Certifying | `unit.ran` exit 81, a mender of the last pass is still working on the same tips, or the seeded runs are red on this head | Attributing, `after_certify` (the leg waits for the mender; a seed red is tied to a member by replaying it, `batcher-cut/README.md`; no pass is run) |
 | Certifying | `unit.ran` exit 80, another certify of the round is running | Certifying (`certify` held until no pass of the round runs, then again; nothing judged, no pause) |
 | Landing | observe: no `land` in flight (a restart) | Landing (`lc_certify`, `land` again; each walks the store's own state) |
 | Landing | observe: batch settled LANDED in the lifecycle | forgotten, after `supersede_reds` with the round's members (ABANDONED: forgotten, nothing asked) |
 | Landing | land exit 0 / 3 | Promoting if staged else Done (verdict green) |
 | Landing | land refused (lock busy ×N, or any other refusal) | Done (output kept, round left open, no pause) |
-| Landing | land refused because `release verify` failed only on programs still running past their limit | Landing with no `land` asked, then `land` again: waits of 2 minutes, doubling, [`LAND_ATTEMPTS`] attempts per batch and head; after the last the round stays green and unlanded. A moved head or a round no longer green is forgotten and taken up again |
+| Landing | land refused for a cause on the host: a REQUIRED setting unfilled, a program past its limit, an executable only the host has | Landing with no `land` asked, then `land` again until it lands: waits of 2 minutes, doubling up to 10. No other round is cut or lands meanwhile. A moved head or a round no longer green is forgotten and taken up again |
+| Idle | the pool holds members of a round that passed, at those tips, and no base fix | they are cut alone; a red pass or a refused release proves them no longer |
+| Idle | an unused `batcher recut` | its members are cut and no others; if one cannot be, nothing is cut that pass and the reason is said |
 | any | an `abandon` that did not end its round, the round still green | `abandon` again on the same waits and bound; the round is not landed meanwhile |
 | Promoting | promotion named | Certifying for the staged round (`main.rs:1069`) |
 | Done | — | Idle (`pace.advance` writes carry) |
@@ -96,6 +98,7 @@ Illegal: any leg event whose `round_key` is not the carried round's is refused n
 | `batcher.local.eject` | store | 30 s | batch + bead | not in round (`io.rs:1600`, `:1628`) |
 | `batcher.local.eject_red` | store | 30 s | batch + members | not in round |
 | `batcher.local.withdraw` | store | 30 s | bead + version | state ≠ CERTIFIED, or a tip other than the conflicting one |
+| `batcher.local.settle_unchanged` | store | 30 s | bead + version + `unchanged` | a member not SUBMITTED or CERTIFIED, or at another tip, is left alone; a failure releases the held cut, so the next tick asks again |
 | `batcher.local.rebase_stale` | unit | 600 s (unverified) | bead + base sha | not due (`io.rs:178`) |
 | `batcher.local.image_build` | unit (class `image-build`) | `SPIRA_BATCHER_WALL_SECS` | `<repo>:image:<tag>` | a second build of the same tag |
 | `batcher.local.image_clean` | git | 60 s | `<repo>:image:<tag>:clean` | the tag's build is running (also asked by each tick's sweep of leftover checkouts) |

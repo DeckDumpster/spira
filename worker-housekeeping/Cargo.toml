@@ -20,9 +20,10 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["runtime-host/integration", "testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration", "release/integration", "system-paths/integration"]
+integration = ["runtime-host/integration", "testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration", "release/integration", "system-paths/integration", "file-watch/integration"]
 
 [dependencies]
+file-watch = { path = "../file-watch" }
 ctx-meter = { path = "../ctx-meter" }
 deciders = { path = "../deciders" }
 hel = { path = "../hel" }
@@ -48,7 +49,6 @@ testenv = { path = "../testenv" }
 tsd = { path = "../tsd" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 release = { path = "../release" }

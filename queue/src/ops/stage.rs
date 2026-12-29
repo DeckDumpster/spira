@@ -267,9 +267,9 @@ pub fn stage(
     if let Some(p) = wt.parent() {
         let _ = fs::create_dir_all(p);
     }
-    if !w.git.worktree_add_detached(&path, &wt, &parent_head) {
+    if let Err(why) = w.git.worktree_add_detached(&path, &wt, &parent_head) {
         w.err(format!(
-            "queue {label}: cannot create the staged worktree {}",
+            "queue {label}: cannot create the staged worktree {}: {why}",
             wt.display()
         ));
         return FAIL;

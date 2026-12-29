@@ -6,6 +6,7 @@
 //! slow, a wrongly warm one is a wrong verdict.
 
 use spira_config::bounded::Counted as _;
+use spira_config::cargo_layout;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -270,10 +271,15 @@ fn publish(
     true
 }
 
+/// Whether `profile` holds anything compiled, in either of cargo's layouts.
+fn has_compiled(profile: &Path) -> bool {
+    profile.join("deps").is_dir() || !cargo_layout::split_unit_dirs(profile).is_empty()
+}
+
 /// Move `dest` (a gate tree's finished `debug` directory) into the pool, recorded as built from
 /// `commit` in `tree`. A directory with no compiled dependencies, or no commit, is not worth keeping.
 pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -> bool {
-    if commit.is_empty() || !dest.join("deps").is_dir() {
+    if commit.is_empty() || !has_compiled(dest) {
         return false;
     }
     publish(root, repo, commit, tree, |entry| {
@@ -306,7 +312,7 @@ pub fn donate_shared(
     });
     let debug = folder.join(BUILD_DIR);
     let commit = head_of(tree);
-    if fresh || commit.is_empty() || !debug.join("deps").is_dir() {
+    if fresh || commit.is_empty() || !has_compiled(&debug) {
         return None;
     }
     let mut failed = None;
@@ -402,17 +408,19 @@ fn is_full(e: &std::io::Error) -> bool {
 /// and whatever a build script left in its `out` are rewritten in place. A file this does not
 /// know is taken to be rewritten.
 fn replaced_not_rewritten(path: &Path, mode: u32) -> bool {
-    let in_out = path
-        .ancestors()
-        .skip(1)
-        .any(|a| a.file_name().is_some_and(|n| n == "out") && is_in_build(a));
+    let in_out = || {
+        path.ancestors().skip(1).any(|a| {
+            a.file_name().is_some_and(|n| n == "out")
+                && (is_in_build(a) || a.parent().is_some_and(cargo_layout::is_split_unit_dir))
+        })
+    };
     let compiled = path
         .extension()
         .is_some_and(|x| x == "rlib" || x == "rmeta" || x == "so");
-    !in_out && (compiled || mode & 0o111 != 0)
+    (compiled || mode & 0o111 != 0) && (cargo_layout::in_compile_out(path) || !in_out())
 }
 
-/// Whether `out` is a build script's `build/<unit>/out`.
+/// Whether `out` is a build script's `build/<unit>/out`, as cargo wrote it before 1.100.
 fn is_in_build(out: &Path) -> bool {
     out.parent()
         .and_then(Path::parent)
@@ -562,7 +570,7 @@ fn adopt_sharing(
 /// Remove every unit of `dir` (a `debug` build directory) whose compile read an environment
 /// variable holding `built_in` — `env!("CARGO_MANIFEST_DIR")` bakes the tree's path into a
 /// binary, and cargo's fingerprints are tree-relative so would call it fresh in another tree.
-/// Reads rustc's `env-dep:` lines in `deps/*.d`, of every unit but a downloaded package's
+/// Reads rustc's `env-dep:` lines in each unit's dep-info, of every unit but a downloaded package's
 /// ([`downloaded`]). Returns the units removed.
 pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
     let tree = built_in.to_string_lossy().into_owned();
@@ -592,8 +600,27 @@ pub fn purge_foreign_tree_units(dir: &Path, tree: &Path) -> usize {
 }
 
 fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
+    let bound = |text: &str| {
+        !downloaded(text)
+            && text
+                .lines()
+                .filter(|l| l.starts_with("# env-dep:"))
+                .any(&bound_by)
+    };
+    let mut split = 0;
+    for unit in cargo_layout::profile_units(dir) {
+        if unit.is_split()
+            && unit
+                .rustc_dep_infos()
+                .iter()
+                .any(|d| fs::read_to_string(d).is_ok_and(|t| bound(&t)))
+        {
+            let _ = fs::remove_dir_all(unit.discard_dir());
+            split += 1;
+        }
+    }
     let Ok(rd) = fs::read_dir(dir.join("deps")) else {
-        return 0;
+        return split;
     };
     let mut hashes = std::collections::BTreeSet::new();
     for e in rd.flatten() {
@@ -604,12 +631,7 @@ fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
-        let bound = !downloaded(&text)
-            && text
-                .lines()
-                .filter(|l| l.starts_with("# env-dep:"))
-                .any(&bound_by);
-        if bound {
+        if bound(&text) {
             if let Some(h) = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -635,7 +657,7 @@ fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
             }
         }
     }
-    hashes.len()
+    hashes.len() + split
 }
 
 /// Make the paths a downloaded package's kept fingerprint, dep-info and build-script record name
@@ -644,12 +666,29 @@ fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
 /// it and everything above it. Mtimes are kept. Returns the files rewritten.
 pub fn rehome_downloaded_units(dir: &Path, from: &Path, to: &Path) -> Result<usize, String> {
     let trees = Trees::of(from, to);
-    let Ok(rd) = fs::read_dir(dir.join("deps")) else {
-        return Ok(0);
-    };
     let mut packages = std::collections::BTreeSet::new();
     let mut files = Vec::new();
-    for e in rd.flatten() {
+    let split: Vec<_> = cargo_layout::profile_units(dir)
+        .into_iter()
+        .filter(cargo_layout::Unit::is_split)
+        .collect();
+    for unit in &split {
+        for path in unit.rustc_dep_infos() {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if downloaded(&text) {
+                packages.insert(unit.package.replace('_', "-"));
+                packages.extend(registry_packages(&text));
+                files.push((path, true));
+            }
+        }
+    }
+    for e in fs::read_dir(dir.join("deps"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let path = e.path();
         if path.extension().is_none_or(|x| x != "d") {
             continue;
@@ -669,19 +708,29 @@ pub fn rehome_downloaded_units(dir: &Path, from: &Path, to: &Path) -> Result<usi
             packages.contains(&pkg.replace('_', "-")) && h.bytes().all(|b| b.is_ascii_hexdigit())
         })
     };
+    let mut units = Vec::new();
     for sub in [".fingerprint", "build"] {
-        let units = fs::read_dir(dir.join(sub)).into_iter().flatten().flatten();
-        for unit in units.filter(|e| of_package(&e.file_name().to_string_lossy())) {
-            for f in fs::read_dir(unit.path()).into_iter().flatten().flatten() {
-                let name = f.file_name().to_string_lossy().into_owned();
-                if name.starts_with("dep-") {
-                    files.push((f.path(), false));
-                } else if matches!(name.as_str(), "output" | "root-output")
-                    || name.ends_with(".d")
-                    || name.ends_with(".json")
-                {
-                    files.push((f.path(), true));
-                }
+        let old = fs::read_dir(dir.join(sub)).into_iter().flatten().flatten();
+        let old = old.filter(|e| of_package(&e.file_name().to_string_lossy()));
+        units.extend(old.map(|e| e.path()));
+    }
+    for unit in split
+        .iter()
+        .filter(|u| packages.contains(&u.package.replace('_', "-")))
+    {
+        units.push(unit.fingerprint.clone());
+        units.push(unit.discard_dir().join("run"));
+    }
+    for unit in units {
+        for f in fs::read_dir(unit).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name.starts_with("dep-") {
+                files.push((f.path(), false));
+            } else if matches!(name.as_str(), "output" | "root-output" | "stdout")
+                || name.ends_with(".d")
+                || name.ends_with(".json")
+            {
+                files.push((f.path(), true));
             }
         }
     }
@@ -1974,6 +2023,64 @@ mod tests {
             d.join(".fingerprint/plain-bbbb").is_dir()
                 && d.join("deps/libplain-bbbb.rlib").is_file()
         );
+    }
+
+    #[test_id(tnl5w9p)]
+    #[test]
+    fn a_new_layout_directory_is_pooled_linked_purged_and_rehomed_unit_by_unit() {
+        use std::os::unix::fs::MetadataExt;
+        let t = testkit::TempDir::new("gate-warm-split");
+        let (tree, _) = donor(t.path(), "seed", false);
+        let root = t.path().join("pool");
+        let folder = t.path().join("folder");
+        let debug = folder.join("debug");
+        let put = |rel: &str, text: &str| {
+            let at = debug.join(rel);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, text).unwrap();
+        };
+        let (lib, run, reg) = (
+            "build/bound/1111111111111111",
+            "build/bound/2222222222222222",
+            "build/reg/3333333333333333",
+        );
+        put(&format!("{lib}/fingerprint/dep-lib-bound"), "");
+        put(&format!("{lib}/out/libbound.rlib"), "x");
+        put(
+            &format!("{lib}/out/bound.d"),
+            "x: src/lib.rs\n# env-dep:D=w/.gate.h.a/bound\n",
+        );
+        put(&format!("{run}/fingerprint/run-build-script-x"), "");
+        put(&format!("{run}/out/generated.rlib"), "x");
+        put(&format!("{reg}/fingerprint/dep-lib-reg"), "");
+        put(
+            &format!("{reg}/out/reg.d"),
+            "x: c/registry/src/i/reg-1.0.0/src/lib.rs\n",
+        );
+        put(&format!("{reg}/run/stdout"), "p=w/.gate.h.a/target/debug\n");
+
+        donate_shared(&root, "r", &folder, &tree, 1 << 20)
+            .expect("a split layout is worth pooling");
+        let pooled = entries(&root, "r").pop().unwrap().join("debug");
+        let shared = |rel: String| {
+            let ino = |p: &Path| fs::metadata(p.join(&rel)).unwrap().ino();
+            ino(&debug) == ino(&pooled)
+        };
+        assert!(shared(format!("{lib}/out/libbound.rlib")));
+        assert!(!shared(format!("{lib}/out/bound.d")));
+        assert!(
+            !shared(format!("{run}/out/generated.rlib")),
+            "a script rewrites its out"
+        );
+
+        let (from, to) = (Path::new("w/.gate.h.a"), Path::new("w/.gate.h.b"));
+        assert_eq!(rehome_downloaded_units(&pooled, from, to), Ok(1));
+        assert_eq!(
+            fs::read_to_string(pooled.join(format!("{reg}/run/stdout"))).unwrap(),
+            "p=w/.gate.h.b/target/debug\n"
+        );
+        assert_eq!(purge_path_bound_units(&pooled, from), 1);
+        assert!(!pooled.join(lib).exists() && pooled.join(reg).exists());
     }
 
     #[test_id(t6rm0qf)]

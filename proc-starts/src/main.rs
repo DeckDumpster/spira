@@ -21,23 +21,34 @@
 #[macro_use]
 extern crate spira_test_id;
 
+#[cfg(target_os = "linux")]
 mod bpf;
+#[cfg(target_os = "linux")]
 mod caps;
+#[cfg(target_os = "linux")]
 mod classify;
+#[cfg(target_os = "linux")]
 mod handover;
+#[cfg(target_os = "linux")]
 mod run;
+#[cfg(target_os = "linux")]
 mod totals;
+#[cfg(target_os = "linux")]
 mod work;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod work_tests;
 
+#[cfg(target_os = "linux")]
 use ports::WallClock;
+#[cfg(target_os = "linux")]
 use spira_otel::metrics::MetricsSink;
 
+#[cfg(target_os = "linux")]
 use bpf::Kernel;
 
 const KEYS: [&str; 1] = ["SPIRA_RUN"];
 
+#[cfg(target_os = "linux")]
 fn sink() -> MetricsSink {
     spira_config::process::metrics_sink("proc-starts")
 }
@@ -59,11 +70,13 @@ fn main() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn status() -> Result<String, String> {
     let path = format!("{}/self/status", system_paths::PROC);
     std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))
 }
 
+#[cfg(target_os = "linux")]
 fn start() -> Result<(), String> {
     spira_config::process::check_config(&KEYS)?;
     let release = spira_config::release_env::release_root_for_process()?
@@ -82,6 +95,11 @@ fn start() -> Result<(), String> {
     }));
     run::run(&mut kernel, &WallClock, started_on);
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start() -> Result<(), String> {
+    Err("proc-starts: only a Linux kernel counts these".into())
 }
 
 #[cfg(test)]

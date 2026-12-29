@@ -113,8 +113,44 @@ pub fn version_needs(elf: &[u8]) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The names in every `.symtab` (never `.dynsym`) of an ELF64 little-endian image.
-pub fn symtab_names(elf: &[u8]) -> Result<Vec<String>, String> {
+/// The names in a program's symbol table: every `.symtab` (never `.dynsym`) of an ELF64
+/// little-endian image, or the one table of a 64-bit Mach-O image, whose names lose the
+/// underscore its linker puts before each.
+pub fn symtab_names(image: &[u8]) -> Result<Vec<String>, String> {
+    if image.starts_with(&MACHO_64) {
+        macho_names(image)
+    } else {
+        elf_names(image)
+    }
+}
+
+const MACHO_64: [u8; 4] = 0xfeed_facf_u32.to_le_bytes();
+
+fn macho_names(image: &[u8]) -> Result<Vec<String>, String> {
+    const HEADER: usize = 32;
+    const LC_SYMTAB: u32 = 2;
+    const ENTRY: usize = 16;
+    let field = |o: usize| u32_at(image, o).map(|v| v as usize);
+    let mut names = Vec::new();
+    let mut at = HEADER;
+    for _ in 0..u32_at(image, 16)? {
+        if u32_at(image, at)? == LC_SYMTAB {
+            let (table, count) = (field(at + 8)?, field(at + 12)?);
+            let strings = slice(image, field(at + 16)?, field(at + 20)?)?;
+            let table = slice(image, table, count * ENTRY)?;
+            for entry in table.as_chunks::<ENTRY>().0 {
+                let name = name_at(strings, u32_at(entry, 0)? as usize)?;
+                names.push(name.strip_prefix('_').unwrap_or(&name).to_string());
+            }
+        }
+        at = at
+            .checked_add(field(at + 4)?.max(8))
+            .ok_or("offset overflow")?;
+    }
+    Ok(names)
+}
+
+fn elf_names(elf: &[u8]) -> Result<Vec<String>, String> {
     let sections = section_headers(elf)?;
     let mut names = Vec::new();
     for h in &sections {
@@ -269,6 +305,16 @@ pub(crate) mod tests {
             run(&elf_image(&[MAIN, "sqlite3_step"], false)),
             Vec::<String>::new()
         );
+    }
+
+    #[test_id(t3bxb1w)]
+    #[test]
+    fn this_test_programs_own_image_names_its_functions_and_a_cut_one_is_refused() {
+        let own = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert!(has_symbol(&symtab_names(&own).unwrap(), "release::"));
+        for end in [16, 40, own.len() / 2] {
+            assert!(symtab_names(&own[..end]).is_err(), "cut at {end}");
+        }
     }
 
     #[test_id(tr60zbl)]

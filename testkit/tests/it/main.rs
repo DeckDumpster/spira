@@ -3,6 +3,8 @@ extern crate spira_test_id;
 
 mod clock_relay;
 mod package;
+#[cfg(target_os = "linux")]
+mod scaling;
 
 use testkit::{broker, TempDir};
 
@@ -90,8 +92,12 @@ fn stand_in_broker() {
         .unwrap()
         .send_to(b"READY=1", std::env::var_os("NOTIFY_SOCKET").unwrap())
         .unwrap();
-    let (mut client, _) = listener.accept().unwrap();
-    client.read_exact(&mut [0; 2]).unwrap();
+    // One that says nothing only asked whether anything listens.
+    let mut client = listener
+        .incoming()
+        .map(Result::unwrap)
+        .find_map(|mut c| c.read_exact(&mut [0; 2]).is_ok().then_some(c))
+        .unwrap();
     std::fs::write("answered", "").unwrap();
     client.write_all(&[0x20, 2, 0, 0]).unwrap(); // CONNACK, accepted
     std::io::copy(&mut client, &mut std::io::sink()).unwrap();

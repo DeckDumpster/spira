@@ -8,6 +8,7 @@
 //! same bd/event-log side effects a second time in Rust.
 
 use lifecycle::reason::{GateRedReason, ReturnedReason};
+use spira_config::round_ended::{HOST_WAIT, HOST_WAIT_SINCE};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -33,6 +34,7 @@ use spira_config::red_tip_record::batch_red_at;
 use spira_config::results_retention::RoundsScope;
 use spira_config::round_ended::ROUND_UNJUDGED;
 use spira_config::round_reads;
+use spira_config::scratch_tree;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
 /// to `Forge`; `queue.local` is `Local`. Carried on `Repo` so a caller never has to re-derive
@@ -2043,6 +2045,14 @@ pub fn worktree_reset_with(
             .args(["worktree", "prune"]),
         "git worktree prune",
     );
+    let mut git = |args: &[&OsStr]| {
+        scratch_tree::answer(crate::gitport::output(
+            Command::new("git").arg("-C").arg(&repo.path).args(args),
+        ))
+    };
+    if scratch_tree::half_made(wt) {
+        scratch_tree::clear_broken(&mut git, wt)?;
+    }
     let cleared = clear_unregistered(repo, wt, live_units)?;
     if let Some(c) = &cleared {
         eprintln!("batcher {}: {c}", repo.name);
@@ -2066,24 +2076,18 @@ pub fn worktree_reset_with(
         if let Some(parent) = wt.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        run(
-            Command::new("git")
-                .arg("-C")
-                .arg(&repo.path)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(wt)
-                .arg(at_sha),
-            "git worktree add",
-        )?;
+        scratch_tree::add(&mut git, &["-q", "--detach"], wt, at_sha)
+            .map_err(|why| format!("git worktree add: {why}"))?;
     }
     Ok(cleared)
 }
 
 fn live_round_units(repo: &Repo) -> Result<Vec<String>, String> {
-    let units =
-        runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
+    runtime::units::asked_again(|| {
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
             .map_err(|e| e.0)?;
-    runtime::units::live_repo_round_units(&units, &repo.name)
+        runtime::units::live_repo_round_units(&*units, &repo.name)
+    })
 }
 
 fn clear_unregistered(
@@ -2511,6 +2515,81 @@ pub fn lc_land_on_base(env: &Env, repo: &Repo, id: &str, tip: &str, base_sha: &s
     if let Err(e) = lcq(env, &args) {
         fail(e);
     }
+}
+
+/// The newest commit on `base` whose subject names `id` as a whole word; empty when none does, or
+/// when that commit reverts it.
+pub fn commit_naming(repo: &Repo, base: &str, id: &str) -> Result<String, String> {
+    let log = run(
+        Command::new("git").arg("-C").arg(&repo.path).args([
+            "log",
+            "--fixed-strings",
+            &format!("--grep={id}"),
+            "--format=%H%x09%s",
+            base,
+            "--",
+        ]),
+        "git log",
+    )?;
+    let names = |subject: &str| {
+        subject.match_indices(id).any(|(i, _)| {
+            !subject[i + id.len()..]
+                .starts_with(|c: char| c.is_alphanumeric() || c == '.' || c == '-')
+        })
+    };
+    Ok(log
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(_, subject)| names(subject))
+        .filter(|(_, subject)| !subject.starts_with("Revert "))
+        .map(|(sha, _)| sha.to_string())
+        .unwrap_or_default())
+}
+
+/// Records a member with nothing to merge as LANDED, on the word of `landed`, the commit on the
+/// base that names it. A row at another tip, or no longer waiting for a round, is left alone.
+pub fn lc_land_unchanged(env: &Env, id: &str, tip: &str, landed: &str) -> Result<(), String> {
+    let row: serde_json::Value = serde_json::from_str(&lcq(env, &["show", id])?)
+        .map_err(|e| format!("show: unparsed reply: {e}"))?;
+    let bead = row.get("bead").cloned().unwrap_or_default();
+    let state = bead.get("state").and_then(|s| s.as_str()).unwrap_or("");
+    if !matches!(state, "SUBMITTED" | "CERTIFIED")
+        || bead.get("tip").and_then(|t| t.as_str()) != Some(tip)
+    {
+        return Ok(());
+    }
+    let version = bead
+        .get("version")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .ok_or("show: no version")?
+        .to_string();
+    let kind =
+        serde_json::json!({"ContentOnBase": {"proof": format!("ancestry:{landed}")}}).to_string();
+    lcq(
+        env,
+        &[
+            "event",
+            "bead",
+            id,
+            "--expect",
+            state,
+            "--version",
+            &version,
+            "--actor",
+            "batcher",
+            "--kind",
+            &kind,
+        ],
+    )
+    .map(|_| ())
+}
+
+/// What a member with nothing to merge is told as it goes back to its builder.
+pub fn unchanged_text(base: &str, id: &str, tip: &str) -> String {
+    format!("{id} was submitted with no change: its tip {tip} is already on {base}, and no commit there names {id}, so there is nothing to land and nothing to show it was done. If the work is still to do, commit it and submit again. If another item's commit already did it, run `work superseded-by <that item>`. If neither is so, ask with `work blocked`.")
 }
 
 /// Takes a member the batcher withdraws out of the pool on the lifecycle machine (sp-mve9i).
@@ -4990,6 +5069,12 @@ pub struct OpenRound {
     /// Who ejected each bead of `ejected`, in the same order, from the record's `ejected_by` key.
     pub ejected_by: Vec<String>,
     pub age_secs: u64,
+    /// Since when (epoch seconds) and why the green round has waited on this host to land.
+    pub host_wait: Option<(u64, String)>,
+}
+
+pub(crate) fn host_wait_of(why: &str, since: &str) -> Option<(u64, String)> {
+    (!why.is_empty()).then(|| (since.parse().unwrap_or(0), why.to_string()))
 }
 
 /// The suite names of a round record's `red` value.
@@ -5068,6 +5153,7 @@ pub fn open_round_of(r: &store_view::Round, now: u64) -> OpenRound {
         age_secs: get("opened")
             .parse()
             .map_or(0, |t: u64| now.saturating_sub(t)),
+        host_wait: host_wait_of(get(HOST_WAIT), get(HOST_WAIT_SINCE)),
     }
 }
 
@@ -5096,6 +5182,7 @@ fn open_rounds_of(out: &str) -> Vec<OpenRound> {
                 ejected: ejected_of(&get("ejected")),
                 ejected_by: ejected_of(&get("ejected_by")),
                 age_secs: get("wall_secs").parse().unwrap_or(0),
+                host_wait: host_wait_of(&get(HOST_WAIT), &get(HOST_WAIT_SINCE)),
             })
         })
         .collect()
@@ -6967,7 +7054,7 @@ mod red_record_reads {
         git(&path, &["init", "-q", "-b", "main"]);
         let commit = |s: &str| git(&path, &["commit", "-q", "--allow-empty", "-m", s]);
         commit("base");
-        git(&path, &["checkout", "-qb", "head"]);
+        git(&path, &["checkout", "-qb", "stacked"]);
         commit("sp-aaaaaa: the decks work, copied here by a rebase");
         commit("sp-bbbbbb: the page stacked on it");
         git(&path, &["checkout", "-q", "main"]);
@@ -6978,7 +7065,7 @@ mod red_record_reads {
             forge: PathBuf::from("forge"),
             land: Land::Local,
         };
-        let foreign = || foreign_beads(&repo, "main", "head", &["sp-bbbbbb".into()]).unwrap();
+        let foreign = || foreign_beads(&repo, "main", "stacked", &["sp-bbbbbb".into()]).unwrap();
         assert_eq!(foreign(), ["sp-aaaaaa"]);
         commit("sp-cccccc: follows sp-aaaaaa, which is not landed by being named");
         assert_eq!(foreign(), ["sp-aaaaaa"]);
@@ -7361,6 +7448,54 @@ mod batch_red_pool_tests {
         );
         assert_eq!(kept, ["sp-on"]);
         assert_eq!(left, named(&[]));
+    }
+}
+
+#[cfg(test)]
+mod unchanged_tests {
+    use super::*;
+    use crate::gitport::Fake;
+    use spira_test_id::test_id;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// What the store is told when the row of `sp-a` stands at `state` and `tip`.
+    fn told(state: &str, tip: &str) -> Vec<String> {
+        let row = serde_json::json!({"bead": {"state": state, "tip": tip, "version": "3"}});
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _fake = Fake::install(move |c| {
+            if c.args[0] == "event" {
+                seen.borrow_mut().push(c.args.join(" "));
+            }
+            Some(Ok(row.to_string()))
+        });
+        let dir = testkit::TempDir::new("land-unchanged");
+        let mut env = lifecycle_tests_env(dir.path());
+        env.lc_bin = Some(dir.path().join("spira-lc"));
+        lc_land_unchanged(&env, "sp-a", "t1", "sha0").unwrap();
+        let said = events.borrow().clone();
+        said
+    }
+
+    #[test_id(tjy12o6)]
+    #[test]
+    fn a_member_waiting_for_a_round_is_landed_on_the_commit_that_names_it() {
+        for state in ["SUBMITTED", "CERTIFIED"] {
+            assert_eq!(
+                told(state, "t1"),
+                [format!(
+                    r#"event bead sp-a --expect {state} --version 3 --actor batcher --kind {{"ContentOnBase":{{"proof":"ancestry:sha0"}}}}"#
+                )]
+            );
+        }
+    }
+
+    #[test_id(trl2jv6)]
+    #[test]
+    fn a_member_that_moved_since_is_left_alone() {
+        assert!(told("SUBMITTED", "t2").is_empty());
+        assert!(told("REWORK", "t1").is_empty());
     }
 }
 

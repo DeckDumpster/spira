@@ -49,14 +49,9 @@ pub struct SuiteTimingRow {
     pub load_end: Option<f64>,
 }
 
-/// The host's 1-minute load average; `None` where /proc/loadavg is unreadable.
+/// The host's 1-minute load average; `None` where it is unreadable.
 pub fn load1() -> Option<f64> {
-    fs::read_to_string(format!("{}/loadavg", system_paths::PROC))
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+    spira_config::proc_table::load_average()
 }
 
 impl SuiteTimingRow {

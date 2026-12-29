@@ -1,8 +1,6 @@
 //! The round watchdog: judges whether the pass a round's retained progress reports has stopped.
 //! A pass past its phase's cap plus slack, or whose driver process is gone, is not coming back.
 
-use std::path::Path;
-
 use serde_json::Value;
 
 /// Why the open round whose head is `head` is stalled, from the progress `body`; `None` when
@@ -32,7 +30,7 @@ pub fn stalled(
 }
 
 pub fn pid_alive(pid: u64) -> bool {
-    Path::new(system_paths::PROC).join(pid.to_string()).exists()
+    u32::try_from(pid).is_ok_and(spira_config::proc_table::exists)
 }
 
 /// [`stalled`] for what `rounds` retains of round `batch`'s pass. A broker that cannot be read

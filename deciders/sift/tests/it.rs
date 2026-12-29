@@ -206,6 +206,7 @@ fn what_the_earlier_release_journaled_is_resumed_so_a_send_back_already_made_is_
         tip: "t1".into(),
         base: "base1".into(),
         outcome: sift::Outcome::Applied,
+        noted: true,
     };
     rig.journal
         .commit(&Turn {

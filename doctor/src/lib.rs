@@ -162,6 +162,10 @@ pub fn run(w: &dyn World) -> i32 {
             lines: check_root_writers(w),
         },
         Section {
+            title: "identity pages",
+            lines: check_identity_pages(w),
+        },
+        Section {
             title: "round-vm mirror",
             lines: check_round_vm_mirror(w),
         },
@@ -212,6 +216,13 @@ pub fn run(w: &dyn World) -> i32 {
             lines: check_dangling_bin_links(w),
         },
     ];
+    let watches = check_file_watches(w);
+    if !watches.is_empty() {
+        sections.push(Section {
+            title: "file watches",
+            lines: watches,
+        });
+    }
     let sign_ins = check_claude_sign_ins(w);
     if !sign_ins.is_empty() {
         sections.push(Section {
@@ -500,6 +511,7 @@ pub fn check_overrides(w: &dyn World) -> Vec<Line> {
 pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
     use spira_config::gate_source::DefinitionSource;
     let home = w.env("SPIRA_HOME").unwrap_or_default();
+    let home_repo = w.env("SPIRA_HOME_REPO");
     let mut out = Vec::new();
     let mut checked = 0u32;
     for name in w.repo_names() {
@@ -507,10 +519,28 @@ pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
             continue;
         };
         let path = Path::new(&path);
+        // Only the home repository is the installation's own; an unknown home stays fatal.
+        let product = home_repo.as_ref().is_some_and(|h| *h != name);
+        let finding = |what: &str, detail: String| {
+            let msg = format!("{name}: {what}");
+            if product {
+                warn(msg, detail)
+            } else {
+                fail(msg, detail)
+            }
+        };
+        if product && !w.dir_exists(path) {
+            out.push(finding(
+                &format!("{} is not on disk", path.display()),
+                format!("No item for it can be built or landed. Clone it there, or set repo.{name}.path to its checkout."),
+            ));
+            continue;
+        }
         let Some(base) = w.repo_field(&name, "base").filter(|b| !b.is_empty()) else {
-            out.push(fail_bare(format!(
-                "{name}: no landing ref is configured, so its compile check cannot be judged"
-            )));
+            out.push(finding(
+                "no landing ref is configured, so its compile check cannot be judged",
+                format!("No item for it can be landed. Set repo.{name}.base."),
+            ));
             continue;
         };
         if !w.ref_has_cargo_toml_within(path, &base) {
@@ -518,10 +548,16 @@ pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
         }
         checked += 1;
         let fence_missing = |gate: String| {
-            fail(
-                format!("{name}: gate command has no reachable compile check"),
+            // spira/build-fence.sh is the home repository's own script; no other tree carries it.
+            let add = if product {
+                format!("Set repo.{name}.mode to queue.local and declare `ci_entry` and a tier that builds it\n        in its .spira/testenv.toml.")
+            } else {
+                "Add `step bash spira/build-fence.sh`\n        to the repository's gate.steps (or a call to it to the row's gate column).".into()
+            };
+            finding(
+                "gate command has no reachable compile check",
                 format!(
-                    "gate: {gate}\n        A Rust compile break in {} certifies green. Add `step bash spira/build-fence.sh`\n        to the repository's gate.steps (or a call to it to the row's gate column).",
+                    "gate: {gate}\n        A Rust compile break in {} certifies green. {add}",
                     path.display()
                 ),
             )
@@ -531,14 +567,17 @@ pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
             Ok(a) if a.source != DefinitionSource::Tree && matches!(a.land.as_str(), "queue.forge" | "queue" | "pr") => {
                 out.push(ok(format!("{name}: lands through its forge CI ({}); spira's gate is not its compile check", a.land)))
             }
-            Ok(a) if a.source == DefinitionSource::Testenv && a.build_tier => out.push(ok(format!("{name}: gate runs its testenv build tier"))),
-            Ok(a) if a.source == DefinitionSource::Testenv => out.push(fail(
-                format!("{name}: testenv gate declares no build tier"),
-                format!("A Rust compile break in {} certifies green. Add a `[tier.build]` to its .spira/testenv.toml.", path.display()),
-            )),
+            // A build tier only times the compile apart from the tests; without one the tiers compile.
+            Ok(a) if a.source == DefinitionSource::Testenv => out.push(ok(format!(
+                "{name}: gate runs its testenv {}",
+                if a.build_tier { "build tier" } else { "tiers" }
+            ))),
             Ok(a) if a.command.contains("build-fence.sh") => out.push(ok(format!("{name}: gate command reaches a compile check"))),
             Ok(a) => out.push(fence_missing(a.command)),
-            Err(e) => out.push(fence_missing(format!("<unresolved: {e}>"))),
+            Err(e) => out.push(finding(
+                "gate definition does not resolve",
+                format!("No item for it can be landed. Fix its gate.steps or .spira/testenv.toml on {base}.\n{e}"),
+            )),
         }
     }
     if checked == 0 {
@@ -1175,6 +1214,32 @@ pub fn check_root_writers(w: &dyn World) -> Vec<Line> {
     lines
 }
 
+// ============================================================================ identity pages
+
+/// With two repositories registered, the pre-landing screen reads each one's identity terms and
+/// holds every item out of every cut while it cannot.
+pub fn check_identity_pages(w: &dyn World) -> Vec<Line> {
+    if w.repo_names().len() < 2 {
+        return vec![ok("one repository or none — no identity terms are read")];
+    }
+    let set = |key: &str| w.env(key).unwrap_or_default();
+    let (wiki, rel) = (set("SPIRA_WIKI"), set("SPIRA_IDENTITY_PROJECTS"));
+    let advice = "set wiki to the brain and identity_projects to the directory in it that holds <repo>/identity.md; until then nothing can land.";
+    for (key, said) in [("SPIRA_WIKI", &wiki), ("SPIRA_IDENTITY_PROJECTS", &rel)] {
+        if said.is_empty() {
+            return vec![fail(format!("{key} is not set"), advice)];
+        }
+    }
+    let dir = Path::new(&wiki).join(&rel);
+    if !w.dir_exists(&dir) {
+        return vec![fail(
+            format!("{} is not a directory", dir.display()),
+            advice,
+        )];
+    }
+    vec![ok(format!("identity pages under {}", dir.display()))]
+}
+
 // ============================================================================ round-vm mirror
 
 /// A git-daemon already on the mirror port serves whatever `--base-path` it was started
@@ -1673,6 +1738,9 @@ pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
 
     match w.which("inotifywait") {
         Some(p) => out.push(ok(format!("inotifywait — {}", p.display()))),
+        None if cfg!(target_os = "macos") => {
+            out.push(ok("mail is heard of through the system's own file events"))
+        }
         None => out.push(make(
             "inotifywait is not on PATH — no mail reaches you until a session starts".into(),
             "Install: apt install inotify-tools".into(),
@@ -1680,6 +1748,42 @@ pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
     }
 
     out
+}
+
+// ============================================================================ file watches
+
+/// The most inotify instances a full integration run held at once: three runs at 32 test threads,
+/// its own processes' descriptors sampled every 20 ms, each instance counted once.
+pub const TEST_RUN_WATCHES: usize = 88;
+
+/// Never fatal: the limit is raised where it is short, not waited on.
+pub fn check_file_watches(w: &dyn World) -> Vec<Line> {
+    if cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    const KEY: &str = "fs.inotify.max_user_instances";
+    let path = Path::new(system_paths::INOTIFY_MAX_USER_INSTANCES);
+    let Some(limit) = w
+        .read_file(path)
+        .and_then(|t| t.trim().parse::<usize>().ok())
+    else {
+        return vec![warn(
+            format!("cannot tell {KEY}: {} is unreadable", path.display()),
+            "",
+        )];
+    };
+    let held = w.inotify_instances_held();
+    let msg = format!(
+        "{held} of {limit} inotify instances in use ({KEY}); a test run needs {TEST_RUN_WATCHES}"
+    );
+    if limit.saturating_sub(held) >= TEST_RUN_WATCHES {
+        return vec![ok(msg)];
+    }
+    let enough = (held + TEST_RUN_WATCHES).next_power_of_two().max(1024);
+    vec![warn(
+        msg,
+        format!("Raise it: echo {KEY}={enough} | sudo tee /etc/sysctl.d/61-spira-inotify.conf && sudo sysctl --system"),
+    )]
 }
 
 // ============================================================================ concierge singleton
@@ -1703,7 +1807,7 @@ pub fn check_concierge_singleton(w: &dyn World) -> Vec<Line> {
             .collect::<Vec<_>>()
             .join(", ");
         return vec![warn(
-            format!("no concierge.sh at {tried} — cannot check for a second concierge"),
+            format!("no concierge.sh; tried {tried} — cannot check for a second concierge"),
             "",
         )];
     };

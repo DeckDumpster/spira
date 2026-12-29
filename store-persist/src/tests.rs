@@ -206,7 +206,6 @@ fn world() -> World {
         history_keep: 3,
         tmp_pressure_pct: 77,
         tmp_ttl_secs: 3600,
-        proc_dir: tmp.join("proc"),
     };
     World {
         _tmp: tmp,
@@ -1096,24 +1095,15 @@ fn spill(data: &Path, name: &str, bytes: usize, mtime_ms: u64) -> PathBuf {
     p
 }
 
-fn serve_holding(w: &World, pid: u32, held: &Path) {
+fn serve_as(w: &World, pid: u32) {
     put(
         &w.cfg.data.join(".dolt/sql-server.info"),
         &format!("{pid}:3999:s3cret"),
     );
-    let fd = w.cfg.proc_dir.join(pid.to_string()).join("fd");
-    fs::create_dir_all(&fd).unwrap();
-    std::os::unix::fs::symlink(held, fd.join("7")).unwrap();
 }
 
 fn prune(w: &World) -> Vec<String> {
-    prune_tmp(
-        &w.cfg.data,
-        &w.cfg.proc_dir,
-        101,
-        w.cfg.tmp_ttl_secs,
-        NOW_MS,
-    )
+    prune_tmp(&w.cfg.data, 101, w.cfg.tmp_ttl_secs, NOW_MS)
 }
 
 #[test_id(tp4q8mz)]
@@ -1136,9 +1126,13 @@ fn prune_tmp_removes_a_stale_entry_nothing_holds() {
 fn prune_tmp_keeps_a_stale_entry_the_server_holds_open() {
     let w = world();
     let held = spill(&w.cfg.data, "held", 10, 0);
-    serve_holding(&w, 4242, &held);
+    serve_as(&w, std::process::id());
+    let open = fs::File::open(&held).unwrap();
     assert!(prune(&w).is_empty());
     assert!(held.exists());
+    drop(open);
+    assert_eq!(prune(&w).len(), 1);
+    assert!(!held.exists());
 }
 
 #[test_id(tv9d3ns)]
@@ -1156,9 +1150,10 @@ fn prune_tmp_under_pressure_removes_the_largest_entry_first_held_or_not() {
     let w = world();
     let big = spill(&w.cfg.data, "big", 40_000, NOW_MS);
     let small = spill(&w.cfg.data, "small", 10, NOW_MS);
-    serve_holding(&w, 4242, &big);
+    serve_as(&w, std::process::id());
+    let _open = fs::File::open(&big).unwrap();
     let mut calls = 0;
-    let log = prune_tmp_using(&w.cfg.data, &w.cfg.proc_dir, 80, 3600, NOW_MS, &mut || {
+    let log = prune_tmp_using(&w.cfg.data, 80, 3600, NOW_MS, &mut || {
         calls += 1;
         Some(if calls == 1 { 90 } else { 10 })
     });
@@ -1234,13 +1229,13 @@ fn prune_tmp_reads_the_real_filesystem_and_cuts_the_largest_at_a_zero_threshold(
     let w = world();
     let big = spill(&w.cfg.data, "big", 40_000, NOW_MS);
     let small = spill(&w.cfg.data, "small", 10, NOW_MS);
-    let log = prune_tmp(&w.cfg.data, &w.cfg.proc_dir, 0, 3600, NOW_MS);
+    let log = prune_tmp(&w.cfg.data, 0, 3600, NOW_MS);
     assert!(!big.exists() && !small.exists());
     assert!(
         log[0].contains("big") && log[1].contains("small"),
         "{log:?}"
     );
-    assert!(prune_tmp(&w.cfg.data, &w.cfg.proc_dir, 101, 3600, NOW_MS).is_empty());
+    assert!(prune_tmp(&w.cfg.data, 101, 3600, NOW_MS).is_empty());
 }
 
 fn flushes_in(f: impl FnOnce()) -> u64 {

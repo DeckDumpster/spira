@@ -323,7 +323,8 @@ const DOCTOR_CHECK_FIXTURE: &str = "spira/testlib/complete.toml";
 /// refuses rather than naming an image from an unreadable one.
 fn deps_closure(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let manifest = spira_config::deps::parse(text).ok()?;
+    // The image is Linux wherever its name is computed.
+    let manifest = spira_config::deps::parse_for(text, "linux").ok()?;
     let mut rows: Vec<(String, String)> = manifest
         .deps
         .into_iter()
@@ -886,6 +887,7 @@ impl Driver<'_> {
             return 1;
         }
         self.err(&format!("testenv: pushing {remote}"));
+        // outside-door: an image publish, run only by workflows on GitHub's runners.
         if self.host.engine(&sv(&["push", &remote]), Io::ToStderr).0 != 0 {
             self.err("testenv publish: push failed");
             return 1;
@@ -1488,7 +1490,11 @@ impl Driver<'_> {
             self.pq(&["rm", &name]);
             return 1;
         }
-        self.pq(&["exec", &name, "loginctl", "enable-linger", SPIRA_USER]);
+        let unit = format!("user@{SPIRA_UID}.service");
+        // systemd 259's logind refuses a caller that rootless Docker started (EUNATCH); the unit starts all the same.
+        if !self.pq(&["exec", &name, "loginctl", "enable-linger", SPIRA_USER]) {
+            self.pq(&["exec", &name, "systemctl", "start", &unit]);
+        }
         self.pq(&[
             "exec",
             &name,
@@ -1511,7 +1517,6 @@ impl Driver<'_> {
             CONTAINER_CARGO,
             &uid,
         ]);
-        let unit = format!("user@{SPIRA_UID}.service");
         if self.wait_for(20, &["exec", &name, "systemctl", "is-active", &unit]) {
             self.err(&format!(
                 "testenv: user@{SPIRA_UID}.service active; systemctl --user ready"
@@ -2204,17 +2209,16 @@ impl Host for RealHost {
         std::os::unix::process::parent_id()
     }
     fn pid_live(&self, pid: u32) -> bool {
-        Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+        spira_config::proc_table::exists(pid)
     }
     fn ppid_of(&self, pid: u32) -> Option<u32> {
-        let t = std::fs::read_to_string(format!("{}/{pid}/status", system_paths::PROC)).ok()?;
-        t.lines()
-            .find_map(|l| l.strip_prefix("PPid:"))
-            .and_then(|v| v.trim().parse().ok())
+        spira_config::proc_table::info(pid).map(|i| i.parent)
     }
     fn sysctl(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
     }
+    // `f_bavail` is 32 bits on a Mac.
+    #[allow(clippy::useless_conversion)]
     fn free_disk(&self, p: &Path) -> String {
         use std::os::unix::ffi::OsStrExt;
         let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
@@ -2225,12 +2229,11 @@ impl Host for RealHost {
         if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
             return "?".into();
         }
-        human(st.f_bavail.saturating_mul(st.f_frsize))
+        #[allow(clippy::useless_conversion)] // f_bavail is u32 on macOS
+        human(u64::from(st.f_bavail).saturating_mul(st.f_frsize))
     }
     fn free_mem(&self) -> String {
-        std::fs::read_to_string(format!("{}/meminfo", system_paths::PROC))
-            .ok()
-            .and_then(|t| crate::util::meminfo_kb(&t, "MemAvailable"))
+        spira_config::proc_table::memory_available_kib()
             .map(|kb| human(kb * 1024))
             .unwrap_or_else(|| "?".into())
     }

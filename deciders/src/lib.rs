@@ -7,3 +7,4 @@
 extern crate spira_test_id;
 
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
+declared_modules!();

@@ -551,69 +551,69 @@ pub(crate) fn parse_iso(s: &str) -> Option<i64> {
 
 // ---- heartbeat / fuse (family P's other half) --------------------------------------------
 
-/// The newest mtime (lstat, matching `find`'s default of not following symlinks) of `root`
-/// itself or anything under it, excluding any path containing `/.git` as a substring — the
-/// same broad exclusion `find -not -path '*/.git*'` applies (it also drops `.github`,
-/// `.gitignore`, `.gitmodules`; harmless, since none of those is the deliverable either).
-pub fn newest_mtime(root: &Path) -> Option<i64> {
-    use std::os::unix::fs::MetadataExt;
-    let mut best: Option<i64> = None;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(p) = stack.pop() {
-        if p.to_string_lossy().contains("/.git") {
-            continue;
+/// The newest write to a worktree's tracked tree, read without listing any directory: it lstats
+/// the root, each path in git's index and each directory holding one, so creating a file in a
+/// tracked directory counts and writes inside untracked or ignored directories (build output) do
+/// not. The index is listed again only when its own mtime moves.
+#[derive(Default)]
+pub struct LastWrite {
+    index_at: Option<PathBuf>,
+    listed_at: Option<Option<i64>>,
+    paths: Vec<PathBuf>,
+}
+
+impl LastWrite {
+    /// `locate` names git's index file; `list` returns the indexed paths relative to `wt`.
+    pub fn newest(
+        &mut self,
+        wt: &Path,
+        locate: impl FnOnce() -> Option<PathBuf>,
+        list: impl FnOnce() -> Vec<PathBuf>,
+        stat: impl Fn(&Path) -> Option<i64>,
+    ) -> Option<i64> {
+        if self.index_at.is_none() {
+            self.index_at = locate();
         }
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
-            continue;
-        };
-        let mt = meta.mtime();
-        if best.is_none_or(|b| mt > b) {
-            best = Some(mt);
-        }
-        if meta.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&p) {
-                for e in entries.flatten() {
-                    stack.push(e.path());
+        let index = self.index_at.as_deref().and_then(&stat);
+        if self.listed_at != Some(index) {
+            let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
+            for rel in list() {
+                let mut p = wt.join(rel);
+                while p.starts_with(wt) && paths.insert(p.clone()) {
+                    if !p.pop() {
+                        break;
+                    }
                 }
             }
+            paths.insert(wt.to_path_buf());
+            self.paths = paths.into_iter().collect();
+            self.listed_at = Some(index);
         }
+        self.paths.iter().filter_map(|p| stat(p)).max()
     }
-    best
+}
+
+/// `p`'s own mtime, not following a symlink.
+pub fn lstat_mtime(p: &Path) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p).ok().map(|m| m.mtime())
 }
 
 /// `dwarf_fuse_minutes <worktree>` -> minutes since the deliverable (a commit ahead of the
-/// base ref, or a file write in the worktree) last moved, `"?"` when the worktree is absent
-/// or nothing has moved yet. `commit_ahead_ts` is the caller's own
-/// `git log --format=%ct -1 base..HEAD` reading (family W — base refs — is not yet ported, so
-/// resolving `base` itself still goes through a seam or an `io::lib_call`, outside this
-/// function).
-pub fn dwarf_fuse_minutes(wt: &Path, commit_ahead_ts: Option<i64>, now: i64) -> String {
-    let since = dwarf_fuse_since_walking(wt, commit_ahead_ts, newest_mtime);
-    since
-        .parse::<i64>()
-        .map_or(since, |t| ((now - t) / 60).to_string())
-}
-
-/// The time [`dwarf_fuse_minutes`] counts from, in epoch seconds, or `"?"`. The worktree
-/// reading is supplied by `newest`, so a caller may hold a [`newest_mtime`] result.
-pub fn dwarf_fuse_since_walking(
+/// base ref, or `last_write` in the worktree) last moved, `"?"` when the worktree is absent
+/// or nothing has moved yet.
+pub fn dwarf_fuse_minutes(
     wt: &Path,
     commit_ahead_ts: Option<i64>,
-    newest: impl FnOnce(&Path) -> Option<i64>,
+    last_write: Option<i64>,
+    now: i64,
 ) -> String {
     if !wt.is_dir() {
         return "?".to_string();
     }
-    let mut last_t = commit_ahead_ts.unwrap_or(0);
-    if let Some(mt) = newest(wt) {
-        if mt > last_t {
-            last_t = mt;
-        }
-    }
-    if last_t > 0 {
-        last_t.to_string()
-    } else {
-        "?".to_string()
+    match commit_ahead_ts.max(last_write).filter(|&t| t > 0) {
+        Some(t) => ((now - t) / 60).to_string(),
+        None => "?".to_string(),
     }
 }
 
@@ -1120,7 +1120,7 @@ mod tests {
     fn dwarf_fuse_minutes_no_worktree_is_question_mark() {
         let d = tmp("fuse-nowt");
         assert_eq!(
-            dwarf_fuse_minutes(&d.join("worktree/sp-x"), None, 1000),
+            dwarf_fuse_minutes(&d.join("worktree/sp-x"), None, None, 1000),
             "?"
         );
     }
@@ -1136,9 +1136,74 @@ mod tests {
         std::fs::write(wt.join("stale.txt"), "x").unwrap();
         set_mtime(&wt.join("stale.txt"), old);
         set_mtime(&wt, old);
-        let fuse = dwarf_fuse_minutes(&wt, None, crate::util::now_epoch());
+        let last = LastWrite::default().newest(&wt, || None, Vec::new, lstat_mtime);
+        let fuse = dwarf_fuse_minutes(&wt, None, last, crate::util::now_epoch());
         let n: i64 = fuse.parse().unwrap();
         assert!((85..=95).contains(&n), "got {n}");
+    }
+
+    // covers: UC-cockpit-observability-15
+    #[test_id(t9vmkpc)]
+    #[test]
+    fn last_write_lists_the_index_once_while_it_stays_put_and_never_reads_build_output() {
+        let d = tmp("fuse-bounded");
+        let wt = d.join("wt");
+        let index = d.join("index");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        std::fs::write(wt.join("src/a.rs"), "x").unwrap();
+        std::fs::write(&index, "i").unwrap();
+        for n in 0..500 {
+            std::fs::write(wt.join(format!("target/o{n}")), "x").unwrap();
+        }
+        let old = 1_000_000;
+        for p in [
+            wt.join("src/a.rs"),
+            wt.join("src"),
+            wt.join("target"),
+            wt.clone(),
+            index.clone(),
+        ] {
+            set_mtime(&p, old);
+        }
+        let lists = std::cell::Cell::new(0);
+        let stats = std::cell::RefCell::new(Vec::new());
+        let mut lw = LastWrite::default();
+        let beat = |lw: &mut LastWrite| {
+            lw.newest(
+                &wt,
+                || Some(index.clone()),
+                || {
+                    lists.set(lists.get() + 1);
+                    vec![PathBuf::from("src/a.rs")]
+                },
+                |p| {
+                    stats.borrow_mut().push(p.to_path_buf());
+                    lstat_mtime(p)
+                },
+            )
+        };
+        for _ in 0..100 {
+            assert_eq!(beat(&mut lw), Some(old));
+        }
+        assert_eq!(lists.get(), 1, "the index is listed once, not once a beat");
+        assert!(
+            !stats
+                .borrow()
+                .iter()
+                .any(|p| p.starts_with(wt.join("target"))),
+            "build output is never read"
+        );
+
+        std::fs::write(wt.join("target/o0"), "rebuilt").unwrap();
+        assert_eq!(beat(&mut lw), Some(old), "a build's write is not progress");
+
+        std::fs::write(wt.join("src/a.rs"), "edited").unwrap();
+        assert!(beat(&mut lw) > Some(old), "an edit to a tracked file is");
+
+        set_mtime(&index, old + 60);
+        beat(&mut lw);
+        assert_eq!(lists.get(), 2, "a moved index is listed again");
     }
 
     fn set_mtime(p: &Path, epoch: i64) {

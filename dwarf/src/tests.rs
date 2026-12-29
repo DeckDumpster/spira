@@ -1636,6 +1636,36 @@ pub(crate) mod verdict_run {
         }
     }
 
+    // covers: UC-dwarf-execution-29
+    #[test_id(thist04)]
+    #[test]
+    fn a_reworked_items_session_appends_to_the_log_it_had_in_history() {
+        let dir = testkit::TempDir::new("dwarf-history-restore");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        std::fs::write(dir.path().join("sp-x.log"), "earlier session\n").unwrap();
+        spira_config::history::retire(dir.path(), "sp-x", &["sp-x.log".to_string()]).unwrap();
+        assert!(!dir.path().join("sp-x.log").exists());
+        let sink = Mute::default();
+        with_run_sink(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Settle(Default::default(), 0, ""),
+            &|| 100,
+            &Seams(Default::default()),
+            &sink,
+            "",
+            |r| {
+                r.pid = std::process::id();
+                r.record_identity("sp-x");
+            },
+        );
+        let log = std::fs::read_to_string(dir.path().join("sp-x.log")).unwrap();
+        assert!(log.starts_with("earlier session\n"), "{log}");
+        assert!(log.lines().count() > 1, "{log}");
+    }
+
     #[test_id(t8q2w5n)]
     #[test]
     fn record_identity_writes_the_session_and_a_prior_sessions_teardown_keeps_a_successors_identity(
@@ -2789,6 +2819,12 @@ pub(crate) mod verdict_run {
         let env = session_env_of(true);
         assert_eq!(env.get("CARGO_BUILD_JOBS").map(String::as_str), Some("6"));
         assert_eq!(env.get("RUST_TEST_THREADS").map(String::as_str), Some("4"));
+        let build = env.get("CARGO_TARGET_DIR").expect("a leased directory");
+        let bases = env.get("SCCACHE_BASEDIRS").expect("base folders");
+        assert!(
+            bases.split(':').any(|d| d == build),
+            "{bases} lacks {build}"
+        );
         assert!(
             !env.contains_key("CARGO_INCREMENTAL") && !env.contains_key("CARGO_BUILD_INCREMENTAL"),
             "{env:?}"

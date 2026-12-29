@@ -23,15 +23,9 @@ pub fn payload(body: &str) -> Value {
 /// there. A broker that cannot be vouched for, or that holds no snapshot, is an error: never an
 /// empty snapshot.
 pub fn read(socket: &Path) -> Result<String, String> {
-    let values = mirror(socket)?.values(if socket.exists() {
-        WAIT
-    } else {
-        Duration::ZERO
-    })?;
-    let held = values
-        .get(COCKPIT_SNAPSHOT)
+    let held = retained(socket, COCKPIT_SNAPSHOT)?
         .ok_or_else(|| format!("no snapshot is retained on {COCKPIT_SNAPSHOT}"))?;
-    serde_json::from_slice(held)
+    serde_json::from_slice(&held)
         .map_err(|e| format!("{COCKPIT_SNAPSHOT} does not hold a snapshot: {e}"))
 }
 
@@ -46,7 +40,8 @@ pub fn read_when(
         let held = values.get(COCKPIT_SNAPSHOT)?;
         serde_json::from_slice::<String>(held).ok()
     };
-    let values = mirror(socket)?.wait_for(wait, |v| of(v).is_some_and(|s| until(&s)))?;
+    let values =
+        mirror(socket, COCKPIT_SNAPSHOT)?.wait_for(wait, |v| of(v).is_some_and(|s| until(&s)))?;
     of(&values).ok_or_else(|| format!("no snapshot is retained on {COCKPIT_SNAPSHOT}"))
 }
 
@@ -56,11 +51,21 @@ pub fn read_configured(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<S
     read(Path::new(&socket))
 }
 
-fn mirror(socket: &Path) -> Result<Arc<Retained>, String> {
-    static MIRRORS: Mutex<BTreeMap<PathBuf, Arc<Retained>>> = Mutex::new(BTreeMap::new());
+/// What is retained on `topic`, from the one subscription this process keeps to it.
+pub(crate) fn retained(socket: &Path, topic: &'static str) -> Result<Option<Vec<u8>>, String> {
+    let values = mirror(socket, topic)?.values(if socket.exists() {
+        WAIT
+    } else {
+        Duration::ZERO
+    })?;
+    Ok(values.get(topic).map(|v| v.to_vec()))
+}
+
+fn mirror(socket: &Path, topic: &'static str) -> Result<Arc<Retained>, String> {
+    static MIRRORS: Mutex<BTreeMap<(PathBuf, &str), Arc<Retained>>> = Mutex::new(BTreeMap::new());
     static STARTED: AtomicUsize = AtomicUsize::new(0);
     let mut mirrors = MIRRORS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(held) = mirrors.get(socket) {
+    if let Some(held) = mirrors.get(&(socket.to_path_buf(), topic)) {
         return Ok(held.clone());
     }
     // The broker drops the older of two clients sharing an id.
@@ -69,7 +74,7 @@ fn mirror(socket: &Path) -> Result<Arc<Retained>, String> {
         std::process::id(),
         STARTED.fetch_add(1, Ordering::Relaxed)
     );
-    let made = Arc::new(Retained::on(socket, COCKPIT_SNAPSHOT, &id)?);
-    mirrors.insert(socket.to_path_buf(), made.clone());
+    let made = Arc::new(Retained::on(socket, topic, &id)?);
+    mirrors.insert((socket.to_path_buf(), topic), made.clone());
     Ok(made)
 }

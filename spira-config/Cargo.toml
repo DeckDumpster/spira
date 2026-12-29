@@ -8,7 +8,7 @@ default-run = "spira-config"
 description = "spira-config — typed spira.toml: schema, validate, get, set, export --sh."
 
 [package.metadata.spira]
-test-bins = ["install", "release"]
+test-bins = ["install"]
 test-wrapper = true
 
 [[test]]
@@ -17,9 +17,10 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "nonwork-pure/integration", "round-codes/integration", "workspace-members/integration", "unit-model/integration", "spira-provider-sdk/integration"]
+integration = ["lifecycle/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "nonwork-pure/integration", "round-codes/integration", "workspace-members/integration", "unit-model/integration", "spira-provider-sdk/integration", "task-declaration/integration"]
 [dependencies]
 nonwork-pure = { path = "../nonwork-pure" }
+task-declaration = { path = "../task-declaration" }
 spira-provider-sdk = { path = "../spira-provider-sdk" }
 round-codes = { path = "../round-codes" }
 system-paths = { path = "../system-paths" }

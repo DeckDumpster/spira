@@ -1,6 +1,7 @@
 //! Small host readers: UTC timestamps, /proc/meminfo, /proc/stat, memory PSI, git.
 
 use spira_config::bounded::Counted as _;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -108,6 +109,10 @@ pub fn nproc() -> u32 {
 
 /// `git -C <dir> <args>`: trimmed stdout on success. Never inherits a caller's GIT_DIR.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_os(dir, &args.iter().map(OsStr::new).collect::<Vec<_>>())
+}
+
+pub fn git_os(dir: &Path, args: &[&OsStr]) -> Result<String, String> {
     // batch-job: part of a testenv trial, which is bounded by the trial deadline, not per call
     let o = Command::new("git")
         .arg("-C")
@@ -166,10 +171,7 @@ fn git_failure(code: Option<i32>, stderr: &str) -> String {
 }
 
 pub fn hostname() -> String {
-    std::fs::read_to_string(format!("{}/kernel/hostname", system_paths::PROC_SYS))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    spira_provider_sdk::host::name()
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "unknown-host".into())
 }
@@ -207,21 +209,7 @@ pub(crate) fn detach_hook() -> std::io::Result<()> {
 
 /// The pre-exec hook [`close_inherited_fds`] installs: only async-signal-safe calls.
 pub fn cloexec_above_stderr() -> std::io::Result<()> {
-    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-    // SAFETY: close_range and fcntl take integers and touch only this process's fd table.
-    unsafe {
-        let r = libc::syscall(
-            libc::SYS_close_range,
-            3u32,
-            libc::c_uint::MAX,
-            CLOSE_RANGE_CLOEXEC,
-        );
-        if r != 0 {
-            for fd in 3..4096 {
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-        }
-    }
+    spira_provider_sdk::host::cloexec_above_stderr();
     Ok(())
 }
 

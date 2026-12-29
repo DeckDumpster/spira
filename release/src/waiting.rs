@@ -9,6 +9,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use file_watch::{Inotify, WatchMask};
 use serde::{Deserialize, Serialize};
 
 /// The record's file name under the release state directory; its holder closes it when it ends.
@@ -120,6 +121,7 @@ fn lock_within(
     }
     (wait.waiting)();
     let end = Instant::now() + wait.deadline;
+    #[cfg(target_os = "linux")]
     let timer = Timer::new().map_err(|e| format!("{}: {e}", path.display()))?;
     loop {
         let left = end.saturating_duration_since(Instant::now());
@@ -130,10 +132,25 @@ fn lock_within(
                 wait.deadline
             ));
         }
+        #[cfg(target_os = "linux")]
         timer.arm(left);
-        let got = unsafe { libc::flock(file.as_raw_fd(), op) };
-        let err = std::io::Error::last_os_error();
+        #[cfg(target_os = "linux")]
+        let (got, err) = (
+            unsafe { libc::flock(file.as_raw_fd(), op) },
+            std::io::Error::last_os_error(),
+        );
+        #[cfg(target_os = "linux")]
         timer.disarm();
+        // No timer here can interrupt one thread's blocking call, so the lock is asked for again.
+        #[cfg(not(target_os = "linux"))]
+        let (got, err) = match lock(file, op) {
+            Ok(()) => (0, std::io::Error::last_os_error()),
+            Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => {
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+                continue;
+            }
+            Err(e) => (-1, e),
+        };
         if got == 0 {
             return Ok(());
         }
@@ -143,12 +160,15 @@ fn lock_within(
     }
 }
 
+#[cfg(target_os = "linux")]
 extern "C" fn interrupt(_: libc::c_int) {}
 
+#[cfg(target_os = "linux")]
 /// A one-shot timer that interrupts this thread's blocking call with a signal whose handler
 /// does nothing and is not restarted.
 struct Timer(libc::timer_t);
 
+#[cfg(target_os = "linux")]
 impl Timer {
     fn signal() -> libc::c_int {
         libc::SIGRTMIN() + 1
@@ -192,6 +212,7 @@ impl Timer {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Timer {
     fn drop(&mut self) {
         unsafe { libc::timer_delete(self.0) };
@@ -199,27 +220,19 @@ impl Drop for Timer {
 }
 
 /// Wakes on a write to, or the close of, the file it watches.
-struct Watch(std::os::fd::OwnedFd);
+struct Watch(Inotify);
 
 impl Watch {
     fn new(path: &Path) -> Result<Watch, String> {
         let said = |e: std::io::Error| format!("{}: {e}", path.display());
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-        if fd < 0 {
-            return Err(said(std::io::Error::last_os_error()));
-        }
-        let owned = unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) };
-        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let mask = libc::IN_MODIFY | libc::IN_CLOSE_WRITE;
-        if unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) } < 0 {
-            return Err(said(std::io::Error::last_os_error()));
-        }
-        Ok(Watch(owned))
+        let watch = Inotify::init().map_err(said)?;
+        let mask = WatchMask::MODIFY | WatchMask::CLOSE_WRITE;
+        watch.watches().add(path, mask).map_err(said)?;
+        Ok(Watch(watch))
     }
 
     /// Blocks until the file changes or `left` has passed; whether it changed.
-    fn changed_within(&self, left: Duration) -> bool {
+    fn changed_within(&mut self, left: Duration) -> bool {
         let mut poll = libc::pollfd {
             fd: self.0.as_raw_fd(),
             events: libc::POLLIN,
@@ -229,7 +242,7 @@ impl Watch {
         let ready = unsafe { libc::poll(&mut poll, 1, ms) };
         if ready != 0 {
             let mut buf = [0u8; 4096];
-            while unsafe { libc::read(poll.fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+            while self.0.read_events(&mut buf).is_ok() {}
         }
         ready != 0
     }
@@ -458,7 +471,7 @@ fn settled(file: &File, path: &Path, wait: &Wait) -> Result<Option<String>, Stri
     if lock(file, libc::LOCK_SH).is_ok() {
         return Ok(None);
     }
-    let watch = Watch::new(path)?;
+    let mut watch = Watch::new(path)?;
     let end = Instant::now() + wait.deadline;
     let mut announced = false;
     loop {

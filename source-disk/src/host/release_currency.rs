@@ -85,7 +85,11 @@ fn outlived_release(releases: &str, current: &str, exe: &Exe) -> Option<String> 
 fn process_exe(pid: u32) -> Option<Exe> {
     let image = release::systemctl::main_pid_exe(&pid.to_string())?;
     Some(Exe {
-        shown: std::fs::read_link(&image).ok()?,
+        shown: if cfg!(target_os = "macos") {
+            image.clone()
+        } else {
+            std::fs::read_link(&image).ok()?
+        },
         image,
     })
 }

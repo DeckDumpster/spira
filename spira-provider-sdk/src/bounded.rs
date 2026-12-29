@@ -6,7 +6,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{
@@ -28,6 +28,18 @@ const EXIT_BAD_DEADLINE: i32 = 125;
 pub const EXIT_NOT_EXECUTABLE: i32 = 126;
 pub const EXIT_NOT_FOUND: i32 = 127;
 
+/// `timeout`, found on this process's own `PATH`: a command is otherwise looked up on the `PATH`
+/// it is given, and not every host has one outside the pinned tools.
+pub fn timeout() -> Command {
+    use std::os::unix::process::CommandExt;
+    const NAME: &str = "timeout";
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut found = std::env::split_paths(&path).map(|d| d.join(NAME));
+    let mut c = Command::new(found.find(|p| p.is_file()).unwrap_or_else(|| NAME.into()));
+    c.arg0(NAME);
+    c
+}
+
 pub fn bounded(program: impl AsRef<OsStr>) -> Bounded {
     bounded_for(program, CALL_TIMEOUT_SECS)
 }
@@ -42,6 +54,7 @@ pub fn bounded_for(program: impl AsRef<OsStr>, secs: &str) -> Bounded {
         stdout: None,
         stderr: None,
         kill_tree: false,
+        join_group: false,
     }
 }
 
@@ -97,6 +110,7 @@ pub struct Bounded {
     stdout: Option<Stdio>,
     stderr: Option<Stdio>,
     kill_tree: bool,
+    join_group: bool,
 }
 
 impl Bounded {
@@ -104,6 +118,20 @@ impl Bounded {
     /// process group; the group kill alone cannot reach them.
     pub fn kill_tree(&mut self) -> &mut Self {
         self.kill_tree = true;
+        self
+    }
+
+    /// Leave the child in this process's group, so a signal to the group (a caller's deadline,
+    /// Ctrl-C) and a terminal prompt reach it; the deadline then kills its descendant tree.
+    pub fn join_group(&mut self) -> &mut Self {
+        self.join_group = true;
+        self.kill_tree = true;
+        self
+    }
+
+    /// Replaces the deadline given at construction.
+    pub fn deadline(&mut self, limit: Duration) -> &mut Self {
+        self.deadline = Ok(Some(limit));
         self
     }
 
@@ -227,7 +255,9 @@ impl Bounded {
         if let Some(s) = default(self.stderr.take(), Stdio::piped) {
             self.cmd.stderr(s);
         }
-        self.cmd.process_group(0);
+        if !self.join_group {
+            self.cmd.process_group(0);
+        }
         count_start(self.cmd.get_program());
         #[allow(
             clippy::disallowed_methods,
@@ -236,7 +266,8 @@ impl Bounded {
         let mut child = self.cmd.spawn()?;
         let expired = Arc::new(AtomicBool::new(false));
         if let Some(limit) = deadline {
-            if let Err(e) = watch(&child, limit, expired.clone(), self.kill_tree) {
+            let how = (self.kill_tree, !self.join_group);
+            if let Err(e) = watch(&child, limit, expired.clone(), how) {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(e);
@@ -248,6 +279,7 @@ impl Bounded {
             stderr: child.stderr.take(),
             child,
             expired,
+            own_group: !self.join_group,
         })
     }
 }
@@ -266,15 +298,16 @@ fn refusal(e: &io::Error, bad_deadline: bool) -> Option<ExitStatus> {
     Some(ExitStatus::from_raw(code << 8))
 }
 
-/// One watchdog thread per child: sleeps in `poll` on the child's pidfd, so it costs nothing
+/// One watchdog thread per child: sleeps in `poll` on the child's exit, so it costs nothing
 /// until the deadline, and kills the group if the child is still running then.
-fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -> io::Result<()> {
+fn watch(
+    child: &Child,
+    limit: Duration,
+    expired: Arc<AtomicBool>,
+    (tree, group): (bool, bool),
+) -> io::Result<()> {
     let pid = child.id() as libc::pid_t;
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let pidfd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    let ended = crate::exit_fd::exit_fd(child.id())?;
     let end = Instant::now() + limit;
     std::thread::Builder::new()
         .name("bounded-watchdog".into())
@@ -284,7 +317,7 @@ fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -
                 .as_millis()
                 .saturating_add(u128::from(left.subsec_nanos() % 1_000_000 != 0));
             let mut p = libc::pollfd {
-                fd: pidfd.as_raw_fd(),
+                fd: ended.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
@@ -297,7 +330,7 @@ fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -
             }
             if Instant::now() >= end || n < 0 {
                 expired.store(true, Ordering::SeqCst);
-                expire(pid, tree);
+                expire(pid, tree, group);
                 return;
             }
         })?;
@@ -305,17 +338,62 @@ fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -
 }
 
 // Descendants first: they are found through their parent, which the group kill takes away.
-fn expire(pid: libc::pid_t, tree: bool) {
+fn expire(pid: libc::pid_t, tree: bool, group: bool) {
     if tree {
         kill_descendants(pid as u32);
     }
-    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    end(pid, group);
 }
 
+/// The child's group when it leads one; itself when it shares the caller's.
+fn end(pid: libc::pid_t, group: bool) {
+    if group {
+        let _ = crate::process::kill_group(pid);
+    } else {
+        // SAFETY: a signal to one process.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn children(pid: u32) -> Vec<u32> {
     children_in(Path::new(crate::paths::PROC), pid)
 }
 
+#[cfg(target_os = "macos")]
+pub fn children(pid: u32) -> Vec<u32> {
+    const PROC_PPID_ONLY: u32 = 6;
+    const WIDTH: usize = std::mem::size_of::<libc::pid_t>();
+    let mut pids: Vec<libc::pid_t> = vec![0; 256];
+    loop {
+        crate::process::asking();
+        // SAFETY: the pointer and byte length are those of `pids`.
+        let bytes = unsafe {
+            libc::proc_listpids(
+                PROC_PPID_ONLY,
+                pid,
+                pids.as_mut_ptr().cast(),
+                (pids.len() * WIDTH) as libc::c_int,
+            )
+        };
+        let n = usize::try_from(bytes).unwrap_or(0) / WIDTH;
+        if n < pids.len() {
+            pids.truncate(n);
+            break;
+        }
+        // A full buffer may have left some out.
+        pids.resize(pids.len() * 2, 0);
+    }
+    let mut out: Vec<u32> = pids
+        .into_iter()
+        .filter_map(|p| u32::try_from(p).ok().filter(|p| *p > 0))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn children_in(proc: &Path, pid: u32) -> Vec<u32> {
     let Ok(tasks) = std::fs::read_dir(proc.join(pid.to_string()).join("task")) else {
         return Vec::new();
@@ -347,6 +425,7 @@ pub struct BoundedChild {
     pub stderr: Option<ChildStderr>,
     child: Child,
     expired: Arc<AtomicBool>,
+    own_group: bool,
 }
 
 impl BoundedChild {
@@ -355,17 +434,16 @@ impl BoundedChild {
     }
 
     pub fn kill(&mut self) -> io::Result<()> {
-        if unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+        match self.own_group {
+            true => crate::process::kill_group(self.child.id() as libc::pid_t),
+            false => self.child.kill(),
         }
     }
 
     /// SIGKILL every descendant, then the process group: what [`Bounded::kill_tree`] does at a
     /// deadline, for a caller that ends one itself. Call it before `wait`, while the pid is ours.
     pub fn kill_tree(&mut self) {
-        expire(self.child.id() as libc::pid_t, true);
+        expire(self.child.id() as libc::pid_t, true, self.own_group);
     }
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {

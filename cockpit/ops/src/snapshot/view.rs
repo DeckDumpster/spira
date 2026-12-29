@@ -114,6 +114,21 @@ fn retained_snapshot() -> Option<String> {
     .ok()
 }
 
+fn retained_costs() -> Result<spira_pub::costs::Costs, String> {
+    let broker = CONTEXT
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .and_then(|c| c.broker.clone());
+    let socket = match broker {
+        Some(socket) => socket,
+        None => spira_pub::configured_socket(&spira_config::process::cfg)
+            .map_err(|e| e.to_string())?
+            .into(),
+    };
+    spira_pub::costs::read(&socket)
+}
+
 /// The probe function of the two view groups; any other name is the probe library's.
 pub fn probe(name: &str) -> Option<cockpit_collect::probes::Kv> {
     let fast = match name {
@@ -165,6 +180,7 @@ pub fn probe(name: &str) -> Option<cockpit_collect::probes::Kv> {
         config_digest: resolved.digest,
         logs: &logs,
         snapshot: &retained_snapshot,
+        costs: &retained_costs,
     };
     Some(gather(fast, &env, now()))
 }
@@ -209,6 +225,12 @@ pub fn key_of(name: &str) -> Option<Key> {
     if fast {
         fast_inputs(&mut i, &run, pool.as_deref());
         i.value(retained_snapshot());
+        i.value(retained_costs().ok().map(|c| {
+            c.minutes
+                .iter()
+                .map(|m| (m.at, m.used.units, m.used.cpu_usec))
+                .collect::<Vec<_>>()
+        }));
     }
     Some(i.key())
 }

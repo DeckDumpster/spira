@@ -46,13 +46,20 @@ pub fn stop_holder_in(
             failed.push(format!("{unit}: {}", e.0));
         }
     };
-    let live = |unit: &str| {
-        units
-            .facts(&UnitHandle::named(unit))
-            .map_or(true, |f| runtime::units::is_live(f.state))
+    // An unread unit counts as live; the tries are what ask it again.
+    let silent = std::cell::Cell::new(false);
+    let live = |unit: &str| match units.facts(&UnitHandle::named(unit)) {
+        Ok(f) => runtime::units::is_live(f.state),
+        Err(e) => {
+            silent.set(silent.get() || runtime::units::unanswered(&e.0));
+            true
+        }
     };
     match reap::stop_occupants(proc_root, run, id, &mut stop, &live, tries, settle) {
         Ok(()) => Ok(()),
+        Err(left) if silent.get() => Err(format!(
+            "systemd is not answering, so whether {id}'s unit(s) {left:?} stopped is not known yet; run it again"
+        )),
         Err(left) if failed.is_empty() => Err(format!(
             "{id} still has live unit(s) {left:?} after the unit stop"
         )),
@@ -152,20 +159,12 @@ pub fn reap_landed_branch(
     }
 }
 
-/// The unit backend for this platform: the user manager over D-Bus on Linux, a plain child
-/// process elsewhere.
+/// The host's unit manager.
 pub fn default_units() -> Result<Box<dyn Units>, String> {
-    let clock: Arc<dyn runtime::ports::AlarmClock> = Arc::new(runtime::ports::WallClock);
-    #[cfg(target_os = "linux")]
-    {
-        runtime::units::SystemdUnits::connect(clock)
-            .map(|u| Box::new(u) as Box<dyn Units>)
-            .map_err(|e| e.0)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(Box::new(runtime::units::ProcessUnits::new(clock)))
-    }
+    runtime::units::asked_again(|| {
+        runtime::units::connect(Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)
+    })
+    .map(|u| Box::new(u) as Box<dyn Units>)
 }
 
 /// `hel hand-tree`: a worktree no bead names, cut by hand and held by a unit or a pid.

@@ -15,6 +15,7 @@ mod holds;
 mod late;
 mod ledger_io;
 mod lifecycle_rows;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod path_calls;
 mod previous_files;
 mod request_id;
