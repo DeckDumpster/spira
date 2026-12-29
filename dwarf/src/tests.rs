@@ -6379,6 +6379,20 @@ pub(crate) mod verdict_run {
             "{refused}"
         );
         assert!(at(reset).is_ok(), "the reset has passed: a session probes");
+        let room = |now: i64| {
+            crate::restrict::sessions_room(
+                "builder",
+                "",
+                &entries,
+                dir.path(),
+                &dir.path().join("capacity-pause"),
+                now,
+                &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
+            )
+        };
+        assert_eq!(room(2_000), Some(0), "the scheduler asks the same rule");
+        assert_eq!(room(reset), Some(100), "a week at the default 1% a session");
     }
 
     #[test_id(tsg5a2k)]

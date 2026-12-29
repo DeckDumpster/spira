@@ -1177,6 +1177,31 @@ fn a_start_refusal_is_said_once_with_its_full_text_and_a_refused_rune_is_not_cal
     );
 }
 
+#[test_id(tnr7m3q)]
+#[test]
+fn a_rune_is_called_no_more_than_its_sign_ins_carry_and_running_out_is_said_once() {
+    let mut s = snap(&[("builder", 5), ("scribe", 1)]);
+    s.sign_in_room = [("builder".to_string(), 2)].into();
+    let calls = |d: &Decision<Carry>| called(d).iter().filter(|r| *r == "builder").count();
+    assert_eq!(calls(&observed(&s, &observing(), NOW)), 2);
+
+    s.sign_in_room = [("builder".to_string(), 0)].into();
+    let said = |d: &Decision<Carry>| {
+        d.effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Emit { tag, .. } if tag == REFUSED))
+            .count()
+    };
+    let first = observed(&s, &observing(), NOW);
+    assert_eq!((calls(&first), said(&first)), (0, 1));
+    assert_eq!(first.next_wake_ms, Some(NOW + CADENCE_MS));
+    let carry = Carry {
+        state: State::Observing,
+        ..first.carry
+    };
+    assert_eq!(said(&observed(&s, &carry, NOW + CADENCE_MS)), 0, "said again");
+}
+
 #[test_id(tt85rb3)]
 #[test]
 fn a_repository_refusal_is_said_but_withholds_no_rune_for_the_claim_does() {
