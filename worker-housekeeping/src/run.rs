@@ -1,7 +1,7 @@
 //! One effect, run whole: the runner each of the nine tasks ran in the scheduler, with the store
 //! calls and in-runner refusals it made there.
 
-use crate::sweep_target;
+use crate::{sweep_pool, sweep_target};
 use deciders::{hel_reap_stale, hel_reap_terminal};
 
 use crate::env::Env;
@@ -135,6 +135,9 @@ pub const TABLE: &[(&str, Runner)] = &[
         mail_tidy::status(env, input)
     }),
     (mail_tidy::ARCHIVE, |_env, input| mail_tidy::archive(input)),
+    (deciders::sweep_pool::RUN, |env, _input| {
+        sweep_pool::run(env)
+    }),
     (lc_ship::OBSERVE, |env, _input| lc_ship::observe(env)),
     (lc_ship::DRAIN, |env, input| lc_ship::drain(env, input)),
     (lc_ship::DRAIN_SNAPSHOT, |env, input| {

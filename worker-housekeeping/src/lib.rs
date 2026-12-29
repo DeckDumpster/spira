@@ -13,6 +13,7 @@ pub mod lc_ship;
 pub mod mail_tidy;
 pub mod run;
 pub mod sweep_archive;
+pub mod sweep_pool;
 pub mod sweep_reclaim;
 pub mod sweep_target;
 pub mod sweep_tsd;

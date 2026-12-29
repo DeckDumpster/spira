@@ -287,6 +287,7 @@ fn a_command_builds_in_a_leased_directory_that_is_empty_and_the_hosts_again_afte
     // What a killed session left in the folder the box is about to be given.
     std::fs::create_dir_all(base.join("rig@box/1")).unwrap();
     std::fs::write(base.join("rig@box/1.lock"), "").unwrap();
+    std::fs::write(base.join("rig@box/1.live"), "").unwrap();
     std::fs::write(base.join("rig@box/1/left"), "x").unwrap();
     let mut spec = rig.spec(
         "test ! -e \"$CARGO_TARGET_DIR/left\" && echo t > \"$TMPDIR/t\" && echo target=$CARGO_TARGET_DIR && \

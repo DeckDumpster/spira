@@ -1529,10 +1529,9 @@ impl Drop for Prepared {
                 note(why);
             }
             let report = lease.report(&self.bx.bead);
-            let released = lease.release();
+            lease.release();
             session::note(&self.log, &format!("box: {report}"));
             bd::meter_report(&report);
-            bd::meter_evictions(&released.deleted);
         }
         if self.bx.read_only {
             if let Err(why) = discard(&self.bx.state) {
