@@ -299,7 +299,7 @@ fn a_retire_under_a_held_queue_lock_answers_that_it_was_held_and_leaves_the_reco
     assert!(!record.exists());
 }
 
-#[test_id(tg4ff0m)]
+#[test_id(t3qjxsu)]
 #[test]
 fn a_queue_push_moves_the_remote_land_ref_of_a_repo_whose_name_is_not_its_path() {
     let root = testkit::TempDir::new("git-queue-push");

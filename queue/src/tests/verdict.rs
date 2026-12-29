@@ -1640,7 +1640,7 @@ fn green_on_a_batch_a_red_already_started_records_green_with_no_gap_and_no_secon
     assert!(lc.contains(&"land B1 5 h1".to_string()), "{lc:?}");
 }
 
-#[test_id(tq7m3xd)]
+#[test_id(tr4pa6z)]
 #[test]
 fn a_local_branch_named_like_the_remote_land_ref_is_not_read_as_the_base() {
     let t = T::new(LandMode::Queue);
