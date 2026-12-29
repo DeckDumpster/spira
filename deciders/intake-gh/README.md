@@ -27,8 +27,8 @@ those passes change nothing. A settling to `DONE` writes no closeout: its store 
 
 ## What reads GitHub
 
-Every read is made in a run a delivery or a due began, which the scheduler records `forge` or
-`timer`.
+Every read is made in a run a delivery, a due or a look began, which the scheduler records `forge`,
+`timer` or `look`.
 
 - **An issue delivery**: the repositories it names are read whole, and every other target from its
   held page, as an offline ask reads it.
@@ -36,7 +36,11 @@ Every read is made in a run a delivery or a due began, which the scheduler recor
 - **A real start** of the scheduler, or of the observe's program once none of its instances is
   left: the wake that finds it asks offline, the observe answers that it owes a read, and the
   decider arms a due at once. That due's run reads whole each target not yet read; a target whose
-  read failed is asked again, unless the decider is retrying it.
+  read failed is asked again, unless the decider is retrying it. A target, or the observe itself,
+  whose retries are spent is read by that run too, once.
+- **A look** (`world scheduler-look`) at this task or at all: every repository holding a read whose
+  retries are spent is read whole, and every target when the observe's own are. With nothing
+  spent it asks no more than any other wake.
 - **A reopened issue whose beads have just all settled**: the same way, its reopen is read by the
   run of a due armed at once, and after that only on a delivery or a due.
 
@@ -53,5 +57,9 @@ again.
 The rate limit's reset, the 3 h rate-limit alarm, and the retries of a failed read: the observe, a repository's pages, the lifecycle rows of a reopened issue's beads, or a
 departed issue no answer settled. A failing read is retried 60, 120, 240, 480 and 960 s after
 each successive failure. After the fifth retry fails no due is armed, the read waits for the next
-delivery, and a condition on `watch/intake.gh/<bead repo>` (`all` when it is no one repository's)
-names it, the first failure's time and its error. The next good read lifts it.
+delivery, look or restart, and a condition on `watch/intake.gh/<bead repo>` (`all` when it is no one
+repository's) names it, the first failure's time and its error. The next good read lifts it.
+
+An unsettled departed issue is counted under its own `<slug>#<number>`, with the latest reason:
+its repository's pages were read, so new issues there are taken in. It stays open in the carry, and
+nothing is published of it, until GitHub says how it closed.

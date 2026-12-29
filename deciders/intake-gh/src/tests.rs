@@ -50,6 +50,7 @@ fn snap(existing: Option<ExistingIssues>, issues: Vec<GhIssue>) -> Snapshot {
         contributor_hidden: vec![],
         reopens: vec![],
         closed: vec![],
+        unsettled: vec![],
         offline: false,
         read: Default::default(),
         owes: false,
@@ -1089,7 +1090,8 @@ fn a_page_that_keeps_failing_is_retried_on_five_dues_and_then_held_until_a_good_
         line.contains(SLUG) && line.contains("boom") && line.contains(&NOW.to_string()),
         "{line}"
     );
-    assert_eq!(asks_offline(&d.carry).owed, [SLUG.to_string()].into());
+    let asked = asks_offline(&d.carry);
+    assert_eq!((asked.owed, asked.spent), (BTreeSet::new(), [SLUG.to_string()].into()));
 
     let good = observed(&d.carry, &snap(Some(ExistingIssues::File), vec![]));
     assert!(good.carry.watch.held.is_empty(), "{:?}", good.carry.watch.held);
@@ -1108,21 +1110,83 @@ fn an_observe_that_keeps_failing_is_retried_on_five_dues_and_then_held_on_all() 
         });
         let line = given_up(&d, "all");
         assert!(line.contains("observe") && line.contains(&NOW.to_string()), "{line}");
-        assert!(asks_offline(&d.carry).no_start);
+        let asked = asks_offline(&d.carry);
+        assert!(asked.given_up && !asked.no_start);
+        let (read, _) = asked_by(&look(&d.carry, None));
+        assert!(!read.offline, "a look reads an observe given up on");
         let good = observed(&d.carry, &snap(Some(ExistingIssues::File), vec![]));
         assert!(good.carry.watch.held.is_empty() && good.carry.failing.is_empty());
     }
 }
 
-#[test_id(tw5jx9d)]
-#[test]
-fn a_departed_number_no_answer_settles_is_retried_on_five_dues_and_then_held() {
+/// The snapshot of a read that shows only issue 8, a trusted author's, and could not settle 3.
+fn three_unsettled() -> Snapshot {
+    let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(8)]);
+    s.accept = vec![accept(8, true)];
+    s.unsettled = vec![Unsettled {
+        slug: SLUG.into(),
+        number: 3,
+        why: "events: HTTP 403".into(),
+    }];
+    s
+}
+
+fn carried_three() -> Carry {
     let mut carry = seen(&[3]);
     carry.open.insert(SLUG.into(), vec![3]);
-    let s = snap(Some(ExistingIssues::FromNow), vec![]);
-    let d = six_failures(carry, |c| observed(c, &s));
+    carry
+}
+
+#[test_id(tw5jx9d)]
+#[test]
+fn a_departed_number_no_answer_settles_is_held_by_itself_and_new_issues_are_still_filed() {
+    let s = three_unsettled();
+    assert_eq!(names(&observed(&carried_three(), &s)), [FILE_WORK, PUBLISH]);
+    let d = six_failures(carried_three(), |c| observed(c, &s));
     let line = given_up(&d, "brepo");
-    assert!(line.contains(SLUG) && line.contains("#3"), "{line}");
+    assert!(line.contains("org/repo#3") && line.contains("events: HTTP 403"), "{line}");
+    assert!(!d.carry.failing.contains_key(SLUG), "the page was read");
+    assert!(asks_offline(&d.carry).spent.is_empty());
+
+    let mut settled = three_unsettled();
+    settled.unsettled.clear();
+    settled.closed = vec![Closed { slug: SLUG.into(), number: 3, ..Closed::default() }];
+    let good = observed(&d.carry, &settled);
+    assert!(good.carry.failing.is_empty() && good.carry.watch.held.is_empty());
+}
+
+#[test_id(tm4qz7a)]
+#[test]
+fn a_repository_spent_only_for_an_unsettled_issue_files_its_new_issue_once_read() {
+    let mut carry = carried_three();
+    let spent = Failing { bead_repo: "brepo".into(), count: 6, since: 1, why: "no answer".into(), due: None };
+    carry.failing.insert(SLUG.into(), spent);
+    let d = observed(&carry, &three_unsettled());
+    assert_eq!(names(&d), [FILE_WORK, PUBLISH]);
+    assert_eq!(d.carry.failing.keys().collect::<Vec<_>>(), ["org/repo#3"]);
+}
+
+fn look(carry: &Carry, task: Option<&str>) -> Decision<Carry> {
+    let body = serde_json::json!({ "task": task, "actor": "op", "reason": "r" }).to_string();
+    let event = Event::Heard { tag: LOOK.into(), body };
+    turn_with(event, carry, NOW_MS, Ok(&Facts::default()), &[])
+}
+
+#[test_id(tb8fw2n)]
+#[test]
+fn a_look_asks_for_each_repository_with_spent_retries_and_a_look_elsewhere_for_none() {
+    let mut carry = seen(&[]);
+    let failing = |due| Failing { count: 6, due, ..Failing::default() };
+    carry.failing.insert("org/spent".into(), failing(None));
+    carry.failing.insert("org/issue#4".into(), failing(None));
+    carry.failing.insert("org/due".into(), failing(Some(NOW_MS + 1)));
+    for task in [None, Some(NAME)] {
+        let (asked, _) = asked_by(&look(&carry, task));
+        assert!(asked.offline);
+        assert_eq!(asked.delivered, ["org/issue".to_string(), "org/spent".to_string()].into());
+    }
+    assert!(look(&carry, Some("other.task")).effects.is_empty());
+    assert!(look(&seen(&[]), None).effects.is_empty());
 }
 
 #[test_id(tz8nv3c)]

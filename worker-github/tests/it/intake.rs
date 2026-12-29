@@ -250,6 +250,74 @@ impl gh_intake::ports::Http for Spent {
     }
 }
 
+#[test_id(tj5nw8c)]
+#[test]
+fn a_start_reads_a_repository_whose_retries_are_spent_once_though_it_fails_again() {
+    let (root, record) = (checkout(), Default::default());
+    let http = Pages { down: 2.into() };
+    let asked = || serde_json::json!({ "offline": true, "catch_up": true, "spent": ["org/app", "org/other"] });
+    assert_eq!(ask_observe(&root, &record, &http, asked()).0, 2);
+    let (calls, snap) = ask_observe(&root, &record, &http, asked());
+    assert_eq!((calls, snap.owes), (0, false));
+}
+
+#[test_id(tn3kd6v)]
+#[test]
+fn a_start_reads_once_for_an_observe_given_up_on() {
+    let (root, record) = (checkout(), Default::default());
+    let http = Pages { down: 0.into() };
+    let given_up = serde_json::json!({ "offline": true, "catch_up": true, "given_up": true });
+    assert_eq!(ask_observe(&root, &record, &http, given_up.clone()).0, 2);
+    assert_eq!(
+        ask_observe(&root, &Default::default(), &http, given_up).0,
+        0
+    );
+}
+
+/// No issue is open. Issue 954 was closed by a person with no commit; any other is not answered.
+struct ClosedByHand;
+
+impl gh_intake::ports::Http for ClosedByHand {
+    fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+        let body = if url.contains("/issues?") {
+            serde_json::json!([])
+        } else if url.contains("/954/events") {
+            serde_json::json!([{ "event": "closed", "commit_id": null, "created_at": "2026-12-27T10:00:00Z" }])
+        } else if url.ends_with("/954") {
+            serde_json::json!({ "number": 954, "state": "closed", "state_reason": "completed", "closed_at": "2026-12-27T10:00:00Z" })
+        } else {
+            return Ok((502, vec![]));
+        };
+        Ok((200, serde_json::to_vec(&body).unwrap()))
+    }
+}
+
+#[test_id(tc7hm2p)]
+#[test]
+fn a_departed_issue_is_settled_or_the_reason_it_is_not_is_told_by_number() {
+    let (root, record) = (checkout(), Default::default());
+    let asked = serde_json::json!({ "open": { "org/app": [954, 955] } });
+    let (_, snap) = ask_observe(&root, &record, &ClosedByHand, asked);
+    let [closed] = &snap.closed[..] else {
+        panic!("{:?}", snap.closed)
+    };
+    assert_eq!(
+        (
+            closed.number,
+            closed.reason.as_str(),
+            closed.commit.as_str()
+        ),
+        (954, "completed", "")
+    );
+    let [unsettled] = &snap.unsettled[..] else {
+        panic!("{:?}", snap.unsettled)
+    };
+    assert_eq!(
+        (unsettled.number, unsettled.why.as_str()),
+        (955, "issue: HTTP 502")
+    );
+}
+
 #[test_id(tr9wd4h)]
 #[test]
 fn after_a_rate_limit_no_offline_ask_reads_until_an_asked_read_succeeds() {
@@ -972,6 +1040,54 @@ fn a_work_filing_that_meets_an_unsettled_verdict_is_filed_within_its_acts_deadli
         ["content ref", "content create", "filing-await wf-1"]
     );
     assert!(u128::from(intake::FILE_DEADLINE_MS) >= spira_store::lc_call::PARKED_WAIT.as_millis());
+}
+
+#[test_id(tz6rb4k)]
+#[test]
+fn a_repository_whose_retries_are_spent_is_read_on_a_look_and_after_a_restart() {
+    let w = Arc::new(world());
+    let github = forge(false);
+    let api = github.api.clone();
+    let effects = Arc::new(std::sync::Mutex::new(program(hosted(&w))));
+    let running = effects.clone();
+    let mut s = Scheduler::new(github, move |input| {
+        ask(&running.lock().unwrap(), "intake.gh.observe", input)
+    });
+    s.seen_app(api.clone());
+    s.store_wake();
+    s.settle(1_000);
+    s.github.down.store(true, Ordering::SeqCst);
+    s.delivery();
+    s.settle(decider::RETRY_BASE_MS << decider::RETRIES);
+    s.store_wake();
+    quiet("a store wake once the retries are spent", &s.settle(1_000));
+
+    let look = runtime::Look {
+        task: Some(intake::NAME.into()),
+        actor: "op".into(),
+        reason: "r".into(),
+    };
+    s.rig
+        .deliver(runtime::event::LOOK_STREAM, look.kind())
+        .expect("the look");
+    assert!(
+        s.settle(1_000).iter().any(|(_, made)| *made > 0),
+        "a look reads"
+    );
+    s.store_wake();
+    quiet("a store wake after the look", &s.settle(1_000));
+
+    *effects.lock().unwrap() = program(hosted(&w));
+    s.rig
+        .reopen(registration(api))
+        .expect("the runtime restarts");
+    s.rig
+        .declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
+    (s.runs, s.asked) = (0, s.github.asked.load(Ordering::SeqCst));
+    s.store_wake();
+    caused("a restart", &s.settle(1_000));
+    s.store_wake();
+    quiet("a store wake after the restart's read", &s.settle(1_000));
 }
 
 /// GitHub for the delivery test: each request's path is kept, and the open issues of every

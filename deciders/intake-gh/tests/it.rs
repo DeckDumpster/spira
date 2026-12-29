@@ -40,6 +40,7 @@ fn snapshot(store: Vec<gh::KnownRef>, accept: Vec<gh::Accept>) -> String {
         contributor_hidden: vec![],
         reopens: vec![],
         closed: vec![],
+        unsettled: vec![],
         offline: false,
         read: Default::default(),
         owes: false,
