@@ -2176,13 +2176,26 @@ fn funnel_phase(dry: bool) -> Result<(), String> {
         return Ok(());
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    match tool_output("tailscale", &refs, &[]) {
-        (0, _) => {
-            info(&format!("tailscale {}", args.join(" ")));
-            Ok(())
-        }
-        (rc, out) => Err(format!("tailscale funnel exited {rc}: {}", out.trim())),
+    funnel_ran(&args, tool_output("tailscale", &refs, &[]))?;
+    info(&format!("tailscale {}", args.join(" ")));
+    Ok(())
+}
+
+/// The verdict on `tailscale funnel`; a refusal for want of rights names the command to run.
+fn funnel_ran(args: &[String], (rc, out): (i32, String)) -> Result<(), String> {
+    if rc == 0 {
+        return Ok(());
     }
+    let out = out.trim();
+    let run = if out.contains("Access denied") {
+        format!(
+            "\nit needs administrator rights; run: sudo tailscale {}",
+            args.join(" ")
+        )
+    } else {
+        String::new()
+    };
+    Err(format!("tailscale funnel exited {rc}: {out}{run}"))
 }
 
 /// Phase 4.8: once spira-lc serves the batch machine from the control store, the queue reads
@@ -3229,6 +3242,23 @@ mod funnel_tests {
     use super::*;
 
     const STATUS: &str = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","CapMap":{"funnel":null}}}"#;
+
+    #[test_id(trv6zwu)]
+    #[test]
+    fn a_funnel_refused_for_want_of_rights_prints_the_command_with_sudo() {
+        let FunnelPlan::Set(args) = funnel_command(STATUS, "{}", 8443, 9123).unwrap() else {
+            panic!("nothing to set")
+        };
+        let refused = (1, "Access denied: serve config denied".to_string());
+        let said = funnel_ran(&args, refused).unwrap_err();
+        assert!(
+            said.contains("sudo tailscale funnel --bg --yes --https=8443 --set-path=/github http://127.0.0.1:9123/github"),
+            "{said}"
+        );
+        let other = funnel_ran(&args, (1, "no such flag".into())).unwrap_err();
+        assert!(!other.contains("sudo"), "{other}");
+        assert_eq!(funnel_ran(&args, (0, String::new())), Ok(()));
+    }
 
     #[test_id(t2uxuau)]
     #[test]

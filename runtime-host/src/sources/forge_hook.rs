@@ -525,16 +525,9 @@ pub struct Repositories {
 
 /// Every registered repository with a forge remote, and `SPIRA_GH_INTAKE_REPO`, as lowercase `owner/name` slugs. Reads git config: blocking.
 pub fn repositories(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Repositories, String> {
-    use gh_intake::ports::Repo;
     let home = spira_config::resolve::locate_home_for_process()?;
     let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-    let repo = gh_intake::real::RealRepo::over(home.to_string_lossy().into_owned(), registry);
-    let mut names = BTreeMap::new();
-    for name in repo.all_names() {
-        if let Some(slug) = repo.forge_slug(&name) {
-            names.entry(slug.to_ascii_lowercase()).or_insert(name);
-        }
-    }
+    let names = spira_config::repos::forge_slugs(&registry);
     let mut slugs: BTreeSet<String> = names.keys().cloned().collect();
     let explicit = cfg("SPIRA_GH_INTAKE_REPO")?.trim().to_ascii_lowercase();
     if !explicit.is_empty() {

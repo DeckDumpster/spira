@@ -79,10 +79,15 @@ pub struct Funnel {
     pub funnel_port: u16,
     pub hook_port: u16,
     pub io: Duration,
+    /// `spira_config::funnel::dormancy`'s line, empty when it has none.
+    pub dormant: String,
 }
 
 impl Funnel {
-    pub fn configured(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
+    pub fn configured(
+        cfg: &dyn Fn(&str) -> Result<String, String>,
+        github_registered: bool,
+    ) -> Result<Self, String> {
         let tailscale = spira_config::funnel::tailscale_on(&cfg("SPIRA_TAILSCALE")?)?;
         let hook = cfg("SPIRA_FORGE_HOOK_PORT")?;
         let secret = cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?;
@@ -113,6 +118,7 @@ impl Funnel {
             funnel_port,
             hook_port,
             io: Duration::from_secs(io),
+            dormant: spira_config::funnel::dormancy(cfg, github_registered)?.unwrap_or_default(),
         })
     }
 }
@@ -125,6 +131,15 @@ impl Source for Funnel {
     fn run(self: Box<Self>, tx: mpsc::Sender<Submit>) -> Running {
         Box::pin(async move {
             let Some(socket) = self.socket.clone() else {
+                // Said at every start, so a condition held before a restart clears.
+                let mut now = FunnelState::could_not_tell("");
+                now.dormant = self.dormant;
+                let submit = Submit::new(
+                    &format!("{FUNNEL_STREAM}/listener"),
+                    FUNNEL_STREAM,
+                    now.kind(),
+                );
+                let _ = tx.send(submit).await;
                 return tx.closed().await;
             };
             let watch = super::watch::platform();
@@ -267,17 +282,20 @@ async fn judged(socket: &Path, io: Duration, funnel_port: u16, hook_port: u16) -
                 forwarding: true,
                 unknown: false,
                 why: String::new(),
+                dormant: String::new(),
             },
             Err(gap) => FunnelState {
                 forwarding: false,
                 unknown: false,
                 why: gap.to_string(),
+                dormant: String::new(),
             },
         },
         Ok(Err(e)) => FunnelState {
             forwarding: false,
             unknown: false,
             why: format!("tailscaled's state cannot be read: {e}"),
+            dormant: String::new(),
         },
         Err(_) => {
             FunnelState::could_not_tell("tailscaled's state was not read within its deadline")
@@ -350,6 +368,7 @@ impl LocalApi {
                     forwarding: false,
                     unknown: false,
                     why: format!("tailscaled's return cannot be heard: {why}"),
+                    dormant: String::new(),
                 }),
                 None => std::future::pending().await,
             },
@@ -370,6 +389,7 @@ impl Tailnet for LocalApi {
                             forwarding: false,
                             unknown: false,
                             why: format!("tailscaled's notification stream ended: {why}"),
+                            dormant: String::new(),
                         };
                     }
                 }
@@ -404,6 +424,7 @@ impl Tailnet for LocalApi {
                         forwarding: false,
                         unknown: false,
                         why: format!("tailscaled is not running: {e}"),
+                        dormant: String::new(),
                     }
                 }
                 Err(_) => {
@@ -446,6 +467,7 @@ mod tests {
             forwarding,
             unknown: false,
             why: why.into(),
+            dormant: String::new(),
         }
     }
 
@@ -586,7 +608,7 @@ mod tests {
     #[test_id(tpskfd4)]
     #[test]
     fn a_configured_listener_follows_the_socket_with_the_ports_and_io_bound_given() {
-        let f = Funnel::configured(&cfg(LIVE)).unwrap();
+        let f = Funnel::configured(&cfg(LIVE), false).unwrap();
         assert_eq!(f.socket, Some(PathBuf::from("ts.sock")));
         assert_eq!(
             (f.funnel_port, f.hook_port, f.io),
@@ -597,13 +619,16 @@ mod tests {
     #[test_id(t38xd81)]
     #[test]
     fn a_listener_with_no_hook_port_has_no_socket_and_no_funnel_port() {
-        let f = Funnel::configured(&cfg(&[
-            ("SPIRA_TAILSCALE", "true"),
-            ("SPIRA_FORGE_HOOK_PORT", "0"),
-            ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
-            ("SPIRA_TAILSCALE_SOCKET", "ts"),
-            ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
-        ]))
+        let f = Funnel::configured(
+            &cfg(&[
+                ("SPIRA_TAILSCALE", "true"),
+                ("SPIRA_FORGE_HOOK_PORT", "0"),
+                ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
+                ("SPIRA_TAILSCALE_SOCKET", "ts"),
+                ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+            ]),
+            false,
+        )
         .unwrap();
         assert_eq!((f.socket, f.funnel_port), (None, 0));
     }
@@ -611,13 +636,16 @@ mod tests {
     #[test_id(tvn8wkp)]
     #[test]
     fn a_listener_with_an_empty_socket_is_refused() {
-        let e = Funnel::configured(&cfg(&[
-            ("SPIRA_TAILSCALE", "true"),
-            ("SPIRA_FORGE_HOOK_PORT", "8123"),
-            ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
-            ("SPIRA_TAILSCALE_SOCKET", " "),
-            ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
-        ]))
+        let e = Funnel::configured(
+            &cfg(&[
+                ("SPIRA_TAILSCALE", "true"),
+                ("SPIRA_FORGE_HOOK_PORT", "8123"),
+                ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
+                ("SPIRA_TAILSCALE_SOCKET", " "),
+                ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+            ]),
+            false,
+        )
         .err()
         .unwrap();
         assert!(e.contains("SPIRA_TAILSCALE_SOCKET"), "{e}");
@@ -626,13 +654,16 @@ mod tests {
     #[test_id(tpy7is3)]
     #[test]
     fn a_listener_with_tailscale_off_needs_no_socket_and_follows_none() {
-        let f = Funnel::configured(&cfg(&[
-            ("SPIRA_TAILSCALE", "false"),
-            ("SPIRA_FORGE_HOOK_PORT", "8123"),
-            ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
-            ("SPIRA_TAILSCALE_SOCKET", ""),
-            ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
-        ]))
+        let f = Funnel::configured(
+            &cfg(&[
+                ("SPIRA_TAILSCALE", "false"),
+                ("SPIRA_FORGE_HOOK_PORT", "8123"),
+                ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
+                ("SPIRA_TAILSCALE_SOCKET", ""),
+                ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+            ]),
+            false,
+        )
         .unwrap();
         assert_eq!((f.socket, f.funnel_port), (None, 0));
     }
@@ -640,13 +671,16 @@ mod tests {
     #[test_id(t2fhiwz)]
     #[test]
     fn an_unset_tailscale_switch_is_refused_by_name() {
-        let e = Funnel::configured(&cfg(&[
-            ("SPIRA_TAILSCALE", ""),
-            ("SPIRA_FORGE_HOOK_PORT", "0"),
-            ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
-            ("SPIRA_TAILSCALE_SOCKET", ""),
-            ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
-        ]))
+        let e = Funnel::configured(
+            &cfg(&[
+                ("SPIRA_TAILSCALE", ""),
+                ("SPIRA_FORGE_HOOK_PORT", "0"),
+                ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
+                ("SPIRA_TAILSCALE_SOCKET", ""),
+                ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+            ]),
+            false,
+        )
         .err()
         .unwrap();
         assert!(e.contains("SPIRA_TAILSCALE"), "{e}");
@@ -655,13 +689,16 @@ mod tests {
     #[test_id(tr4zjp2)]
     #[test]
     fn an_io_bound_of_zero_is_held_to_one_second() {
-        let f = Funnel::configured(&cfg(&[
-            ("SPIRA_TAILSCALE", "true"),
-            ("SPIRA_FORGE_HOOK_PORT", "0"),
-            ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
-            ("SPIRA_TAILSCALE_SOCKET", ""),
-            ("SPIRA_FORGE_HOOK_IO_SECS", "0"),
-        ]))
+        let f = Funnel::configured(
+            &cfg(&[
+                ("SPIRA_TAILSCALE", "true"),
+                ("SPIRA_FORGE_HOOK_PORT", "0"),
+                ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
+                ("SPIRA_TAILSCALE_SOCKET", ""),
+                ("SPIRA_FORGE_HOOK_IO_SECS", "0"),
+            ]),
+            false,
+        )
         .unwrap();
         assert_eq!(f.io, Duration::from_secs(1));
     }
@@ -669,15 +706,60 @@ mod tests {
     #[test_id(tzcyegs)]
     #[test]
     fn an_io_bound_that_is_not_a_number_is_refused() {
-        let e = Funnel::configured(&cfg(&[
-            ("SPIRA_TAILSCALE", "true"),
-            ("SPIRA_FORGE_HOOK_PORT", "0"),
-            ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
-            ("SPIRA_TAILSCALE_SOCKET", ""),
-            ("SPIRA_FORGE_HOOK_IO_SECS", "soon"),
-        ]))
+        let e = Funnel::configured(
+            &cfg(&[
+                ("SPIRA_TAILSCALE", "true"),
+                ("SPIRA_FORGE_HOOK_PORT", "0"),
+                ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
+                ("SPIRA_TAILSCALE_SOCKET", ""),
+                ("SPIRA_FORGE_HOOK_IO_SECS", "soon"),
+            ]),
+            false,
+        )
         .err()
         .unwrap();
         assert!(e.contains("not a number"), "{e}");
+    }
+
+    async fn said_at_start(f: Funnel) -> FunnelState {
+        let (tx, mut rx) = mpsc::channel(1);
+        let running = tokio::spawn(Box::new(f).run(tx));
+        let said = rx.recv().await.unwrap();
+        running.abort();
+        FunnelState::parse(&said.kind.body).unwrap()
+    }
+
+    #[test_id(tvoe660)]
+    #[tokio::test]
+    async fn a_listener_left_dormant_says_so_at_start_only_when_deliveries_are_expected() {
+        fn with(
+            port: &'static str,
+            secret: &'static str,
+            app: &'static str,
+        ) -> impl Fn(&str) -> Result<String, String> {
+            move |k| {
+                Ok(match k {
+                    "SPIRA_TAILSCALE" => "false",
+                    "SPIRA_FORGE_HOOK_PORT" => port,
+                    "SPIRA_FORGE_HOOK_SECRET_FILE" => secret,
+                    "SPIRA_GH_APP_ID" | "SPIRA_GH_APP_KEY" => app,
+                    "SPIRA_FORGE_HOOK_IO_SECS" => "7",
+                    _ => "",
+                }
+                .to_string())
+            }
+        }
+        for (port, secret, app, registered, dormant) in [
+            ("", "s", "1", true, "set spira.forge_hook_port"),
+            ("8123", "", "1", true, "set spira.forge_hook_secret_file"),
+            ("8123", "s", "1", true, ""),
+            ("", "", "", true, ""),
+            ("", "", "1", false, ""),
+        ] {
+            let f = Funnel::configured(&with(port, secret, app), registered).unwrap();
+            let said = said_at_start(f).await;
+            assert_eq!(said.dormant.is_empty(), dormant.is_empty(), "{said:?}");
+            assert!(said.dormant.ends_with(dormant), "{said:?}");
+        }
     }
 }

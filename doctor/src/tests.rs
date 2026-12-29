@@ -23,6 +23,7 @@ pub struct Fake {
     pub md_files: RefCell<BTreeMap<PathBuf, Vec<String>>>,
     pub overrides: RefCell<Result<String, String>>,
     pub repo_names: RefCell<Vec<String>>,
+    pub github_registered: RefCell<bool>,
     pub repo_fields: RefCell<BTreeMap<(String, String), String>>,
     pub cargo_dirs: RefCell<Vec<(PathBuf, String)>>,
     pub gate_defs:
@@ -146,6 +147,7 @@ impl Default for Fake {
             tool_versions: RefCell::new(BTreeMap::new()),
             submission: RefCell::new(None),
             funnel: RefCell::new(None),
+            github_registered: RefCell::new(false),
             roster: RefCell::new(None),
             plugin_list: RefCell::new(Err("no fixture".into())),
             claude_dirs: RefCell::new(Vec::new()),
@@ -423,6 +425,12 @@ impl World for Fake {
     }
     fn submission_status(&self) -> Option<String> {
         self.submission.borrow().clone()
+    }
+    fn setting(&self, name: &str) -> Result<String, String> {
+        Ok(self.env.borrow().get(name).cloned().unwrap_or_default())
+    }
+    fn github_registered(&self) -> Result<bool, String> {
+        Ok(*self.github_registered.borrow())
     }
     fn funnel_documents(&self) -> Option<(String, String)> {
         self.funnel.borrow().clone()
@@ -3607,6 +3615,51 @@ fn a_world_that_cannot_open_exits_3() {
 }
 
 // ============================================================================ forge webhook
+
+#[test_id(tuphfjj)]
+#[test]
+fn a_dormant_listener_is_reported_with_the_blank_settings_and_both_commands() {
+    let f = funnel_world("", None);
+    *f.github_registered.borrow_mut() = true;
+    for (k, v) in [("SPIRA_GH_APP_ID", "1"), ("SPIRA_GH_APP_KEY", "key.pem")] {
+        f.env.borrow_mut().insert(k.into(), v.into());
+    }
+    let out = check_listener(&f);
+    let said = &out[0].msg;
+    for named in [
+        "spira.forge_hook_port and spira.forge_hook_secret_file",
+        "`spira-install`",
+        "`forge webhook`",
+    ] {
+        assert!(said.contains(named), "{said}");
+    }
+
+    let off = check_listener(&tailscale_off(f));
+    assert!(!off[0].msg.contains("spira-install"), "{}", off[0].msg);
+}
+
+#[test_id(ti2ils5)]
+#[test]
+fn a_listener_is_not_reported_when_configured_or_when_no_app_or_repository_expects_it() {
+    let f = funnel_world("9123", None);
+    *f.github_registered.borrow_mut() = true;
+    for (k, v) in [
+        ("SPIRA_GH_APP_ID", "1"),
+        ("SPIRA_GH_APP_KEY", "key.pem"),
+        ("SPIRA_FORGE_HOOK_SECRET_FILE", "secret"),
+    ] {
+        f.env.borrow_mut().insert(k.into(), v.into());
+    }
+    assert!(check_listener(&f).is_empty());
+
+    f.env.borrow_mut().remove("SPIRA_FORGE_HOOK_SECRET_FILE");
+    assert_eq!(check_listener(&f).len(), 1);
+    *f.github_registered.borrow_mut() = false;
+    assert!(check_listener(&f).is_empty());
+    *f.github_registered.borrow_mut() = true;
+    f.env.borrow_mut().remove("SPIRA_GH_APP_ID");
+    assert!(check_listener(&f).is_empty());
+}
 
 fn funnel_world(hook_port: &str, documents: Option<(&str, &str)>) -> Fake {
     let f = Fake::default();

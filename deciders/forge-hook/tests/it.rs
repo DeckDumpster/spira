@@ -27,6 +27,7 @@ fn state(forwarding: bool, why: &str) -> EventKind {
         forwarding,
         unknown: false,
         why: why.into(),
+        dormant: String::new(),
     };
     EventKind::new(fh::FUNNEL_STATE, &serde_json::to_string(&body).unwrap())
 }
@@ -119,6 +120,7 @@ fn a_could_not_tell_between_two_forwardings_publishes_nothing_and_tells_no_retur
         forwarding: false,
         unknown: true,
         why: "not read".into(),
+        dormant: String::new(),
     };
     rig.deliver(
         fh::FUNNEL_STREAM,
@@ -127,4 +129,30 @@ fn a_could_not_tell_between_two_forwardings_publishes_nothing_and_tells_no_retur
     .unwrap();
     rig.deliver(fh::FUNNEL_STREAM, state(true, "")).unwrap();
     assert!(rig.requested().is_empty(), "{:?}", rig.requested());
+}
+
+fn listener(dormant: &str) -> EventKind {
+    let body = fh::FunnelState {
+        forwarding: false,
+        unknown: true,
+        why: String::new(),
+        dormant: dormant.into(),
+    };
+    EventKind::new(fh::FUNNEL_STATE, &serde_json::to_string(&body).unwrap())
+}
+
+#[test_id(t5mr09t)]
+#[test]
+fn a_dormant_listener_held_before_a_restart_clears_at_the_start_that_finds_it_configured() {
+    let mut rig = rig();
+    rig.deliver(fh::FUNNEL_STREAM, listener("set spira.forge_hook_port"))
+        .unwrap();
+    let held = rig.requested().last().unwrap().input.clone();
+    assert!(held.contains("set spira.forge_hook_port"), "{held}");
+
+    rig.reopen(registered().1).unwrap();
+    rig.boot_again().unwrap();
+    rig.deliver(fh::FUNNEL_STREAM, listener("")).unwrap();
+    let cleared = rig.requested().last().unwrap().input.clone();
+    assert!(cleared.contains(r#""clear":["listener"]"#), "{cleared}");
 }

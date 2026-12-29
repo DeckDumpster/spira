@@ -18,6 +18,44 @@ pub fn tailscale_on(raw: &str) -> Result<bool, String> {
     }
 }
 
+/// Why the `forge.changed` listener is dormant although deliveries are expected: a GitHub App is set
+/// and a GitHub repository is registered, but the port or the secret file is blank. `None` otherwise.
+pub fn dormancy(
+    cfg: &dyn Fn(&str) -> Result<String, String>,
+    github_registered: bool,
+) -> Result<Option<String>, String> {
+    if !github_registered {
+        return Ok(None);
+    }
+    let mut blank = Vec::new();
+    for (key, name) in [
+        ("SPIRA_FORGE_HOOK_PORT", "spira.forge_hook_port"),
+        (
+            "SPIRA_FORGE_HOOK_SECRET_FILE",
+            "spira.forge_hook_secret_file",
+        ),
+    ] {
+        if cfg(key)?.trim().is_empty() {
+            blank.push(name);
+        }
+    }
+    if blank.is_empty()
+        || cfg("SPIRA_GH_APP_ID")?.trim().is_empty()
+        || cfg("SPIRA_GH_APP_KEY")?.trim().is_empty()
+    {
+        return Ok(None);
+    }
+    let finish = if tailscale_on(&cfg("SPIRA_TAILSCALE")?)? {
+        ", then run `spira-install` (sets the Funnel mapping) and `forge webhook` (writes the secret file if missing, sets the App's URL and secret)"
+    } else {
+        ""
+    };
+    Ok(Some(format!(
+        "the forge.changed listener is dormant, so no GitHub delivery arrives: set {}{finish}",
+        blank.join(" and ")
+    )))
+}
+
 /// Why Funnel is not forwarding the webhook path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gap {
