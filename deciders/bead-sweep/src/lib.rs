@@ -17,7 +17,6 @@ use decider::{
 use serde::{Deserialize, Serialize};
 use nonwork_pure::{is_open, status_args, status_of, Kind, Which};
 use serde_json::Value;
-use spira_config::stack_conflict::Wait;
 
 use crate::hold_sweep::delivered::{Delivery, Known, Looked};
 use crate::hold_sweep::open_asks;
@@ -200,7 +199,7 @@ pub struct Snapshot {
     pub asks: Known,
     /// The stacked bases that cannot be built.
     #[serde(default)]
-    pub waits: Vec<Wait>,
+    pub waits: Vec<StackWait>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,8 +524,9 @@ pub fn suspects(
                 .filter(|b| matches!(b.state.as_str(), "CERTIFIED" | "IN_DELIVERY"))
                 .filter_map(|b| Some((b.id.clone(), b.tip.clone()?)))
                 .collect();
-            if let Some(w) = snap.waits.iter().find(|w| w.blocks(&stack)) {
-                let line = format!("{i} {st} {}", w.describe());
+            let held = |w: &&StackWait| w.parties.iter().all(|(p, t)| stack.get(p) == Some(t));
+            if let Some(w) = snap.waits.iter().find(held) {
+                let line = format!("{i} {st} {}", w.text);
                 out.push((line.clone(), line));
             }
         }
@@ -926,6 +926,13 @@ fn iso(secs: u64) -> String {
     crate::sentinel_wire::iso_utc(secs as i64)
 }
 
+/// A stacked base that cannot be built: the prerequisites at their tips, and what ends the wait.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackWait {
+    pub parties: BTreeMap<String, String>,
+    pub text: String,
+}
+
 /// What the observe answers: what lies in files.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Files {
@@ -938,7 +945,7 @@ pub struct Files {
     /// not one that read no questions.
     pub concierge: Looked,
     #[serde(default)]
-    pub waits: Vec<Wait>,
+    pub waits: Vec<StackWait>,
 }
 
 /// What the sentinel call's carried state says of the task room.

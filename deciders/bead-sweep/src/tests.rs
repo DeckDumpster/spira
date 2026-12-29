@@ -1313,15 +1313,11 @@ fn an_item_waiting_on_an_unbuildable_stack_is_listed_with_what_ends_the_wait() {
     item.blocked_by = vec!["sp-pre".into()];
     let mut s = snap(vec![pre, item], vec![]);
     assert_eq!(lines(&s), Vec::<String>::new());
-    s.waits = vec![spira_config::stack_conflict::Wait {
+    s.waits = vec![StackWait {
         parties: [("sp-pre".to_string(), "t1".to_string())].into(),
-        repo: "r".into(),
-        cause: spira_config::stack_conflict::Cause::Missing,
+        text: "waits on sp-pre".into(),
     }];
-    assert_eq!(
-        only(&s),
-        format!("SUSPECT sp-a READY {}", s.waits[0].describe())
-    );
+    assert_eq!(only(&s), "SUSPECT sp-a READY waits on sp-pre");
     s.rows[0].tip = Some("t2".into());
     assert_eq!(lines(&s), Vec::<String>::new());
 }

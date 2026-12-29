@@ -2,7 +2,7 @@
 //! (scoped stops and reservations, each repository's open integrations, the repositories that land
 //! by pull request), and the repair of the rowless beads and unwritten claims it asks for.
 
-use deciders::bead_sweep::{self, Bead, Files, Repair, Repaired, Reservation, Stop};
+use deciders::bead_sweep::{self, Bead, Files, Repair, Repaired, Reservation, StackWait, Stop};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -44,7 +44,13 @@ impl Sweep<'_> {
             reserved,
             carried: self.integrations(),
             pr_repos,
-            waits: spira_config::stack_conflict::waits(&self.run_dir),
+            waits: spira_config::stack_conflict::waits(&self.run_dir)
+                .into_iter()
+                .map(|w| StackWait {
+                    text: w.describe(),
+                    parties: w.parties,
+                })
+                .collect(),
         })
         .map_err(|e| e.to_string())
     }
