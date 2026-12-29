@@ -1499,7 +1499,6 @@ dependencies = [
  "libc",
  "lifecycle",
  "mail",
- "reconciler-engine",
  "regex",
  "runtime",
  "serde",
@@ -1523,7 +1522,6 @@ dependencies = [
 name = "incident-pure"
 version = "0.1.0"
 dependencies = [
- "decider",
  "round-codes",
  "serde",
 ]
@@ -4950,7 +4948,6 @@ dependencies = [
  "testenv",
  "testkit",
  "toml",
- "watchtower",
 ]
 
 [[package]]

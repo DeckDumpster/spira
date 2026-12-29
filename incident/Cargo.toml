@@ -15,7 +15,7 @@ path = "tests/alarm_topics.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["decider/integration", "lifecycle/integration", "spira-pub/integration", "bead/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "incident-pure/integration", "spira-provider-sdk/integration"]
+integration = ["decider/integration", "lifecycle/integration", "spira-pub/integration", "bead/integration", "mail/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "incident-pure/integration", "spira-provider-sdk/integration"]
 [dependencies]
 spira-provider-sdk = { path = "../spira-provider-sdk" }
 incident-pure = { path = "../incident-pure" }
@@ -36,7 +36,6 @@ mail = { path = "../mail" }
 # The netlink socket address changes arrive on.
 libc = "0.2"
 runtime = { path = "../runtime" }
-reconciler-engine = { path = "../reconciler-engine" }
 spira-desired-state = { path = "../desired-state" }
 base64 = "0.22"
 ureq = { version = "2", default-features = false, features = ["tls"] }
