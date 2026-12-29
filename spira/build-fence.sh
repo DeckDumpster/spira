@@ -50,9 +50,10 @@
 #
 # It fails CLOSED: cargo runs under the pinned toolchain, and a non-zero exit is a RED
 # certification naming the command's own output, not a suite failure. The one exception is a
-# failure after crates compiled with no compiler error at all (a rustc or its wrapper died):
-# that exits 75, "could not run", and certification judges the tree instead. Cargo's JSON
-# stream decides which, never its text.
+# failure after crates compiled with no compiler error at all (a rustc or its wrapper died),
+# and one whose errors name a file cargo made under the target directory that is not there:
+# those exit 75, "could not run", and certification judges the tree instead. Cargo's JSON
+# stream decides which.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$HERE/.." 2>/dev/null || { printf 'build-fence: cannot reach the tree holding %s\n' "$0" >&2; exit 1; }
@@ -165,6 +166,16 @@ if [ "$rc" -ne 0 ]; then
         exit 1
     fi
     IFS=$'\t' read -r nerr nart <<< "$counts"
+    # A file cargo made and no longer has was taken from the folder, not written by the branch.
+    # What a build script's out_dir lacks may be the branch's own doing, so that stays a red.
+    while IFS= read -r lost; do
+        [ -n "$lost" ] && [ ! -e "$lost" ] || continue
+        printf 'build-fence: could not run: %s is missing from the build folder, so the compile did not judge the tree\n' "$lost" >&2
+        exit 75
+    done <<< "$(jq -rs --arg d "$CARGO_TARGET_DIR/" '[.[] | select(.reason=="build-script-executed") | .out_dir + "/"] as $out
+        | .[] | select(.reason=="compiler-message" and .message.level=="error") | .message | .. | .message? // empty | strings
+        | scan("[^ \n`]+") | sub("[:,;.)]+$"; "") | . as $p
+        | select(startswith($d) and ($out | any(. as $o | $p | startswith($o)) | not))' "$stream")"
     if [ "$nerr" -eq 0 ] && [ "$nart" -ge 1 ]; then
         printf 'build-fence: cargo check failed (rc=%s) after compiling, with no compiler error — the compile did not judge the tree; could not run\n' "$rc" >&2
         exit 75
