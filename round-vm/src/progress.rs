@@ -81,6 +81,18 @@ pub fn tests_in(results_dir: &Path, file: &str) -> Option<u64> {
     counts_of(results_dir, file).map(|(k, _, _)| k as u64)
 }
 
+/// The step the VM script stamped last; a line with no newline is still being written.
+fn step_of(results_dir: &Path) -> Option<String> {
+    let t = fs::read_to_string(results_dir.join(crate::run::PHASE_TIMES)).ok()?;
+    let (whole, _) = t.rsplit_once('\n')?;
+    whole
+        .lines()
+        .last()?
+        .split_whitespace()
+        .next()
+        .map(str::to_string)
+}
+
 pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -463,6 +475,7 @@ impl Progress {
             "round": self.round,
             "pass": self.pass,
             "phase": phase,
+            "step": step_of(results_dir),
             "phase_started": self.phase_started,
             "detail": detail,
             "phases": self.phases.iter().map(|(p, t)| json!({"phase": p, "started": t})).collect::<Vec<_>>(),
@@ -904,6 +917,18 @@ mod tests {
                 heard.last()["phase_started"].as_u64()
             ),
             (Some("unit-build"), Some(1200))
+        );
+        assert_eq!(heard.last()["step"], Value::Null);
+        fs::write(
+            res.join(crate::run::PHASE_TIMES),
+            "build 1 - -\nrelease 2 - -\nima",
+        )
+        .unwrap();
+        p.update(&res);
+        assert_eq!(
+            heard.last()["step"],
+            "release",
+            "a half-written line is not read"
         );
         fs::write(res.join(UNIT_BUILD_FILE), "built\n").unwrap();
         fs::write(res.join("runner.meta"), "build_wall_s=9\n").unwrap();
