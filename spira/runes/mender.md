@@ -152,6 +152,12 @@ Then `work done`.
   `work mender move <spec> <bead> <commit>` (a fast-forward of the tip the round recorded, its
   leftover worktree following); that head is the mended tip. A hand `git` move of another bead's
   branch or worktree is refused.
+- One answer may return some members and mend others: put the fixes on the staying members'
+  branches as above, then answer `return`. It keeps every moved branch outside the members you
+  name and those stacked on them, on the same checks as `mended`, run on a tree without those:
+  from the round's base, merge each member that stays, mends included, and commit. Pass the
+  suites as `--checks`. A missing check refuses the whole answer and records nothing. To return
+  the members and leave the fixes behind, add `--alone`.
 - You may change whatever the fix needs, including gate and fence code. A mend that changes a
   gate, a fence, a test's expectation, or code outside every member's diff is recorded and
   reported by the machine, with how to revert it: send nothing about it and wait for no answer.
