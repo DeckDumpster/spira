@@ -1649,6 +1649,9 @@ pub const LEG_MISSING_OBSERVES: u32 = 2;
 pub const NO_DRIVER: &str = "no-driver";
 pub const ROUND_FLIP_LIMIT: &str = round_codes::ROUND_FLIP_LIMIT;
 pub const ROUND_UNJUDGED: &str = round_codes::ROUND_UNJUDGED;
+/// `queue round certify`'s line for a pass the machine left without a verdict: it is not
+/// attributed, and its identity stays cuttable.
+pub const INFRA_FAULT: &str = "fault=infra-fault";
 /// How many times a round whose VM was lost under its certify is certified again before the
 /// loss is the host's to look at (pace Infra): a lost VM says nothing about the members.
 pub const LOST_VM_RECERTIFIES: u32 = 2;
@@ -4328,6 +4331,9 @@ impl Machine<'_> {
             (State::Certifying, false) if exit == Exit::Code(round_codes::CERTIFY_BUSY) => {
                 self.hold_certify()
             }
+            (State::Certifying, false) if out.lines().any(|l| l == INFRA_FAULT) => {
+                self.certify_faulted(exit, out)
+            }
             (State::Certifying, false) if exit == Exit::Code(round_codes::MENDER_LIVE) => {
                 self.attribute_the_certify()
             }
@@ -4372,8 +4378,8 @@ impl Machine<'_> {
         true
     }
 
-    /// `queue round certify` exited non-zero naming no verdict, no suite and no red output, after
-    /// the round was attributed: it judged nothing, so the round is not red. Its output is kept,
+    /// `queue round certify` said the machine left no verdict, or exited non-zero naming no
+    /// verdict, no suite and no red output after the round was attributed: it judged nothing, so the round is not red. Its output is kept,
     /// the round is left open for the re-drive, and the pace counts an Infra fault, not a pause.
     pub fn certify_faulted(&mut self, exit: Exit, out: &str) {
         let batch = self.rc.batch.clone().unwrap_or_default();

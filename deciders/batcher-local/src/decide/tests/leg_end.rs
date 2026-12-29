@@ -162,6 +162,16 @@ fn an_attribution_that_found_a_setup_fault_certifies_again_and_remembers_no_iden
     assert_eq!(state_of(&parked.carry), State::Idle);
 }
 
+#[test_id(tmf7nb4)]
+#[test]
+fn a_certify_the_machine_left_unjudged_is_not_attributed_and_its_identity_stays_cuttable() {
+    let carry = round_certifying(&["b1"]).carry;
+    let parked = leg_ran(&carry, Exit::Code(round_codes::FAULT), "fault=infra-fault\n");
+    assert_eq!(names(&parked), [KEEP_CERTIFY_OUTPUT]);
+    assert!(rc(&parked.carry).unjudged.is_empty());
+    assert_eq!(state_of(&parked.carry), State::Idle);
+}
+
 #[test_id(t4up4h5)]
 #[test]
 fn a_certify_refused_as_busy_waits_with_no_leg_and_no_act() {
