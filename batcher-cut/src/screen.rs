@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use batcher::core::Member;
-use sift::{Acts, Candidate, FileStore, GitProbe};
+use sift::{Acts, Candidate, FileStore, GitProbe, Ledger};
 use spira_config::process::cfg;
 
 use crate::io::{self, Env, OpenBatch, Repo};
@@ -74,7 +74,45 @@ pub fn sift_repo(
     if pool.is_empty() {
         return Ok(sift::Outcome::default());
     }
-    io::fetch_base(repo).map_err(|e| format!("base not fetched ({e})"))?;
+    let ledger = Ledger::new(&env.run);
+    let candidates: Vec<Candidate> = pool
+        .iter()
+        .filter(|m| only.is_none_or(|ids| ids.contains(&m.id)))
+        .filter(|m| !ledger.stopped(&m.id, &m.tip))
+        .map(|m| Candidate {
+            id: m.id.clone(),
+            tip: m.tip.clone(),
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(sift::Outcome::default());
+    }
+    let sifted = io::sifted_tips(env)?;
+    let record = |faults: &[sift::Fault], cleared: &[String]| {
+        let waiting: Vec<sift::Fault> = faults
+            .iter()
+            .filter(|f| sifted.get(&f.id) != Some(&f.tip))
+            .cloned()
+            .collect();
+        let faults = waiting.as_slice();
+        ledger.record(&repo.name, faults, cleared, None, &mut |id, text| {
+            io::bead_note(env, id, text)
+        })
+    };
+    if let Err(why) = io::fetch_base(repo) {
+        let faults: Vec<sift::Fault> = candidates
+            .iter()
+            .map(|c| sift::Fault {
+                id: c.id.clone(),
+                tip: c.tip.clone(),
+                why: why.clone(),
+            })
+            .collect();
+        if let Err(e) = record(&faults, &[]) {
+            eprintln!("batcher {}: sift: {e}", repo.name);
+        }
+        return Err(format!("base not fetched ({why})"));
+    }
     let work = env.run.join("sift");
     let probe_env = env.clone();
     let probe = GitProbe {
@@ -90,15 +128,10 @@ pub fn sift_repo(
             let env = env.clone();
             move |id| io::bd_show_text(&env, id)
         }),
+        git_name: env.git_name.clone(),
+        git_email: env.git_email.clone(),
+        git_env: Vec::new(),
     };
-    let candidates: Vec<Candidate> = pool
-        .iter()
-        .filter(|m| only.is_none_or(|ids| ids.contains(&m.id)))
-        .map(|m| Candidate {
-            id: m.id.clone(),
-            tip: m.tip.clone(),
-        })
-        .collect();
     let open_round: Vec<Candidate> = open
         .map(|o| {
             o.members
@@ -112,7 +145,7 @@ pub fn sift_repo(
         .unwrap_or_default();
     let mut live = Live {
         env,
-        sifted: io::sifted_tips(env)?,
+        sifted: sifted.clone(),
     };
     let out = sift::screen(
         &probe,
@@ -123,6 +156,14 @@ pub fn sift_repo(
     );
     for e in &out.errors {
         eprintln!("batcher {}: {e}", repo.name);
+    }
+    let cleared: Vec<String> = candidates
+        .iter()
+        .filter(|c| !out.faults.iter().any(|f| f.id == c.id) && ledger.has(&c.id))
+        .map(|c| c.id.clone())
+        .collect();
+    if let Err(e) = record(&out.faults, &cleared) {
+        eprintln!("batcher {}: sift: {e}", repo.name);
     }
     Ok(out)
 }

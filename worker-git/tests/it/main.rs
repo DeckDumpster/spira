@@ -15,7 +15,7 @@ mod pr_track;
 mod publish_fetch;
 mod publish_push;
 mod queue_publish;
-mod sift_fetch;
+mod sift_fault;
 mod sift_pass;
 mod unchanged_member;
 mod watch_skew;

@@ -61,7 +61,9 @@ pub fn observe(e: &Ports, input: &str) -> Result<String, String> {
         reg: &reg,
         wiki: &wiki,
         identity_projects: &projects,
-        work: run.join("sift"),
+        run: run.clone(),
+        git_name: spira_config::process::cfg("SPIRA_GIT_NAME")?,
+        git_email: spira_config::process::cfg("SPIRA_GIT_EMAIL")?,
         refs: e.refs,
         pool,
         now_ms: req.now_ms,
@@ -94,20 +96,54 @@ fn write_of(input: &str, what: &str) -> Result<Write, String> {
     serde_json::from_str(input).map_err(|e| format!("{what}: {e}"))
 }
 
-/// `sift.fetch_base`: the repository's base remote, fetched so the next probe judges against it.
-pub fn fetch_base(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String, String> {
-    let reg = registry(&BTreeMap::new())?;
-    let local = sifts::screened_repos(&reg)
-        .into_iter()
-        .find(|(n, _)| n == input)
-        .map(|(_, l)| l)
-        .ok_or_else(|| format!("{FETCH_BASE}: {input} is not a screened repository"))?;
-    if local {
-        return Err(format!(
-            "{FETCH_BASE}: {input} lands on a local ref and has no remote"
-        ));
-    }
-    sifts::fetch_repo_base(refs, &reg, input, local).map(|()| format!("fetched {input}"))
+/// `sift.fault`: the failed git steps written on their items and, for those now stopped, told to
+/// the Concierge through `send`.
+pub fn fault(
+    e: &Ports,
+    input: &str,
+    deadline_ms: u64,
+    send: &mut dyn FnMut(&str, &str) -> Result<(), String>,
+) -> Result<String, String> {
+    let f: Faults = serde_json::from_str(input).map_err(|e| format!("{FAULT}: {e}"))?;
+    let lc = client(e.lc_socket, deadline_ms);
+    let ledger = sift::Ledger::new(e.run_dir);
+    let faults: Vec<sift::Fault> = f
+        .faults
+        .iter()
+        .map(|x| sift::Fault {
+            id: x.id.clone(),
+            tip: x.tip.clone(),
+            why: x.why.clone(),
+        })
+        .collect();
+    let recorded = ledger.record(
+        &f.repo,
+        &faults,
+        &f.cleared,
+        Some(&f.live),
+        &mut |id, text| sifts::lc_note(&lc, id, text),
+    );
+    let told = ledger.tell(send);
+    recorded.and(told).map(|()| format!("recorded {}", f.repo))
+}
+
+/// The message to the Concierge that Sift has stopped on a failed git step.
+pub fn tell(env: &mail::env::Env, subject: &str, body: &str) -> Result<(), String> {
+    let args = mail::cmds::SendArgs {
+        mailbox: "concierge",
+        from: Some("Sift <sift@spira>"),
+        subject,
+        kind: "note",
+        default: "",
+        class: "",
+        bead: "",
+        urgent: false,
+        digest: false,
+        dry_run: false,
+        requested_by: "",
+    };
+    let bd = mail::bead::BdCli { conn_retries: 1 };
+    mail::cmds::send(&bd, env, &args, body.to_string()).map(drop)
 }
 
 /// `sift.send_back`: the send-back's logs copied into the run directory, then the send-back.

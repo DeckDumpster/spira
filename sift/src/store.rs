@@ -153,7 +153,7 @@ impl Store for FileStore {
     }
 }
 
-fn write_atomic(path: &PathBuf, body: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &PathBuf, body: &str) -> Result<(), String> {
     let dir = path.parent().ok_or("no parent dir")?;
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = path.with_extension("tmp");

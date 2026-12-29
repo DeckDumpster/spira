@@ -2,6 +2,6 @@ stream = "task.sift"
 
 [pools]
 "sift.observe" = "git"
-"sift.fetch_base" = "git"
+"sift.fault" = "store"
 "sift.send_back" = "store"
 "sift.record_pass" = "store"
