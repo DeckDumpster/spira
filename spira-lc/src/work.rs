@@ -13,7 +13,8 @@ use lifecycle::bead::{self, BeadEventKind, HoldKind};
 use lifecycle::reason::HoldCause;
 
 use crate::content_sql;
-use crate::{flag, CANNOT_TELL, REFUSED};
+use crate::{flag, flag_values, CANNOT_TELL, REFUSED};
+use std::collections::HashSet;
 
 pub mod submit_steps;
 
@@ -665,7 +666,7 @@ fn cmd_submit(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             Ok(evidence)
         };
     let build_dir = flag(args, "--build-dir").filter(|d| !d.is_empty());
-    let reverts = flag(args, "--reverts");
+    let reverts = flag_values(args, "--reverts");
     let repo = submit_repo(host, bead_id).ok();
     let checkout = repo.as_deref().and_then(live_checkout);
     let (done, stack) = submit_tip(
@@ -678,7 +679,7 @@ fn cmd_submit(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             },
             known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd(host.clone()), ids),
             call: &|a| crate::plane::call(host, a),
-            reverts: reverts.as_deref(),
+            reverts: &reverts,
         },
         bead_id,
         &tip,
@@ -698,9 +699,8 @@ fn cmd_submit(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             &stack.keys().cloned().collect::<Vec<_>>(),
         )
     });
-    if let (0, Some(landing)) = (done.0, &reverts) {
-        let text =
-            format!("work submit --reverts {landing}: {bead_id} deliberately undoes that landing");
+    if done.0 == 0 && !reverts.is_empty() {
+        let text = revert_note(bead_id, &reverts);
         if let Err(e) = crate::bd::note(host, bead_id, &text) {
             return (
                 done.0,
@@ -753,7 +753,7 @@ pub(crate) fn submit_prepare_verb(host: &Host, args: &[String]) -> (i32, String)
         Ok(None) => return (CANNOT_TELL, format!("submit-prepare: no bead row for {id}")),
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     }
-    let reverts = flag(args, "--reverts");
+    let reverts = flag_values(args, "--reverts");
     let (checkout, repo) = match live_ports(host, id) {
         Ok(p) => p,
         Err(out) => return out.verb_answer(),
@@ -773,7 +773,7 @@ pub(crate) fn submit_prepare_verb(host: &Host, args: &[String]) -> (i32, String)
         },
         known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd(host.clone()), ids),
         call: &|a| crate::plane::call(host, a),
-        reverts: reverts.as_deref(),
+        reverts: &reverts,
     };
     match submit_steps::prepare(&mut ports, id, &tip) {
         Ok(p) => (
@@ -1172,7 +1172,7 @@ struct SubmitPorts<'a> {
     in_flight: &'a dyn Fn(&str) -> bool,
     known: &'a mut spira_config::cite::Lookup<'a>,
     call: &'a dyn Fn(&[String]) -> (i32, String),
-    reverts: Option<&'a str>,
+    reverts: &'a [String],
 }
 
 /// Prepares `tip`, runs `gates` once for the evidence, then applies it under a fresh attempt. A
@@ -1367,7 +1367,7 @@ fn branch_refusal(
     stack: &BranchStack<'_>,
     in_flight: &dyn Fn(&str) -> bool,
     known: &mut spira_config::cite::Lookup<'_>,
-    reverts: Option<&str>,
+    reverts: &[String],
 ) -> Option<(i32, String)> {
     let stack_tips = stack.tips;
     let git = checkout.git.as_ref();
@@ -1449,7 +1449,7 @@ fn put_back_refusal(
     landref: &str,
     base_fq: &str,
     tip: &str,
-    reverts: Option<&str>,
+    reverts: &[String],
 ) -> Option<(i32, String)> {
     let (code, fork) = git(&["merge-base", base_fq, tip]);
     if code != 0 {
@@ -1462,17 +1462,34 @@ fn put_back_refusal(
             format!("cannot tell: git diff of {tip}: {}", changed.trim()),
         ));
     }
-    let named = reverts.and_then(|r| {
-        match git(&["rev-parse", "--verify", "-q", &format!("{r}^{{commit}}")]) {
-            (0, sha) => Some(sha.trim().to_string()),
-            _ => None,
+    let mainline = std::cell::OnceCell::new();
+    // A landing brings in what its merge added to the landing ref; any other commit, only itself,
+    // so a branch's own merge of the landing ref never stands for the landings it pulled in.
+    let brought = |c: &str| -> Vec<String> {
+        let mainline = mainline.get_or_init(|| git(&["rev-list", "--first-parent", base_fq]).1);
+        if mainline.lines().any(|m| m == c) {
+            if let (0, list) = git(&["rev-list", &format!("{c}^1..{c}")]) {
+                return list.lines().map(str::to_string).collect();
+            }
         }
-    });
+        vec![c.to_string()]
+    };
+    let named: HashSet<String> = reverts
+        .iter()
+        .filter_map(
+            |r| match git(&["rev-parse", "--verify", "-q", &format!("{r}^{{commit}}")]) {
+                (0, sha) => Some(brought(sha.trim())),
+                _ => None,
+            },
+        )
+        .flatten()
+        .collect();
     let blob = |rev: &str, path: &str| match git(&["rev-parse", "-q", &format!("{rev}:{path}")]) {
         (0, b) => b.trim().to_string(),
         _ => String::new(),
     };
     let mut offenders = Vec::new();
+    let mut to_name: Vec<String> = Vec::new();
     for path in changed.lines() {
         let held = blob(tip, path);
         if held.is_empty() || held == blob(base_fq, path) {
@@ -1494,10 +1511,17 @@ fn put_back_refusal(
                 (c.to_string(), spira_config::cite::citations(&msg, prefix))
             })
             .collect();
-        let covered = |c: &str, ids: &[String]| {
-            ids.iter().any(|i| i == bead_id) || named.as_deref() == Some(c)
-        };
-        if labels.iter().all(|(c, ids)| covered(c, ids)) {
+        let others: Vec<&str> = labels
+            .iter()
+            .filter(|(_, ids)| !ids.iter().any(|i| i == bead_id))
+            .map(|(c, _)| c.as_str())
+            .collect();
+        for c in &others {
+            if !to_name.iter().any(|n| n == c) {
+                to_name.push(c.to_string());
+            }
+        }
+        if others.iter().all(|c| named.contains(*c)) {
             continue;
         }
         let landings: Vec<String> = labels
@@ -1513,17 +1537,47 @@ fn put_back_refusal(
     if offenders.is_empty() {
         return None;
     }
-    let way = match reverts {
-        Some(r) => format!("--reverts {r} names none of those landings; "),
-        None => String::new(),
+    let way = if reverts.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{} does not name all of those landings; ",
+            reverts_args(reverts)
+        )
     };
+    let inside: HashSet<String> = to_name
+        .iter()
+        .flat_map(|d| brought(d).into_iter().filter(move |c| c != d))
+        .collect();
+    let landings: Vec<String> = to_name
+        .iter()
+        .filter(|c| !inside.contains(*c))
+        .map(|c| c[..c.len().min(10)].to_string())
+        .collect();
     Some((
         REFUSED,
         format!(
-            "refused: {tip} puts back files that landings on {landref} replaced:\n{}\n{way}Rebase onto {landref} (`git rebase {landref}`), keep only your own changes, commit, and run `work submit` again. A deliberate revert names the landing it undoes: `work submit --reverts <landing>`",
-            offenders.join("\n")
+            "refused: {tip} puts back files that landings on {landref} replaced:\n{}\n{way}Rebase onto {landref} (`git rebase {landref}`), keep only your own changes, commit, and run `work submit` again. A deliberate revert names every landing it undoes: `work submit {}`",
+            offenders.join("\n"),
+            reverts_args(&landings)
         ),
     ))
+}
+
+fn revert_note(bead_id: &str, reverts: &[String]) -> String {
+    format!(
+        "work submit {}: {bead_id} deliberately undoes {}",
+        reverts_args(reverts),
+        reverts.join(", ")
+    )
+}
+
+fn reverts_args(commits: &[String]) -> String {
+    commits
+        .iter()
+        .map(|c| format!("--reverts {c}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A tip with a content conflict against the landing ref stays WORKING, so the session that wrote
@@ -6045,7 +6099,7 @@ mod tests {
                 },
                 known: &mut |ids| Ok(ids.to_vec()),
                 call: &|a| self.call(a),
-                reverts: None,
+                reverts: &[],
             };
             let gated = |_: &submit_steps::Preparation| gate.map_or(Ok(Vec::new()), Err);
             submit_tip(ports, SIB_OWN, SUBMITTED_TIP, "dwarf-1", gated).0
@@ -6428,7 +6482,7 @@ mod tests {
             in_flight: &|_| false,
             known: &mut |ids| Ok(ids.to_vec()),
             call: &|a| plane.read(a),
-            reverts: None,
+            reverts: &[],
         };
         let ran = std::cell::Cell::new(0);
         let gates = |prep: &submit_steps::Preparation| {
@@ -7863,6 +7917,13 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("compared)"), "{text}");
+    }
+
+    #[test_id(t3idtt5)]
+    #[test]
+    fn the_note_on_a_revert_names_every_landing_given() {
+        let note = super::revert_note("sp-a", &["1111111".into(), "2222222".into()]);
+        assert!(note.ends_with("undoes 1111111, 2222222"), "{note}");
     }
 
     #[test_id(tq1wvk3)]
