@@ -1,18 +1,19 @@
 # Configuration and releases
 
 This group decides what the harness is on a given machine: which settings it runs with, which build of its
-own code it runs, which systemd units exist, and whether all of that is in order. Six crates share the work.
+own code it runs, which systemd units exist, and whether all of that is in order. Seven crates share the work.
 `spira-config` holds the settings. `release` turns a commit into an immutable directory and switches the
 machine to it. `install` puts units, a database and hooks on a machine. `doctor` and `skew` are the two
 checks an operator or the scheduler runs to see that the result is healthy and current. `repo-contract`
 applies the same idea to the repositories the harness works on: it checks what each one declares.
+`relocate` moves an installation to another machine through its off-box backup.
 
 Everything else in the harness depends on this group for two facts: the value of a configuration key, and
 the path of a program in the release in force.
 
 ## The pieces and their words
 
-A few terms recur across the six crates.
+A few terms recur across the seven crates.
 
 | Term | Meaning |
 |---|---|
@@ -100,6 +101,7 @@ Where `spira.home_repo_ships_release` is `false`, a landing in the Home reposito
 | `skew` | Is the running release current, do units match, and the fence against vendored copies. | [README](../../skew/README.md) |
 | `doctor` | The health report. | [README](../../doctor/README.md) |
 | `repo-contract` | What a worked-on repository must declare, checked and scaffolded. | [README](../../repo-contract/README.md) |
+| `relocate` | `spira-move`: sends what only this machine holds to the off-box backup, and brings an installation up from it on another machine. | [README](../../relocate/README.md) |
 
 ## Files outside the crates that this group reads
 
