@@ -224,11 +224,19 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
             })
         });
         let landref = spira_config::repos::landref(&reg, &name).unwrap_or_default();
-        let base_sha = spira_config::git_refs::sha_of(std::path::Path::new(&dir), &landref)
-            .unwrap_or_else(|| {
-                e.git(&dir, &["rev-parse", &landref], Duration::from_secs(10))
-                    .unwrap_or_default()
-            });
+        // Read in full: a local branch of the same name shadows the short remote one.
+        let base_ref = match spira_config::repos::ref_remote_told(&landref, &dir.to_string_lossy())?
+        {
+            Some(remote) => format!(
+                "refs/remotes/{remote}/{}",
+                spira_config::repos::ref_branch(&landref)
+            ),
+            None => landref,
+        };
+        let base_sha = spira_config::git_refs::sha_of(&dir, &base_ref).unwrap_or_else(|| {
+            e.git(&dir, &["rev-parse", &base_ref], Duration::from_secs(10))
+                .unwrap_or_default()
+        });
         let sealed_base = queue_kv(e, &name, "batch").and_then(|kv| kv.get("base").cloned());
         let mender_ended = asked
             .judgements
@@ -356,7 +364,7 @@ pub fn push(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let dir = root(&reg, &s.repo)?;
     let landref = spira_config::repos::landref(&reg, &s.repo)
         .ok_or_else(|| format!("{}: no land ref", s.repo))?;
-    match spira_config::repos::ref_remote(&landref, Some(&s.repo)) {
+    match spira_config::repos::ref_remote_told(&landref, &dir.to_string_lossy())? {
         Some(remote) => {
             let branch = spira_config::repos::ref_branch(&landref);
             let pushed = moving(

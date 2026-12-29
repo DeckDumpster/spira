@@ -891,28 +891,6 @@ fn pb(s: &str) -> Option<PathBuf> {
     (!s.is_empty()).then(|| PathBuf::from(s))
 }
 
-/// `git -C <repo> remote`, space-joined — matching the bash's own `git -C "$__p" remote
-/// 2>/dev/null | tr '\n' ' '`, which `real.rs`'s callers already split back apart with
-/// `split_whitespace`.
-fn git_remotes(repo: &str) -> Vec<String> {
-    // batch-job: git history or network operation, as long as the repository is large
-    Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .arg("remote")
-        .counted()
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn gate_command(branch: &str, repo: &str, bead: &str, lock_wait: &str) -> Command {
     // FORK-EDGE: machine leg gate.sh
     let mut c = Command::new("gate.sh");
@@ -1123,7 +1101,11 @@ impl Lib for RealLib {
         let publish = spira_config::repos::publish_forge(&reg, &name, &env_map);
         let unpublished = spira_config::repos::publishes_nowhere(&reg, &name, &env_map);
         let publish_mode = spira_config::repos::publish_mode(&reg, &name);
-        let remotes = path.as_deref().map(git_remotes).unwrap_or_default();
+        // With no land ref there is nothing a missing answer could turn into a local branch.
+        let remotes = match (&path, &landref) {
+            (Some(p), Some(_)) => spira_config::repos::git_remotes_told(p)?,
+            _ => Vec::new(),
+        };
         let path = path.map(PathBuf::from);
         let r = RepoCtx {
             mode: LandMode::parse(&reg.land(&name)).unwrap_or(LandMode::Push),

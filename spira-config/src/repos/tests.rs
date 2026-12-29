@@ -1043,7 +1043,10 @@ fn a_remote_listing_git_did_not_answer_is_not_no_remotes() {
         }))
     };
     assert_eq!(listed(0), Ok(vec!["origin".to_string()]));
-    assert_eq!(listed(128 << 8), Ok(Vec::new()));
+    assert_eq!(
+        listed(128 << 8),
+        Err("git remote: exited 128 with no message".into())
+    );
     assert_eq!(listed(9), Err("git remote: was killed by signal 9".into()));
     assert_eq!(
         listed(127 << 8),

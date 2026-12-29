@@ -1925,7 +1925,7 @@ fn green(w: &World, c: &Ctx, b: &Batch, base: &str, out: &str) -> i32 {
     }
     let remote = c.r.ref_remote(base).unwrap_or_default();
     let base_branch = ref_branch(base).to_string();
-    let current = w.git.rev_parse(b.path, base);
+    let current = w.git.rev_parse(b.path, &c.r.read_ref(base));
     if current.as_deref() == Some(b.base_sha.as_str()) {
         return fast_forward(w, c, b, base, &remote, &base_branch);
     }
@@ -1988,7 +1988,7 @@ fn reap_stale_queue_refs(w: &World, c: &Ctx, path: &Path, base: &str) {
         if br.is_empty() || Some(&br) == open_br.as_ref() {
             continue;
         }
-        if w.git.is_ancestor(path, &br, base)
+        if w.git.is_ancestor(path, &br, &c.r.read_ref(base))
             && super::deleting(w, name, &br, || w.git.branch_delete_sanctioned(path, &br))
         {
             w.out(format!("verdict {name}: reaped stale queue ref {br}"));
