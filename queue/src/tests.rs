@@ -324,9 +324,9 @@ impl Git for FGit {
         self.branches.borrow().clone()
     }
     fn worktree_prune(&self, _: &Path) {}
-    fn worktree_add_detached(&self, _: &Path, p: &Path, sha: &str) -> bool {
+    fn worktree_add_detached(&self, _: &Path, p: &Path, sha: &str) -> Result<(), String> {
         if self.add_refused.borrow().as_deref() == Some(sha) {
-            return false;
+            return Err(format!("fatal: invalid reference: {sha}"));
         }
         self.refs
             .borrow_mut()
@@ -335,7 +335,7 @@ impl Git for FGit {
         if self.materialise.get() {
             let _ = std::fs::create_dir_all(p);
         }
-        true
+        Ok(())
     }
     fn worktree_reset(&self, _: &Path, p: &Path, sha: &str) -> Result<(), String> {
         if self.add_refused.borrow().as_deref() == Some(sha) {

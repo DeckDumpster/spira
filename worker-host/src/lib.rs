@@ -32,6 +32,7 @@ pub mod run;
 pub mod sentinel_call;
 pub mod store_unit;
 pub mod unit_usage;
+pub mod waiting;
 pub mod watch_mend;
 pub mod writer_grants;
 

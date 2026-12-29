@@ -443,7 +443,7 @@ fn intake_cmd(env: &config::Env, rest: &[String]) -> Result<(), (u8, String)> {
         .get("SPIRA_SYSTEMCTL_RELOAD")
         .map(|s| s != "0")
         .unwrap_or(true);
-    let sc = RealSystemctl::from_env();
+    let sc = RealSystemctl::from_env().brief();
     match sub.as_str() {
         "install" => {
             let release_root = env

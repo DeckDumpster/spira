@@ -169,10 +169,15 @@ impl RealHook {
         crate::app_jwt::sign(&self.app_id, &self.key_file, now)
     }
 
-    fn call(&self, method: &str, body: Option<&Value>) -> Result<Value, String> {
+    fn call(
+        &self,
+        method: &str,
+        body: Option<&Value>,
+        limit: std::time::Duration,
+    ) -> Result<Value, String> {
         let url = format!("{}/app/hook/config", self.api.trim_end_matches('/'));
         let request = ureq::AgentBuilder::new()
-            .timeout(self.timeout)
+            .timeout(limit)
             .build()
             .request(method, &url)
             .set("Accept", "application/vnd.github+json")
@@ -214,11 +219,11 @@ impl Hook for RealHook {
     }
 
     fn config(&self) -> Result<Value, String> {
-        self.call("GET", None)
+        self.call("GET", None, self.timeout)
     }
 
     fn set(&self, body: &Value) -> Result<(), String> {
-        self.call("PATCH", Some(body)).map(drop)
+        spira_config::outside::within(self.timeout, |t| self.call("PATCH", Some(body), t)).map(drop)
     }
 }
 

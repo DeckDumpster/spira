@@ -629,7 +629,15 @@ impl Git<'_> {
 
     /// `push -q <remote> --delete <branch>`.
     pub fn push_delete(&self, remote: &str, branch: &str) -> bool {
-        self.ok(&["push", "-q", remote, "--delete", branch])
+        spira_config::outside::change("git")
+            .arg("-C")
+            .arg(self.0)
+            .args(["push", "-q", remote, "--delete", branch])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
     }
 
     /// `rev-parse --git-common-dir`, absolute (lib.sh resolves a relative answer against

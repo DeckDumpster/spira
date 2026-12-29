@@ -2,6 +2,7 @@
 extern crate spira_test_id;
 
 mod admit_cli;
+mod base_dirs;
 mod bool_read;
 mod container_backend_cli;
 mod fresh_clone;

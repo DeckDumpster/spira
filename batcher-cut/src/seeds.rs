@@ -3,7 +3,9 @@
 //! means the members caused it and the round is red; failing there too means the mistake is older,
 //! and the round goes on while one job is filed for it.
 
+use spira_config::scratch_tree;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -58,6 +60,136 @@ impl Mistake {
     fn named(&self) -> String {
         format!("{} seed {}: {}", self.scenario, self.seed, self.promise)
     }
+}
+
+const FAILING: &str = "failing run: ";
+
+/// A seeded-run red standing against a round tree: the run to play again, and its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedRed {
+    pub scenario: String,
+    pub seed: u64,
+    pub said: String,
+}
+
+/// The red `file` holds for the tree at `head`.
+pub fn seed_red(file: &Path, head: &str) -> Option<SeedRed> {
+    let text = fs::read_to_string(file).ok()?;
+    let rest = text.strip_prefix(&format!("red {head}\n{FAILING}"))?;
+    let (run, said) = rest.split_once('\n')?;
+    let (scenario, seed) = run.split_once(' ')?;
+    Some(SeedRed {
+        scenario: scenario.to_string(),
+        seed: seed.parse().ok()?,
+        said: said.trim_end().to_string(),
+    })
+}
+
+/// The seed red this attribution of `batch` at `head` is for, and the pass it follows. The certify
+/// leg names the round's own results, where no pass of a red head ever ran; a pass kept elsewhere
+/// ran its suites, and its reds are attributed first.
+pub fn standing(
+    run: &Path,
+    batch: &str,
+    head: &str,
+    after_pass: Option<&Path>,
+) -> (Option<SeedRed>, Option<PathBuf>) {
+    let certified = after_pass.is_none_or(|p| p == io::round_results_dir(run, batch));
+    match seed_red(&verdict_file(run, batch), head).filter(|_| certified) {
+        Some(red) => (Some(red), None),
+        None => (None, after_pass.map(Path::to_path_buf)),
+    }
+}
+
+/// The index of the commit of `chain` that turns the run red. The commit before the chain passes
+/// and its last one fails; anything a probe cannot play leaves it untold.
+pub fn first_failing(
+    chain: &[String],
+    mut play: impl FnMut(&str) -> Played,
+) -> Result<usize, String> {
+    let (mut from, mut to) = (
+        0,
+        chain
+            .len()
+            .checked_sub(1)
+            .ok_or("the round has no commit")?,
+    );
+    while from < to {
+        let mid = from + (to - from) / 2;
+        match play(&chain[mid]) {
+            Played::Passed => from = mid + 1,
+            Played::Failed(_) => to = mid,
+            Played::Unplayed(why) => return Err(format!("{} not played: {why}", chain[mid])),
+        }
+    }
+    Ok(to)
+}
+
+/// The member of `members` (id, tip) whose merge into the round tree turns `red` red.
+pub fn culprit(
+    env: &Env,
+    repo: &Repo,
+    round: &Path,
+    base: &str,
+    red: &SeedRed,
+    members: &[(String, String)],
+) -> Result<Option<String>, String> {
+    let listed = crate::gitport::output(
+        Command::new("git")
+            .arg("-C")
+            .arg(round)
+            .args(["rev-list", "--first-parent", "--reverse", "--parents"])
+            .arg(format!("{base}..HEAD")),
+    )
+    .map_err(|e| format!("git rev-list: {e}"))?;
+    if !listed.status.success() {
+        return Err(format!(
+            "git rev-list: {}",
+            String::from_utf8_lossy(&listed.stderr).trim()
+        ));
+    }
+    let wall = Plan::from_config()?.wall;
+    merger_of(
+        &String::from_utf8_lossy(&listed.stdout),
+        members,
+        |commit| {
+            let mut live = Live::new(env, repo, round, commit, wall);
+            match live.tree(Tree::Base) {
+                Ok(dir) if !scenario_file(&dir, &red.scenario).is_file() => Played::Passed,
+                _ => live.play(Tree::Base, &red.scenario, red.seed),
+            }
+        },
+    )
+}
+
+/// The member whose merge is the first commit `play` fails in `listed` (`rev-list --parents`,
+/// oldest first); `None` when the last one passes.
+fn merger_of(
+    listed: &str,
+    members: &[(String, String)],
+    mut play: impl FnMut(&str) -> Played,
+) -> Result<Option<String>, String> {
+    let commits: Vec<Vec<&str>> = listed.lines().map(|l| l.split(' ').collect()).collect();
+    let chain: Vec<String> = commits.iter().map(|c| c[0].to_string()).collect();
+    match chain.last().map(|head| play(head)) {
+        Some(Played::Passed) => return Ok(None),
+        Some(Played::Unplayed(why)) => return Err(format!("the round tree not played: {why}")),
+        _ => {}
+    }
+    let at = first_failing(&chain, play)?;
+    let merged = commits[at].get(2).copied().unwrap_or_default();
+    members
+        .iter()
+        .find(|(_, tip)| tip == merged)
+        .map(|(id, _)| Some(id.clone()))
+        .ok_or_else(|| format!("the run first fails at {}, no member's merge", chain[at]))
+}
+
+/// The whole message of a failed run, from the line that names its seed to the end.
+fn failure_of(said: &str, seed: u64) -> Option<String> {
+    let at = said.find(&format!("seed {seed}: "))?;
+    let from = said[..at].rfind('\n').map_or(0, |n| n + 1);
+    Some(said[from..].trim_end().to_string())
 }
 
 pub struct Plan {
@@ -122,12 +254,15 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// The red as the verdict file carries it: [`FAILING`]'s line, then the words.
     pub fn red(&self) -> Option<String> {
         (!self.caused.is_empty()).then(|| {
             let named: Vec<String> = self.caused.iter().map(Mistake::named).collect();
             let first = &self.caused[0];
             format!(
-                "seeded runs found what the round's members broke, and the base without them keeps: {} ({})",
+                "{FAILING}{} {}\nseeded runs found what the round's members broke, and the base without them keeps: {} ({})",
+                first.scenario,
+                first.seed,
                 named.join("; "),
                 first.detail
             )
@@ -266,35 +401,30 @@ impl<'a> Live<'a> {
             return Ok(dir.clone());
         }
         let dir = self.env.run.join("sim-base").join(&self.repo.name);
-        let at = dir.display().to_string();
-        let git = |args: &[&str]| {
-            crate::gitport::output(
+        let mut git = |args: &[&OsStr]| {
+            scratch_tree::answer(crate::gitport::output(
                 Command::new("git")
                     .arg("-C")
                     .arg(&self.repo.path)
                     .args(args),
-            )
+            ))
         };
-        let _ = git(&["worktree", "prune"]);
-        let moved = dir.join(".git").exists().then(|| {
-            crate::gitport::output(
+        let _ = git(&["worktree", "prune"].map(OsStr::new));
+        if scratch_tree::half_made(&dir) {
+            scratch_tree::clear_broken(&mut git, &dir)?;
+        }
+        if dir.join(".git").exists() {
+            scratch_tree::answer(crate::gitport::output(
                 Command::new("git")
                     .arg("-C")
                     .arg(&dir)
                     .args(["checkout", "--detach", "--force", self.base]),
-            )
-        });
-        let made = match moved {
-            Some(done) => done,
-            None => git(&["worktree", "add", "--detach", &at, self.base]),
+            ))
+            .map(drop)
+        } else {
+            scratch_tree::add(&mut git, &["--detach"], &dir, self.base)
         }
-        .map_err(|e| e.to_string())?;
-        if !made.status.success() {
-            return Err(format!(
-                "no tree at the base: {}",
-                String::from_utf8_lossy(&made.stderr).trim()
-            ));
-        }
+        .map_err(|why| format!("no tree at the base: {why}"))?;
         self.base_tree = Some(dir.clone());
         Ok(dir)
     }
@@ -357,10 +487,10 @@ impl World for Live<'_> {
             Err(e) => Played::Unplayed(e.to_string()),
             Ok(o) if o.status.success() => Played::Passed,
             Ok(o) if o.status.code() == Some(1) => {
-                let said = String::from_utf8_lossy(&o.stderr).to_string()
-                    + &String::from_utf8_lossy(&o.stdout);
-                match said.lines().find(|l| l.contains(&format!("seed {seed}: "))) {
-                    Some(line) => Played::Failed(line.to_string()),
+                match failure_of(&String::from_utf8_lossy(&o.stderr), seed)
+                    .or_else(|| failure_of(&String::from_utf8_lossy(&o.stdout), seed))
+                {
+                    Some(said) => Played::Failed(said),
                     None => Played::Unplayed("it failed and named no seed".to_string()),
                 }
             }
@@ -617,6 +747,84 @@ mod tests {
         let other = Mistake::from_line("world-a", 9, "seed 9: the goal row is not in its state");
         assert_eq!(other.promise, "run failed");
         assert_ne!(other.key(), m.key());
+    }
+
+    #[test_id(tfqped2)]
+    #[test]
+    fn the_verdict_file_keeps_the_whole_message_of_the_first_failing_run() {
+        let d = dir("whole");
+        let message = "seed 41: a hosted program answered a request with no default of its own:\nbatcher asked w hel.new";
+        let printed = format!("sim: {message}\n");
+        let mut f = Fake::default();
+        f.fails.insert(
+            (Tree::Round, "world-a".into(), 41),
+            failure_of(&printed, 41).expect("the run names its seed"),
+        );
+        let out = step(&plan(4, 3), &Ledger(d.path()), &mut f);
+        let file = d.path().join("r.seeds");
+        std::fs::write(&file, format!("red abc\n{}\n", out.red().unwrap())).unwrap();
+        let red = seed_red(&file, "abc").expect("the file holds the red");
+        assert_eq!((red.scenario.as_str(), red.seed), ("world-a", 41));
+        assert!(red.said.contains("batcher asked w hel.new"), "{}", red.said);
+        assert_eq!(seed_red(&file, "def"), None);
+    }
+
+    #[test_id(t3t4ccs)]
+    #[test]
+    fn the_commit_that_turned_a_run_red_is_found_and_an_unplayable_one_ties_nothing() {
+        let chain: Vec<String> = (0..15).map(|n| format!("c{n}")).collect();
+        for guilty in 0..15 {
+            let at = first_failing(&chain, |c| {
+                if c[1..].parse::<usize>().unwrap() < guilty {
+                    Played::Passed
+                } else {
+                    Played::Failed("seed 1: x".into())
+                }
+            });
+            assert_eq!(at, Ok(guilty));
+        }
+        assert!(first_failing(&chain, |_| Played::Unplayed("no build".into())).is_err());
+    }
+
+    #[test_id(tsmootl)]
+    #[test]
+    fn the_member_named_is_the_one_whose_merge_first_fails_and_the_rounds_own_commit_names_none() {
+        let listed = "m1 base t1\nm2 m1 t2\nfold m2\n";
+        let members = [("sp-a", "t1"), ("sp-b", "t2")].map(|(i, t)| (i.into(), t.into()));
+        let failing_from = |first: &'static str| {
+            let order = ["m1", "m2", "fold"];
+            merger_of(listed, &members, move |c| {
+                let at = |x| order.iter().position(|o| *o == x).unwrap();
+                if at(c) < at(first) {
+                    Played::Passed
+                } else {
+                    Played::Failed("seed 1: x".into())
+                }
+            })
+        };
+        assert_eq!(failing_from("m2"), Ok(Some("sp-b".into())));
+        assert_eq!(failing_from("m1"), Ok(Some("sp-a".into())));
+        assert!(failing_from("fold").is_err());
+        assert_eq!(merger_of(listed, &members, |_| Played::Passed), Ok(None));
+    }
+
+    #[test_id(tlk41jp)]
+    #[test]
+    fn a_seed_red_stands_for_the_certify_leg_and_leaves_a_corpus_passs_reds_to_that_pass() {
+        let d = dir("standing");
+        std::fs::create_dir_all(d.path().join("rounds")).unwrap();
+        std::fs::write(
+            verdict_file(d.path(), "b"),
+            "red abc\nfailing run: world-a 41\nrun failed\n",
+        )
+        .unwrap();
+        let certify = io::round_results_dir(d.path(), "b");
+        let (red, pass) = standing(d.path(), "b", "abc", Some(&certify));
+        assert_eq!((red.map(|r| r.seed), pass), (Some(41), None));
+        let corpus = d.path().join("corpus-results");
+        let followed = standing(d.path(), "b", "abc", Some(&corpus));
+        assert_eq!(followed, (None, Some(corpus.clone())));
+        assert_eq!(standing(d.path(), "b", "def", Some(&certify)).0, None);
     }
 
     #[test_id(tfcppwm)]

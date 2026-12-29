@@ -1025,7 +1025,7 @@ impl<'w, W: World> Trial<'w, W> {
     /// What every command a trial runs in its tree gets, and so what a unit's fingerprint reads:
     /// the gate's compiles and the prebuild's are one environment, or no unit one made is fresh
     /// to the other.
-    fn compile_env(&self, ctx: &Ctx, tmpdir: &Path) -> Vec<(String, String)> {
+    fn compile_env(&self, ctx: &Ctx, tree: &Path, tmpdir: &Path) -> Vec<(String, String)> {
         let e = |k: &str, v: &str| (k.to_string(), v.to_string());
         [
             // Set outright from SPIRA_RELEASE (sp-31gtu): the release's bin/ and spira/, the
@@ -1048,6 +1048,10 @@ impl<'w, W: World> Trial<'w, W> {
         ]
         .into_iter()
         .chain(self.s.build_env.iter().cloned())
+        .chain(spira_config::build::base_dirs(
+            tree,
+            Some(&tree.join("target")),
+        ))
         .collect()
     }
 
@@ -1065,7 +1069,7 @@ impl<'w, W: World> Trial<'w, W> {
         let crates: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
         let test_bins = compose::test_bins_of(&crates, &members);
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
-        let env = self.compile_env(ctx, tmpdir);
+        let env = self.compile_env(ctx, tree, tmpdir);
         let run = |cmd: &str| match w.run_build(tree, &env, timeout, stall, cmd) {
             (0, _) => Ok(()),
             (rc, out) => Err(format!(
@@ -1796,8 +1800,7 @@ impl<'w, W: World> Trial<'w, W> {
             .rev_parse(&repo, &format!("{rev}^{{commit}}"))
             .unwrap_or_default();
         if let Err(e) = self.gate_at(&repo, &tree, &rev, &want) {
-            w.eprint(&e);
-            return v(NOVERDICT, "tree-unidentified", "");
+            return v(NOVERDICT, "tree-unidentified", e);
         }
         mv!(
             self,
@@ -1858,7 +1861,7 @@ impl<'w, W: World> Trial<'w, W> {
         w.eprint(&describe(&comp));
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
 
-        let compiling = self.compile_env(&ctx, &tmpdir);
+        let compiling = self.compile_env(&ctx, &tree, &tmpdir);
         let image_record = Path::new(&self.s.run)
             .join("gate-image")
             .join(format!("{rev}.json"));
@@ -3755,6 +3758,10 @@ impl<'w, W: World> Trial<'w, W> {
             env.push(e("TMPDIR", &t.to_string_lossy()));
         }
         env.extend(self.s.build_env.iter().cloned());
+        env.extend(spira_config::build::base_dirs(
+            &tree,
+            Some(&tree.join("target")),
+        ));
         let cmd = release_bins_command(self.s.jobs.max(1));
         let t0 = w.now();
         let (rc, out) = w.run_gate(&tree, &env, &self.s.timeout, &cmd);

@@ -7,6 +7,7 @@ pub mod dwell;
 pub mod edges;
 pub mod facts;
 pub mod feed;
+pub mod gate_wait;
 pub mod gh_closeout;
 pub mod git_facts;
 mod idle;

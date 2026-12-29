@@ -7,6 +7,7 @@ extern crate spira_test_id;
 use std::collections::BTreeMap;
 
 include!(concat!(env!("OUT_DIR"), "/it_modules.rs"));
+declared_tests!();
 
 /// `reg` with the wake the service composes for `D`'s row, which a delivery of `forge` wakes.
 pub fn woken_by_forge<D: decider::Decider>(

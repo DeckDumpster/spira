@@ -31,7 +31,7 @@
 //!   (`<n>.gate`, naming the bead) for that bead's gate: for [`RESERVATION_HOLDS`] no
 //!   [`lease_for`] takes it and no release cuts or counts it as surplus, after which it is taken only when
 //!   no unreserved one is idle; any take or deletion removes the reservation. A release
-//!   judges every crate changed since that record by unit: a `.fingerprint` unit stamped after the
+//!   judges every crate changed since that record by unit: a unit stamped after the
 //!   newest mtime and ctime of the crate's changed files is kept, any other is removed, and a crate
 //!   left with no kept unit (or with a deleted file) is cleaned, before the new record is written,
 //!   so the record never names bytes the artifacts were not built from. First it removes each
@@ -50,6 +50,7 @@
 pub mod pool;
 mod repoint;
 
+use crate::cargo_layout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -253,10 +254,10 @@ impl Lease {
         if names.is_empty() {
             return false;
         }
-        let mut all = fingerprint_dirs(&self.dir)
+        let mut all = cargo_layout::folder_units(&self.dir)
             .into_iter()
-            .filter(|d| names.iter().any(|n| is_unit_of(d, n)))
-            .all(|d| std::fs::remove_dir_all(d).is_ok());
+            .filter(|u| names.contains(&u.package))
+            .all(|u| std::fs::remove_dir_all(u.discard_dir()).is_ok());
         for f in [BUILT_RECORD, BUILT_STAMP] {
             all &= std::fs::remove_file(self.dir.join(f)).is_ok() || !self.dir.join(f).exists();
         }
@@ -438,8 +439,20 @@ fn read_peaks(path: &Path) -> Result<Option<Peaks>, String> {
 fn leased_count(bases: &[PathBuf], repo: &str) -> usize {
     repo_folders(bases, repo)
         .iter()
-        .filter(|d| matches!(probe(d), Probe::Leased))
+        .filter(|d| is_leased(d))
         .count()
+}
+
+fn is_leased(dir: &Path) -> bool {
+    taken(dir) && !holder_of(dir).is_empty()
+}
+
+/// Whether the folder's lock is held, asked through a read-only open: a watcher of the lock files
+/// hears nothing of the asking.
+fn taken(dir: &Path) -> bool {
+    let mut read = std::fs::OpenOptions::new();
+    read.read(true);
+    try_lock_opened(dir, &read).is_none()
 }
 
 /// What a folder is to a lease. A deletion holds an unnamed lock: that folder is not a build's.
@@ -872,7 +885,7 @@ pub fn held(bases: &[PathBuf]) -> Vec<HeldLease> {
             let leased: Vec<PathBuf> = numbers
                 .iter()
                 .map(|n| repo_dir.join(n.to_string()))
-                .filter(|d| try_lock(d).is_none())
+                .filter(|d| taken(d))
                 .collect();
             for dir in leased {
                 let Ok(bytes) = std::fs::read(side(&dir, "holder")) else {
@@ -1210,10 +1223,13 @@ fn repo_folders(bases: &[PathBuf], repo: &str) -> Vec<PathBuf> {
 
 /// Try the folder's lock without waiting: Some(guard holding it) when it was idle.
 fn try_lock(dir: &Path) -> Option<SlotLock> {
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(side(dir, "lock"))
-        .ok()?;
+    let mut write = std::fs::OpenOptions::new();
+    write.write(true);
+    try_lock_opened(dir, &write)
+}
+
+fn try_lock_opened(dir: &Path, how: &std::fs::OpenOptions) -> Option<SlotLock> {
+    let f = how.open(side(dir, "lock")).ok()?;
     // SAFETY: flock on a descriptor we own; the lock lives as long as the guard.
     (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then(|| SlotLock(f))
 }
@@ -1894,28 +1910,38 @@ fn dirs(p: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Remove each `<profile>/deps` output whose unit hash no `.fingerprint` directory carries: cargo
-/// rebuilds such a unit from nothing, so no build reuses it. Nothing goes unless the whole of
+/// Remove the outputs no fingerprint names, which cargo rebuilds from nothing: each
+/// `<profile>/deps` output whose unit hash no `.fingerprint` directory carries, and each
+/// `build/<package>/<hash>` with no `fingerprint` in it. No `deps` output goes unless the whole of
 /// `.fingerprint` can be listed. Returns the bytes removed.
 fn remove_orphaned(profile: &Path) -> u64 {
+    let mut bytes = 0;
+    let mut remove = |p: &Path| {
+        bytes += crate::build::size_of(p);
+        remove_any(p);
+    };
+    for unit in cargo_layout::split_unit_dirs(profile) {
+        let found = std::fs::symlink_metadata(unit.join("fingerprint"));
+        if found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            remove(&unit);
+        }
+    }
     let listed = std::fs::read_dir(profile.join(".fingerprint")).and_then(|rd| {
         rd.map(|e| e.map(|e| e.file_name()))
             .collect::<std::io::Result<Vec<_>>>()
     });
-    let Ok(listed) = listed else { return 0 };
+    let Ok(listed) = listed else { return bytes };
     let live: BTreeSet<&str> = listed
         .iter()
         .filter_map(|n| unit_hash(n.to_str()?))
         .collect();
-    let mut bytes = 0;
     for p in children(&profile.join("deps")) {
         let stem = p
             .file_name()
             .and_then(|n| n.to_str())
             .and_then(|n| n.split('.').next());
         if stem.and_then(unit_hash).is_some_and(|h| !live.contains(h)) {
-            bytes += crate::build::size_of(&p);
-            remove_any(&p);
+            remove(&p);
         }
     }
     bytes
@@ -1951,10 +1977,24 @@ pub fn trim(dir: &Path, lease_start: SystemTime, now: SystemTime) -> Trimmed {
             .flat_map(|c| children(c))
             .collect();
         t.incremental += remove_untouched(sessions, stale_cut);
-        for sub in ["deps", ".fingerprint", "build"] {
+        for sub in ["deps", ".fingerprint"] {
             t.stale += remove_untouched(children(&profile.join(sub)), stale_cut);
         }
+        // A new-layout package directory is judged unit by unit, not as one entry.
+        let units = cargo_layout::split_unit_dirs(&profile);
+        let packages: BTreeSet<PathBuf> = units
+            .iter()
+            .filter_map(|u| u.parent().map(Path::to_path_buf))
+            .collect();
+        let mut build = children(&profile.join("build"));
+        build.retain(|p| !packages.contains(p));
+        build.extend(units);
+        t.stale += remove_untouched(build, stale_cut);
         t.orphaned += remove_orphaned(&profile);
+        for package in &packages {
+            // Refused while a unit is left in it.
+            let _ = std::fs::remove_dir(package);
+        }
     }
     t
 }
@@ -2491,10 +2531,11 @@ pub fn note_mounted_units(
 ) -> std::io::Result<()> {
     let tree = tree.canonicalize()?;
     let mark = format!("{}\n{}\n", mount.display(), tree.display());
-    for unit in fingerprint_dirs(dir) {
-        let compiled = std::fs::metadata(unit.join("invoked.timestamp")).and_then(|m| m.modified());
+    for unit in cargo_layout::folder_units(dir) {
+        let at = unit.fingerprint.join("invoked.timestamp");
+        let compiled = std::fs::metadata(at).and_then(|m| m.modified());
         if compiled.is_ok_and(|at| at >= began) {
-            std::fs::write(unit.join(COMPILED_AT_MOUNT), &mark)?;
+            std::fs::write(unit.fingerprint.join(COMPILED_AT_MOUNT), &mark)?;
         }
     }
     Ok(())
@@ -2585,7 +2626,7 @@ fn repoint_after_clean(
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let dir = dir.canonicalize().map_err(|e| e.to_string())?;
         let began = began.ok_or("cannot tell when the clean began")?;
-        let units = fingerprint_dirs(&dir);
+        let units = cargo_layout::folder_units(&dir);
         let record = repoint::read_record(&record);
         let removed = repoint::repoint(&root, &dir, &units, &members, record, began)?;
         if aside {
@@ -2705,41 +2746,6 @@ fn members(root: &Path) -> Vec<repoint::Member> {
             })
         })
         .collect()
-}
-
-/// Every `.fingerprint/<unit>` directory of every profile in the folder, with or without a target triple.
-fn fingerprint_dirs(dir: &Path) -> Vec<PathBuf> {
-    let subdirs = |p: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(p)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.path())
-            .collect()
-    };
-    let profiles = subdirs(dir);
-    let nested = profiles.iter().flat_map(|p| subdirs(p));
-    let all: Vec<PathBuf> = profiles.iter().cloned().chain(nested).collect();
-    all.iter()
-        .map(|p| p.join(".fingerprint"))
-        .flat_map(|f| subdirs(&f))
-        .collect()
-}
-
-/// `unit` is `<package>-<hex>`: a fingerprint directory of that package.
-fn is_unit_of(unit: &Path, package: &str) -> bool {
-    let name = unit
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    name.strip_prefix(package)
-        .and_then(|r| r.strip_prefix('-'))
-        .is_some_and(|h| {
-            !h.is_empty()
-                && h.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
 }
 
 #[cfg(test)]
@@ -2888,6 +2894,107 @@ mod tests {
             assert!(f.exists(), "{} must stay", f.display());
         }
         assert!(t.orphaned > 0, "{t:?}");
+    }
+
+    #[test_id(tnl7t3k)]
+    #[test]
+    fn in_cargos_new_layout_the_trim_judges_each_unit_and_drops_one_with_no_fingerprint() {
+        let now = epoch_now();
+        let d = testkit::TempDir::new("bdir-trim-split");
+        let p = d.path().join("debug");
+        let unit = |name: &str, hash: &str| p.join(format!("build/{name}/{hash:0>16}"));
+        let (old, used, sole, bare) = (
+            unit("a", "1"),
+            unit("a", "2"),
+            unit("b", "3"),
+            unit("c", "4"),
+        );
+        for u in [&old, &sole] {
+            touch_from(now, &u.join("fingerprint/dep-lib"), 30 * H, 30 * H);
+        }
+        touch_from(now, &used.join("fingerprint/dep-lib"), H, H);
+        touch_from(now, &bare.join("out/libc.rlib"), H, H);
+        let t = trim(d.path(), now - std::time::Duration::from_secs(5 * H), now);
+        assert!(
+            !old.exists() && used.exists(),
+            "judged by unit, not by package"
+        );
+        assert!(!p.join("build/b").exists(), "an emptied package goes");
+        assert!(!bare.exists() && t.stale > 0 && t.orphaned > 0, "{t:?}");
+    }
+
+    #[test_id(tnl2c8s)]
+    #[test]
+    fn the_clean_drops_new_layout_units_for_changed_bytes_and_another_checkouts_outputs() {
+        let d = testkit::TempDir::new("bdir-clean-split");
+        let (tree, dir) = (d.path().join("tree"), d.path().join("target"));
+        let put = |at: PathBuf, text: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        put(
+            tree.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\", \"b\", \"a-b\"]\n",
+        );
+        for name in ["a", "b", "a-b"] {
+            put(
+                tree.join(name).join("Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+            );
+            put(tree.join(name).join("src/lib.rs"), "");
+        }
+        put(tree.join("shared.txt"), "1");
+        let unit = |name: &str| dir.join(format!("debug/build/{name}/00000000000000{name}0"));
+        let units = || {
+            for name in ["a", "b"] {
+                // Cargo's encoded dep-info naming no file and no variable.
+                std::fs::create_dir_all(unit(name).join("fingerprint")).unwrap();
+                let mut bytes = vec![1, 0, 0, 0, 0xff, 1];
+                bytes.extend([0; 8]);
+                std::fs::write(unit(name).join("fingerprint/dep-lib"), bytes).unwrap();
+                put(
+                    unit(name).join(format!("out/{name}.d")),
+                    &format!("x: {name}/src/lib.rs\n"),
+                );
+                put(unit(name).join("fingerprint/invoked.timestamp"), "");
+            }
+            put(unit("b").join("out/b.d"), "x: b/src/lib.rs shared.txt\n");
+        };
+        let script = testkit::manifest_dir().join("../spira/target-clean.sh");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let run = |release: bool| {
+            clean(&script, &tree, &dir, &path, release, "t", None).unwrap();
+        };
+        let left = || [unit("a").exists(), unit("b").exists()];
+        // a's name is a prefix of this one's.
+        let sibling = dir.join("debug/.fingerprint/a-b-00000000000000ab");
+        let stamp = || {
+            let file = std::fs::File::create(dir.join(BUILT_STAMP)).unwrap();
+            file.set_modified(SystemTime::now()).unwrap();
+        };
+        run(false);
+        units();
+        stamp();
+        // The record now names what b's dep-info names.
+        run(false);
+        units();
+        std::fs::create_dir_all(&sibling).unwrap();
+        stamp();
+        run(false);
+        stamp();
+        assert_eq!(left(), [true, true], "nothing changed");
+        std::fs::write(tree.join("a/src/lib.rs"), "// changed").unwrap();
+        run(false);
+        assert_eq!(left(), [false, true]);
+        assert!(sibling.is_dir(), "cleaning a took a-b's unit");
+        std::fs::write(tree.join("shared.txt"), "2").unwrap();
+        run(false);
+        assert_eq!(left(), [false, false], "named only by b's dep-info");
+        run(true);
+        units();
+        put(unit("a").join("out/liba.rlib"), "elsewhere/a/src/lib.rs");
+        run(true);
+        assert_eq!(left(), [false, true], "another checkout compiled a");
     }
 
     #[test_id(t56sjoh)]

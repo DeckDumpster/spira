@@ -734,6 +734,7 @@ macro_rules! unit_env_words {
         concat!(r#"env -i RUST_TEST_THREADS="#, spira_config::run_test_threads_literal!(), r#" CARGO_BUILD_JOBS="$(nproc)" HOME="$HOME" PATH="$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
         CARGO_HOME="$CARGO_HOME" RUSTC_WRAPPER="${RUSTC_WRAPPER:-}" SCCACHE_IGNORE_SERVER_IO_ERROR=1 SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-}" \
         SCCACHE_WEBDAV_ENDPOINT="${SCCACHE_WEBDAV_ENDPOINT:-}" SCCACHE_WEBDAV_KEY_PREFIX="${SCCACHE_WEBDAV_KEY_PREFIX:-}" \
+        "#, spira_config::base_dirs_words!("$PWD", "${CARGO_TARGET_DIR:-$PWD/target}"), r#" \
         ${SPIRA_TEST_DOCKER_HOST:+SPIRA_TEST_DOCKER_HOST="$SPIRA_TEST_DOCKER_HOST"} \
         ${SPIRA_TEST_DOCKER_BIN:+SPIRA_TEST_DOCKER_BIN="$SPIRA_TEST_DOCKER_BIN"} \
         ${ROUND_TEST_DOCKER_LOCKED:+ROUND_TEST_DOCKER_LOCKED="$ROUND_TEST_DOCKER_LOCKED"} \
@@ -1211,6 +1212,9 @@ export SCCACHE_IGNORE_SERVER_IO_ERROR=1
 export SCCACHE_WEBDAV_ENDPOINT="http://${host_addr}:9431"
 export SCCACHE_WEBDAV_KEY_PREFIX="/"
 export SCCACHE_ERROR_LOG="$HOME/sccache-error.log"
+export "#,
+    spira_config::base_dirs_words!("$HOME/round-work", "$HOME/round-work/target"),
+    r#"
 sccache_mode="with sccache"
 if ! sccache_begin; then
     echo "round-vm: sccache server would not start; building WITHOUT sccache (cold, slower)" >&2
@@ -1252,19 +1256,25 @@ unit_bins() {
 }
 # Cargo rewrites a lost dep-info only on a relink, and testkit cannot judge a binary's age without it.
 drop_unit_binaries_without_dep_info() {
-    local f n=0
-    for f in "$HOME/round-work/target/unittest/deps"/*; do
-        [[ -f $f && -x $f && ${f##*/} =~ -[0-9a-f]{16}$ && ! -e $f.d ]] || continue
+    local f n=0 t="$HOME/round-work/target/unittest"
+    for f in "$t"/deps/* "$t"/build/*/*/out/*; do
+        [[ -f $f && -x $f && ! -e $f.d ]] || continue
+        case "$f" in
+            "$t"/deps/*) [[ ${f##*/} =~ -[0-9a-f]{16}$ ]] || continue ;;
+            # Cargo from 1.100: build/<package>/<hash>/out; a build script's run has no dep-* file.
+            *) [[ ${f##*/} != *.* ]] && compgen -G "${f%/out/*}/fingerprint/dep-*" > /dev/null || continue ;;
+        esac
         rm -f "$f" && n=$((n + 1))
     done
     [ "$n" -eq 0 ] || echo "round-vm: removed ${n} unit-build binaries without dep-info; cargo relinks them" >&2
 }
-# Cargo never deletes a superseded artifact, so deps grows by a generation a round. Keep the files
+# Cargo never deletes a superseded artifact, so the profile grows by a generation a round. Keep the files
 # the build just reported, anything hard-linked to one (a binary is named by its uplifted link,
 # which carries no hash) and the siblings (.d, .rmeta) of every hash so kept; a failed or empty
 # report deletes nothing.
 prune_superseded_unit() {
-    local d="$HOME/round-work/target/unittest/deps" rep="$HOME/round-unit-artifacts.json"
+    local t="$HOME/round-work/target/unittest" rep="$HOME/round-unit-artifacts.json"
+    local d="$t/deps" u file held
     local -A keep_hash=() keep_ino=()
     local f ino size path base n=0 bytes=0 named=0
     if ! { unit_cargo --message-format=json && unit_bins --message-format=json; } > "$rep" 2>/dev/null; then
@@ -1280,20 +1290,32 @@ prune_superseded_unit() {
         if [[ $base =~ -([0-9a-f]{16})(\.|$) ]]; then keep_hash[${BASH_REMATCH[1]}]=1; fi
     done < <(grep -o '"\(filenames\|executable\)":\(\[[^]]*\]\|"[^"]*"\)' "$rep" | grep -o '"/[^"]*"' | tr -d '"')
     rm -f "$rep"
-    if [ "$named" -eq 0 ] || [ ! -d "$d" ]; then
+    if [ "$named" -eq 0 ]; then
         echo "round-vm: unit prune skipped: the build named no files" >&2
         return 0
     fi
     while read -r ino path; do
         [ -n "${keep_ino[$ino]:-}" ] || continue
         if [[ ${path##*/} =~ -([0-9a-f]{16})(\.|$) ]]; then keep_hash[${BASH_REMATCH[1]}]=1; fi
-    done < <(find "$d" -maxdepth 1 -type f -printf '%i %p\n')
+    done < <(find "$d" -maxdepth 1 -type f -printf '%i %p\n' 2>/dev/null)
     while read -r ino size path; do
         base="${path##*/}"
         [[ $base =~ -([0-9a-f]{16})(\.|$) ]] || continue
         [ -z "${keep_hash[${BASH_REMATCH[1]}]:-}" ] && [ -z "${keep_ino[$ino]:-}" ] || continue
         rm -f "$path" && { n=$((n + 1)); bytes=$((bytes + size)); }
-    done < <(find "$d" -maxdepth 1 -type f -printf '%i %s %p\n')
+    done < <(find "$d" -maxdepth 1 -type f -printf '%i %s %p\n' 2>/dev/null)
+    # A new-layout unit goes whole. Build scripts and their runs stay, as they do outside deps.
+    for u in "$t"/build/*/*; do
+        compgen -G "$u/fingerprint/dep-*" > /dev/null && ! compgen -G "$u/fingerprint/dep-build-script-*" > /dev/null || continue
+        [ -z "${keep_hash[${u##*/}]:-}" ] || continue
+        held=""
+        for file in "$u"/out/*; do
+            [ -e "$file" ] && [ -n "${keep_ino[$(stat -c %i "$file")]:-}" ] && held=1
+        done
+        [ -z "$held" ] || continue
+        file="$(find "$u/out" -type f -printf '%s\n' 2>/dev/null | awk '{ n++; b += $1 } END { print n + 0, b + 0 }')"
+        rm -rf "$u" && { n=$((n + ${file% *})); bytes=$((bytes + ${file#* })); }
+    done
     echo "round-vm: unit prune removed ${n} superseded files, ${bytes} bytes" >&2
 }
 write_unit_nextest_config() {
@@ -7916,6 +7938,95 @@ mod tests {
     const H1: &str = "1111111111111111";
     const H2: &str = "2222222222222222";
 
+    #[test_id(tnl4q2e)]
+    #[test]
+    fn in_cargos_new_layout_a_superseded_unit_goes_whole_and_build_scripts_and_named_units_stay() {
+        let d = TempDir::new();
+        let t = d.path().join("round-work/target/unittest");
+        let put = |rel: String| {
+            let at = t.join(&rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, "0123456789").unwrap();
+        };
+        let (h3, h4, h5) = ("3333333333333333", "4444444444444444", "5555555555555555");
+        for (pkg, hash, print, out) in [
+            ("foo", H1, "dep-lib-foo", "libfoo-1.rlib"),
+            ("foo", H2, "dep-lib-foo", "libfoo-2.rlib"),
+            ("tool", h3, "dep-bin-tool", "tool"),
+            ("foo", h4, "dep-build-script-x", "build_script_build"),
+            ("foo", h5, "run-build-script-x", "generated"),
+        ] {
+            put(format!("build/{pkg}/{hash}/fingerprint/{print}"));
+            put(format!("build/{pkg}/{hash}/out/{out}"));
+        }
+        std::fs::hard_link(t.join(format!("build/tool/{h3}/out/tool")), t.join("tool")).unwrap();
+        let listing = format!(
+            "{{\"filenames\":[\"{t}/build/foo/{H2}/out/libfoo-2.rlib\"]}}\n{{\"executable\":\"{t}/tool\"}}\n",
+            t = t.display()
+        );
+        std::fs::write(d.path().join("stub.json"), listing).unwrap();
+        let script = format!("set -euo pipefail\nunit_cargo() {{ cat \"$HOME/stub.json\"; }}\nunit_bins() {{ :; }}\n{}\nprune_superseded_unit\n", script_fn("prune_superseded_unit"));
+        let out = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", testkit::script_path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let left = |pkg: &str, hash: &str| t.join(format!("build/{pkg}/{hash}")).exists();
+        assert_eq!(
+            [
+                left("foo", H1),
+                left("foo", H2),
+                left("tool", h3),
+                left("foo", h4),
+                left("foo", h5)
+            ],
+            [false, true, true, true, true]
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("removed 1 superseded files, 10 bytes"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test_id(tnl9d4m)]
+    #[test]
+    fn in_cargos_new_layout_only_a_compiles_program_without_dep_info_is_dropped() {
+        let d = TempDir::new();
+        let t = d.path().join("round-work/target/unittest/build/p");
+        let out = |hash: &str, print: &str, name: &str| {
+            let unit = t.join(hash);
+            std::fs::create_dir_all(unit.join("fingerprint")).unwrap();
+            std::fs::create_dir_all(unit.join("out")).unwrap();
+            std::fs::write(unit.join("fingerprint").join(print), "").unwrap();
+            testkit::write_exe(unit.join("out").join(name), "x");
+            unit.join("out").join(name)
+        };
+        let lost = out("1111111111111111", "dep-bin-tool", "tool");
+        let described = out("2222222222222222", "dep-test-lib-p", "p-2222222222222222");
+        std::fs::write(described.with_extension("d"), "").unwrap();
+        let scripted = out("3333333333333333", "run-build-script-x", "helper");
+        let script = format!(
+            "set -euo pipefail\n{}\ndrop_unit_binaries_without_dep_info\n",
+            script_fn("drop_unit_binaries_without_dep_info")
+        );
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", testkit::script_path())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(
+            [lost.exists(), described.exists(), scripted.exists()],
+            [false, true, true]
+        );
+    }
+
     #[test_id(t2bb5ga)]
     #[test]
     fn pruning_the_superseded_unit_artifacts_keeps_the_named_library_its_dep_info_and_a_binary_known_by_hard_link(
@@ -12825,7 +12936,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     fn a_copier_whose_outputs_are_all_dead_reads_to_the_end_and_leaves_the_producers_status_alone()
     {
         let home = TempDir::new();
-        let script = format!("{ROUND_COPY_FN}\nhead -c 1000000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" 1</dev/null\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
+        let script = format!("{ROUND_COPY_FN}\nhead -c 200000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" 1</dev/null\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
         let out = bash(&home, &testkit::script_path(), &script);
         assert_eq!(

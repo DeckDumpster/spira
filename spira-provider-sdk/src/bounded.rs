@@ -54,6 +54,7 @@ pub fn bounded_for(program: impl AsRef<OsStr>, secs: &str) -> Bounded {
         stdout: None,
         stderr: None,
         kill_tree: false,
+        join_group: false,
     }
 }
 
@@ -109,6 +110,7 @@ pub struct Bounded {
     stdout: Option<Stdio>,
     stderr: Option<Stdio>,
     kill_tree: bool,
+    join_group: bool,
 }
 
 impl Bounded {
@@ -116,6 +118,20 @@ impl Bounded {
     /// process group; the group kill alone cannot reach them.
     pub fn kill_tree(&mut self) -> &mut Self {
         self.kill_tree = true;
+        self
+    }
+
+    /// Leave the child in this process's group, so a signal to the group (a caller's deadline,
+    /// Ctrl-C) and a terminal prompt reach it; the deadline then kills its descendant tree.
+    pub fn join_group(&mut self) -> &mut Self {
+        self.join_group = true;
+        self.kill_tree = true;
+        self
+    }
+
+    /// Replaces the deadline given at construction.
+    pub fn deadline(&mut self, limit: Duration) -> &mut Self {
+        self.deadline = Ok(Some(limit));
         self
     }
 
@@ -239,7 +255,9 @@ impl Bounded {
         if let Some(s) = default(self.stderr.take(), Stdio::piped) {
             self.cmd.stderr(s);
         }
-        self.cmd.process_group(0);
+        if !self.join_group {
+            self.cmd.process_group(0);
+        }
         count_start(self.cmd.get_program());
         #[allow(
             clippy::disallowed_methods,
@@ -248,7 +266,8 @@ impl Bounded {
         let mut child = self.cmd.spawn()?;
         let expired = Arc::new(AtomicBool::new(false));
         if let Some(limit) = deadline {
-            if let Err(e) = watch(&child, limit, expired.clone(), self.kill_tree) {
+            let how = (self.kill_tree, !self.join_group);
+            if let Err(e) = watch(&child, limit, expired.clone(), how) {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(e);
@@ -260,6 +279,7 @@ impl Bounded {
             stderr: child.stderr.take(),
             child,
             expired,
+            own_group: !self.join_group,
         })
     }
 }
@@ -280,7 +300,12 @@ fn refusal(e: &io::Error, bad_deadline: bool) -> Option<ExitStatus> {
 
 /// One watchdog thread per child: sleeps in `poll` on the child's exit, so it costs nothing
 /// until the deadline, and kills the group if the child is still running then.
-fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -> io::Result<()> {
+fn watch(
+    child: &Child,
+    limit: Duration,
+    expired: Arc<AtomicBool>,
+    (tree, group): (bool, bool),
+) -> io::Result<()> {
     let pid = child.id() as libc::pid_t;
     let ended = crate::exit_fd::exit_fd(child.id())?;
     let end = Instant::now() + limit;
@@ -305,7 +330,7 @@ fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -
             }
             if Instant::now() >= end || n < 0 {
                 expired.store(true, Ordering::SeqCst);
-                expire(pid, tree);
+                expire(pid, tree, group);
                 return;
             }
         })?;
@@ -313,11 +338,21 @@ fn watch(child: &Child, limit: Duration, expired: Arc<AtomicBool>, tree: bool) -
 }
 
 // Descendants first: they are found through their parent, which the group kill takes away.
-fn expire(pid: libc::pid_t, tree: bool) {
+fn expire(pid: libc::pid_t, tree: bool, group: bool) {
     if tree {
         kill_descendants(pid as u32);
     }
-    let _ = crate::process::kill_group(pid);
+    end(pid, group);
+}
+
+/// The child's group when it leads one; itself when it shares the caller's.
+fn end(pid: libc::pid_t, group: bool) {
+    if group {
+        let _ = crate::process::kill_group(pid);
+    } else {
+        // SAFETY: a signal to one process.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -390,6 +425,7 @@ pub struct BoundedChild {
     pub stderr: Option<ChildStderr>,
     child: Child,
     expired: Arc<AtomicBool>,
+    own_group: bool,
 }
 
 impl BoundedChild {
@@ -398,13 +434,16 @@ impl BoundedChild {
     }
 
     pub fn kill(&mut self) -> io::Result<()> {
-        crate::process::kill_group(self.child.id() as libc::pid_t)
+        match self.own_group {
+            true => crate::process::kill_group(self.child.id() as libc::pid_t),
+            false => self.child.kill(),
+        }
     }
 
     /// SIGKILL every descendant, then the process group: what [`Bounded::kill_tree`] does at a
     /// deadline, for a caller that ends one itself. Call it before `wait`, while the pid is ours.
     pub fn kill_tree(&mut self) {
-        expire(self.child.id() as libc::pid_t, true);
+        expire(self.child.id() as libc::pid_t, true, self.own_group);
     }
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {

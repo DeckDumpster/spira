@@ -12,6 +12,8 @@
     "reconciler.forge.rerun"
   ],
   "default_answers": {
+    "reconciler.queue.eject": "{}",
+    "reconciler.forge.rerun": "{}",
     "ancestry.read": "{}",
     "merges.read": "{}",
     "stranded.read": "{}",

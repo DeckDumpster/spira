@@ -5,6 +5,8 @@
 //! The only failure is a capture that produced no file.
 
 use spira_config::bounded::Counted as _;
+use spira_config::scratch_tree;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -444,15 +446,14 @@ pub fn main(
     rc
 }
 
-fn worktree_add(repo: &Path, tree: &Path, sha: &str) -> bool {
-    // batch-job: a checkout takes as long as the tree is large
-    let mut c = Command::new("git");
-    c.arg("-C")
-        .arg(repo)
-        .args(["worktree", "add", "-q", "--detach"])
-        .arg(tree)
-        .arg(sha);
-    c.counted().status().is_ok_and(|s| s.success())
+fn worktree_add(repo: &Path, tree: &Path, sha: &str) -> Result<(), String> {
+    let mut git = |args: &[&OsStr]| {
+        // batch-job: a checkout takes as long as the tree is large
+        let mut c = Command::new("git");
+        c.arg("-C").arg(repo).args(args);
+        scratch_tree::answer(c.counted().output())
+    };
+    scratch_tree::add(&mut git, &["-q", "--detach"], tree, sha)
 }
 
 fn worktree_remove(repo: &Path, tree: &Path) {
@@ -714,12 +715,13 @@ pub fn with_worktree<T>(
     sha: &str,
     with: impl FnOnce(&Path) -> T,
 ) -> Result<T, String> {
-    let added = std::fs::create_dir_all(tree.parent().unwrap_or(tree)).is_ok()
-        && worktree_add(repo, tree, sha);
-    let out = added.then(|| with(tree));
+    let added = std::fs::create_dir_all(tree.parent().unwrap_or(tree))
+        .map_err(|e| e.to_string())
+        .and_then(|()| worktree_add(repo, tree, sha));
+    let out = added.map(|()| with(tree));
     worktree_remove(repo, tree);
     let _ = std::fs::remove_dir_all(tree);
-    out.ok_or_else(|| format!("shots: cannot check out {sha}"))
+    out.map_err(|why| format!("shots: cannot check out {sha}: {why}"))
 }
 
 fn as_viewports(widths: &[u32]) -> Vec<String> {

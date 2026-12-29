@@ -125,7 +125,7 @@ pub fn pr_create(
     if pre.code != 0 {
         return pre;
     }
-    let r = gh.call_merged(
+    let r = gh.change_merged(
         Some(repo),
         &[
             "pr",
@@ -512,10 +512,9 @@ pub fn pr_automerge(gh: &dyn Gh, repo: &Path, selector: &str, method: &str) -> O
     if !requires_a_check(gh, repo, &base) {
         return unprotected(repo, Some(&base));
     }
-    if !gh
-        .call(Some(repo), &["pr", "merge", "--auto", flag, selector])
-        .ok()
-    {
+    let armed = gh.change(Some(repo), &["pr", "merge", "--auto", flag, selector]);
+    if !armed.ok() {
+        timed_out("pr merge", &armed);
         return fail(vec![]);
     }
     match view("autoMergeRequest,state") {
@@ -1908,8 +1907,8 @@ fn last_log_stamp(log: &str) -> u64 {
 // ── run-cancel / workflow-rerun / pr-close / pr-comment / dispatch ─────────────────────────
 
 pub fn run_cancel(gh: &dyn Gh, repo: &Path, run_id: &str) -> Out {
-    let r = gh.call(Some(repo), &["run", "cancel", run_id]);
-    ok(passthrough(&r))
+    let r = gh.change(Some(repo), &["run", "cancel", run_id]);
+    timed_out("run cancel", &r).unwrap_or_else(|| ok(passthrough(&r)))
 }
 
 /// Escalation once `run-cancel` did not take. Force-cancel abandons the job graph, so the
@@ -1948,7 +1947,7 @@ pub fn force_cancel(gh: &dyn Gh, repo: &Path, run_id: &str) -> Out {
     } else {
         warn!("forge: force-cancel: run {run_id} provisioned runner(s) - destroy explicitly, do not wait for the reaper:\n{}", labels.join("\n"));
     }
-    let r = gh.call(
+    let r = gh.change(
         Some(repo),
         &[
             "api",
@@ -1957,6 +1956,7 @@ pub fn force_cancel(gh: &dyn Gh, repo: &Path, run_id: &str) -> Out {
             &format!("repos/{{owner}}/{{repo}}/actions/runs/{run_id}/force-cancel"),
         ],
     );
+    timed_out("force-cancel", &r);
     Out {
         code: r.code,
         lines: passthrough(&r),
@@ -2064,7 +2064,8 @@ pub fn workflow_rerun_as(
     };
     let status = read_status();
     if status == "in_progress" || status == "queued" {
-        let _ = gh.call(Some(repo), &["run", "cancel", run_id]);
+        let cancel = gh.change(Some(repo), &["run", "cancel", run_id]);
+        timed_out("run cancel", &cancel);
         if let Some(limit) = wait_cancel {
             let mut waited = 0;
             let mut now = read_status();
@@ -2082,7 +2083,8 @@ pub fn workflow_rerun_as(
             }
         }
     }
-    let r = gh.call(Some(repo), &["run", "rerun", run_id]);
+    let r = gh.change(Some(repo), &["run", "rerun", run_id]);
+    timed_out("run rerun", &r);
     Out {
         code: r.code,
         lines: passthrough(&r),
@@ -2090,13 +2092,14 @@ pub fn workflow_rerun_as(
 }
 
 pub fn pr_close(gh: &dyn Gh, repo: &Path, pr_n: &str) -> Out {
-    let r = gh.call(Some(repo), &["pr", "close", pr_n]);
-    ok(passthrough(&r))
+    let r = gh.change(Some(repo), &["pr", "close", pr_n]);
+    timed_out("pr close", &r).unwrap_or_else(|| ok(passthrough(&r)))
 }
 
 pub fn pr_comment(gh: &dyn Gh, repo: &Path, pr_n: &str, body: &str) -> Out {
     // Merged, so a refusal carries gh's own words.
-    let r = gh.call_merged(Some(repo), &["pr", "comment", pr_n, "--body", body], None);
+    let r = gh.change_merged(Some(repo), &["pr", "comment", pr_n, "--body", body], None);
+    timed_out("pr comment", &r);
     Out {
         code: r.code,
         lines: passthrough(&r),
@@ -2108,7 +2111,7 @@ pub fn dispatch(gh: &dyn Gh, repo: &Path, workflow: &str, ref_: &str, suites: &s
         warn!("forge: dispatch: ref required");
         return fail(vec![]);
     }
-    let r = gh.call(
+    let r = gh.change(
         Some(repo),
         &[
             "workflow",
@@ -2120,10 +2123,22 @@ pub fn dispatch(gh: &dyn Gh, repo: &Path, workflow: &str, ref_: &str, suites: &s
             &format!("suites={suites}"),
         ],
     );
+    timed_out("dispatch", &r);
     Out {
         code: r.code,
         lines: passthrough(&r),
     }
+}
+
+/// A write the door killed, said and failed: some verbs otherwise answer 0 whatever gh did.
+fn timed_out(what: &str, r: &GhOut) -> Option<Out> {
+    (r.code == spira_config::bounded::EXIT_DEADLINE).then(|| {
+        warn!("forge: {what}: gh was killed at its time limit; the change may or may not have been made");
+        Out {
+            code: r.code,
+            lines: vec![],
+        }
+    })
 }
 
 fn passthrough(r: &GhOut) -> Vec<String> {
@@ -2143,7 +2158,7 @@ pub fn variable_set(gh: &dyn Gh, repo: &Path, name: &str, value: &[u8]) -> Out {
         warn!("forge: variable-set: name and a value on stdin are required");
         return fail(vec![]);
     }
-    let r = gh.call_merged(Some(repo), &["variable", "set", name], Some(value));
+    let r = gh.change_merged(Some(repo), &["variable", "set", name], Some(value));
     if !r.ok() {
         warn!(
             "forge: variable-set {name}: gh exited {}: {}",
@@ -2180,7 +2195,7 @@ pub fn branch_protect(gh: &dyn Gh, repo: &Path, base: &str, checks: &[&str], app
     let body = format!(
         r#"{{"required_status_checks":{{"strict":false,"checks":[{checks}]}},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"allow_force_pushes":false,"allow_deletions":false,"block_creations":false}}"#
     );
-    let r = gh.call_merged(
+    let r = gh.change_merged(
         Some(repo),
         &[
             "api",
@@ -2192,7 +2207,7 @@ pub fn branch_protect(gh: &dyn Gh, repo: &Path, base: &str, checks: &[&str], app
         ],
         Some(body.as_bytes()),
     );
-    ok(passthrough(&r))
+    timed_out("branch-protect", &r).unwrap_or_else(|| ok(passthrough(&r)))
 }
 
 pub fn branch_protection_status(gh: &dyn Gh, repo: &Path, base: &str) -> Out {

@@ -2656,10 +2656,10 @@ fn open_with_steps(
     if let Some(p) = wt.parent() {
         let _ = fs::create_dir_all(p);
     }
-    if !w.git.worktree_add_detached(&path, &wt, &base_sha) {
+    if let Err(why) = w.git.worktree_add_detached(&path, &wt, &base_sha) {
         steps.lap("worktree");
         w.err(format!(
-            "queue {label}: cannot create the round worktree {}",
+            "queue {label}: cannot create the round worktree {}: {why}",
             wt.display()
         ));
         return FAIL;

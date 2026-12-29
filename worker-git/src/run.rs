@@ -389,6 +389,7 @@ pub(crate) mod tests {
                 Ok(())
             }),
             bead_state: Box::new(|_| Ok(None)),
+            gate_wait: Box::new(|_| Ok(())),
             vm_config: Box::new(|| Err("no VM pool is configured here".into())),
             batcher_env: Box::new(|| Ok(batcher_cut::io::lifecycle_tests_env(Path::new(".")))),
             find_repo: Box::new(|_, name| {
@@ -795,8 +796,14 @@ pub(crate) mod tests {
         let job = Job::new(REPO, "feature", "sp-red", "abc123", true).with_priority(1);
         let q = GateQueue::new(dir);
         assert!(q.enqueue(&job).unwrap());
+        let waits: Said = Arc::default();
         for (state, queued) in [("SUBMITTED", vec![job.clone()]), ("REWORK", vec![])] {
-            let env = in_state(env(dir, &said), state);
+            let mut env = in_state(env(dir, &said), state);
+            let waits = waits.clone();
+            env.gate_wait = Box::new(move |args| {
+                waits.lock().unwrap().push(args.join(" "));
+                Ok(())
+            });
             run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
             run(&env, gate_worker::COMPLETE, &ended(dir, &job, 75, out)).unwrap();
             assert_eq!(q.peek_done(REPO, "feature", "abc123"), None, "{state}");
@@ -804,6 +811,8 @@ pub(crate) mod tests {
             assert!(names(&dir.join("gate-worker/claimed/0")).is_empty());
         }
         assert!(!said.lock().unwrap().iter().any(|s| s.starts_with("hold ")));
+        let ran = ["started sp-red", "gave-way sp-red abc123 app"];
+        assert_eq!(*waits.lock().unwrap(), [ran, ran].concat());
 
         assert!(run(
             &in_state(env(dir, &said), "SUBMITTED"),
