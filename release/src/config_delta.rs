@@ -21,8 +21,8 @@ pub use spira_config::config_delta::{
     complete, load, scratch_dir, staged_for_tree, Delta, DELTA_PATH,
 };
 use spira_config::config_delta::{
-    completion, converge, get, is_spira_key, key_path, read_layers, releases_of, remove, set, stage_tree_delta,
-    REGISTRY_DIRS,
+    completion, converge, get, is_spira_key, key_path, read_layers, releases_of, remove, set,
+    stage_tree_delta, REGISTRY_DIRS,
 };
 
 type Table = Map<String, Value>;
