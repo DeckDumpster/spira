@@ -131,6 +131,7 @@ metrics_grafana_addr  = <ip:port, never a wildcard>
 container_backend     = <podman or docker; docker also needs docker_host>
 ```
 
+- No outside monitor or escalation address is asked for.
 - Use absolute paths; no `~` or `$HOME`.
 - `home_repo` becomes the `repo:` label. `home_repo_land` is `push`, `pr` or `queue.local`;
   `push` is the simplest proof. `home_repo_base` is the ref work lands on.
