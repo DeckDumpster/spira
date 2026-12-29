@@ -85,6 +85,13 @@ start. Besides programs it checks the configuration, the stores, the compilation
 directories sit on disk, the installed units, the cockpit and the git hooks; the full list is in the
 [doctor document](../doctor/README.md). The installer runs it for you as its first phase.
 
+Some things must be there before anything is claimed: every required setting, a `gh` sign-in that may
+open a pull request in each registered GitHub repository, a sandbox that starts, the landing-test image,
+and each root on the disk `[disk]` declares for it. The preflight and every `world start` refuse on a
+lack and name its command; `doctor --needs` lists them alone ([machine needs](../doctor/README.md#machine-needs)).
+A new `spira.toml` leaves some required settings empty, such as `spira.reaplog` and
+`spira.cr_findings_dir`; give them in the answers file or set them when the preflight names them.
+
 ### On a Mac
 
 `unitctl`, released under the names `systemctl`, `systemd-run` and `systemd-notify`, reads the same unit files

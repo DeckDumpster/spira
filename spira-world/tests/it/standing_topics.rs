@@ -19,6 +19,8 @@ impl Rig {
         let d = TempDir::new(name);
         std::fs::create_dir_all(d.path().join("run")).unwrap();
         testkit::write_exe(d.path().join("systemctl"), "#!/bin/sh\nexit 0\n");
+        std::fs::create_dir_all(d.path().join("release/bin")).unwrap();
+        testkit::write_exe(d.path().join("release/bin/doctor"), "#!/bin/sh\nexit 0\n");
         Rig {
             d,
             broker: Broker::up(),
@@ -63,6 +65,7 @@ impl Rig {
                 spira_config::resolve::locate_home_for_process().unwrap(),
             )
             .env("SPIRA_SYSTEMCTL", d.join("systemctl"))
+            .env("SPIRA_RELEASE", d.join("release"))
             .args(args)
             .output()
             .unwrap();
@@ -94,6 +97,23 @@ impl Rig {
     fn stops(&self) -> Vec<String> {
         self.held("stop/#").into_keys().collect()
     }
+}
+
+#[test_id(t98aonc)]
+#[test]
+fn start_is_refused_and_the_world_stays_halted_while_the_machine_lacks_something() {
+    let r = Rig::new("start-lacking");
+    r.world(&["stop", "--why", "moved"]);
+    testkit::write_exe(
+        r.d.path().join("release/bin/doctor"),
+        "#!/bin/sh\necho \"  FAIL  lacking $1\"\nexit 1\n",
+    );
+    let (v, said) = r.world(&["start"]);
+    assert_eq!(v["state"].as_str(), Some("halted"), "{said}");
+    assert!(
+        said.contains("lacking --needs") && said.contains("REFUSING to start"),
+        "{said}"
+    );
 }
 
 #[test_id(tevfda1)]

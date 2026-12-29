@@ -132,6 +132,7 @@ pub mod round_reads;
 pub mod round_step;
 pub mod rune_file;
 pub mod runes;
+pub mod sandbox_probe;
 pub mod scheduler_link;
 pub mod scoped_stop;
 pub mod scratch;
@@ -627,6 +628,10 @@ pub struct SpiraToml {
     pub launch_profile: BTreeMap<String, LaunchProfileSection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub publish: BTreeMap<String, PublishSection>,
+    /// `[disk]`: root name to where it must land, a mount point or `memory`
+    /// (comma-separated when a root has several directories). `doctor --needs` judges it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub disk: BTreeMap<String, String>,
     /// Enum-valued keys whose value this release does not know (a newer release wrote it),
     /// dropped from the document and kept here by dotted path. A reader that needs the key
     /// refuses through [`repo_gate_mode`] and its like; every other reader never notices.
