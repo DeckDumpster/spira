@@ -34,8 +34,10 @@ landing-pass = { path = "../landing-pass" }
 hel = { path = "../hel" }
 spira-pub = { path = "../spira-pub" }
 pressure-topic = { path = "../pressure-topic" }
-spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
 
 [lib]
 name = "watchtower"

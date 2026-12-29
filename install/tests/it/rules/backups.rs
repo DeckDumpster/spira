@@ -72,7 +72,7 @@ fn told(set: &Set, back: u64, series: &str, age: Option<u64>, store: &str, bound
 fn backups(d: &Drill) {
     let beads = [("store", "beads")];
     for (uid, series, bound, runbook) in [
-        (STALE, OK_AT, 50400, RUNBOOK),
+        (STALE, OK_AT, 3600, RUNBOOK),
         (DRILL_STALE, DRILL_AT, DRILL_BOUND, DRILL_RUNBOOK),
     ] {
         for age in [Some(bound + 1), None] {
@@ -123,12 +123,12 @@ fn backups(d: &Drill) {
         .quiet(MISSING, "loaded less than an hour ago");
     for series in [OK_AT, DRILL_AT] {
         let set = d.set();
-        told(&set, 60, series, Some(60), "beads", 50400);
+        told(&set, 60, series, Some(60), "beads", 3600);
         set.fires(MISSING, &missing, RUNBOOK);
     }
     let set = d.set();
-    told(&set, 60, OK_AT, Some(60), "beads", 50400);
-    told(&set, 60, DRILL_AT, Some(60), "beads", 50400);
+    told(&set, 60, OK_AT, Some(60), "beads", 3600);
+    told(&set, 60, DRILL_AT, Some(60), "beads", 3600);
     set.quiet(MISSING, "both series answer");
 
     let page = d.set().missing_page(MISSING);

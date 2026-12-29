@@ -196,6 +196,7 @@ fn when_neither_side_can_be_cut_the_refusal_offers_the_recut() {
     assert!(why.contains("batcher recut"), "{why}");
     let mut repo = pool();
     repo.recuts = vec![batcher_pure::pace::Recut {
+        members: Vec::new(),
         batch: "B1".into(),
         by: "concierge".into(),
         reason: "host fixed".into(),
@@ -281,12 +282,13 @@ fn a_new_tip_readmits_the_member() {
 
 #[test_id(tx0ite3)]
 #[test]
-fn a_green_round_at_the_tip_readmits_the_member() {
+fn a_green_round_at_the_tip_lifts_the_mark_and_cuts_the_member_alone_until_it_lands() {
     let free = observed(&free_turn(&["a"]), on("base0", &["a", "c"]));
     let solo = observed(&landed(&free, "B2"), on("base1", &["a"]));
     let kept = green_unlanded(&solo, "B3");
+    assert!(rc(&kept).owing.is_empty());
     let d = observed(&kept, on("base1", &["a", "b"]));
-    assert_eq!(cut_of(&d), ["a", "b"]);
+    assert_eq!(cut_of(&d), ["a"]);
 }
 
 #[test_id(ty9363r)]

@@ -25,7 +25,7 @@ pub fn path(queue_dir: &Path, repo: &str) -> PathBuf {
 }
 
 fn alive(pid: u32) -> bool {
-    Path::new(&format!("{}/{pid}", system_paths::PROC)).exists()
+    crate::proc_table::exists(pid)
 }
 
 fn read(p: &Path) -> Option<CutHold> {

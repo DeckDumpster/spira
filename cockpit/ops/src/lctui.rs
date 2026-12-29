@@ -13,7 +13,8 @@
 
 #[cfg(test)]
 use crate::lcview::TEAL;
-use crate::lcview::{ask_tag, cut, repo_tag, AccountUsage, FullAt, UsageWindow, View};
+use crate::lcview::{ask_tag, cut, repo_tag, wrap, AccountUsage, FullAt, Item, UsageWindow, View};
+use spira_store::asks::{without_rulings, Lookup};
 use std::collections::{HashMap, HashSet};
 
 const B: &str = "\x1b[1m";
@@ -483,6 +484,9 @@ fn account_clause(a: &AccountUsage, now: i64, show_kind: bool, tight: u8) -> Str
             });
         }
     }
+    if tight == 0 && !a.costs.is_empty() {
+        parts.push(format!("{D}{}{R}", a.costs));
+    }
     let ago = if tight >= 3 { "" } else { " ago" };
     if a.failed {
         parts.push(format!("{RED}read failed{R}"));
@@ -501,7 +505,7 @@ const WAITING_SHOWN: usize = 5;
 
 /// WAITING ON YOU: every open ask addressed to the operator, oldest first, above everything else
 /// and never absent: an unreadable store is `?` with its error, not 0.
-fn waiting_node(v: &View) -> Node {
+fn waiting_node(v: &View, wrap_at: usize) -> Node {
     let head = |n: &str, tail: &str| format!("{YEL}{B}WAITING ON YOU{R} {B}{n}{R}{tail}");
     if let Some(e) = &v.decide_error {
         return Node::new("decide", head("?", &format!(" {RED}{}{R}", cut(e, 90))));
@@ -535,7 +539,7 @@ fn waiting_node(v: &View) -> Node {
                         Some(_) if i.repo.is_empty() => format!("{D}[no repo]{R} "),
                         _ => ask_tag(i),
                     },
-                    i.title,
+                    without_rulings(&i.title),
                     if i.note.is_empty() {
                         String::new()
                     } else {
@@ -543,6 +547,7 @@ fn waiting_node(v: &View) -> Node {
                     }
                 ),
             )
+            .kids(law_nodes(i, wrap_at))
         })
         .collect();
     let more = v.decide.len() - kids.len();
@@ -550,6 +555,36 @@ fn waiting_node(v: &View) -> Node {
         kids.push(Node::new("decide/more", format!("{D}+{more} more{R}")));
     }
     Node::new("decide", head(&v.decide.len().to_string(), "")).kids(kids)
+}
+
+/// The rulings found for a question, on lines of its own so no title can push them off.
+fn law_nodes(i: &Item, wrap_at: usize) -> Vec<Node> {
+    let Some(law) = &i.law else {
+        return Vec::new();
+    };
+    let said = match law {
+        Lookup::Found(slugs) => {
+            let first = |n: usize| {
+                let more = match slugs.len() - n {
+                    0 => String::new(),
+                    left => format!(" (+{left} more)"),
+                };
+                format!("law: {}{more}", slugs[..n].join(", "))
+            };
+            (2..=slugs.len())
+                .rev()
+                .map(first)
+                .find(|l| l.chars().count() <= wrap_at)
+                .unwrap_or_else(|| first(1))
+        }
+        Lookup::NoneFound => "law: none found".into(),
+        Lookup::Failed => "law: lookup failed".into(),
+    };
+    wrap(&said, wrap_at)
+        .into_iter()
+        .enumerate()
+        .map(|(n, l)| Node::new(format!("decide/{}/law{n}", i.id), format!("{D}{l}{R}")))
+        .collect()
 }
 
 /// DUTIES: the open duties agents owe, and the oldest overdue one by id, owner and text; an
@@ -586,7 +621,7 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
     let mut out = Vec::new();
 
     out.push(capacity_node(v));
-    out.push(waiting_node(v));
+    out.push(waiting_node(v, wrap_at));
     out.push(duties_node(v));
     out.extend(v.programs.lines.iter().map(|l| {
         Node::new(
@@ -1095,7 +1130,24 @@ fn tree_at(v: &View, wrap_at: usize) -> Vec<Node> {
         Node::new("recent", format!("{B}RECENT{R} {D}last transitions{R}"))
             .kids(ranked(recent, &[(3, R_RECENT_SOME), (0, R_RECENT_ALL)])),
     );
+    out.push(cost_node(v));
     out
+}
+
+/// COST: Spira's own use beside the sessions', tests' and builds'.
+fn cost_node(v: &View) -> Node {
+    let kids = v
+        .cost
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| Node::new(format!("cost/{i}"), l.clone()))
+        .collect();
+    Node::new(
+        "cost",
+        format!("{B}COST{R}{}  {D}{}{R}", no_repo(v), v.cost.head),
+    )
+    .kids(kids)
 }
 
 /// REPOSITORIES: each registered repository's open items and landings; choosing a row narrows the
@@ -1991,7 +2043,7 @@ apply();setInterval(tick,POLL_MS);";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lcview::{Item, RoundMember, RoundView, SmEdge, SmState};
+    use crate::lcview::{RoundMember, RoundView, SmEdge, SmState};
 
     fn strip(s: &str) -> String {
         let mut out = String::new();
@@ -2233,6 +2285,7 @@ mod tests {
             kind: "Claude".into(),
             out: false,
             no_usage: false,
+            costs: String::new(),
         }
     }
 

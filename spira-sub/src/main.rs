@@ -125,7 +125,7 @@ fn dispatch(name: String, command: Command) -> u8 {
 
 /// The session the channel feeds; `None` outside the Concierge, which only the launcher marks.
 fn session(name: &str, socket: PathBuf) -> Result<Option<Session>, String> {
-    if std::env::var("SPIRA_CONCIERGE").as_deref() != Ok("1") {
+    if std::env::var(spira_config::CONCIERGE_ENV).as_deref() != Ok("1") {
         return Ok(None);
     }
     let command = std::env::args()

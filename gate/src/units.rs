@@ -2,6 +2,7 @@
 //! unit cargo would reuse from standing in for one that was never judged.
 
 use serde_json::Value;
+use spira_config::cargo_layout;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
@@ -75,13 +76,9 @@ pub fn forget_unlinted(target: &Path, marker: &str, scope: &[String]) -> std::io
         .map(String::as_str)
         .filter(|c| !linted.contains(c))
         .collect();
-    let fingerprints = target.join("debug/.fingerprint");
-    for entry in std::fs::read_dir(&fingerprints).into_iter().flatten() {
-        let entry = entry?;
-        let name = entry.file_name();
-        let of = name.to_str().and_then(|n| n.rsplit_once('-'));
-        if of.is_some_and(|(package, _)| unlinted.contains(package)) && by_clippy(&entry.path()) {
-            std::fs::remove_dir_all(entry.path())?;
+    for unit in cargo_layout::profile_units(&target.join("debug")) {
+        if unlinted.contains(unit.package.as_str()) && by_clippy(&unit.fingerprint) {
+            std::fs::remove_dir_all(unit.discard_dir())?;
         }
     }
     std::fs::create_dir_all(target)?;
@@ -137,6 +134,18 @@ mod tests {
             std::fs::create_dir_all(prints.join(dir)).unwrap();
             std::fs::write(prints.join(dir).join("dep-lib-x"), dep_info).unwrap();
         }
+        let split = |package: &str, hash: char, dep_info: &str| {
+            let hash = hash.to_string().repeat(16);
+            let unit = t.path().join(format!("debug/build/{package}/{hash}"));
+            std::fs::create_dir_all(unit.join("fingerprint")).unwrap();
+            std::fs::write(unit.join("fingerprint/dep-lib-x"), dep_info).unwrap();
+            unit
+        };
+        let (linted, unlinted, plain) = (
+            split("a", '1', "CLIPPY_ARGS"),
+            split("b", '2', "CLIPPY_ARGS"),
+            split("b", '3', "a plain build"),
+        );
         let scope = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         std::fs::write(t.path().join("m"), "a").unwrap();
 
@@ -144,6 +153,7 @@ mod tests {
 
         assert!(prints.join("a-0f").exists() && prints.join("a-b-1e").exists());
         assert!(!prints.join("b-2d").exists() && prints.join("b-3c").exists());
+        assert!(linted.exists() && !unlinted.exists() && plain.exists());
         assert_eq!(std::fs::read_to_string(t.path().join("m")).unwrap(), "a\nb");
     }
 }

@@ -162,7 +162,7 @@ armed by a failed call.
 
 | # | Task | Look | Class | What replaces it |
 |---|---|---|---|---|
-| L1 | `intake.gh` | `period` (removed by sp-pbl1dx): the whole probe, I1 on every pass | re-look, removed | the `issues` event (I1), and the events of I3 to I10 for the reads that follow it. Reads I7 and the hidden-membership 404 have no event, and no cause covers them: an issue answered "unverifiable" is asked again only when its own issue delivers again or at a restart. A store change under `planning/` or `lifecycle/` wakes the task but is no cause for a GitHub read: it re-decides from the store and the held page, and reads GitHub only for a reopened issue whose beads it has just made all terminal (I4 and the reads after it, once for each time they settle). GitHub is otherwise read, for the repository the delivery names alone, on an issue delivery, and for every target on a due of L2 or L3, and on the first ask after the observe's process starts, for the targets it has not read since: a store change, `store:*` (a restart or a reload of the store views) and a sweep ask the observe offline. |
+| L1 | `intake.gh` | `period` (removed by sp-pbl1dx): the whole probe, I1 on every pass | re-look, removed | the `issues` event (I1), and the events of I3 to I10 for the reads that follow it. Reads I7 and the hidden-membership 404 have no event, and no cause covers them: an issue answered "unverifiable" is asked again only when its own issue delivers again or at a restart. Of the store's changes only `github-refs/` (a write to an item's GitHub reference, or to the labels or settling of an item carrying one) and `gh-closeout/` wake the task; so do `world/state`, the repository map, the config files, the observe's program starting, and a newly held filing refusal. None is a cause for a GitHub read: the run re-decides from the store and the held page, and reads GitHub only for a reopened issue whose beads have just all settled (I4 and the reads after it, once for each time they settle), or for a read the observe owes. GitHub is otherwise read, for the repository the delivery names alone, on an issue delivery, and for every target on a due of L2 or L3, and on the first ask after the observe's process starts, for the targets it has not read since. |
 | L2 | `intake.gh` | a failed read, or a carried-open number no closed answer settled | retry, carried by L1 | a due 60, 120, 240, 480 and 960 s after each successive failure, then none: the read waits for a delivery and a condition names it. A failed store write (note, close, filing) arms no due and owes no read |
 | L3 | `intake.gh` | a rate-limited read: "the next run after [the reset] does the intake", and the alarm after `RATE_LIMIT_ALARM_SECS` (3 h) without a good read; both were decided on the next period tick | deadline, today carried by L1 | a due at the reset the answer names, and a due at last-good plus 3 h until the alarm is raised; an answer naming no reset still ahead is a failed read (L2). Until a delivery or a due reads it, the observe makes no first read on its own |
 | L4 | `intake.gh` | the 45 s budget on one probe's closed-issue lookups, 30 lookups at most | not a look: a bound inside one probe | none |
@@ -269,15 +269,14 @@ What was timed on its own, with the host at load 16 to 45:
 - The program's start before it serves a request: 0.09 s idle, 0.15 to 1.2 s under load, nearly all of it
   waiting for the CPU; reading the config index is 60 ms of it. A program the host already holds is not
   started again for the next request.
-- The broker's token: 0.01 s. A store read of a bead by its reference: 0.01 s. The read of every
-  GitHub bead (`plan items --external-prefix github --full`): 0.08 s, an 8 MB answer.
+- The broker's token: 0.01 s. A store read of a bead by its reference (`content ref`, an exact
+  match that reads no item text): 0.01 s.
 - The filing, once the observe has answered: a lookup by reference, the create, which the store
   parks until its contract check is done, and the wait for that check. 0.5 to 1.4 s, all of it in the
   store and after the act is asked for, so none of it is in the alarm's measure.
 
-An issue delivery asks the store for the refs on each of its four turns (the wake, and the answer to
-the observe, the filing and the publish), makes the three filing calls above, and starts one
-program: the broker's token for the observe. `one_issue_delivery_asks_github_about_its_repository_alone`
+An issue delivery asks the store for the two references of each open issue it has not settled, makes
+the three filing calls above, and starts one program: the broker's token for the observe. `one_issue_delivery_asks_github_about_its_repository_alone`
 holds those numbers. `hel.sweep`'s pass is measured here and not shortened.
 
 ## Writes

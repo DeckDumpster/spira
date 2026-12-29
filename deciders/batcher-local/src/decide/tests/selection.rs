@@ -66,7 +66,16 @@ fn a_failed_note_forgets_what_was_noted_so_it_is_sent_again() {
     let delivered = reply(&noted, NOTE_LEFT_OUT, Outcome::Succeeded("{}".into()));
     assert!(delivered.effects.is_empty(), "{:?}", names(&delivered));
     assert_eq!(delivered.carry.carry, noted.carry.carry);
-    let failed = reply(&noted, NOTE_LEFT_OUT, failed("x"));
+    let mut waiting = quiet();
+    waiting
+        .reads
+        .insert(POOL.into(), r#"[{"bead_id":"a"}]"#.into());
+    let failed = turn(
+        answered(NOTE_LEFT_OUT, &input_of(&noted, NOTE_LEFT_OUT), failed("x")),
+        &noted.carry,
+        &waiting,
+    );
+    assert_eq!(failed.next_wake_ms, Some(NOW + CADENCE_MS));
     assert!(failed
         .carry
         .carry

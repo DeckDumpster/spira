@@ -794,14 +794,68 @@ fn a_refusal_with_no_blockers_names_the_verdict_the_record_was_judged_with() {
     r.judged_at(
         "sp-a",
         "7",
-        json!({ "claimable": false, "verdict": "occupied" }),
+        json!({ "claimable": false, "verdict": "too-deep" }),
     );
     let (code, out) = r.claim("sp-a");
     assert_eq!(code, crate::REFUSED, "{out}");
     assert!(
-        out.contains("occupied") && !out.contains("blocked by )"),
+        out.contains("too-deep") && !out.contains("blocked by )"),
         "{out}"
     );
+}
+
+#[test_id(tj0jbzn)]
+#[test]
+fn a_verdict_the_host_gave_does_not_refuse_a_later_claim() {
+    for verdict in ["stopped", "occupied"] {
+        let r = Rig::new();
+        r.ok(&["create-bead", "sp-a", "--ready"]);
+        r.judged_at(
+            "sp-a",
+            "7",
+            json!({ "claimable": false, "verdict": verdict }),
+        );
+        let (code, out) = r.claim("sp-a");
+        assert_eq!(code, 0, "{verdict}: {out}");
+        assert_eq!(r.state("sp-a"), "WORKING");
+    }
+}
+
+#[test_id(t60csol)]
+#[test]
+fn a_record_judged_stopped_still_loses_its_claim_to_a_blocker_that_moved() {
+    let r = Rig::new();
+    r.certified("sp-b", TIP);
+    r.ok(&["create-bead", "sp-a", "--ready"]);
+    r.judged_at(
+        "sp-a",
+        "7",
+        json!({ "claimable": false, "verdict": "stopped", "gates": { "sp-b": certified_gate("other") } }),
+    );
+    let (code, out) = r.claim("sp-a");
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("sp-b moved"), "{out}");
+}
+
+#[test_id(t6hbncn)]
+#[test]
+fn a_snooze_refuses_the_claim_while_it_runs_and_not_once_it_ran_out() {
+    for (ends_in, code) in [(600, crate::REFUSED), (-1, 0)] {
+        let r = Rig::new();
+        r.ok(&["create-bead", "sp-a", "--ready"]);
+        let until = spira_store::lc_state::snooze_reason(r.now() + ends_in);
+        r.applied(
+            "sp-a",
+            json!({ "Hold": { "kind": "Wait", "cause": "no-progress-backoff", "detail": until } }),
+        );
+        r.judged_at(
+            "sp-a",
+            "7",
+            json!({ "claimable": false, "verdict": "snoozed" }),
+        );
+        let (got, out) = r.claim("sp-a");
+        assert_eq!(got, code, "{ends_in}: {out}");
+    }
 }
 
 #[test_id(t17vew4)]
@@ -896,6 +950,46 @@ fn a_mark_moves_the_readiness_revision_and_leaves_the_record_judged_but_not_clai
     assert_ne!(r.store.readiness("sp-a").unwrap().unwrap().mod_rev, before);
     let marked = r.store.readiness("sp-a").unwrap().unwrap().value;
     assert!(marked.judged_for_claim && !marked.claimable);
+}
+
+#[test_id(td65t92)]
+#[test]
+fn the_claim_view_marks_an_item_a_planning_write_left_unjudged_or_wrongly_not_claimable() {
+    let r = Rig::new();
+    r.ok(&["create-bead", "sp-a", "--ready", "--repo", "spira"]);
+    r.ok(&["set-claim-inputs", "sp-a"]);
+    let listed = || -> Value {
+        let args = ["claimable".to_string()];
+        let inputs = &crate::control::claimable::FIXED;
+        let call = Call {
+            now: r.now(),
+            request: "view",
+            inputs,
+        };
+        let (code, out) = crate::control::claimable::run(&r.store, &args, inputs, &call);
+        assert_eq!(code, 0, "{out}");
+        let view: Value = serde_json::from_str(&out).unwrap();
+        view["beads"][0].clone()
+    };
+    r.judged_at("sp-a", "7", json!({ "claimable": true }));
+    assert_eq!(listed()["verdict"], "claimable", "{}", listed());
+    assert_eq!(listed()["republish"], Value::Null);
+    r.ok(&["mark-rejudge", "sp-a"]);
+    assert!(listed()["republish"].is_u64(), "{}", listed());
+    for verdict in ["blocked", "stopped"] {
+        r.judged_at("sp-a", "8", json!({ "claimable": true }));
+        assert_eq!(listed()["republish"], Value::Null);
+        r.judged_at(
+            "sp-a",
+            "8",
+            json!({ "claimable": false, "verdict": verdict }),
+        );
+        assert!(listed()["republish"].is_u64(), "{verdict}: {}", listed());
+    }
+    r.ok(&["set-claim-inputs", "sp-a", "--block", "sp-open"]);
+    r.ok(&["mark-rejudge", "sp-a"]);
+    assert_ne!(listed()["verdict"], "claimable", "{}", listed());
+    assert!(listed()["republish"].is_u64(), "its blocked_by was emptied");
 }
 
 #[test_id(tklf12u)]

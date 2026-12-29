@@ -501,6 +501,10 @@ impl Machine<'_> {
             State::Settling | State::Open if repo.open_batch.is_none() => {
                 self.go(Trigger::BatchSettled);
                 self.reset();
+                // Cut now: the pool may have had its last wake already.
+                if enabled {
+                    self.idle(policy, repo);
+                }
             }
             _ => {}
         }

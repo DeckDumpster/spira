@@ -1636,6 +1636,36 @@ pub(crate) mod verdict_run {
         }
     }
 
+    // covers: UC-dwarf-execution-29
+    #[test_id(thist04)]
+    #[test]
+    fn a_reworked_items_session_appends_to_the_log_it_had_in_history() {
+        let dir = testkit::TempDir::new("dwarf-history-restore");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        std::fs::write(dir.path().join("sp-x.log"), "earlier session\n").unwrap();
+        spira_config::history::retire(dir.path(), "sp-x", &["sp-x.log".to_string()]).unwrap();
+        assert!(!dir.path().join("sp-x.log").exists());
+        let sink = Mute::default();
+        with_run_sink(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Settle(Default::default(), 0, ""),
+            &|| 100,
+            &Seams(Default::default()),
+            &sink,
+            "",
+            |r| {
+                r.pid = std::process::id();
+                r.record_identity("sp-x");
+            },
+        );
+        let log = std::fs::read_to_string(dir.path().join("sp-x.log")).unwrap();
+        assert!(log.starts_with("earlier session\n"), "{log}");
+        assert!(log.lines().count() > 1, "{log}");
+    }
+
     #[test_id(t8q2w5n)]
     #[test]
     fn record_identity_writes_the_session_and_a_prior_sessions_teardown_keeps_a_successors_identity(
@@ -2456,7 +2486,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(t5i8uy8)]
     #[test]
-    fn a_runs_release_deletes_its_repositorys_surplus_folder_and_logs_why() {
+    fn a_runs_release_deletes_nothing_and_leaves_the_folder_marked_for_the_pools_service() {
         let work = testkit::TempDir::new("dwarf-surplus");
         let base = work.path().join("builds");
         let bases = std::slice::from_ref(&base);
@@ -2498,100 +2528,17 @@ pub(crate) mod verdict_run {
                 r.release_build_dir();
             },
         );
-        let lines = sink.0.lock().unwrap();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("evicted idle build directory")
-                    && l.contains("(back to repo:spira's 1 folders)")),
-            "{lines:?}"
-        );
         assert_eq!(
             ["spira/1", "spira/2"]
                 .iter()
                 .filter(|d| base.join(d).exists())
                 .count(),
-            1
+            2
         );
-    }
-
-    /// The log of a run's lease beside `removed`'s idle folder, under a registry mapping `mapped`.
-    // `lease_build_dir` starts the clean script, here absent: bash fails at once and the folder is emptied.
-    fn lease_log_beside_a_removed_repository(mapped: &str) -> (testkit::TempDir, Vec<String>) {
-        let work = testkit::TempDir::new("dwarf-unregistered");
-        let base = work.path().join("builds");
-        std::fs::create_dir_all(base.join("removed/1")).unwrap();
-        std::fs::write(base.join("removed/1.lock"), "").unwrap();
-        let map = spira_config::process::fixture_repo_map(work.path(), &[mapped]);
-        let toml = spira_config::process::fixture_toml(
-            work.path(),
-            &[
-                ("SPIRA_REPO_MAP", map.to_str().unwrap()),
-                ("SPIRA_HOME_REPO", "spira"),
-            ],
+        assert_eq!(
+            std::fs::read_dir(base.join(".released")).unwrap().count(),
+            2
         );
-        let mut vars = crate::tests::complete_vars();
-        vars.insert("SPIRA_TOML".into(), toml.display().to_string());
-        vars.insert("SPIRA_DWARF_BUILD_BASE".into(), base.display().to_string());
-        vars.insert("SPIRA_DWARF_BUILD_BUDGET_GIB".into(), "60".into());
-        let sink = Mute::default();
-        let _env = testkit::env(&[(
-            spira_config::process::TOML_ENV,
-            Some(toml.to_str().unwrap()),
-        )]);
-        // Read fresh: the process pins its first config, which is another test's.
-        spira_config::process::with_fresh(|| {
-            with_run_sink(
-                vars,
-                &NoBd,
-                Dirty(vec![]),
-                &Lc,
-                &|| 0,
-                &Seams(Default::default()),
-                &sink,
-                "",
-                |r| {
-                    r.s.bead = "sp-u".into();
-                    r.s.repo_name = "spira".into();
-                    r.lease_build_dir(work.path())
-                        .map_err(|a| format!("{a:?}"))
-                        .unwrap();
-                },
-            )
-        })
-        .unwrap();
-        let lines = sink.0.lock().unwrap().clone();
-        (work, lines)
-    }
-
-    #[test_id(tv3k2ut)]
-    #[test]
-    fn a_runs_lease_deletes_an_unregistered_repositorys_idle_folder_and_logs_why() {
-        let (work, lines) = lease_log_beside_a_removed_repository("spira");
-        let base = work.path().join("builds");
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("(repo:removed is no longer registered)")),
-            "{lines:?}"
-        );
-        assert!(
-            !base.join("removed").exists() && base.join("spira/1").is_dir(),
-            "{lines:?}"
-        );
-    }
-
-    #[test_id(tmz08a2)]
-    #[test]
-    fn a_runs_lease_logs_why_it_cannot_check_the_registry_and_deletes_nothing() {
-        let (work, lines) = lease_log_beside_a_removed_repository("another");
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("does not name the home repository \"spira\"")),
-            "{lines:?}"
-        );
-        assert!(work.path().join("builds/removed/1").is_dir(), "{lines:?}");
     }
 
     /// A session of the shipped mender rune beside one idle warm folder of its repository, with
@@ -2789,6 +2736,12 @@ pub(crate) mod verdict_run {
         let env = session_env_of(true);
         assert_eq!(env.get("CARGO_BUILD_JOBS").map(String::as_str), Some("6"));
         assert_eq!(env.get("RUST_TEST_THREADS").map(String::as_str), Some("4"));
+        let build = env.get("CARGO_TARGET_DIR").expect("a leased directory");
+        let bases = env.get("SCCACHE_BASEDIRS").expect("base folders");
+        assert!(
+            bases.split(':').any(|d| d == build),
+            "{bases} lacks {build}"
+        );
         assert!(
             !env.contains_key("CARGO_INCREMENTAL") && !env.contains_key("CARGO_BUILD_INCREMENTAL"),
             "{env:?}"
@@ -3915,6 +3868,7 @@ pub(crate) mod verdict_run {
         store.file(&on_b);
         for (id, want) in [(&on_a, ""), (&on_b, dir.to_str().unwrap())] {
             *store.ready.lock().unwrap() = vec![id.clone()];
+            let _ = std::fs::remove_dir_all(root.path().join("run/builders-running.d"));
             let (lines, claimed, held) = profiled_pass(root.path(), &store, &over, &[], |r| {
                 r.s.claude_config_dir.clone()
             });
@@ -4371,6 +4325,7 @@ pub(crate) mod verdict_run {
                     std::fs::write(r.conf.run.join(name), text).unwrap();
                 }
                 let _ = std::fs::remove_dir_all(r.conf.run.join("account-reading.d"));
+                let _ = std::fs::remove_dir_all(r.conf.run.join("builders-running.d"));
                 kept_usage(&r.conf.run, "builder", &r.conf.s("SPIRA_TOML"), r.now());
                 if let Some(util) = claude_used {
                     let window =
@@ -4509,6 +4464,7 @@ pub(crate) mod verdict_run {
                 None,
                 false,
                 &readers,
+                &crate::account_pick::TEST_PARAMS,
             )
         };
         for t in 100..110 {
@@ -4604,6 +4560,7 @@ pub(crate) mod verdict_run {
                 Some(&NoVolume),
                 true,
                 &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
             )
             .unwrap_err()
             .text;
@@ -4665,8 +4622,9 @@ pub(crate) mod verdict_run {
                 |r| {
                     let (now, full) = (
                         r.now(),
-                        serde_json::json!({"utilization": 0.98, "resetsAt": r.now() + 3600}),
+                        serde_json::json!({"utilization": 0.98, "resetsAt": r.now() + 160 * 3600}),
                     );
+                    let _ = std::fs::remove_dir_all(r.run_dir().join("builders-running.d"));
                     kept_usage(r.run_dir(), "builder", &r.conf.s("SPIRA_TOML"), now);
                     spira_config::claude_usage::record(
                         r.run_dir(),
@@ -4756,8 +4714,8 @@ pub(crate) mod verdict_run {
         assert_eq!(picks.len(), 1, "{lines}");
         assert!(
             picks[0].contains(&format!("signing in on {}", b.display()))
-                && picks[0].contains("3.0 sessions of room")
-                && picks[0].contains("60.0 sessions of room"),
+                && picks[0].contains("week 3% left")
+                && picks[0].contains("week 60% left"),
             "{}",
             picks[0]
         );
@@ -6114,6 +6072,7 @@ pub(crate) mod verdict_run {
                 None,
                 false,
                 &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
             )
         };
         let reset = 10_000;
@@ -6148,6 +6107,7 @@ pub(crate) mod verdict_run {
             None,
             false,
             &crate::restrict::NoReaders,
+            &crate::account_pick::TEST_PARAMS,
         )
         .expect_err("refused");
         assert!(

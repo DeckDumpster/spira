@@ -45,6 +45,7 @@ impl World {
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
         std::fs::create_dir_all(dir.join("home")).unwrap();
+        testkit::pinned_tools_in(&dir.join("home"));
         std::fs::create_dir_all(dir.join("release/bin")).unwrap();
         let socket = dir.join("lc.sock");
         let store = dir.join("control.db");

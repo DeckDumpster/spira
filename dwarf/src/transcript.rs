@@ -11,7 +11,8 @@ const HELP: &str = "\
 Print what the builder working an item said, ran and got back. Credentials print as ***.
 Writes to stdout only and changes nothing.
 
-  --bead <id>  the item whose saga, <SPIRA_RUN>/<id>.saga, is read (required)
+  --bead <id>  the item whose saga, <SPIRA_RUN>/<id>.saga or, once the item
+                is finished, <SPIRA_RUN>/history/<id>/<id>.saga, is read (required)
   --last <n>   the last n moments of the current attempt (default 20)
   --all        every moment of every attempt in the saga, each led by its mark line
   -h, --help   this text
@@ -81,7 +82,8 @@ pub fn run(
     if !bead::looks_like_bead_id(&host.prefix, bead) {
         return usage(format!("--bead {bead:?} is not a bead id"));
     }
-    let path = saga::saga_path(&host.run.join(format!("{bead}.log")));
+    let home = spira_config::history::home(&host.run, bead);
+    let path = saga::saga_path(&home.join(format!("{bead}.log")));
     match trace::transcript(&path, &host.mark, reach, out) {
         Ok(()) => 0,
         // A reader that stopped early, as `| head` does.

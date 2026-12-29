@@ -1,0 +1,6 @@
+TYPE=string
+GROUP=lc
+DOC=The one object saying which installation is active, s3://<bucket>/<key> (by convention <bucket>/lease/active.json in the backup bucket); empty means there is no lease. lc-serve holds it and, for now, only logs what it would refuse.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LEASE_URL:=}"
+SPIRA_CONF_DEFAULT_EOF

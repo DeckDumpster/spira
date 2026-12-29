@@ -5,6 +5,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+use bead::now_epoch;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1089,12 +1090,7 @@ fn with_target_line(target: &str, body_file: Option<&str>) -> Result<String, Str
 
 /// The calling process's command line, NUL-separated; empty when it cannot be read.
 fn parent_cmdline() -> Vec<u8> {
-    std::fs::read(format!(
-        "{}/{}/cmdline",
-        system_paths::PROC,
-        std::os::unix::process::parent_id()
-    ))
-    .unwrap_or_default()
+    spira_config::proc_table::cmdline(std::os::unix::process::parent_id()).unwrap_or_default()
 }
 
 fn cmd_file(home: &str, args: &[String], _parent_cmdline: &[u8]) -> i32 {
@@ -1920,38 +1916,6 @@ fn cmd_pilgrimage(home: &str, args: &[String]) -> i32 {
 // amend
 // =========================================================================================
 
-/// A waiting builder item whose request has changed goes back for a new cover sheet. Work already
-/// claimed or handed in keeps the one it has.
-fn sheet_owed_again(id: &str) -> i32 {
-    let (builder, skuld) = (
-        cfg_label("SPIRA_PLAN_LABEL"),
-        cfg_label("SPIRA_SKULD_LABEL"),
-    );
-    let (_, shown) = door(&s(&["show", id, "--json"]));
-    let labels = parse_show_row(&shown).map(|r| r.labels).unwrap_or_default();
-    let waits = spira_store::lc_state::list_ids(&[id.to_string()]).is_ok_and(|rows| {
-        rows.iter()
-            .any(|r| matches!(r.state.as_str(), "READY" | "REWORK"))
-    });
-    if !waits || !labels.contains(&builder) {
-        return 0;
-    }
-    let cleared = format!("{}=", bead::sheet::KEY);
-    put(
-        &[
-            "update",
-            id,
-            "--remove-label",
-            &builder,
-            "--add-label",
-            &skuld,
-            "--set-metadata",
-            &cleared,
-        ],
-        None,
-    )
-}
-
 fn cmd_amend(home: &str, args: &[String]) -> i32 {
     if args.is_empty() {
         eprintln!("bead: amend: id required");
@@ -2167,7 +2131,12 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         );
         rc |= upd;
         if upd == 0 {
-            let text = bead::priority_note(&actor, Some(old), new, note.as_deref());
+            let text = bead::marked(
+                "added",
+                &actor,
+                now_epoch(),
+                &bead::priority_note(&actor, Some(old), new, note.as_deref()),
+            );
             let wrote = put_note(&id, &text);
             rc |= wrote;
             if wrote == 0 {
@@ -2190,6 +2159,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         }
     }
     if let Some(n) = &note {
+        let n = &bead::marked("added", &amender(), now_epoch(), n);
         let wrote = put_note(&id, n);
         rc |= wrote;
         if wrote == 0 {
@@ -2211,11 +2181,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                     return 1;
                 }
             };
-            bead::appended_body(
-                &old,
-                &addition,
-                &spira_otel::utc_date(std::time::SystemTime::now()),
-            )
+            bead::appended_body(&old, &addition, &amender(), now_epoch())
         } else {
             eprintln!("bead: amend: {id}: {}", bead::replaced_body_summary(&old));
             match body_file
@@ -2223,7 +2189,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 .map(std::fs::read_to_string)
                 .transpose()
             {
-                Ok(b) => b.unwrap_or_default(),
+                Ok(b) => bead::marked("replaced", &amender(), now_epoch(), &b.unwrap_or_default()),
                 Err(e) => {
                     eprintln!("bead: amend: cannot read the body file: {e}");
                     return 1;
@@ -2240,9 +2206,6 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         ];
         let replaced = put(&write, Some(&new_body));
         rc |= replaced;
-        if replaced == 0 {
-            rc |= sheet_owed_again(&id);
-        }
         let (text, plain) = if append_file.is_some() {
             ("Description appended.", "description appended")
         } else {
@@ -2277,18 +2240,6 @@ fn claimants_of(home: &str, id: &str) -> bead::claimdesc::Claimants {
     bead::claimdesc::claimants(Path::new(&runes_home(home)), &roster, &row.labels)
 }
 
-fn now_epoch() -> i64 {
-    env::var("SPIRA_NOW")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        })
-}
-
 fn amender() -> String {
     ["BEADS_ACTOR", "USER"]
         .iter()
@@ -2302,14 +2253,13 @@ fn amend_mail_cfg() -> Option<String> {
         .filter(|m| !m.is_empty())
 }
 
-fn merge_into_body(id: &str, addition: &str) -> i32 {
+fn merge_into_body(id: &str, rec: &amendment::Record) -> i32 {
     let (_, out) = door(&s(&["show", id, "--json"]));
     let Some(old) = bead::parse_description(&out) else {
         eprintln!("bead: amend: cannot read the current description of {id}; refusing");
         return 1;
     };
-    let date = spira_otel::utc_date(std::time::SystemTime::now());
-    let body = bead::appended_body(&old, addition, &date);
+    let body = bead::appended_body(&old, &rec.text, &rec.amender, rec.created);
     put(
         &[
             "update",
@@ -2397,7 +2347,7 @@ fn amend_ack(id: &str, aid: &str, answer: amendment::State) -> i32 {
     let mut rc = 0;
     let (verdict, tell) = match &answer {
         amendment::State::Accepted => {
-            rc |= merge_into_body(id, &rec.text);
+            rc |= merge_into_body(id, &rec);
             ("accepted".to_string(), format!("Amendment {aid} on {id} was accepted by the dwarf and is merged into the description."))
         }
         amendment::State::Declined(why) => (
@@ -2424,7 +2374,7 @@ fn amend_settle(id: &str) -> i32 {
     };
     let mut rc = 0;
     for rec in amendment::unanswered(&mail, id) {
-        if merge_into_body(id, &rec.text) != 0 {
+        if merge_into_body(id, &rec) != 0 {
             eprintln!(
                 "bead: amend: could not merge {} into {id}; left pending",
                 rec.id
@@ -2465,7 +2415,7 @@ fn amend_enforce(aid: &str) -> i32 {
         }
     };
     let id = rec.bead.clone();
-    let mut rc = merge_into_body(&id, &rec.text);
+    let mut rc = merge_into_body(&id, &rec);
     if rc != 0 {
         eprintln!("bead: amend: could not merge {aid} into {id}; not slaying");
         return rc;
@@ -3087,7 +3037,7 @@ fn cmd_drop(args: &[String]) -> i32 {
 
     // batch-job: ejects from batches and closes the store, bounded by timeout(1)
     // FORK-EDGE: unserved verb drop-bead (the spira-lc CLI composes it; the socket does not serve it)
-    let status = Command::new("timeout")
+    let status = spira_config::bounded::timeout()
         .args([
             "120",
             match spira_store::lifecycle_row::lc_bin() {
@@ -4616,13 +4566,21 @@ mod tests {
 
         let d = install(vec![show]);
         assert_eq!(cmd_amend(".", &argv(&["sp-a", "--note", "n"])), 0);
+        let marked = |w: &[(Vec<String>, Option<String>)], how: &str, words: &str| {
+            let text = w[0].1.as_deref().unwrap();
+            assert!(
+                text.starts_with(&format!("--- {how} "))
+                    && text.ends_with(&format!(" by {} ---\n\n{words}", amender())),
+                "{text}"
+            );
+        };
+        let w = writes(&d);
+        assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(
-            writes(&d),
-            vec![(
-                argv(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"]),
-                Some("n".into())
-            )]
+            w[0].0,
+            argv(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"])
         );
+        marked(&w, "added", "n");
 
         let d = install(vec![show]);
         assert_eq!(cmd_amend(".", &argv(&["sp-a", "-p", "1"])), 0);
@@ -4644,21 +4602,21 @@ mod tests {
             cmd_amend(".", &argv(&["sp-a", "--body-file", &body, "--replace"])),
             0
         );
+        let w = writes(&d);
+        assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(
-            writes(&d),
-            vec![(
-                argv(&[
-                    "content",
-                    "update",
-                    "sp-a",
-                    "--body-file",
-                    "-",
-                    "--force-claimed",
-                    "bead.sh amend"
-                ]),
-                Some("the new text".into())
-            )]
+            w[0].0,
+            argv(&[
+                "content",
+                "update",
+                "sp-a",
+                "--body-file",
+                "-",
+                "--force-claimed",
+                "bead.sh amend"
+            ])
         );
+        marked(&w, "replaced", "the new text");
 
         let d = install(vec![show]);
         assert_eq!(cmd_dep_add(&argv(&["sp-a", "sp-b"])), 0);

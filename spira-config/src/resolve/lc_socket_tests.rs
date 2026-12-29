@@ -5,11 +5,11 @@ use super::*;
 fn same_user_mode_defaults_to_the_user_units_socket() {
     assert_eq!(
         lc_socket_default(false, 1000),
-        format!("{}/1000/spira-lc/sock", system_paths::RUN_USER)
+        runtime_dir(1000).join("spira-lc/sock").to_str().unwrap()
     );
     assert_eq!(
         lc_socket_default(false, 0),
-        format!("{}/0/spira-lc/sock", system_paths::RUN_USER)
+        runtime_dir(0).join("spira-lc/sock").to_str().unwrap()
     );
 }
 

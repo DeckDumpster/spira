@@ -9,10 +9,10 @@ An install stops and removes `spira-watchdog-<instance>.service` and `.timer` an
 its `alarm/watchdog` topic are gone.
 
 The `incident.alarms` and `incident.probe` tasks, and the `incident alarm <title>`, `incident alarms-pass`
-and `incident page` verbs, are gone. `incident alarm --clear` and `incident clear-retired` stay. A finding
-the intake once held as an alarm (the home repository's incident lane, including the round pause and
-unjudged-round refusals, a local red and an unverified land, a repeat-refused run) is filed as a bead like
-any other repository's. Activation clears the held alarms listed in `spira/retired-alarms`.
+and `incident page` verbs, are gone. `incident alarm --clear` and `incident clear-retired` stay. The batcher no
+longer publishes `alarm/round-pause:<repo>` or `alarm/round-unjudged:<repo>`; the pause and the refusal to cut
+stand as before. A finding the intake once held as an alarm (the home repository's incident lane, including a
+local red and an unverified land, or a repeat-refused run) is filed as a bead like any other repository's. Activation clears the held alarms listed in `spira/retired-alarms`.
 
 Configuration keys no longer read: `spira.watchdog_every_secs`, `spira.watchdog_unit`,
 `spira.watchdog_unit_log` and `spira.runtime_incident_alarms_secs`. `SPIRA_WATCHDOG_BOUND_SECS` stays: the

@@ -43,7 +43,7 @@ nothing enables it; something else starts it when needed.
 | `cockpit-ensure.service` | `layout ensure`, which repairs the cockpit terminal layout. | oneshot, on demand | the scheduler's `cockpit.ensure` task | user |
 | `concierge.service` | `concierge.sh start`, which brings up the Concierge session if it is gone. | oneshot, on demand | the scheduler's `concierge.ensure` task | user |
 | `lc-backup.service` | `lc-backup.sh run`, the off-box backup of the stores; afterwards `lc-backup.sh explain` puts a failure's last error in the journal. Reads the upload key from an optional environment file. | oneshot | `lc-backup.timer` | user |
-| `lc-backup.timer` | Fires `lc-backup.service` twice a day. | timer | enabled | user |
+| `lc-backup.timer` | Fires `lc-backup.service` every five minutes. | timer | enabled | user |
 | `lc-backup-drill.service` | `lc-backup.sh drill`, which restores the newest backup into a scratch directory and compares row counts; afterwards `lc-backup.sh explain-drill`. Up to eight hours, at idle priority. | oneshot | `lc-backup-drill.timer`; also release activation, when a file named in its `X-Spira-StartWhenChanged` line changed | user |
 | `lc-backup-drill.timer` | Fires the drill once a week. | timer | enabled | user |
 

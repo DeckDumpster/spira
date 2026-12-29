@@ -53,7 +53,7 @@ contracts with the other groups. The crate lists below are the member tables of 
 | [Runtime tasks](components/runtime-tasks.md) | The catalogue of every task the scheduler hosts: its trigger, what it reads and writes, the library behind it and how it fails. | none of its own; the tasks live in `spira-runtime` and call the other groups' libraries |
 | [Dwarves and work](components/dwarves-and-work.md) | The dwarf runner, the client a session uses, claim ranking, the call planner, bead filing and the tending personas. | `dwarf`, `work`, `spira-claim`, `sentinel`, `bead`, `habits`, `mender`, `pilgrimage`, `pilgrim-login` |
 | [Gates and tests](components/gates-and-tests.md) | The gate, the test runner and sandbox, the test registry, the use-case catalogue and the static fences. | `gate`, `gate-worker`, `gate-diag`, `testenv`, `test-registry`, `test-plan`, `spira-lint` |
-| [Rounds and landing](components/rounds-and-landing.md) | The merge queue, round membership and attribution, the landing pass, the screen, round machines, cleanup and the forge seam. | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `sccache-dav`, `hel`, `forge`, `broker` |
+| [Rounds and landing](components/rounds-and-landing.md) | The merge queue, round membership and attribution, the landing pass, the screen, round machines, cleanup and the forge seam. | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `round-lima`, `sccache-dav`, `hel`, `forge`, `broker` |
 | [Detection and repair](components/detection-and-repair.md) | The reconcilers, liveness and stall detectors, incidents and alarms, and disk reclaim. | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `strand`, `watchtower`, `watchd`, `incident`, `census`, `reclaim` |
 | [Messaging and law](components/messaging-and-law.md) | Publishing and subscribing to topics, mail and asks, statutes and runbooks. | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
 | [Cockpit](components/cockpit.md) | The terminal layout, the collector and ops pane, ask tools and the review flows. | `cockpit-ops` (in `cockpit/ops`), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review` |
@@ -75,7 +75,7 @@ from their file names.
 |---|---|
 | `design/` | Three design notes: the inputs to the claim rule, mail, and the classification of simulator suites. |
 | `measurements/` | Two dated measurement write-ups: the gate in CI on a 16-core runner, and the contents of the store. |
-| `runbooks/` | Two operator procedures: rounds, and compacting the store. |
+| `runbooks/` | Three operator procedures: rounds, compacting the store, and moving an installation to another machine. |
 | `screenshots/` | Four SVG captures of the ops pane: flow with and without unread mail, a round, and the state machine view. |
 | `spikes/` | Investigation write-ups, each a question in its file name (why a store call or the landing gate was slow, whether a fast-forward push works under branch protection, proof that a channel wakes a session, test identity), most with a directory of evidence beside them. |
 | `test-plan/` | The use-case catalogue by area, as paired `.md` and `.toml` files (dispatch, dwarf execution, gate verdict, landing and merge queue, operator channel, safety fences and others) with its own `README.md`. The [test-plan crate](../test-plan/README.md) defines and validates this catalogue. |

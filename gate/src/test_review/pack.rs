@@ -363,7 +363,7 @@ fn resolve(
     prefix: Option<&str>,
     name: &str,
 ) -> Vec<Helper> {
-    let pattern = format!("fn {name}\\b");
+    let pattern = format!("fn {name}");
     let local = matches!(prefix, None | Some("crate" | "self" | "super"));
     if local {
         let same = find_fns(tree, &[from.to_string()], name);
@@ -461,7 +461,7 @@ fn ports_and_fakes(tree: &mut Tree, krate: &Crate) -> Vec<(String, String)> {
             .into_iter()
             .filter(|f| f.ends_with(".rs") && (is_ports_file(f) || is_fake_file(f)))
             .collect();
-        files.extend(tree.rs_with(&dir, "(struct|enum) Fake|mod (fakes?|ports)\\b"));
+        files.extend(tree.rs_with(&dir, "(struct|enum) Fake[A-Za-z0-9_]*|mod (fakes?|ports)"));
         for f in files {
             let Some(p) = tree.parsed(&f) else { continue };
             if is_fake_file(&f) {
@@ -502,7 +502,7 @@ fn ports_and_fakes(tree: &mut Tree, krate: &Crate) -> Vec<(String, String)> {
 fn knob_uses(tree: &mut Tree, names: &BTreeSet<String>) -> Vec<Use> {
     let mut out = Vec::new();
     for name in names {
-        let paths = tree.git.grep_files(tree.rev, &format!("\\b{name}\\b"), "");
+        let paths = tree.git.grep_files(tree.rev, name, "");
         for path in paths.into_iter().take(KNOB_FILE_CAP) {
             if knob::is_test_path(&path) {
                 continue;
@@ -754,10 +754,7 @@ pub fn ports_and_fakes_in(git: &Git, rev: &str, dir: &str) -> Option<Vec<(String
 /// The definitions named `name` at `rev`: `(path:line, text)`.
 pub fn definitions_of(git: &Git, rev: &str, name: &str) -> Vec<(String, String)> {
     let mut tree = tree_at(git, rev);
-    let pattern = format!(
-        "(fn|struct|enum|trait|type|const) +{}\\b",
-        regex_escape(name)
-    );
+    let pattern = format!("(fn|struct|enum|trait|type|const) +{}", regex_escape(name));
     let files = tree.rs_with("", &pattern);
     let mut out = Vec::new();
     for f in files {

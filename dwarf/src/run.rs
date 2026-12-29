@@ -839,6 +839,7 @@ impl<'a> Run<'a> {
             Some(self.d.exec),
             self.s.controller_checked,
             self.d.readers,
+            &self.account_params()?,
         );
         let signed = match signed {
             Ok(s) => s,
@@ -853,6 +854,7 @@ impl<'a> Run<'a> {
         };
         if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
             self.log(line);
+            self.show_pick(line);
         }
         self.adopt_sign_in(signed);
         if !self.s.controller_checked {
@@ -872,8 +874,40 @@ impl<'a> Run<'a> {
                 self.run_dir(),
                 &entry.to_string(),
                 &self.sign_in_reading(&entry),
+                self.conf.i(crate::account_pick::Params::SAMPLES_KEY) as f64,
             );
         }
+    }
+
+    /// The first picks after an activation go to the Concierge, once, for the operator to read.
+    fn show_pick(&self, line: &str) {
+        let home = std::env::var(spira_config::RELEASE_ENV).unwrap_or_default();
+        let release = std::fs::canonicalize(&home).map_or(home, |p| p.display().to_string());
+        let Some(ten) = crate::account_pick::record_pick(self.run_dir(), &release, line) else {
+            return;
+        };
+        let body = format!("## Note\nThe first {} account picks since this release was activated, each with every account's score and the figures it came from:\n\n{ten}", crate::account_pick::SHOWN_AFTER_ACTIVATION);
+        let _ = self.d.exec.exec(
+            "env",
+            &s(&[
+                "SPIRA_MAIL_ALLOW_BLOCKING=1",
+                "mail",
+                "send",
+                "concierge",
+                "--from",
+                "Dwarf <dwarf@spira>",
+                "--subject",
+                "the first ten account picks since activation",
+                "--kind",
+                "note",
+            ]),
+            Some(body.into_bytes()),
+            None,
+        );
+    }
+
+    pub(crate) fn account_params(&self) -> Result<crate::account_pick::Params, String> {
+        crate::account_pick::Params::read(&|k| Ok(self.conf.s(k)))
     }
 
     /// The store's record of `id`, raw and as its row.
@@ -962,6 +996,7 @@ impl<'a> Run<'a> {
             Some(self.d.exec),
             !registered,
             self.d.readers,
+            &self.account_params().map_err(|e| format!("{id}: {e}"))?,
         )
         .map_err(|e| format!("{id}: passed over — {}", e.text))?;
         if let Some(signed) = &signed {
@@ -2095,8 +2130,12 @@ impl<'a> Run<'a> {
             let _ = std::fs::remove_file(strand::probe::session_file(&pidfile));
         }
         strand::probe::write_lease(&pidfile, self.now() + self.rune.lease_seconds());
-        let _ = std::fs::write(pidfile.with_extension("name"), &self.s.dwarf);
+        crate::naming::claim_name(&pidfile, &self.s.dwarf);
         let _ = std::fs::write(&pidfile, format!("{}\n", self.pid));
+        // After the pidfile, so ship-pass sees a holder and does not move them straight back.
+        if let Err(e) = spira_config::history::restore(self.run_dir(), bead) {
+            self.log(&format!("{}: {bead}: history not restored: {e}", self.f()));
+        }
         let mark =
             ledger::trace_mark_line(&logf, &self.s.dwarf, &self.conf.trace_mark(), self.now());
         append(&logf, &format!("{mark}\n"));
@@ -3178,6 +3217,9 @@ impl<'a> Run<'a> {
         // the most recently idled one, selectively cleaned for this tree, never one another
         // session holds. Nothing trims it while it builds, and no build of this session goes
         // anywhere else. A rune that does not compile leases nothing and builds nowhere warm.
+        for (k, v) in spira_config::build::base_dirs(work, None) {
+            env.set(&k, &v);
+        }
         if self.rune.builds {
             self.lease_build_dir(work)?;
             for (k, v) in spira_config::build::session_env() {
@@ -3533,8 +3575,7 @@ impl<'a> Run<'a> {
     /// Lease this session's owned build directory and point every build at it (sp-ke0uk8):
     /// `CARGO_TARGET_DIR` in the session's environment, which the agent's cargo, `testenv`'s
     /// unit run and `work checks` all resolve. Never waits: a lease takes an idle directory or
-    /// makes a new one. Then idle directories over the disk budget or of an unregistered
-    /// repository are deleted.
+    /// makes a new one. It measures nothing and deletes nothing: the pool is its service's.
     pub(crate) fn lease_build_dir(&mut self, work: &Path) -> Result<(), Abort> {
         use spira_config::build_dir as bd;
         let f = self.f().to_string();
@@ -3557,7 +3598,9 @@ impl<'a> Run<'a> {
                     self.conf.s(bd::BASE_ENV)
                 );
                 match e {
-                    bd::LeaseError::Ceiling { .. } => Abort::LeaseRefused(why),
+                    bd::LeaseError::Ceiling { .. } | bd::LeaseError::NoRoom(_) => {
+                        Abort::LeaseRefused(why)
+                    }
                     bd::LeaseError::BadRepository(_) | bd::LeaseError::Io(_) => Abort::Harness(why),
                 }
             })?;
@@ -3601,22 +3644,15 @@ impl<'a> Run<'a> {
                     ));
                 }
             }
-            let budget = (self.conf.i(bd::BUDGET_ENV).max(0) as u64).saturating_mul(1 << 30);
-            let registry =
-                spira_config::repos::Registry::from_env(self.conf.v.clone(), self.home());
-            let (deleted, refused) = bd::evict_at_lease(&bases, budget, &registry);
-            if let Some(why) = refused {
-                self.log(&format!("{f}: {why}"));
-            }
-            self.log_deleted(&deleted);
-            bd::reap_in_background(&bases);
-            bd::meter(&bases, &dir, budget);
             self.s.build_dir = Some(lease);
         }
         if let Some(l) = &self.s.build_dir {
             self.d
                 .env
                 .set("CARGO_TARGET_DIR", &l.dir().display().to_string());
+            for (k, v) in spira_config::build::base_dirs(work, Some(l.dir())) {
+                self.d.env.set(&k, &v);
+            }
         }
         Ok(())
     }
@@ -3666,38 +3702,22 @@ impl<'a> Run<'a> {
         }
         let dir = lease.dir().to_path_buf();
         let report = lease.report(&self.s.bead);
-        let (released, reserved) = if self.s.submitted_at.is_some() {
+        let reserved = if self.s.submitted_at.is_some() {
             lease.release_reserved(&self.s.bead)
         } else {
-            (lease.release(), Ok(()))
+            lease.release();
+            Ok(())
         };
         if let Err(e) = reserved {
             self.log(&format!("{}: could not reserve build directory {d} for {}'s gate: cannot write {d}.gate: {e} — any session may lease it", self.f(), self.s.bead, d = dir.display()));
         }
         self.log(&format!(
-            "{}: released build directory {}: {}",
+            "{}: released build directory {}",
             self.f(),
-            dir.display(),
-            released.trimmed
+            dir.display()
         ));
         self.log(&format!("{}: {report}", self.f()));
-        self.log_deleted(&released.deleted);
-        use spira_config::build_dir as pool;
-        pool::meter_report(&report);
-        let bases = pool::parse_bases(&self.conf.s(pool::BASE_ENV));
-        pool::reap_in_background(&bases);
-        pool::meter(
-            &bases,
-            &dir,
-            (self.conf.i(pool::BUDGET_ENV).max(0) as u64).saturating_mul(1 << 30),
-        );
-    }
-
-    fn log_deleted(&self, deleted: &[spira_config::build_dir::Deleted]) {
-        for gone in deleted {
-            self.log(&format!("{}: {gone}", self.f()));
-        }
-        spira_config::build_dir::meter_evictions(deleted);
+        spira_config::build_dir::meter_report(&report);
     }
 
     /// The session-id arguments for this launch. A checkpoint left by a world stop is
@@ -3915,6 +3935,7 @@ impl<'a> Run<'a> {
                     &self.s.bead,
                 ))
             }),
+            last_write: std::sync::Mutex::new(trace::LastWrite::default()),
         };
         let stop = Arc::clone(&self.stop);
         let shutdown = Arc::clone(&self.hb_shutdown);
@@ -3960,6 +3981,7 @@ pub struct RealBeat<'a> {
     pub executor: Option<crate::executor::Registered>,
     /// Present for a persona that builds, which is the one that writes branch code.
     pub overlap: Option<std::sync::Mutex<crate::overlap::Notifier>>,
+    pub last_write: std::sync::Mutex<trace::LastWrite>,
 }
 
 /// The reader of a session's trace for its account's usage; `None` on the default sign-in.
@@ -4021,7 +4043,33 @@ impl Beat for RealBeat<'_> {
                 .filter(|t| !t.is_empty())
                 .and_then(|t| t.parse::<i64>().ok())
         });
-        trace::dwarf_fuse_minutes(&self.work, commit_ahead_ts, (self.clock)())
+        let last_write = self
+            .last_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .newest(
+                &self.work,
+                || {
+                    let o = self
+                        .git
+                        .git(&self.work, &["rev-parse", "--git-path", "index"]);
+                    let at = o.text();
+                    (o.success() && !at.is_empty()).then(|| self.work.join(at))
+                },
+                || {
+                    let o = self.git.git(&self.work, &["ls-files", "-z"]);
+                    if !o.success() {
+                        return Vec::new();
+                    }
+                    o.text()
+                        .split('\0')
+                        .filter(|p| !p.is_empty())
+                        .map(PathBuf::from)
+                        .collect()
+                },
+                trace::lstat_mtime,
+            );
+        trace::dwarf_fuse_minutes(&self.work, commit_ahead_ts, last_write, (self.clock)())
     }
     fn trace_last(&self, n: usize) -> String {
         let t = trace::trace_last(&saga::saga_path(&self.logf), &self.mark);

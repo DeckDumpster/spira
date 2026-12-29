@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 #[test_id(tyf5d40)]
 #[test]
 fn notify_ready_reaches_an_abstract_namespace_socket() {

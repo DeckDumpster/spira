@@ -147,20 +147,24 @@ pub enum Change<'a> {
 /// `bead.sh amend <id>` through the door: the description changed, then `note` recorded. A bead a
 /// builder holds keeps its description (the door refuses an unacknowledged edit): the note is
 /// recorded alone, with an appended text added to it, so the holder reads the change.
-pub fn amend(client: &LcClient, id: &str, change: Change, note: &str) -> Result<(), String> {
+pub fn amend(
+    client: &LcClient,
+    id: &str,
+    change: Change,
+    note: &str,
+    who: &str,
+) -> Result<(), String> {
+    let at = crate::now_epoch();
     let (new, added) = match change {
-        Change::Replace(b) => (b.to_string(), None),
+        Change::Replace(b) => (crate::marked("replaced", who, at, b), None),
         Change::Append(b) => {
             let shown = write(client, &["content", "show", id, "--json"], None)?;
             let old = crate::parse_description(&shown)
                 .ok_or_else(|| format!("cannot read the current description of {id}"))?;
-            (
-                crate::appended_body(&old, b, &spira_otel::utc_date(std::time::SystemTime::now())),
-                Some(b),
-            )
+            (crate::appended_body(&old, b, who, at), Some(b))
         }
     };
-    let mut note = note.to_string();
+    let mut note = crate::marked("added", who, at, note);
     if let Err(e) = write(
         client,
         &["content", "update", id, "--body-file", "-"],
@@ -592,37 +596,37 @@ mod tests {
     #[test]
     fn an_amend_replaces_the_description_then_notes_it() {
         let (d, client) = door(vec![]);
-        amend(&client, "sp-a", Change::Replace("new"), "moved").unwrap();
+        amend(&client, "sp-a", Change::Replace("new"), "moved", "op").unwrap();
         let sent = d.0.lock().unwrap().clone();
+        let marked = |i: usize, how: &str, words: &str| {
+            let body = sent[i].1.clone().unwrap();
+            assert!(
+                body.starts_with(&format!("--- {how} "))
+                    && body.ends_with(&format!(" by op ---\n\n{words}")),
+                "{body}"
+            );
+        };
         assert_eq!(
-            sent[0],
-            (
-                ["content", "update", "sp-a", "--body-file", "-"]
-                    .map(String::from)
-                    .to_vec(),
-                Some("new".to_string())
-            )
+            sent[0].0,
+            ["content", "update", "sp-a", "--body-file", "-"].map(String::from)
         );
+        marked(0, "replaced", "new");
         assert_eq!(
-            sent[1],
-            (
-                ["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"]
-                    .map(String::from)
-                    .to_vec(),
-                Some("moved".to_string())
-            )
+            sent[1].0,
+            ["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"].map(String::from)
         );
+        marked(1, "added", "moved");
     }
 
     #[test_id(tmclp98)]
     #[test]
     fn an_append_keeps_the_old_description_under_a_dated_separator() {
         let (d, client) = door(vec![("show", 0, r#"[{"description":"old"}]"#)]);
-        amend(&client, "sp-a", Change::Append("more"), "again").unwrap();
+        amend(&client, "sp-a", Change::Append("more"), "again", "op").unwrap();
         let sent = d.0.lock().unwrap().clone();
         let body = sent[1].1.clone().unwrap();
         assert!(
-            body.starts_with("old\n\n--- appended ") && body.ends_with("---\n\nmore\n"),
+            body.starts_with("old\n\n--- appended ") && body.ends_with("by op ---\n\nmore\n"),
             "{body}"
         );
     }
@@ -632,29 +636,29 @@ mod tests {
     fn a_held_beads_amend_is_noted_alone_with_the_appended_text_and_a_refused_one_writes_nothing() {
         let claimed = "bead: sp-a is claimed by dwarf-sp-a (lease expires x) — editing. Pass --force-claimed \"<reason>\" to override.\n";
         let (d, client) = door(vec![("update", 1, claimed)]);
-        amend(&client, "sp-a", Change::Replace("new"), "moved").unwrap();
-        assert_eq!(
-            d.0.lock().unwrap().last().unwrap().1.as_deref(),
-            Some("moved"),
-            "a replacement the holder is told of by the note"
+        amend(&client, "sp-a", Change::Replace("new"), "moved", "op").unwrap();
+        let last = d.0.lock().unwrap().last().unwrap().1.clone().unwrap();
+        assert!(
+            last.ends_with("\n\nmoved"),
+            "a replacement the holder is told of by the note: {last}"
         );
         let (d, client) = door(vec![
             ("show", 0, r#"[{"description":"old"}]"#),
             ("update", 1, claimed),
         ]);
-        amend(&client, "sp-a", Change::Append("more"), "again").unwrap();
-        assert_eq!(
-            d.0.lock().unwrap().last().unwrap().1.as_deref(),
-            Some("again\n\nmore")
-        );
+        amend(&client, "sp-a", Change::Append("more"), "again", "op").unwrap();
+        let last = d.0.lock().unwrap().last().unwrap().1.clone().unwrap();
+        assert!(last.ends_with("\n\nagain\n\nmore"), "{last}");
         let (d, client) = door(vec![(
             "update",
             2,
             "bead: refusing: the text contradicts a statute\n",
         )]);
-        assert!(amend(&client, "sp-a", Change::Replace("new"), "moved")
-            .unwrap_err()
-            .contains("contradicts a statute"));
+        assert!(
+            amend(&client, "sp-a", Change::Replace("new"), "moved", "op")
+                .unwrap_err()
+                .contains("contradicts a statute")
+        );
         assert_eq!(
             d.0.lock().unwrap().len(),
             1,

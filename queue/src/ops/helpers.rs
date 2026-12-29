@@ -11,9 +11,10 @@
 //! `queue_sort_rows` (cockpit-collect) and `spira_git_push`
 //! (landing-pass's own separate seam, a different crate).
 
+use spira_config::outside::Change;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use super::Ctx;
 use crate::ports::{Divergence, Git, Lc, World};
@@ -417,12 +418,12 @@ pub fn check_divergence(
 /// `spira_git_push <repo> [push-args...]`: push with the GitHub App identity when
 /// `SPIRA_GH_APP_ID`/`SPIRA_GH_APP_INSTALLATION_ID` are declared in config, routing the push over HTTPS
 /// using the App installation token as the credential, so pushes are attributed to the
-/// App rather than to the operator's SSH key. Returns the built (not yet run) `Command` so
+/// App rather than to the operator's SSH key. Returns the built (not yet run) [`Change`] so
 /// callers can choose stdio: queue's own in-process push (R12) discards stderr as the old
 /// seam body did; the CLI shim for bash callers (landing-pass's own
 /// separate seam) inherits it, since `spira_git_push` itself never redirected anything —
 /// that was always the call site's choice.
-pub fn git_push_cmd(repo: &Path, args: &[String]) -> Command {
+pub fn git_push_cmd(repo: &Path, args: &[String]) -> Change {
     let declared = |key: &str| match spira_config::process::cfg(key) {
         Ok(v) => !v.is_empty(),
         Err(e) => {
@@ -437,8 +438,8 @@ pub fn git_push_cmd(repo: &Path, args: &[String]) -> Command {
     )
 }
 
-pub(crate) fn push_command(repo: &Path, args: &[String], app_configured: bool) -> Command {
-    let mut c = Command::new("git");
+pub(crate) fn push_command(repo: &Path, args: &[String], app_configured: bool) -> Change {
+    let mut c = spira_config::outside::change("git");
     c.arg("-C").arg(repo);
     if app_configured {
         c.args([

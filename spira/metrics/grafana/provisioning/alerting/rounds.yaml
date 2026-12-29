@@ -123,3 +123,32 @@ groups:
         annotations:
           summary: 'the holder of the host round slot has kept it for {{ printf "%.0f" $values.A.Value }}s with a pass waiting'
           runbook: sop-alarm-round-slot-held
+      - uid: spira-round-land-waiting
+        title: A passed round is waiting on this host to land
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max by (repo, batch, cause) (time() - last_over_time(spira_round_land_waiting_since[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [300] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-round-land-waiting
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'round {{ $labels.batch }} of {{ $labels.repo }} passed and has waited {{ printf "%.0f" $values.A.Value }}s to land, so no other round of {{ $labels.repo }} lands: {{ $labels.cause }}'
+          runbook: sop-round-land-waiting

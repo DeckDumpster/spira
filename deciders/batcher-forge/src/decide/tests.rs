@@ -277,6 +277,16 @@ fn a_pool_member_with_no_sift_pass_at_its_tip_is_noted_as_left_out_and_not_cut()
     let d = turn(observed(repo), &Kept::default(), &none());
     assert_eq!(state_of(&d.carry), State::Idle);
     assert_eq!(names(&d), [NOTE_LEFT_OUT]);
+    let lost = turn(
+        answer(&d, NOTE_LEFT_OUT, Outcome::Failed("no answer".into())),
+        &d.carry,
+        &waiting(),
+    );
+    assert_eq!(lost.next_wake_ms, Some(NOW + CADENCE_MS));
+    let mut unsifted = pooled(&["b1"]);
+    unsifted.pool[0].sifted_tip = Some("older".into());
+    let resent = turn(observed(unsifted), &lost.carry, &none());
+    assert_eq!(names(&resent), [NOTE_LEFT_OUT]);
 }
 
 #[test_id(t05vbd8)]
@@ -356,8 +366,8 @@ fn an_open_batch_hands_its_settlement_to_the_queue_and_arms_the_merge_queue() {
     assert!(body.contains("\"pr\":7") && body.contains(R), "{body}");
     assert_eq!(request(&d, ARM).key, R);
     let settled = turn(observed(pooled(&["b1"])), &d.carry, &none());
-    assert_ne!(state_of(&settled.carry), State::Settling);
-    assert!(!names(&settled).contains(&SETTLE_WANTED.to_string()));
+    assert_eq!(state_of(&settled.carry), State::Assembling);
+    assert_eq!(names(&settled), [FETCH, ASSEMBLE]);
 }
 
 #[test_id(ti7ll7j)]

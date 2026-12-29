@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=sessions
+DOC=SPIRA_ACCOUNT_NEAR_CAP_PCT — percent of a 5h window left at which an account takes no second session; room above it is valued as 1 - exp(-room/this).
+SCHEMA=percent of a 5h window left at which an account takes no second session; room above it is valued as 1 - exp(-room/this) (default 10).
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_ACCOUNT_NEAR_CAP_PCT:=10}"
+SPIRA_CONF_DEFAULT_EOF

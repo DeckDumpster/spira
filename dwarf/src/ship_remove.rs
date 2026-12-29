@@ -13,7 +13,9 @@ const REMOVED: &str = "removed";
 
 /// Whether `<id>.log` is, or once was, in the run folder.
 pub fn has_log(run: &Path, id: &str) -> bool {
-    run.join(format!("{id}.log")).exists()
+    spira_config::history::home(run, id)
+        .join(format!("{id}.log"))
+        .exists()
         || ship_pass::load(&run.join(ship_pass::DIR).join(REMOVED)).contains(&format!("{id}.log"))
 }
 

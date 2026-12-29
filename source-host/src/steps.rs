@@ -4,7 +4,7 @@
 
 use deciders::host_wire::{self as wire, UnitStep};
 
-use spira_config::container_backend::{Backend, Cleanup, CLEANUP_KEY};
+use spira_config::container_backend::{Backend, Cleanup, CLEANUP_KEY, THROWAWAY_LABEL};
 
 use crate::keep;
 use crate::read::{self, Client, Host};
@@ -76,11 +76,16 @@ pub fn argv(
                 Cleanup::Spira => backend().map(Some),
             }) {
                 Ok(Some(b)) => {
+                    let label = format!("label={THROWAWAY_LABEL}");
                     for verb in ["image", "volume"] {
                         let client = Client::of(b.clone(), seams);
+                        let mut tail = vec![verb, "prune", "-f"];
+                        if verb == "volume" {
+                            tail.extend(["--filter", &label]);
+                        }
                         cmds.push(Cmd {
                             program: client.program.clone(),
-                            args: client.argv(&[verb, "prune", "-f"]),
+                            args: client.argv(&tail),
                             scrub: client.scrub(),
                             keeping: (verb == "image").then_some(client),
                         });
@@ -119,6 +124,17 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
     )?;
     let mut ran = vec![];
     let mut failed = vec![];
+    if step == wire::DISK_PRUNE {
+        // The pool's service owns its space: a short disk is its cue.
+        let bases = spira_config::build_dir::parse_bases(
+            &host
+                .cfg(spira_config::build_dir::BASE_ENV)
+                .unwrap_or_default(),
+        );
+        if let Err(e) = spira_config::build_dir::pool::signal_low_space(&bases) {
+            failed.push(format!("cannot signal the build pool: {e}"));
+        }
+    }
     for Cmd {
         program,
         args,
@@ -187,9 +203,26 @@ mod tests {
             [
                 "target-reap",
                 "podman image prune -f",
-                "podman volume prune -f"
+                "podman volume prune -f --filter label=spira.throwaway=1"
             ]
         );
+    }
+
+    #[test_id(tc6y2jn)]
+    #[test]
+    fn the_prune_signals_the_build_pool_that_a_disk_is_short() {
+        let d = testkit::TempDir::new("prune-signals-pool");
+        let mut host = Fake::declaring("podman", "");
+        host.config.insert(
+            spira_config::build_dir::BASE_ENV.into(),
+            d.path().display().to_string(),
+        );
+        run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#).unwrap();
+        assert!(d
+            .path()
+            .join(spira_config::build_dir::pool::RELEASED_DIR)
+            .join("low-space")
+            .exists());
     }
 
     #[test_id(tm9esm0)]
@@ -202,7 +235,7 @@ mod tests {
             [
                 "target-reap",
                 "docker -H unix:///run/docker.sock image prune -f",
-                "docker -H unix:///run/docker.sock volume prune -f"
+                "docker -H unix:///run/docker.sock volume prune -f --filter label=spira.throwaway=1"
             ]
         );
     }

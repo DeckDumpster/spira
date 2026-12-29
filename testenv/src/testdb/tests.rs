@@ -105,25 +105,6 @@ fn cmdline_identity_is_sql_server_for_this_config() {
     assert!(!cmdline_is_server(b"", cfg), "gone");
 }
 
-#[test_id(tcg4u3f)]
-#[test]
-fn zombie_and_missing_state_read_as_dead() {
-    assert!(!status_is_dead("Name:\tdolt\nState:\tS (sleeping)\n"));
-    assert!(!status_is_dead("State:\tR (running)\n"));
-    assert!(status_is_dead("Name:\tdolt\nState:\tZ (zombie)\n"));
-    assert!(status_is_dead("State:\tX (dead)\n"));
-    assert!(status_is_dead(""));
-}
-
-#[test_id(terd30x)]
-#[test]
-fn cpu_ticks_read_past_a_comm_with_spaces() {
-    let stat =
-        "123 (dolt sql server) S 1 123 123 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 12 0 99 1 2";
-    assert_eq!(stat_cpu_ticks(stat), Some(300));
-    assert_eq!(stat_cpu_ticks("garbage"), None);
-}
-
 #[test_id(t42ekqz)]
 #[test]
 fn report_is_key_value_lines() {

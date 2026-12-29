@@ -271,6 +271,7 @@ mod tests {
         assert_ne!(key(), added);
     }
 
+    #[cfg(target_os = "linux")]
     #[test_id(t7e1yla)]
     #[test]
     fn recording_a_repos_refs_never_reads_them() {

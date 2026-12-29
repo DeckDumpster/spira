@@ -1,5 +1,6 @@
 //! Test helpers a provider's tests share with Spira's own. Contract: README.md.
 
+mod events;
 mod wait;
 /// What testkit builds on; not part of the package's interface.
 #[doc(hidden)]
@@ -163,7 +164,13 @@ impl ChildGuard {
         }
         // SAFETY: a plain signal(2) by pid. The negative pid form targets every process in
         // the group this child leads (it was spawned with process_group(0)), not just it.
-        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+        let kill = || unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) } == 0;
+        // A Mac signals the members one after another and misses one being forked meanwhile.
+        let mut again = if cfg!(target_os = "macos") { 200 } else { 0 };
+        while kill() && again > 0 {
+            again -= 1;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let _ = self.0.wait();
     }
 }
@@ -172,6 +179,14 @@ impl Drop for ChildGuard {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// This thread's `errno`, for a forked child, which may not allocate.
+unsafe fn errno() -> libc::c_int {
+    #[cfg(target_os = "linux")]
+    return *libc::__errno_location();
+    #[cfg(not(target_os = "linux"))]
+    *libc::__error()
 }
 
 /// Write `body` to `path` as an executable (mode 0755) that a test will then exec, without this
@@ -198,7 +213,7 @@ pub fn write_exe(path: impl AsRef<Path>, body: &str) {
             let mut done = 0;
             while fd >= 0 && done < body.len() {
                 let n = libc::write(fd, body[done..].as_ptr().cast(), body.len() - done);
-                if n <= 0 && *libc::__errno_location() != libc::EINTR {
+                if n <= 0 && errno() != libc::EINTR {
                     break;
                 }
                 if n > 0 {
@@ -225,6 +240,32 @@ pub fn write_exe(path: impl AsRef<Path>, body: &str) {
     );
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .unwrap_or_else(|e| panic!("chmod 755 {}: {e}", path.display()));
+}
+
+/// [`write_exe`] for a script the code under test gives a few seconds to answer. A Mac inspects a
+/// new program before it first runs, one at a time for the whole machine, so among other tests' new
+/// programs a first run can start after the limit has passed. There the script is run once here,
+/// where it does nothing but leave.
+pub fn write_exe_answering(path: impl AsRef<Path>, body: &str) {
+    let path = path.as_ref();
+    let (interpreter, rest) = body.split_once('\n').expect("a script of several lines");
+    assert!(
+        interpreter.starts_with("#!") && interpreter.ends_with("sh"),
+        "a shell script: {interpreter}"
+    );
+    write_exe(
+        path,
+        &format!("{interpreter}\n[ -z \"${{INSPECTED_ONLY:-}}\" ] || exit 0\n{rest}"),
+    );
+    if cfg!(target_os = "macos") {
+        // This crate names no workspace crate, so it cannot count the start.
+        #[allow(clippy::disallowed_methods)]
+        let ran = std::process::Command::new(path)
+            .env("INSPECTED_ONLY", "1")
+            .status()
+            .unwrap_or_else(|e| panic!("run {}: {e}", path.display()));
+        assert!(ran.success(), "{}: {ran}", path.display());
+    }
 }
 
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

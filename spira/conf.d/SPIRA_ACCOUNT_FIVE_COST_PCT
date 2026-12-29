@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=sessions
+DOC=SPIRA_ACCOUNT_FIVE_COST_PCT — percent of a 5h window one session is taken to use on an account whose cost has not been seen yet.
+SCHEMA=percent of a 5h window one session is taken to use on an account whose cost has not been seen yet (default 7).
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_ACCOUNT_FIVE_COST_PCT:=7}"
+SPIRA_CONF_DEFAULT_EOF

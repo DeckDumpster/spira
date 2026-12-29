@@ -371,6 +371,8 @@ mod tests {
             lc_socket: root.join("no-store.sock"),
             overrides_dir: root.join("overrides"),
             units: Some(units.clone()),
+            unit_changes: None,
+            observed: Default::default(),
             proc: Arc::new(NoProc),
             calling: Box::new(Calls {
                 run: run.clone(),

@@ -82,6 +82,8 @@ pub trait Systemctl {
 
 pub struct RealSystemctl {
     pub program: String,
+    /// Each call's deadline, in `timeout` seconds.
+    pub call_secs: String,
 }
 
 impl RealSystemctl {
@@ -91,7 +93,24 @@ impl RealSystemctl {
                 .ok()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "systemctl".into()),
+            call_secs: spira_config::bounded::CALL_TIMEOUT_SECS.into(),
         }
+    }
+
+    /// For an activation, which a slow systemd must not fail.
+    pub fn waiting(mut self) -> RealSystemctl {
+        self.call_secs = release::systemctl::MAX_UNIT_WAIT.as_secs().to_string();
+        self
+    }
+
+    fn output(&self, args: &[&str], secs: &str) -> std::io::Result<std::process::Output> {
+        let what = format!("`systemctl {}`", args.join(" "));
+        release::systemctl::said_while(&what, || {
+            spira_config::bounded::bounded_for(&self.program, secs)
+                .arg("--user")
+                .args(args)
+                .output()
+        })
     }
 
     /// One query for many units; `None` when stdout is not one line per unit (a unit
@@ -108,11 +127,7 @@ impl RealSystemctl {
     }
 
     fn run(&self, args: &[&str]) -> (bool, String, String) {
-        match spira_config::bounded::bounded(&self.program)
-            .arg("--user")
-            .args(args)
-            .output()
-        {
+        match self.output(args, &self.call_secs) {
             Ok(out) => (
                 out.status.success(),
                 String::from_utf8_lossy(&out.stdout).to_string(),
@@ -220,10 +235,14 @@ impl Systemctl for RealSystemctl {
         }
     }
     fn restart_within(&self, unit: &str, secs: &str) -> Result<(), String> {
-        match spira_config::bounded::bounded_for(&self.program, secs)
-            .args(["--user", "restart", unit])
-            .output()
-        {
+        // The caller's own deadline never cuts below this one's.
+        let longer = |s: &str| s.parse::<f64>().unwrap_or(0.0);
+        let secs = if longer(&self.call_secs) > longer(secs) {
+            &self.call_secs
+        } else {
+            secs
+        };
+        match self.output(&["restart", unit], secs) {
             Ok(out) => restart_answer(
                 out.status.code(),
                 String::from_utf8_lossy(&out.stderr).to_string(),
@@ -524,6 +543,7 @@ mod tests {
             dir,
             RealSystemctl {
                 program: prog.display().to_string(),
+                call_secs: spira_config::bounded::CALL_TIMEOUT_SECS.into(),
             },
             log,
         )
@@ -535,6 +555,15 @@ mod tests {
 
     fn names(n: &[&str]) -> Vec<String> {
         n.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test_id(tq3h7wd)]
+    #[test]
+    fn a_waiting_systemctl_outlasts_the_deadline_its_calls_otherwise_have() {
+        let (_d, mut sc, _log) = stub("sleep 1");
+        sc.call_secs = "0.2".into();
+        assert!(sc.enable("a.service").is_err());
+        assert_eq!(sc.waiting().enable("a.service"), Ok(()));
     }
 
     #[test_id(tb6py11)]
@@ -556,12 +585,12 @@ mod tests {
         let shown = |ok: bool| {
             running_exe_via("a.service", |args| {
                 assert_eq!(args, ["show", "a.service", "-p", "MainPID", "--value"]);
-                (ok, "42\n".into(), String::new())
+                (ok, format!("{}\n", std::process::id()), String::new())
             })
         };
         assert_eq!(
-            shown(true),
-            Some(std::path::Path::new(system_paths::PROC).join("42/exe"))
+            shown(true).unwrap().canonicalize().unwrap(),
+            std::env::current_exe().unwrap().canonicalize().unwrap()
         );
         assert_eq!(shown(false), None, "a failed show names no process");
     }

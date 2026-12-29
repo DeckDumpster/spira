@@ -267,6 +267,13 @@ fn run_build(
     let mut cargo_cmd = cargo_build_command(worktree, profile, warm.as_deref());
     cargo_cmd
         .envs(wrapper.env(store.as_ref()))
+        .envs(spira_config::build::base_dirs(
+            worktree,
+            warm.clone()
+                .or_else(|| std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from))
+                .as_deref()
+                .or(Some(&worktree.join("target"))),
+        ))
         .envs(spira_config::build::cargo_home_env_from_process())
         .stdin(Stdio::null())
         .stdout(stdout_to_stderr);
@@ -310,8 +317,7 @@ fn run_build(
             Err(_) => return Err(BuildError::NoCargo),
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            // SAFETY: signalling the process group of a child we spawned.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = spira_provider_sdk::process::kill_group(child.id() as i32);
             let _ = child.wait();
             return Err(BuildError::Deadline);
         }

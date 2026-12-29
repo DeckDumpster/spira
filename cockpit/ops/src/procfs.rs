@@ -1,14 +1,15 @@
-//! Shared `/proc` reads for `layout` and `rebuild`. No subprocess spawned for any of
+//! Shared process-table reads for `layout` and `rebuild`. No subprocess spawned for any of
 //! these — `pgrep`/`ps` get slow and drop requests under load, and a caller of the bash
 //! equivalent (`proc_start`, reached through `ps -o etimes=`) once respawned its subject
 //! 2212 times in 70 minutes on failed probes alone when `ps` stopped answering in time. A
-//! direct `/proc` read cannot be starved the same way a forked `ps` can.
+//! direct read cannot be starved the same way a forked `ps` can.
 
+#[cfg(not(target_os = "macos"))]
 use std::fs;
 
 /// argv of `pid`, or `None` if it cannot be read (process gone, or no permission).
 pub fn cmdline(pid: i32) -> Option<Vec<String>> {
-    let raw = fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).ok()?;
+    let raw = spira_config::proc_table::cmdline(u32::try_from(pid).ok()?).ok()?;
     if raw.is_empty() {
         return None;
     }
@@ -20,32 +21,16 @@ pub fn cmdline(pid: i32) -> Option<Vec<String>> {
     )
 }
 
-/// The parent pid of `pid`, from field 4 of `/proc/<pid>/stat`. `None` if unreadable.
-/// Field 2 (`comm`) is parenthesised and may itself contain spaces or parens, so this scans
-/// for the LAST `)` before splitting on whitespace, exactly as the kernel's own docs say a
-/// robust reader must.
+/// The parent pid of `pid`. `None` if unreadable.
 pub fn ppid(pid: i32) -> Option<i32> {
-    let s = fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    let close = s.rfind(')')?;
-    let rest = s.get(close + 1..)?;
-    let mut fields = rest.split_whitespace();
-    fields.next()?; // state
-    fields.next()?.parse().ok() // ppid
+    let seen = spira_config::proc_table::info(u32::try_from(pid).ok()?)?;
+    i32::try_from(seen.parent).ok()
 }
 
-/// Every pid currently in `/proc`.
+/// Every pid there is.
 pub fn all_pids() -> Vec<i32> {
-    let mut out = Vec::new();
-    if let Ok(rd) = fs::read_dir(system_paths::PROC) {
-        for ent in rd.flatten() {
-            if let Some(name) = ent.file_name().to_str() {
-                if let Ok(pid) = name.parse::<i32>() {
-                    out.push(pid);
-                }
-            }
-        }
-    }
-    out
+    let all = spira_config::proc_table::all().into_iter();
+    all.filter_map(|p| i32::try_from(p).ok()).collect()
 }
 
 /// The immediate children of `pid` (what `pgrep -P <pid>` prints), from the pid's own
@@ -72,6 +57,7 @@ pub fn descendant_count(root: i32) -> usize {
 /// lives here; the parse itself is `crate::tmux::find_listening_inode`, shared so the parse
 /// logic is tested once and used identically by every caller that needs it with different
 /// input (a real read here, a synthetic table in that module's own tests).
+#[cfg(not(target_os = "macos"))]
 fn listening_socket_inode(path: &str) -> Option<String> {
     let net_unix = fs::read_to_string(format!("{}/net/unix", system_paths::PROC)).ok()?;
     crate::tmux::find_listening_inode(&net_unix, path)
@@ -82,6 +68,16 @@ fn listening_socket_inode(path: &str) -> Option<String> {
 /// on that basis once killed the shell that invoked it
 /// (law: never pgrep/pkill -f on the pattern alone). Exactly one process can hold a
 /// listening socket's inode open, found by scanning every pid's open fds for it.
+#[cfg(target_os = "macos")]
+pub fn listening_socket_holder(path: &str) -> Option<i32> {
+    use spira_config::proc_table::{listening, Listening};
+    let want = Listening::Unix(path.into());
+    let holds = |p: &i32| u32::try_from(*p).is_ok_and(|p| listening(p).contains(&want));
+    all_pids().into_iter().find(holds)
+}
+
+/// The same, by the socket's inode in `/proc`.
+#[cfg(not(target_os = "macos"))]
 pub fn listening_socket_holder(path: &str) -> Option<i32> {
     let inode = listening_socket_inode(path)?;
     let needle = format!("socket:[{inode}]");
@@ -113,6 +109,7 @@ mod tests {
         let _ = cmdline(1);
     }
 
+    #[cfg(target_os = "linux")]
     #[test_id(ts3bz9q)]
     #[test]
     fn children_of_reads_only_the_pids_own_task_files() {

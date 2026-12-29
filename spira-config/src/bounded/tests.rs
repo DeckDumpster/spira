@@ -27,9 +27,8 @@ fn the_git_remotes_fallback_is_counted_in_the_callers_tally() {
 #[test_id(tlz82we)]
 #[test]
 fn children_reads_only_its_own_task_files_not_the_process_table() {
-    let tasks = std::fs::read_dir(format!("{}/self/task", system_paths::PROC))
-        .unwrap()
-        .count() as u64;
+    let tasks = ports::thread::names().unwrap().len() as u64;
+    assert!(tasks > 0);
     let before = ports::thread_read_calls().expect("syscr is readable");
     let _ = children(std::process::id());
     let reads = ports::read_calls_since(before).unwrap();
@@ -37,4 +36,15 @@ fn children_reads_only_its_own_task_files_not_the_process_table() {
         reads <= 2 * tasks,
         "{reads} reads for {tasks} tasks: a walk of the process table reads every pid"
     );
+}
+
+#[test_id(tc5oufl)]
+#[test]
+fn a_call_that_printed_nothing_is_named_by_how_it_ended() {
+    let said = |c| how_it_ended(c, "5");
+    assert_eq!(said(Some(124)), "was killed at its 5s deadline");
+    assert_eq!(said(Some(137)), "was killed by signal 9");
+    assert_eq!(said(Some(3)), "exited 3 with no message");
+    assert!(said(Some(127)).contains("not found"));
+    assert!(said(None).contains("no exit status"));
 }

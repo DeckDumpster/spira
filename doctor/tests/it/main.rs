@@ -208,3 +208,115 @@ fn a_config_that_declares_docker_makes_an_absent_docker_fatal_for_the_metrics_st
         "{lines:?}"
     );
 }
+
+fn git(repo: &Path, args: &[&str]) {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: no scheduler task starts it"
+    )]
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// A Rust repository on `main` holding `files`.
+fn rust_checkout(repo: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(repo).unwrap();
+    for (name, text) in [("Cargo.toml", "[workspace]\n")].iter().chain(files) {
+        let to = repo.join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    git(repo, &["init", "-q", "-b", "main"]);
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-qm", "seed"]);
+}
+
+/// The installer's preflight over real repositories and the real `gate`. It goes on when `doctor`
+/// finds no FAIL, so each product repository's trouble has to be a warning.
+#[test_id(tk0vu1x)]
+#[test]
+fn an_installers_preflight_only_warns_about_product_repositories() {
+    use testkit::ClearedEnv as _;
+    let t = testkit::TempDir::new("doctor-product-repos");
+    let (home, release) = (t.join("home"), t.join("release"));
+    std::fs::create_dir_all(release.join("bin")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let spira = testkit::manifest_dir().join("../spira");
+    std::os::unix::fs::symlink(&spira, release.join("spira")).unwrap();
+    for bin in ["gate", "spira-config"] {
+        std::os::unix::fs::symlink(testkit::bin_exe(bin), release.join("bin").join(bin)).unwrap();
+    }
+    testkit::write_exe(release.join("bin/spira-lc"), "#!/bin/sh\nexit 1\n");
+
+    let tier = "[tier.unit]\nargv = [\"true\"]\n";
+    let served = format!("ci_entry = \"true\"\ndefault = [\"unit\"]\n{tier}");
+    rust_checkout(&t.join("served"), &[(".spira/testenv.toml", &served)]);
+    rust_checkout(
+        &t.join("broken"),
+        &[(".spira/testenv.toml", "ci_entry = [")],
+    );
+    rust_checkout(&t.join("bare"), &[]);
+
+    let config = t.join("config.toml");
+    let mut text = spira_config::process::complete_fixture_text()
+        .replace("home_repo = \"spira\"", "home_repo = \"harness\"")
+        .replace(
+            "repo_map = \"",
+            &format!("repo_map = \"{}", t.join("no-map").display()),
+        );
+    for name in ["served", "broken", "missing", "bare"] {
+        text.push_str(&format!(
+            "\n[repo.{name}]\npath = \"{}\"\nmode = \"queue.local\"\nbase = \"main\"\n",
+            t.join(name).display()
+        ));
+    }
+    std::fs::write(&config, text).unwrap();
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: no scheduler task starts it"
+    )]
+    let out = std::process::Command::new(testkit::bin_exe("doctor"))
+        .env_cleared()
+        .env("HOME", &home)
+        .env("PATH", testkit::script_path())
+        .env("SPIRA_TOML", &config)
+        .env("SPIRA_RELEASE", &release)
+        .env("SPIRA_DOCTOR_INSTALLING", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let section: Vec<&str> = said
+        .lines()
+        .skip_while(|l| *l != "gate compile check")
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .filter(|l| !l.starts_with("        "))
+        .map(str::trim)
+        .collect();
+    let of = |name: &str| {
+        let tag = format!("{name}: ");
+        section
+            .iter()
+            .filter(|l| l.contains(&tag))
+            .map(|l| l.split_whitespace().next().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("served"), ["ok"], "{said}");
+    for (name, why) in [
+        ("broken", "gate definition does not resolve"),
+        ("missing", "is not on disk"),
+        ("bare", "no reachable compile check"),
+    ] {
+        assert_eq!(of(name), ["warn"], "{name}: {said}");
+        let line = section.iter().find(|l| l.contains(&format!("{name}: ")));
+        assert!(line.is_some_and(|l| l.contains(why)), "{name}: {said}");
+    }
+    assert!(!section.iter().any(|l| l.starts_with("FAIL")), "{said}");
+}

@@ -59,7 +59,7 @@ else
     plan_args=(--tree "$TREE" --base "$BASE" --head "$HEAD_REF")
 fi
 if round-vm preflight-plan --force >/dev/null 2>&1; then plan_cmd=(round-vm)
-else stage_config; plan_cmd=(timeout "$LIMIT" cargo run -q --manifest-path "$TREE/Cargo.toml" -p round-vm --); fi
+else stage_config; plan_cmd=(timeout "$LIMIT" cargo run --manifest-path "$TREE/Cargo.toml" -p round-vm --); fi
 plan_out="$("${plan_cmd[@]}" preflight-plan "${plan_args[@]}")" || exit 2
 while IFS='=' read -r k v; do
     case "$k" in plan) plan="$v" ;; npaths) npaths="$v" ;; touched) hit="$v" ;; inputs) inputs="$v" ;; apt_line) apt_line="$v" ;; apt_same) apt_same="$v" ;; esac

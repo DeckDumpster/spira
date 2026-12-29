@@ -17,7 +17,7 @@ use unit_model::{
 use super::{
     ABANDON,
     decide_with, digest, lifecycle_driven, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo,
-    RepoCarry, Round, Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS,
+    RepoCarry, Round, Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS, NOTE_LEFT_OUT,
     LEG_MISSING_OBSERVES, LEG_START_GRACE_MS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, OUTCOME_WAIT_MS,
     STREAM, UNDRIVEN_GRACE_S, VOID_GRACE_MS,
 };
@@ -260,7 +260,7 @@ pub fn next_due(policy: &Policy, carry: &Carry, now_ms: u64) -> Option<u64> {
         for r in rc.rounds() {
             if r.state == State::Landing && r.land_deferred {
                 let batch = r.batch.as_deref().unwrap_or_default();
-                at.extend(super::land_due_ms(&rc.land_attempts, batch, &r.head));
+                at.push(super::land_due_ms(&rc.land_attempts, batch, &r.head));
             }
             if r.leg.is_some() && leg_state(r.state) {
                 at.push(r.leg_at_ms + LEG_START_GRACE_MS);
@@ -644,6 +644,9 @@ impl Decide {
                             effect == ABANDON && ok,
                             &input.carried.want.row_ids(),
                         );
+                        if !ok && effect == NOTE_LEFT_OUT {
+                            stepped.next_wake_ms = self.look_again(input).next_wake_ms;
+                        }
                         if ended && !(effect == ABANDON && ok) {
                             let again = input.now_ms + CADENCE_MS;
                             stepped.next_wake_ms =

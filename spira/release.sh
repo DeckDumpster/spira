@@ -134,7 +134,7 @@ do_cut() {
         }
         # gh needs a bare branch name, not a remote-tracking ref like origin/main.
         local branch="${base##*/}"
-        ( cd "$repo" && ghq workflow run gate.yml --ref "$branch" -f cut=true ) || {
+        ( cd "$repo" && spira-config outside --within "${GH_TIMEOUT:-60}" "${SPIRA_GH:-gh}" workflow run gate.yml --ref "$branch" -f cut=true ) || {
             printf 'release: could not dispatch a cut for %s at %s\n' "$name" "$branch" >&2
             exit 1
         }

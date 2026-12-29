@@ -1,6 +1,7 @@
 //! The `Units` port (S6): start, stop, restart and read a unit, and learn when one ends.
 //!
-//! Three backends keep one contract: [`SystemdUnits`] over the user manager's D-Bus (Linux only),
+//! Four backends keep one contract: [`SystemdUnits`] over the user manager's D-Bus (Linux only),
+//! `LaunchdUnits` over launchd (macOS only),
 //! [`ProcessUnits`] over a plain child process (every platform), and [`ScriptedUnits`] on the
 //! virtual clock for the simulator. Nothing here needs systemd to compile or to run.
 //!
@@ -480,6 +481,12 @@ pub trait UnitChanges: Send + Sync {
     /// Drains the signals held now, reading no unit: true when one reports a change. A service or
     /// timer saying what it last said is none: loading any unit makes the manager say it again.
     fn drain_changes(&self) -> Result<bool>;
+
+    /// [`drain_changes`](Self::drain_changes), counting a unit's own signals only when `wanted`
+    /// takes its name. A backend whose signals name no unit counts every one.
+    fn drain_matching(&self, _wanted: &dyn Fn(&str) -> bool) -> Result<bool> {
+        self.drain_changes()
+    }
 }
 
 /// The `topic.changed` a unit's end arrives as, for a test or the simulator.
@@ -500,6 +507,31 @@ pub fn scripted_end(unit: &str, result: &str) -> crate::EventKind {
 }
 
 pub use spira_config::reach::glob_match;
+
+/// The longest one unit is waited on, and so the longest a caller that must have systemd's answer
+/// waits for it.
+pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// Whether a call failed for want of a reply, which says nothing of the unit.
+pub fn unanswered(e: &str) -> bool {
+    e.contains("no reply within")
+}
+
+/// How often [`asked_again`] asks before the silence is returned.
+pub const ASKS: u32 = 24;
+
+/// `ask`, asked again while it gets no reply. For a question, never for a command.
+pub fn asked_again<T>(
+    mut ask: impl FnMut() -> std::result::Result<T, String>,
+) -> std::result::Result<T, String> {
+    for _ in 1..ASKS {
+        match ask() {
+            Err(e) if unanswered(&e) => eprintln!("{e}; asking again"),
+            got => return got,
+        }
+    }
+    ask()
+}
 
 pub const UNIT_START: &str = "unit.start";
 pub const UNIT_RESTART: &str = "unit.restart";
@@ -2078,13 +2110,63 @@ impl UnitCompletions for ScriptedUnits {
     }
 }
 
+/// What the manager states of one unit: its invocation id (hex; empty when it has none, `None`
+/// when it says nothing of it) and `ActiveState`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitChange {
+    pub unit: String,
+    pub invocation: Option<String>,
+    pub active: Option<String>,
+}
+
+/// A unit's `ActiveState`, `Result` and `Type` as the manager states them; `result` and
+/// `kind` are empty for a unit type that has no such property.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShownState {
+    pub active: String,
+    pub result: String,
+    pub kind: String,
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::launchd::UnitWatch;
+
+/// Where there is no systemd there is nothing to watch: [`UnitWatch::open`] says so.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub enum UnitWatch {}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl UnitWatch {
+    pub fn open() -> std::result::Result<Self, String> {
+        Err("systemd is Linux only".into())
+    }
+    pub fn read(&mut self, _: &str) -> std::result::Result<UnitChange, String> {
+        match *self {}
+    }
+    pub fn state(&mut self, _: &str) -> std::result::Result<Option<ShownState>, String> {
+        match *self {}
+    }
+    pub fn stop_bound(
+        &mut self,
+        _: &str,
+    ) -> std::result::Result<Option<std::time::Duration>, String> {
+        match *self {}
+    }
+    pub fn next(
+        &mut self,
+        _: std::time::Duration,
+    ) -> std::result::Result<Option<UnitChange>, String> {
+        match *self {}
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // SystemdUnits: the user manager over D-Bus, with unit-run's connection and signal tracker.
 
 #[cfg(target_os = "linux")]
 pub use systemd::{
     encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with,
-    Arg, Bus, ShownState, SystemdUnits, UnitChange, UnitWatch, START_BUS_BUDGET,
+    Arg, Bus, SystemdUnits, UnitWatch, START_BUS_BUDGET,
 };
 
 #[cfg(target_os = "linux")]
@@ -2749,6 +2831,26 @@ mod systemd {
         d.iter().find(|(n, _)| n == k).map(|(_, v)| v)
     }
 
+    /// [`get_all`], keeping a missing reply apart from a unit that states nothing.
+    fn answered_all(bus: &mut impl Bus, path: &str, iface: &str) -> Result<Vec<(String, Val)>> {
+        match try_get_all(bus, path, iface) {
+            Err(e) if super::unanswered(&e) => Err(fault(e)),
+            got => Ok(got.unwrap_or_default()),
+        }
+    }
+
+    /// A start that was sent and not yet answered is still in the manager's queue and will be
+    /// carried out: the unit's own facts say how it went.
+    fn sent(name: &str, got: Result<Vec<Val>>) -> Result<()> {
+        match got {
+            Err(e) if super::unanswered(&e.0) => {
+                eprintln!("{name}: start sent, no reply yet: {}", e.0);
+                Ok(())
+            }
+            got => got.map(drop),
+        }
+    }
+
     /// The facts a unit's `Unit` and `Service` property sets state.
     pub(super) fn facts_from(unit: &[(String, Val)], service: &[(String, Val)]) -> UnitFacts {
         if find(unit, "LoadState")
@@ -2840,15 +2942,6 @@ mod systemd {
         }
     }
 
-    /// What the manager states of one unit: its invocation id (hex; empty when it has none, `None`
-    /// when it says nothing of it) and `ActiveState`.
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub struct UnitChange {
-        pub unit: String,
-        pub invocation: Option<String>,
-        pub active: Option<String>,
-    }
-
     fn change_of(unit: &str, d: &[(String, Val)]) -> UnitChange {
         UnitChange {
             unit: unit.into(),
@@ -2864,15 +2957,6 @@ mod systemd {
         }
     }
 
-    /// A unit's `ActiveState`, `Result` and `Type` as the manager states them; `result` and
-    /// `kind` are empty for a unit type that has no such property.
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub struct ShownState {
-        pub active: String,
-        pub result: String,
-        pub kind: String,
-    }
-
     /// The user manager's property changes, for a caller that waits on one unit's invocation:
     /// opened once, so every change after it is read in order.
     pub struct UnitWatch<B: Bus = Conn> {
@@ -2881,7 +2965,8 @@ mod systemd {
 
     impl UnitWatch<Conn> {
         pub fn open() -> std::result::Result<Self, String> {
-            Self::over(Conn::connect(&unit_run::dbus::bus_path()?)?)
+            let path = unit_run::dbus::bus_path()?;
+            Self::over(Conn::connect_waiting(&path, super::MAX_UNIT_WAIT)?)
         }
     }
 
@@ -2911,7 +2996,7 @@ mod systemd {
             &mut self,
             read: impl FnOnce(&mut B) -> std::result::Result<T, String>,
         ) -> std::result::Result<T, String> {
-            self.bus.bound(Some(unit_run::dbus::CALL_DEADLINE));
+            self.bus.bound(Some(super::MAX_UNIT_WAIT));
             let got = read(&mut self.bus);
             self.bus.bound(None);
             got
@@ -3013,8 +3098,9 @@ mod systemd {
 
         fn start_with(&self, spec: &UnitSpec, props: &UnitProps) -> Result<UnitHandle> {
             let args = start_transient_args_with(spec, props)?;
-            self.manager("StartTransientUnit", &args)?;
-            Ok(UnitHandle::of(&spec.task, &spec.key)?)
+            let h = UnitHandle::of(&spec.task, &spec.key)?;
+            sent(&h.name, self.manager("StartTransientUnit", &args))?;
+            Ok(h)
         }
 
         fn stop(&self, h: &UnitHandle) -> Result<()> {
@@ -3032,8 +3118,8 @@ mod systemd {
         fn detail(&self, h: &UnitHandle) -> Result<UnitDetail> {
             let mut bus = lock(&self.bus);
             let path = Self::unit_path(&mut bus, &h.name)?;
-            let unit = get_all(&mut *bus, &path, UNIT_IFACE);
-            let ty = get_all(&mut *bus, &path, &type_iface(&h.name));
+            let unit = answered_all(&mut *bus, &path, UNIT_IFACE)?;
+            let ty = answered_all(&mut *bus, &path, &type_iface(&h.name))?;
             Ok(detail_from(&h.name, &unit, &ty))
         }
 
@@ -3043,8 +3129,8 @@ mod systemd {
             let mut bus = lock(&self.bus);
             let mut out = BTreeMap::new();
             for (name, _, path) in Self::loaded(&mut bus, glob)? {
-                let unit = get_all(&mut *bus, &path, UNIT_IFACE);
-                let ty = get_all(&mut *bus, &path, &type_iface(&name));
+                let unit = answered_all(&mut *bus, &path, UNIT_IFACE)?;
+                let ty = answered_all(&mut *bus, &path, &type_iface(&name))?;
                 out.insert(name.clone(), detail_from(&name, &unit, &ty));
             }
             let files = bus
@@ -3140,7 +3226,7 @@ mod systemd {
             let group = {
                 let mut bus = lock(&self.bus);
                 let path = Self::unit_path(&mut bus, &h.name)?;
-                let props = get_all(&mut *bus, &path, &type_iface(&h.name));
+                let props = answered_all(&mut *bus, &path, &type_iface(&h.name))?;
                 find(&props, "ControlGroup")
                     .and_then(Val::as_str)
                     .filter(|g| !g.is_empty())
@@ -3190,8 +3276,8 @@ mod systemd {
             }
             // Registered before the start, so an end read on another thread finds its files.
             lock(&self.scopes).insert(h.name.clone(), (o.clone(), e.clone()));
-            let started =
-                scope_args(spec, &o, &e).and_then(|args| self.manager("StartTransientUnit", &args));
+            let started = scope_args(spec, &o, &e)
+                .and_then(|args| sent(&h.name, self.manager("StartTransientUnit", &args)));
             if let Err(err) = started {
                 lock(&self.scopes).remove(&h.name);
                 let _ = std::fs::remove_file(&o);
@@ -3244,6 +3330,10 @@ mod systemd {
         }
 
         fn drain_changes(&self) -> Result<bool> {
+            self.drain_matching(&|_| true)
+        }
+
+        fn drain_matching(&self, wanted: &dyn Fn(&str) -> bool) -> Result<bool> {
             let mut bus = lock(&self.bus);
             let mut said = lock(&self.said);
             let mut changed = false;
@@ -3262,8 +3352,16 @@ mod systemd {
                         .body
                         .get(2)
                         .and_then(Val::as_str)
-                        .is_some_and(service_or_timer),
-                    Some("PropertiesChanged") => news(&mut said, &m),
+                        .is_some_and(|n| service_or_timer(n) && wanted(n)),
+                    Some("PropertiesChanged") => {
+                        let ours = m
+                            .path
+                            .as_deref()
+                            .and_then(unit_run::watch::unit_name)
+                            .is_some_and(|n| wanted(&n));
+                        // Heard either way, so a later repeat is still a repeat.
+                        news(&mut said, &m) && ours
+                    }
                     _ => false,
                 };
             }
@@ -3464,23 +3562,32 @@ mod systemd {
 #[cfg(target_os = "linux")]
 pub type SessionUnits = SystemdUnits<unit_run::dbus::Conn>;
 
+/// The user's launchd.
+#[cfg(target_os = "macos")]
+pub type SessionUnits = crate::launchd::LaunchdUnits;
+
 // ---------------------------------------------------------------------------------------------
 // Selection by config: the double other crates' tests run against.
 
 /// The config key that picks the backend, registered in `spira/conf.d/SPIRA_UNITS` as required
 /// (the shipped default is `systemd`). `spira-runtime` reads it through the config door, in its
 /// `Settings`, and hands it to [`from_value`]; [`from_env`] reads the process environment. Values: `scripted`,
-/// `process`, `systemd`; any other is refused. A test that hands [`from_value`] no value gets the
-/// platform's own (systemd on Linux, child processes elsewhere).
+/// `process`, `cli`, and the platform's own manager, [`SESSION`]; any other is refused. A test that
+/// hands [`from_value`] no value gets systemd on Linux and child processes elsewhere.
 pub const UNITS_KEY: &str = "SPIRA_UNITS";
+
+/// The value of [`UNITS_KEY`] that names this platform's own manager.
+#[cfg(target_os = "linux")]
+pub const SESSION: &str = "systemd";
+#[cfg(target_os = "macos")]
+pub const SESSION: &str = "launchd";
 
 /// The backend a process runs against, with both faces of it.
 pub enum Backend {
     Scripted(Arc<ScriptedUnits>),
     Process(Arc<ProcessUnits>),
     Systemctl(Arc<crate::systemctl::SystemctlUnits>),
-    #[cfg(target_os = "linux")]
-    Systemd(Arc<SystemdUnits<unit_run::dbus::Conn>>),
+    Session(Arc<SessionUnits>),
 }
 
 impl Backend {
@@ -3489,8 +3596,15 @@ impl Backend {
             Backend::Scripted(u) => u.clone(),
             Backend::Process(u) => u.clone(),
             Backend::Systemctl(u) => u.clone(),
-            #[cfg(target_os = "linux")]
-            Backend::Systemd(u) => u.clone(),
+            Backend::Session(u) => u.clone(),
+        }
+    }
+
+    /// The manager's signals of unit changes; `None` for a backend that sends none.
+    pub fn changes(&self) -> Option<Arc<dyn UnitChanges>> {
+        match self {
+            Backend::Session(u) => Some(u.clone()),
+            _ => None,
         }
     }
 
@@ -3499,8 +3613,7 @@ impl Backend {
             Backend::Scripted(u) => u.clone(),
             Backend::Process(u) => u.clone(),
             Backend::Systemctl(u) => u.clone(),
-            #[cfg(target_os = "linux")]
-            Backend::Systemd(u) => u.clone(),
+            Backend::Session(u) => u.clone(),
         }
     }
 
@@ -3517,8 +3630,7 @@ impl Backend {
             Backend::Scripted(_) => "scripted",
             Backend::Process(_) => "process",
             Backend::Systemctl(_) => "cli",
-            #[cfg(target_os = "linux")]
-            Backend::Systemd(_) => "systemd",
+            Backend::Session(_) => SESSION,
         }
     }
 }
@@ -3538,7 +3650,8 @@ pub fn for_host(
 ) -> Result<Backend> {
     let overridden = systemctl.is_some_and(|p| !p.trim().is_empty());
     let value = match units.map(str::trim).filter(|v| !v.is_empty()) {
-        None | Some("systemd") if overridden => Some("cli"),
+        None | Some(SESSION | "systemd") if overridden => Some("cli"),
+        None => Some(SESSION),
         other => other,
     };
     match (value, systemctl.map(str::trim).filter(|p| !p.is_empty())) {
@@ -3547,6 +3660,42 @@ pub fn for_host(
         ))),
         _ => from_value(clock, value),
     }
+}
+
+/// The manager of the units every one of Spira's programs shares. [`ProcessUnits`] is not one:
+/// each process holds its own, so a program asking it about another's unit would be told that
+/// nothing runs.
+pub fn session(clock: Arc<dyn AlarmClock>) -> Result<Arc<dyn Units>> {
+    Ok(Arc::new(connect(clock)?))
+}
+
+/// [`session`] with every face of it.
+pub fn connect(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    SessionUnits::connect(clock)
+}
+
+#[cfg(target_os = "linux")]
+fn connect_for_start(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    SessionUnits::connect_for_start(clock)
+}
+
+#[cfg(target_os = "macos")]
+fn connect_for_start(clock: Arc<dyn Clock>) -> Result<SessionUnits> {
+    connect(clock)
+}
+
+/// What names the unit `pid` runs in, for [`dwarf_units_in_cgroup`] or a search for a unit's name:
+/// its cgroup path.
+#[cfg(target_os = "linux")]
+pub fn cgroup_of(pid: u32) -> String {
+    let f = std::path::Path::new(system_paths::PROC).join(format!("{pid}/cgroup"));
+    std::fs::read_to_string(f).unwrap_or_default()
+}
+
+/// What names the unit `pid` runs in, for [`dwarf_units_in_cgroup`] or a search for a unit's name.
+#[cfg(target_os = "macos")]
+pub fn cgroup_of(pid: u32) -> String {
+    crate::launchd::unit_of(pid).unwrap_or_default()
 }
 
 /// A backend that could not be opened: every read says why, so a probe reports "unknown"
@@ -3613,20 +3762,17 @@ fn backend(clock: Arc<dyn AlarmClock>, value: Option<&str>, start: bool) -> Resu
         Some("cli") => Ok(Backend::Systemctl(Arc::new(
             crate::systemctl::SystemctlUnits::system(),
         ))),
-        #[cfg(target_os = "linux")]
-        Some("systemd") | None => Ok(Backend::Systemd(Arc::new(if start {
-            SystemdUnits::connect_for_start(clock)?
+        Some(SESSION) => Ok(Backend::Session(Arc::new(if start {
+            connect_for_start(clock)?
         } else {
-            SystemdUnits::connect(clock)?
+            connect(clock)?
         }))),
-        #[cfg(not(target_os = "linux"))]
-        Some("systemd") => Err(RuntimeError::refused(format!(
-            "{UNITS_KEY}=systemd: systemd is Linux only"
-        ))),
+        #[cfg(target_os = "linux")]
+        None => backend(clock, Some(SESSION), start),
         #[cfg(not(target_os = "linux"))]
         None => Ok(Backend::Process(Arc::new(ProcessUnits::new(clock)))),
         Some(other) => Err(RuntimeError::refused(format!(
-            "{UNITS_KEY}={other}: not one of scripted, process, cli, systemd"
+            "{UNITS_KEY}={other}: not one of scripted, process, cli, {SESSION}"
         ))),
     }
 }
@@ -4659,7 +4805,7 @@ mod tests {
         }
     }
 
-    /// A child that exits 3 once the fifo it reads has been opened and closed.
+    /// A child that exits 3 once it has read a line from the fifo.
     #[cfg(unix)]
     fn held_child(dir: &testkit::TempDir) -> (PathBuf, UnitSpec) {
         let fifo = dir.path().join("go");
@@ -4675,6 +4821,15 @@ mod tests {
         (fifo, held)
     }
 
+    /// Lets a held child go. The writer is to be kept until the child has ended: a reader on a Mac
+    /// that is still opening the fifo waits on for good when the writer has already gone.
+    #[cfg(unix)]
+    fn let_go(fifo: &std::path::Path) -> std::fs::File {
+        let mut go = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+        std::io::Write::write_all(&mut go, b"\n").unwrap();
+        go
+    }
+
     /// A real child, so `law-a-unit-test-calls-no-binary` does not hold here: the wake is the
     /// operating system's report of its exit.
     #[cfg(unix)]
@@ -4688,7 +4843,7 @@ mod tests {
         let mut wake = Waiting::on(&u);
         assert!(!wake.ready(), "the child still runs");
         // Opens once the child is reading; closing it ends the read.
-        drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+        let _go = let_go(&fifo);
         wake.reached.await;
         let ran = u.ran().unwrap();
         assert_eq!(ran.len(), 1);
@@ -4816,7 +4971,7 @@ mod tests {
         assert_eq!(u.ran().unwrap().len(), 1, "the first child's end");
         let mut wake = Waiting::on(&u);
         assert!(!wake.ready(), "the second child still runs");
-        drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+        let _go = let_go(&fifo);
         wake.reached.await;
         assert_eq!(u.ran().unwrap()[0].exit, Exit::Code(3));
     }
@@ -5710,7 +5865,7 @@ mod tests {
                     kind: "oneshot".into(),
                 }))
             );
-            assert_eq!(*f.bounds.lock().unwrap(), [unit_run::dbus::CALL_DEADLINE]);
+            assert_eq!(*f.bounds.lock().unwrap(), [super::super::MAX_UNIT_WAIT]);
             assert_eq!(
                 f.calls()[before..],
                 [
@@ -5791,6 +5946,71 @@ mod tests {
                 "LoadUnit: org.freedesktop.systemd1.NoSuchUnit".into(),
             );
             assert_eq!(w.state("gone.service"), Ok(None));
+        }
+
+        const SILENT: &str = "GetAll: no reply within 5s";
+
+        #[test_id(tn6k2vr)]
+        #[test]
+        fn a_unit_whose_read_gets_no_reply_is_unknown_and_not_absent() {
+            let f = Fake::default();
+            let key = format!("GetAll {PATH_X} org.freedesktop.systemd1.Unit");
+            f.errors.lock().unwrap().insert(key.clone(), SILENT.into());
+            let u = f.units();
+            let h = UnitHandle::named("web.service");
+            let e = u.facts(&h).unwrap_err();
+            assert!(super::super::unanswered(&e.0), "{e:?}");
+            f.errors.lock().unwrap().insert(
+                key,
+                "GetAll: org.freedesktop.DBus.Error.UnknownObject".into(),
+            );
+            assert_eq!(u.facts(&h).unwrap().state, UnitState::Absent);
+        }
+
+        #[test_id(tx4p9cm)]
+        #[test]
+        fn a_start_with_no_reply_was_sent_and_a_refused_one_fails() {
+            let f = Fake::default();
+            let u = f.units();
+            let spec = UnitSpec {
+                task: "t".into(),
+                key: "k".into(),
+                argv: vec!["true".into()],
+                env: vec![],
+                cwd: None,
+            };
+            let h = UnitHandle::of("t", "k").unwrap();
+            let key = format!("StartTransientUnit /org/freedesktop/systemd1 {}", h.name);
+            f.errors
+                .lock()
+                .unwrap()
+                .insert(key.clone(), "StartTransientUnit: no reply within 5s".into());
+            assert_eq!(u.start(&spec).unwrap(), h);
+            f.errors.lock().unwrap().insert(
+                key,
+                "StartTransientUnit: org.freedesktop.DBus.Error.InvalidArgs".into(),
+            );
+            assert!(u.start(&spec).is_err());
+        }
+
+        #[test_id(tj8w3fb)]
+        #[test]
+        fn a_question_with_no_reply_is_asked_again_and_a_refusal_is_not() {
+            let asks = |first: &str, silent: u32| {
+                let mut n = 0;
+                let got = super::super::asked_again(|| {
+                    n += 1;
+                    if n <= silent {
+                        Err(first.to_string())
+                    } else {
+                        Ok(())
+                    }
+                });
+                (got.is_ok(), n)
+            };
+            assert_eq!(asks(SILENT, 2), (true, 3));
+            assert_eq!(asks("GetAll: NoSuchUnit", 2), (false, 1));
+            assert_eq!(asks(SILENT, u32::MAX), (false, super::super::ASKS));
         }
 
         #[test_id(tuo6dtt)]
@@ -6400,6 +6620,31 @@ mod tests {
                 ],
                 ..manager_signal("NameOwnerChanged")
             }
+        }
+
+        #[test_id(tw8nc3q)]
+        #[test]
+        fn a_matching_drain_counts_the_wanted_units_and_every_change_of_the_manager_itself() {
+            let f = Fake::default();
+            let u = f.units();
+            u.follow_changes().unwrap();
+            let said = |name: &str, state: &str| {
+                changed(
+                    &unit_run::dbus::unit_object_path(name),
+                    d(&[("ActiveState", Val::S(state.into()))]),
+                )
+            };
+            let drain = |m: Msg| {
+                f.signal(m);
+                u.drain_matching(&|n| n.starts_with("spira-dwarf-"))
+                    .unwrap()
+            };
+            assert!(drain(said("spira-dwarf-a.service", "active")));
+            assert!(drain(said("spira-dwarf-a.service", "inactive")));
+            assert!(drain(job_removed("spira-dwarf-a.service", "done")));
+            assert!(!drain(said("cron.service", "active")));
+            assert!(!drain(job_removed("cron.service", "done")));
+            assert!(drain(manager_signal("Reloading")));
         }
 
         #[test_id(tmdw3wm)]

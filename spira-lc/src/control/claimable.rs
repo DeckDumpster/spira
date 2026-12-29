@@ -12,7 +12,7 @@ use spira_config::nonwork::{self, SPLIT_LABEL};
 use spira_config::runes::{self, Partition, PartitionsStamp};
 use state_store::Backend;
 
-use super::records::LifecycleRecord;
+use super::records::{LifecycleRecord, Readiness};
 use super::state::{self, Call};
 use super::store::Store;
 use crate::{flag, CANNOT_TELL};
@@ -286,7 +286,7 @@ pub trait Inputs {
     }
     /// `pid`'s argv; None when it cannot be read.
     fn command_line(&self, pid: u32) -> Option<Vec<String>> {
-        let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).ok()?;
+        let raw = spira_config::proc_table::cmdline(pid).ok()?;
         Some(
             raw.split(|b| *b == 0)
                 .map(|a| String::from_utf8_lossy(a).into_owned())
@@ -575,13 +575,22 @@ fn answer<B: Backend>(
     let beads: Vec<_> = views
         .iter()
         .map(|(id, v)| {
-            json!({
+            let mut bead = json!({
                 "claimable_since": published.get(id).and_then(|r| r.claimable_since.as_deref()),
                 "bead_id": id, "verdict": v.verdict, "blocker": v.blocker, "runes": v.runes, "missing": v.missing,
                 "ready_but_for_scope": v.ready_but_for_scope,
                 "depth": v.depth, "stack": v.stack, "gates": v.gates, "row": state::listed(&rows[id], None),
                 "content": content.remove(id),
-            })
+            });
+            // A planning write's mark, or "not claimable" for what the rule lets through: nothing else judges either again. The revision tells one such judgement from the next.
+            let stale = |r: &&Readiness| {
+                r.verdict.as_deref() == Some("rejudge")
+                    || v.verdict == Verdict::Claimable && r.judged_for_claim && !r.claimable
+            };
+            if let Some(r) = published.get(id).filter(stale) {
+                bead["republish"] = json!(r.judged_at_rev);
+            }
+            bead
         })
         .collect();
     let mut answer = json!({ "rev": rev, "cannot_tell": cannot_tell, "content_error": content_error, "beads": beads });

@@ -15,6 +15,7 @@ use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 use testkit::broker::Broker;
+use testkit::ClearedEnv as _;
 
 const REFERENCE: &str = "incident:dropped/client";
 const TOPIC: &str = "alarm/incident:dropped-client";
@@ -118,10 +119,11 @@ fn the_command_line_clears_the_alarm_a_detector_names_and_takes_no_new_one() {
         ],
     );
     std::fs::create_dir_all(d.join("release/bin")).unwrap();
+    testkit::pinned_tools_in(d.path());
     let run = |args: &[&str]| {
         std::process::Command::new(testkit::bin_exe("incident"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .envs(env.clone())
             .env("SPIRA_RELEASE", d.join("release"))
             .env("HOME", d.path())
@@ -179,10 +181,11 @@ impl GrafanaReceiver {
                 ("SPIRA_PUB_CONNECT_DEADLINE_MS", "60000"),
             ],
         );
+        testkit::pinned_tools_in(dir.path());
         let mut command = std::process::Command::new(testkit::bin_exe("incident"));
         command
             .arg("grafana-alarms")
-            .env_clear()
+            .env_cleared()
             .envs(env)
             .env("SPIRA_RELEASE", dir.join("release"))
             .env("HOME", dir.path())
@@ -549,6 +552,7 @@ impl<'a> Activated<'a> {
             ],
         );
         std::fs::create_dir_all(d.join("release/bin")).unwrap();
+        testkit::pinned_tools_in(d.path());
         // The release's own harness home, as activation runs it, shipping `list`.
         let home = d.join("release/spira");
         std::fs::create_dir_all(&home).unwrap();
@@ -572,7 +576,7 @@ impl<'a> Activated<'a> {
     fn run(&self, args: &[&str], reference: &str) -> Output {
         std::process::Command::new(testkit::bin_exe("incident"))
             .args(args)
-            .env_clear()
+            .env_cleared()
             .envs(self.env.clone())
             .env("SPIRA_RELEASE", self.d.join("release"))
             .env("HOME", self.d.path())

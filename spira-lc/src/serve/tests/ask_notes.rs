@@ -151,7 +151,7 @@ fn a_chat_answer_is_on_the_items_notes_with_the_ask_id_and_the_words() {
     let (w, c) = asked(Some("sp-w"));
     assert_eq!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
     let notes = c.notes("sp-w");
-    for said in ["sp-q", WORDS, "operator", "chat"] {
+    for said in ["sp-q", WORDS, "operator", "by chat, 2", "Z:\n"] {
         assert!(notes.contains(said), "{said}: {notes:?}");
     }
 }

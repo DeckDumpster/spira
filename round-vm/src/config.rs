@@ -156,6 +156,19 @@ where
     cfg_parse::<T>(key).map_err(|e| format!("round-vm: {e}"))
 }
 
+/// The directory a round keeps its state in: the configured one, else `round-vm` under the run
+/// directory. Taken as given, a blank one is every path of the round relative to the working
+/// directory of whatever started it.
+pub(crate) fn state_dir_or_under(said: &str, run: &str) -> Result<String, String> {
+    if !said.trim().is_empty() {
+        return Ok(said.to_string());
+    }
+    if run.trim().is_empty() {
+        return Err("round-vm: SPIRA_ROUND_VM_STATE_DIR and SPIRA_RUN are both empty, so a round has nowhere to keep its state".into());
+    }
+    Ok(Path::new(run).join("round-vm").display().to_string())
+}
+
 /// The testenv limits the VM would otherwise take from the tree's test fixture.
 pub(crate) fn testenv_limits() -> Result<String, String> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
@@ -277,10 +290,11 @@ impl Config {
         let testenv_registry = Some(must_cfg("SPIRA_TESTENV_REGISTRY")?).filter(|v| !v.is_empty());
         let vcpus: u32 = must_cfg_parse("SPIRA_ROUND_VM_VCPUS")?;
         let maxpar = maxpar_or_vcpus(&must_cfg("SPIRA_ROUND_VM_MAXPAR")?, vcpus)?;
+        let run = must_cfg("SPIRA_RUN")?;
         Ok(Config::build(Fields {
             collector_endpoint: gate::real::collector_endpoint(cfg),
-            run: must_cfg("SPIRA_RUN")?,
-            state_dir: must_cfg("SPIRA_ROUND_VM_STATE_DIR")?,
+            state_dir: state_dir_or_under(&must_cfg("SPIRA_ROUND_VM_STATE_DIR")?, &run)?,
+            run,
             pve_env: must_cfg("SPIRA_PVE_ENV")?,
             ssh_user: must_cfg("SPIRA_ROUND_VM_SSH_USER")?,
             ssh_port: must_cfg_parse("SPIRA_ROUND_VM_SSH_PORT")?,
@@ -548,6 +562,17 @@ mod tests {
         assert_eq!(maxpar_or_vcpus(" ", 32).unwrap(), 32);
         assert_eq!(maxpar_or_vcpus("8", 32).unwrap(), 8);
         assert!(maxpar_or_vcpus("x", 32).is_err());
+    }
+
+    #[test_id(t4div3y)]
+    #[test]
+    fn a_blank_state_dir_is_round_vm_under_the_run_directory() {
+        assert_eq!(state_dir_or_under("", "r").unwrap(), "r/round-vm");
+        assert_eq!(state_dir_or_under(" ", "r").unwrap(), "r/round-vm");
+        assert_eq!(state_dir_or_under("d/vm", "r").unwrap(), "d/vm");
+        assert!(state_dir_or_under("", "")
+            .unwrap_err()
+            .contains("SPIRA_ROUND_VM_STATE_DIR"));
     }
 
     #[test_id(tggn46k)]

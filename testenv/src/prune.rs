@@ -543,7 +543,7 @@ pub fn fs_used(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// The disk `dir` takes (allocated blocks, a hard-linked file counted once: cargo links
-/// each binary from `deps/` to the profile root) and the newest modification time in it
+/// each binary to the profile root) and the newest modification time in it
 /// (seconds since the epoch), not following symlinks. A missing directory is empty.
 pub fn measure(dir: &Path) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;

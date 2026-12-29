@@ -79,6 +79,23 @@ impl Gh for FakeGh {
         self.inputs.borrow_mut().push(input.map(<[u8]>::to_vec));
         self.call(repo, args)
     }
+    fn change(&self, repo: Option<&Path>, args: &[&str]) -> GhOut {
+        self.call(repo, args)
+    }
+    fn change_merged(&self, repo: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> GhOut {
+        self.call_merged(repo, args, input)
+    }
+}
+
+#[test_id(thegcnh)]
+#[test]
+fn a_write_killed_at_its_limit_fails_even_where_gh_refusals_answer_zero() {
+    let gh = FakeGh::default();
+    let timed_out = spira_config::bounded::EXIT_DEADLINE;
+    gh.on(&["run", "cancel", "7"], timed_out, "");
+    gh.on(&["pr", "close", "7"], timed_out, "");
+    assert_eq!(crate::cmds::run_cancel(&gh, repo(), "7").code, timed_out);
+    assert_eq!(crate::cmds::pr_close(&gh, repo(), "7").code, timed_out);
 }
 
 #[derive(Default)]

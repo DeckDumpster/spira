@@ -132,6 +132,10 @@ const CONDITIONAL: &[&str] = &[
     env_names::RUNE,
     "TERM",
     "LANG",
+    // Claude Code keeps its sign-in in the login keychain on a Mac, filed under this name:
+    // without it a session is signed out. Elsewhere the sign-in is a file under `HOME`.
+    #[cfg(target_os = "macos")]
+    "USER",
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
     "GIT_COMMITTER_NAME",
@@ -160,9 +164,12 @@ const CONDITIONAL: &[&str] = &[
     "RUST_TEST_THREADS",
     "TF_PLUGIN_CACHE_DIR",
     "RUSTC_WRAPPER",
+    "RUSTC",
     "SCCACHE_IGNORE_SERVER_IO_ERROR",
     "SCCACHE_WEBDAV_ENDPOINT",
     "SCCACHE_WEBDAV_KEY_PREFIX",
+    spira_config::build::BASEDIRS_ENV,
+    spira_config::build::VERBATIM_KEY,
     // Fences, not credentials: each value only refuses.
     "GH_CONFIG_DIR",
     "GIT_SSH_COMMAND",
@@ -186,10 +193,21 @@ fn cargo_bin(base: &BTreeMap<String, String>) -> Option<String> {
         .map(|h| format!("{h}/.cargo/bin"))
 }
 
+/// The directory podman's own program sits in, found from the dwarf's own PATH. On a Mac podman is
+/// no system program, and the link it is reached by may sit beside bd, so the link is followed and
+/// a directory that holds bd is never given.
+#[cfg(target_os = "macos")]
+fn podman_bin(base: &BTreeMap<String, String>) -> Option<String> {
+    let linked = spira_config::deps::which(base.get("PATH")?, "podman")?;
+    let dir = linked.canonicalize().ok()?.parent()?.display().to_string();
+    let holds = |name| spira_config::deps::which(&dir, name).is_some();
+    (holds("podman") && !holds("bd")).then_some(dir)
+}
+
 /// The child environment the model runs under, given the bead it is bound to, the
 /// dwarf's own (unrestricted) child environment, and the model's release PATH entry
 /// ([`model_bin_dir`] — never the release `bin/`). Its PATH is `$HOME`'s spira-env, the
-/// system directories, that entry, and the cargo toolchain.
+/// system directories, that entry, the cargo toolchain and, on a Mac, podman's own directory.
 pub fn restricted_env(
     bead_id: &str,
     base: &BTreeMap<String, String>,
@@ -274,6 +292,7 @@ pub fn sign_in_dir(
         None,
         true,
         &NoReaders,
+        &crate::account_pick::Params::read(&spira_config::process::cfg)?,
     )
     .map_err(|e| e.text)
 }
@@ -386,8 +405,8 @@ impl UsageReaders for SpawnReaders {
 }
 
 /// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
-/// sign-in); [`crate::account_pick::pick_with`] takes the open one with
-/// the most room in sessions, less the builders running on it; with none able to carry one it is an
+/// sign-in); [`crate::account_pick::pick_with`] takes the open one whose capacity is worth most;
+/// with none able to carry a session it is an
 /// `Err`. With `check`, the chosen one must hold its
 /// tool's sign-in, else an `Err` refusal: it never moves on to the next. `tools` asks a podman
 /// volume; it is not needed for a directory. Never read from the dwarf's own environment.
@@ -402,6 +421,7 @@ pub fn sign_in_checked(
     tools: Option<&dyn Exec>,
     check: bool,
     readers: &dyn UsageReaders,
+    params: &crate::account_pick::Params,
 ) -> Result<Option<SignIn>, SignInRefused> {
     let untyped = |text: String| SignInRefused {
         text,
@@ -453,12 +473,12 @@ pub fn sign_in_checked(
             running: &|d| {
                 by_path(d).map_or(0, |e| crate::builder_load::running(run, &e.to_string()))
             },
-            use_of: &|d| {
-                crate::builder_load::use_of(
-                    run,
-                    by_path(d).as_ref().map_or("", |e| e.tool.as_str()),
-                )
+            costs: &|d| {
+                by_path(d).map_or_else(Default::default, |e| {
+                    crate::builder_load::costs(run, &e.to_string())
+                })
             },
+            params: *params,
         },
         now,
     );
@@ -623,12 +643,17 @@ pub fn unbound_env(base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<
         env.insert(k.to_string(), base.get(*k).cloned().unwrap_or_default());
     }
     // spira-env leads so host programs resolve to the pinned ones; it carries no bd. The cargo
-    // toolchain is the only other addition: without it the model cannot build or verify.
+    // toolchain, and podman where no system directory holds it, are the only other additions:
+    // without them the model cannot build or verify.
     // ~/.local/bin stays out: it holds bd.
     let env_bin = spira_config::spira_env_bin(base.get("HOME").map_or("", String::as_str));
     let mut path = format!("{env_bin}:{}:{work_dir}", system_paths::SYSTEM_PATH_MIN);
     if let Some(c) = cargo_bin(base) {
         path = format!("{path}:{c}");
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(p) = podman_bin(base) {
+        path = format!("{path}:{p}");
     }
     env.insert("PATH".to_string(), path);
     for k in CONDITIONAL {
@@ -817,6 +842,32 @@ mod tests {
             !e.get("PATH").unwrap().contains(".local/bin"),
             "bd lives in ~/.local/bin; it must stay out"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test_id(txy8atk)]
+    #[test]
+    fn a_mac_session_finds_podman_and_never_the_directory_that_holds_bd() {
+        let dir = testkit::TempDir::new("restrict-podman");
+        let [package, links] = ["package", "links"].map(|d| dir.join(d));
+        for d in [&package, &links] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        testkit::write_exe(&package.join("podman"), "#!/bin/sh\n");
+        testkit::write_exe(&links.join("bd"), "#!/bin/sh\n");
+        std::os::unix::fs::symlink(package.join("podman"), links.join("podman")).unwrap();
+        let session = || {
+            let b = base(&[("HOME", "h"), ("PATH", &links.display().to_string())]);
+            restricted_env("sp-x", &b, "rel/bin")["PATH"].clone()
+        };
+        let own = package.canonicalize().unwrap();
+        assert_eq!(
+            session(),
+            path_for("h", &format!("rel/bin:h/.cargo/bin:{}", own.display()))
+        );
+
+        testkit::write_exe(&package.join("bd"), "#!/bin/sh\n");
+        assert_eq!(session(), path_for("h", "rel/bin:h/.cargo/bin"));
     }
 
     #[test_id(t0z5yr3)]
@@ -1042,6 +1093,15 @@ mod tests {
         for k in ["SPIRA_PROD", "SPIRA_DB", "GH_TOKEN"] {
             assert!(declared_env("ops", &[k.to_string()], &b).is_err(), "{k}");
         }
+    }
+
+    #[test_id(tncl40m)]
+    #[test]
+    fn a_session_is_told_the_user_name_only_where_its_sign_in_is_filed_under_it() {
+        let b = base(&[("HOME", "h"), ("USER", "someone")]);
+        let e = restricted_env("sp-x", &b, "rel/bin");
+        let told = cfg!(target_os = "macos").then_some("someone");
+        assert_eq!(e.get("USER").map(String::as_str), told);
     }
 
     #[test_id(to0x9s0)]

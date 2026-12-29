@@ -59,11 +59,15 @@ the queued modes.
 4. **Cut.** [`batcher-cut`](../../batcher-cut/README.md) takes the screened pool and asks the
    [`batcher`](../../batcher/README.md) library which beads form the next round and in what order. It merges
    them into the round worktree and calls `queue round open`.
+   A tip the landing ref already holds has nothing to merge. If a commit there names its bead, the bead is
+   recorded landed; if none does, an untouched branch looks the same, so the bead goes back to its dwarf
+   saying so.
 
 5. **Certify.** For `queue.local`, `batcher-cut` runs the test corpus on the merged tree through
    [`round-vm`](../../round-vm/README.md), which places the pass on the host or in a virtual machine on the
    local hypervisor. The host runs one pass at a time: a pass placed there waits for the host slot, within
-   the round's wall, and host pressure never moves it to a machine. Its builds share a compiler cache
+   the round's wall, and host pressure never moves it to a machine. A Mac's passes run in a Linux virtual machine on
+   it, through [`round-lima`](../../round-lima/README.md). Its builds share a compiler cache
    served by [`sccache-dav`](../../sccache-dav/README.md). For `queue.forge`, [`queue`](../../queue/README.md) opens a
    batch pull request through [`forge`](../../forge/README.md) and the forge's CI runs the corpus.
 
@@ -79,6 +83,13 @@ the queued modes.
    the binaries the round itself built and activates it. For `queue.forge`, `queue verdict` reads the batch
    pull request's CI; on green with the base unmoved it fast-forwards the base by a push and records the
    landing.
+
+   A land refused for a cause on the host, such as a REQUIRED setting left empty, keeps the round green.
+   The batcher asks again until it lands, no other round of the repository lands first, and the
+   `spira-round-land-waiting` rule pages with the cause. `queue round open` names unfilled settings
+   when the round is cut. Members of a round that passed and did not land are cut alone before anything
+   new joins them. `queue.forge` runs no release step before its base moves (CI judges, and a refused
+   push leaves the batch open to be retried), so it needs none of this.
 
 8. **Publish.** For `queue.local`, `queue publish` opens a pull request that carries the local landings to
    the forge. The verdict pass inside `queue step` settles it: green pushes the head to the forge branch and
@@ -146,6 +157,7 @@ Within a pass, each suite or step leaves a result whose first word is passing (`
 | `sift` | the screen applied to certified tips before a round takes them | [README](../../sift/README.md) |
 | `rebase-stale` | rebases an unattended branch, resolving mechanical conflicts, and gates it | [README](../../rebase-stale/README.md) |
 | `round-vm` | runs one pass on the host or in a local hypervisor machine and returns its results | [README](../../round-vm/README.md) |
+| `round-lima` | runs a Mac's passes in a Linux virtual machine on it | [README](../../round-lima/README.md) |
 | `sccache-dav` | the shared compiler cache store | [README](../../sccache-dav/README.md) |
 | `hel` | the chokepoint for destroying worktrees and branches, and the sweep that uses it | [README](../../hel/README.md) |
 | `forge` | the single seam onto the forge | [README](../../forge/README.md) |

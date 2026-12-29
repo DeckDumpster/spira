@@ -83,6 +83,20 @@ fn ask(host: &Real, fact: &str, input: &str) -> Response {
     serde_json::from_slice(&out).unwrap()
 }
 
+/// Asks until `whole` holds of the reply: a client slower than the host's own wait leaves a reading
+/// without its answer, and a later one takes it. The last reply is the caller's to judge.
+fn ask_until(host: &Real, fact: &str, input: &str, whole: impl Fn(&Response) -> bool) -> Response {
+    let cap = Instant::now() + Duration::from_secs(30); // clock-safe: caps the wait for the client's answer
+    loop {
+        let r = ask(host, fact, input);
+        // clock-safe: the same cap
+        if whole(&r) || Instant::now() >= cap {
+            return r;
+        }
+        std::thread::yield_now();
+    }
+}
+
 fn answered<T: serde::de::DeserializeOwned>(r: &Response) -> T {
     serde_json::from_str(r.ok.as_deref().unwrap_or_else(|| panic!("{:?}", r.err))).unwrap()
 }
@@ -149,10 +163,11 @@ fn drive(backend: &str) {
     let host = Real::default();
 
     let configured = at("configured").to_string_lossy().into_owned();
-    let disk: DiskSeen = answered(&ask(
+    let disk: DiskSeen = answered(&ask_until(
         &host,
         "disk.read",
         &serde_json::json!({ "paths": [configured] }).to_string(),
+        |r| answered::<DiskSeen>(r).paths.len() == 3,
     ));
     let read: Vec<_> = disk.paths.iter().map(|p| p.path.clone()).collect();
     assert_eq!(
@@ -165,7 +180,7 @@ fn drive(backend: &str) {
     );
     assert_eq!(disk.backend_refused, None);
 
-    let images: ImagesSeen = answered(&ask(&host, "images.read", ""));
+    let images: ImagesSeen = answered(&ask_until(&host, "images.read", "", |r| r.err.is_none()));
     assert_eq!(images.root, Some(root.to_string_lossy().into_owned()));
     assert_eq!(images.dangling, Some(u64::from(count)));
     assert_eq!(images.backend.as_deref(), Some(declared));
@@ -194,7 +209,7 @@ fn drive(backend: &str) {
             said("images --all --quiet --no-trunc"),
             said("image inspect x"),
             said("image prune -f"),
-            said("volume prune -f"),
+            said("volume prune -f --filter label=spira.throwaway=1"),
         ]
     );
     assert_eq!(lines(&sentinel), Vec::<String>::new(), "{other} was run");
@@ -259,13 +274,7 @@ fn an_info_still_running_is_answered_as_unanswered_and_taken_once_it_ends() {
     assert!(why.contains("has not answered yet"), "{why}");
 
     fs::write(&gate, "go\n").unwrap();
-    let cap = Instant::now() + Duration::from_secs(30); // clock-safe: caps the wait for the info's answer
-    let mut r = ask(&host, "images.read", "");
-    while r.err.is_some() && Instant::now() < cap {
-        // clock-safe: the same cap
-        std::thread::yield_now();
-        r = ask(&host, "images.read", "");
-    }
+    let r = ask_until(&host, "images.read", "", |r| r.err.is_none());
     let seen: ImagesSeen = answered(&r);
     assert_eq!(
         seen.root,
@@ -496,7 +505,11 @@ fn keeps_the_offline_images(backend: &str) {
     assert!(disk.resolves(&q), "a round check's image was removed");
     assert!(!disk.resolves(&online), "no offline policy names it");
     assert!(!disk.resolves(&u), "an unrelated dangling image stayed");
-    assert!(disk.called("volume prune -f"), "{:?}", disk.calls());
+    assert!(
+        disk.called("volume prune -f --filter label=spira.throwaway=1"),
+        "{:?}",
+        disk.calls()
+    );
 }
 
 #[test_id(t0e71mo)]
@@ -550,7 +563,13 @@ fn a_policy_unreadable_when_the_prune_reads_it_removes_no_image_and_is_named() {
     assert!(why.contains("check policies"), "{why}");
     assert!(why.contains("repo.scratch.check_policy"), "{why}");
     assert!(disk.resolves(&p) && disk.resolves(&u));
-    assert_eq!(disk.calls(), ["target-reap", "volume prune -f"]);
+    assert_eq!(
+        disk.calls(),
+        [
+            "target-reap",
+            "volume prune -f --filter label=spira.throwaway=1"
+        ]
+    );
 }
 
 #[test_id(t7gkw0g)]
@@ -597,7 +616,11 @@ fn an_image_that_cannot_be_kept_stops_the_image_prune_and_not_the_volume_prune()
     assert!(why.contains("keeping the offline images"), "{why}");
     assert!(disk.resolves(&p) && disk.resolves(&u));
     assert!(!disk.called("image prune -f"), "{:?}", disk.calls());
-    assert!(disk.called("volume prune -f"), "{:?}", disk.calls());
+    assert!(
+        disk.called("volume prune -f --filter label=spira.throwaway=1"),
+        "{:?}",
+        disk.calls()
+    );
 }
 
 /// A `Real` host whose podman is `script`, run from the fixture's own directory with
@@ -658,22 +681,20 @@ fn until(mut done: impl FnMut() -> bool) {
 }
 
 fn threads_and_pipes() -> (usize, usize) {
-    let threads = fs::read_dir(Path::new(system_paths::PROC_SELF).join("task"))
-        .unwrap()
-        .count();
-    let pipes = fs::read_dir(Path::new(system_paths::PROC_SELF).join("fd"))
+    use std::os::unix::fs::FileTypeExt;
+    let threads = spira_provider_sdk::thread::ids().unwrap().len();
+    let pipes = fs::read_dir(Path::new(system_paths::DEV).join("fd"))
         .unwrap()
         .flatten()
-        .filter_map(|f| fs::read_link(f.path()).ok())
-        .filter(|to| to.to_string_lossy().starts_with("pipe:"))
+        .filter_map(|f| fs::metadata(f.path()).ok())
+        .filter(|m| m.file_type().is_fifo())
         .count();
     (threads, pipes)
 }
 
 fn gone(pid_file: &Path) -> bool {
     let pid = fs::read_to_string(pid_file).unwrap();
-    let stat = Path::new(system_paths::PROC).join(pid.trim()).join("stat");
-    fs::read_to_string(stat).map_or(true, |stat| stat.contains(") Z "))
+    !spira_provider_sdk::process::exists_named(pid.trim())
 }
 
 /// The first three counts are, in turn: one that exits leaving a detached process on its output,
@@ -685,10 +706,12 @@ images)
     n=1
     while ! mkdir "call$n" 2>/dev/null; do n=$((n + 1)); done
     case $n in
-    1) setsid sleep 120 & echo $! > detached ;;
-    2) setsid sleep 120 & echo $! > child
-       echo $$ > client
-       : > ready
+    1) mkfifo said
+       setsid sh -c 'echo $$ > said; exec sleep 120' &
+       read -r pid < said
+       echo "$pid" > detached.new && mv detached.new detached ;;
+    2) echo $$ > client
+       setsid sh -c 'echo $$ > child; : > ready; exec sleep 120' &
        wait ;;
     4|5) echo x ;;
     *) exec sleep 120 ;;
