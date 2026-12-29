@@ -186,6 +186,13 @@ const NOT_COMPARED: &[(&str, &str, &str)] = &[
     ("ship_status", ".head", REVISION),
 ];
 
+/// Fields only the store can answer, each with why: excused only while the model leaves them out.
+const STORE_ONLY: &[(&str, &str, &str)] = &[(
+    "claimable",
+    ".republish",
+    "the world holds no published readiness",
+)];
+
 const REVISION: &str = "the store's count of its own writes";
 
 const SCENARIO: &str = r#"driver = "loop"
@@ -618,7 +625,11 @@ pub fn compare(sock: &Path) -> Result<(), String> {
                     && NOT_COMPARED
                         .iter()
                         .any(|(n, field, _)| n == name && path.ends_with(field));
-                if !excused {
+                let unheld = m.is_none()
+                    && STORE_ONLY
+                        .iter()
+                        .any(|(n, field, _)| n == name && path.ends_with(field));
+                if !excused && !unheld {
                     let shown = |v: Option<Value>| v.map_or("nothing".into(), |v| v.to_string());
                     let (m, s) = (shown(m), shown(s));
                     failures.push(format!(
@@ -650,6 +661,9 @@ pub fn compare(sock: &Path) -> Result<(), String> {
     }
     for (name, path, why) in NOT_COMPARED {
         println!("field not compared: {name} {path}: {why}");
+    }
+    for (name, path, why) in STORE_ONLY {
+        println!("field the model cannot give: {name} {path}: {why}");
     }
     for (name, why) in LEFT_OUT {
         println!("left out: {name}: {why}");
