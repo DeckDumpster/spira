@@ -39,6 +39,8 @@ impl Rig {
     fn new() -> Rig {
         let d = TempDir::new("world-services");
         std::fs::create_dir_all(d.path().join("run")).unwrap();
+        std::fs::create_dir_all(d.path().join("release/bin")).unwrap();
+        testkit::write_exe(d.path().join("release/bin/doctor"), "#!/bin/sh\nexit 0\n");
         let rig = Rig {
             instance: format!("ws{}", std::process::id()),
             checkout: testkit::manifest_dir().join("..").canonicalize().unwrap(),
@@ -137,6 +139,7 @@ impl Rig {
             .args(args)
             .env("SPIRA_TOML", toml.join(spira_config::FILE_NAME))
             .env("SPIRA_HOME", self.checkout.join("spira"))
+            .env("SPIRA_RELEASE", self.at("release"))
             .output()
             .unwrap();
         said(&o)
