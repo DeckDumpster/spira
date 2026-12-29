@@ -128,6 +128,11 @@ pub fn ck7_fill_cap(fill: i64, pool: Option<i64>, max_live_dwarves: i64) -> bool
     fill >= max_live_dwarves
 }
 
+/// Why a rune whose sign-ins can carry no further session is not called.
+pub fn no_room(rune: &str) -> String {
+    format!("{rune}: no sign-in can carry a {rune} now — not calling")
+}
+
 /// The one class whose limit is `SPIRA_MAX_DWARVES`.
 pub const BUILD_DISK: &str = "build-disk";
 
@@ -156,6 +161,8 @@ pub struct Rune {
     pub name: String,
     pub single_flight: bool,
     pub elastic: bool,
+    /// The further sessions its sign-ins can carry; `None` when they do not limit it.
+    pub room: Option<i64>,
     pub live: i64,
     pub ready: Option<i64>,
     pub waiting: Waiting,
@@ -638,6 +645,10 @@ impl Planner<'_> {
         if ready == 0 {
             return false;
         }
+        if rune.room.is_some_and(|n| self.calls_of(|r| r.name == f) >= n) {
+            self.refuse(f, no_room(f));
+            return false;
+        }
         for c in &rune.uses {
             let Some(limit) = self.w.limits.get(c).copied() else {
                 continue;
@@ -758,10 +769,11 @@ impl Planner<'_> {
         if live < max_live {
             return;
         }
-        let ready_builder =
-            self.w.task.iter().any(|t| {
-                self.ready_of(&t.name).is_some_and(|n| n > 0) && self.free(&t.name, None) > 0
-            });
+        let ready_builder = self.w.task.iter().any(|t| {
+            t.room != Some(0)
+                && self.ready_of(&t.name).is_some_and(|n| n > 0)
+                && self.free(&t.name, None) > 0
+        });
         if !ready_builder {
             self.log(format!("CHECK7 reactive: express {express} waits but no task persona can take a slot — no reactive dwarf preempted"));
             return;
@@ -789,12 +801,20 @@ impl Planner<'_> {
 }
 
 impl CallWorld {
-    /// Why `rune` may not be called: a standing start refusal, else for want of capacity.
+    /// Why `rune` may not be called: a standing start refusal, else for want of capacity or of a
+    /// sign-in that can carry it.
     fn call_refusal(&self, rune: &str) -> Option<String> {
         self.start_refusals
             .get(rune)
             .cloned()
             .or_else(|| self.capacity_refusal(rune))
+            .or_else(|| {
+                self.task
+                    .iter()
+                    .chain(&self.reactive)
+                    .any(|r| r.name == rune && r.room == Some(0))
+                    .then(|| no_room(rune))
+            })
     }
 
     /// Why `rune` may not be called for want of capacity: its own account's pause when it signs

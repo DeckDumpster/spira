@@ -19,6 +19,8 @@ impl Rig {
         let d = TempDir::new(name);
         std::fs::create_dir_all(d.path().join("run")).unwrap();
         testkit::write_exe(d.path().join("systemctl"), "#!/bin/sh\nexit 0\n");
+        std::fs::create_dir_all(d.path().join("release/bin")).unwrap();
+        testkit::write_exe(d.path().join("release/bin/doctor"), "#!/bin/sh\nexit 0\n");
         Rig {
             d,
             broker: Broker::up(),
@@ -64,6 +66,7 @@ impl Rig {
             )
             .env("SPIRA_SYSTEMCTL", d.join("systemctl"))
             .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
+            .env("SPIRA_RELEASE", d.join("release"))
             .args(args)
             .output()
             .unwrap();
@@ -112,6 +115,23 @@ fn world_start_looks_up_restored_items_before_it_resumes_the_scheduler() {
     };
     assert!(at("looked up: admin-restore check --apply") < at("scheduler resume not journaled"));
     assert!(said.contains("were not all looked up"), "{said}");
+}
+
+#[test_id(t98aonc)]
+#[test]
+fn start_is_refused_and_the_world_stays_halted_while_the_machine_lacks_something() {
+    let r = Rig::new("start-lacking");
+    r.world(&["stop", "--why", "moved"]);
+    testkit::write_exe(
+        r.d.path().join("release/bin/doctor"),
+        "#!/bin/sh\necho \"  FAIL  lacking $1\"\nexit 1\n",
+    );
+    let (v, said) = r.world(&["start"]);
+    assert_eq!(v["state"].as_str(), Some("halted"), "{said}");
+    assert!(
+        said.contains("lacking --needs") && said.contains("REFUSING to start"),
+        "{said}"
+    );
 }
 
 #[test_id(tevfda1)]
@@ -215,4 +235,25 @@ fn lifting_a_hold_publishes_empty_on_its_topic() {
     );
     let said = r.call("dwarves", &["lift", &hold.id]);
     assert!(r.stops().is_empty(), "{said}");
+}
+
+#[test_id(tqe4t1s)]
+#[test]
+fn world_start_enables_and_starts_every_timer_the_installer_enables() {
+    let rig = Rig::new("start-timers");
+    let asked = rig.d.path().join("asked");
+    testkit::write_exe(
+        rig.d.path().join("systemctl"),
+        &format!("#!/bin/sh\necho \"$*\" >> {}\n", asked.display()),
+    );
+    let out = rig.call("world", &["start"]);
+    let asked = std::fs::read_to_string(asked).unwrap_or_default();
+    for timer in ["lc-backup.timer", "lc-backup-drill.timer"] {
+        assert!(
+            asked
+                .lines()
+                .any(|l| l == format!("--user enable --now {timer}")),
+            "{timer}: {asked}\n{out}"
+        );
+    }
 }

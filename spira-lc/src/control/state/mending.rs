@@ -19,7 +19,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T [--check --crates a,b --head H | --green] --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | moves --batch B --beads a,b | bind <batch> --pass N --suite S --bead B --actor A | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T [--check --crates a,b --head H | --green] --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> [--returns a,b --diagnosis D] --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | moves --batch B --beads a,b | bind <batch> --pass N --suite S --bead B --actor A | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -428,6 +428,7 @@ impl<B: Backend> Mender<'_, B> {
             v["state"] = Value::from(r.row.state.as_str());
             v["deadline"] = Value::from(r.row.deadline_at(self.now));
             v["failed_at"] = Value::from(r.failed_at);
+            v["mender"] = Value::from(r.mender);
             out.push(v);
         }
         Ok(Value::Array(out).to_string())
@@ -486,6 +487,33 @@ impl<B: Backend> Mender<'_, B> {
                 CANNOT_TELL,
                 "mending mend: --fences must be a JSON list of fence paths".to_string(),
             ))?;
+        // One answer to the suite: these members go back, and the mends of the others stand.
+        let returns = match flag(args, "--returns") {
+            Some(list) => {
+                let ids: Vec<String> = list
+                    .split(',')
+                    .filter(|i| !i.is_empty())
+                    .map(String::from)
+                    .collect();
+                let diagnosis = flag(args, "--diagnosis").filter(|d| !d.trim().is_empty());
+                let (false, Some(diagnosis)) = (ids.is_empty(), diagnosis) else {
+                    return Err((
+                        CANNOT_TELL,
+                        "mending mend: --returns needs member ids and --diagnosis".to_string(),
+                    ));
+                };
+                if mending::merge_member(&row.suite).is_some()
+                    || members.iter().any(|(b, _, _)| ids.contains(b))
+                {
+                    return Err((
+                        REFUSED,
+                        "refused: a return mends no member it sends back, and none beside a merge conflict".to_string(),
+                    ));
+                }
+                Some((ids, diagnosis))
+            }
+            None => None,
+        };
         let may_mend = row.state == MendingState::Mending
             || (row.state == MendingState::Waiting && mending::may_settle_unpicked(&actor));
         if !may_mend {
@@ -519,11 +547,14 @@ impl<B: Backend> Mender<'_, B> {
                     prior.len(),
                     diagnoses.join(" | ")
                 );
-                self.return_with(&row, &why, &actor)?;
                 let cap = Refusal::MendCap {
                     bead: bead.clone(),
                     mends: prior.len(),
                 };
+                if returns.is_some() {
+                    return Err(self.refuse_logged(&row, cap, &actor));
+                }
+                self.return_with(&row, &why, &actor)?;
                 return Err((
                     REFUSED,
                     format!("refused: {cap:?}; the failure is returned"),
@@ -536,12 +567,15 @@ impl<B: Backend> Mender<'_, B> {
             {
                 if &current != from {
                     let why = format!("fix no longer applies: {bead} moved to {current} under this mend, which was built on {from}");
-                    self.return_with(&row, &why, &actor)?;
                     let stale = Refusal::StaleTip {
                         bead: bead.clone(),
                         current,
                         given: from.clone(),
                     };
+                    if returns.is_some() {
+                        return Err(self.refuse_logged(&row, stale, &actor));
+                    }
+                    self.return_with(&row, &why, &actor)?;
                     return Err((
                         REFUSED,
                         format!("refused: {stale:?}; the failure is returned"),
@@ -565,6 +599,7 @@ impl<B: Backend> Mender<'_, B> {
                     .as_ref()
                     .filter(|_| row.state == MendingState::Waiting),
                 report.as_ref(),
+                returns,
                 &actor,
                 self.now,
                 &self.req,

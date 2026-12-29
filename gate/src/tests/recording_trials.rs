@@ -260,3 +260,35 @@ fn a_lost_reply_against_a_working_row_is_refused_as_a_normal_answer_would_be_wit
     assert!(lc(&f).transitions().is_empty());
     assert_eq!(lc(&f).certify_calls(), 1);
 }
+
+#[test_id(trd3f22)]
+#[test]
+fn a_red_of_a_run_no_newer_than_the_withdrawal_is_refused_and_never_cached() {
+    let cached = |f: &Fake| {
+        f.written
+            .borrow()
+            .iter()
+            .any(|(p, _)| p.to_string_lossy().contains("verdicts/red/"))
+    };
+    let newer = red(submitted_at(BR).withdrawn(0));
+    assert_eq!(newer.run(), FAIL);
+    assert_eq!(recorded(&newer)["outcome"], "applied");
+    assert!(cached(&newer), "the control: a new red is cached");
+
+    let old = red(submitted_at(BR).withdrawn(i64::MAX));
+    assert_eq!(old.run(), FAIL);
+    let rec = recorded(&old);
+    assert_eq!(
+        (&rec["outcome"], &rec["cause"]),
+        (&Value::from("refused"), &Value::from("withdrawn")),
+        "{rec}"
+    );
+    assert!(!cached(&old));
+    assert!(old
+        .lifecycle
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .transitions()
+        .is_empty());
+}

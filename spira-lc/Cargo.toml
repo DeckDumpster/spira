@@ -47,6 +47,7 @@ mail = { path = "../mail" }
 [[bin]]
 name = "spira-lc"
 path = "src/main.rs"
+test = false
 
 [package.metadata.spira]
 # plan_conformance files through the real bead.

@@ -713,6 +713,7 @@ mod tests {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         };
         lc.apply(0, bead, "gate", red).unwrap();
     }

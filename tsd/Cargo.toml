@@ -17,6 +17,7 @@ path = "src/main.rs"
 [[bin]]
 name = "tsd-read"
 path = "src/read_main.rs"
+test = false
 
 [[test]]
 name = "victoria"

@@ -184,6 +184,8 @@ pub struct Snapshot {
     pub reactive_dwarves: Vec<LiveUnit>,
     /// The refusals to start that still stand: the input each names has not changed.
     pub start_refusals: Vec<Refusal>,
+    /// The further sessions each rune's sign-ins can carry; a rune absent here is not limited.
+    pub sign_in_room: BTreeMap<String, u32>,
     /// Every roster rune's live dwarf that a pidfile names, newest first.
     pub live_dwarves: Vec<LiveUnit>,
     /// Live dwarves the plan does not read, sweeps and those of no roster rune: for the split only.
@@ -507,6 +509,7 @@ pub fn call_world(snap: &Snapshot) -> plan::CallWorld {
             waiting: snap.waiting_by_rune.get(&name).cloned().unwrap_or_default(),
             single_flight: cfg.single_flight,
             elastic: cfg.elastic,
+            room: snap.sign_in_room.get(&name).copied().map(i64::from),
             uses: cfg.uses,
             reactive: cfg.reactive,
             name,
@@ -1077,7 +1080,24 @@ impl Decide {
                 });
             }
         }
+        // With no refusal of the whole pass to carry it, a rune newly out of room is said here.
+        if turn.carry.refusal.is_none() {
+            for (rune, why) in &p.uncalled {
+                let said = before.uncalled.as_ref().and_then(|u| u.get(rune));
+                if *why == plan::no_room(rune) && said != Some(why) {
+                    turn.effects.push(Effect::Emit {
+                        stream: STREAM.into(),
+                        tag: REFUSED.into(),
+                        body: why.clone(),
+                    });
+                }
+            }
+        }
         turn.wakes.extend(due(snap, now_ms));
+        // A new reading or a window's reset can make room, and neither wakes the task.
+        if snap.sign_in_room.values().any(|n| *n == 0) {
+            turn.wakes.push(now_ms.saturating_add(CADENCE_MS));
+        }
     }
 }
 

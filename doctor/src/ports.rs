@@ -4,6 +4,7 @@
 //! once at startup, then each check reads it plus does its own probe, read-only except one reserved probe event (systemctl,
 //! `bd`, a TCP connect, a file's mtime). `tests.rs`'s `Fake` returns canned data per check.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use spira_config::fact_kind::FactKind;
@@ -202,7 +203,35 @@ pub trait World {
     /// `tailscale status --json` and `tailscale serve status --json`; `None` when `tailscale` is absent or failed.
     fn funnel_documents(&self) -> Option<(String, String)>;
 
+    // ---- what this machine must have ----
+    /// Every registry key marked `REQUIRED`, with the value it resolves to (empty when unset).
+    fn required_settings(&self) -> Result<Vec<(String, String)>, String>;
+    /// The URL `name` publishes to; `None` when it publishes nowhere or has no remote.
+    fn publish_url(&self, name: &str) -> Result<Option<String>, String>;
+    /// Asks GitHub, through `SPIRA_GH` in `dir`, to open a pull request in `slug` from a branch
+    /// that does not exist: its exit code and stderr. Nothing is opened.
+    fn pr_probe(&self, dir: &Path, slug: &str) -> Result<(i32, String), String>;
+    /// Starts the builders' sandbox as this user.
+    fn sandbox(&self) -> Result<(), String>;
+    /// Whether `rev` of the checkout at `repo` carries `file`.
+    fn ref_has_file(&self, repo: &Path, rev: &str, file: &str) -> bool;
+    /// `round-vm image-check`'s stdout: `present`, or `absent <tag> ...`.
+    fn round_image(&self, name: &str, tree: &Path, rev: &str) -> Result<String, String>;
+    /// The config's `[disk]` table.
+    fn disk_declarations(&self) -> BTreeMap<String, String>;
+    /// Whether `root` lands where `declared` (a mount point, or `memory`) says.
+    fn on_declared_disk(&self, root: &Path, declared: &str) -> DeclaredDisk;
+
     fn out(&self, s: &str);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredDisk {
+    Yes,
+    Elsewhere,
+    /// The declared path is not a mount point, so nothing can be on that disk.
+    NotMounted,
+    Unknown(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

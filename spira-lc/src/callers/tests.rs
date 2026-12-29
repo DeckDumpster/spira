@@ -1446,7 +1446,7 @@ fn a_red_certify_records_the_step_and_message_on_the_gate_red_and_omits_them_whe
     assert_eq!(
         f.events[0].5,
         format!(
-            r#"{{"GateRed":{{"tip":"{tip}","reason":"suites-failed","step":"fixture-config","message":"SPIRA_X is not declared"}}}}"#
+            r#"{{"GateRed":{{"tip":"{tip}","reason":"suites-failed","step":"fixture-config","message":"SPIRA_X is not declared","run_started":0}}}}"#
         )
     );
     let mut f = Fake::default();
@@ -1458,7 +1458,7 @@ fn a_red_certify_records_the_step_and_message_on_the_gate_red_and_omits_them_whe
     );
     assert_eq!(
         f.events[0].5,
-        format!(r#"{{"GateRed":{{"tip":"{tip}","reason":"suites-failed"}}}}"#)
+        format!(r#"{{"GateRed":{{"tip":"{tip}","reason":"suites-failed","run_started":0}}}}"#)
     );
 }
 
@@ -1629,7 +1629,7 @@ fn certify_maps_red_reasons_and_infra_and_refuses_what_it_cannot_reach() {
         assert_eq!(
             f.events[0].5,
             format!(
-                r#"{{"GateRed":{{"tip":"dddddddddddddddddddddddddddddddddddddddd","reason":"{want}"}}}}"#
+                r#"{{"GateRed":{{"tip":"dddddddddddddddddddddddddddddddddddddddd","reason":"{want}","run_started":0}}}}"#
             )
         );
         assert_eq!(f.state("sp-r"), "REWORK");

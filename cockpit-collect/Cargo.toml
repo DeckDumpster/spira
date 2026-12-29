@@ -9,6 +9,7 @@ description = "cockpit-collect — Spira's own cockpit collector: tiered probe s
 [[bin]]
 name = "cockpit-collect"
 path = "src/main.rs"
+test = false
 
 [[test]]
 name = "it"

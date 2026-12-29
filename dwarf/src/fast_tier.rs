@@ -161,12 +161,18 @@ pub fn red(
                 });
             }
             if o.code == FENCE_COULD_NOT_RUN {
+                let why = o
+                    .stderr
+                    .lines()
+                    .rev()
+                    .find_map(|l| l.strip_prefix("build-fence: "))
+                    .map_or(String::new(), |l| format!(" {l}"));
                 return Some(Red {
                     harness: true,
                     killed_by: None,
                     could_not_run: true,
                     text: format!(
-                        "{name} could not run (rc={}):\n{}{}",
+                        "{name} could not run (rc={}):{why}\n{}{}",
                         o.code, o.stdout, o.stderr
                     ),
                 });
@@ -295,6 +301,7 @@ pub fn names_compile_error(digest: &str) -> bool {
 mod tests {
     use super::*;
     use crate::util::Out;
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     struct G(i32);
@@ -397,6 +404,102 @@ mod tests {
             );
             assert!(names_compile_error(&digest(&r.text)));
         }
+    }
+
+    /// Runs the real build fence with a cargo that fails on one compiler error.
+    struct RealFence(PathBuf);
+    impl Exec for RealFence {
+        fn exec(
+            &self,
+            prog: &str,
+            args: &[String],
+            _: Option<Vec<u8>>,
+            work: Option<&Path>,
+        ) -> Out {
+            if !args.iter().any(|a| a == "spira/build-fence.sh") {
+                return Out::ok("");
+            }
+            let o = std::process::Command::new(prog)
+                .args(args)
+                .current_dir(work.unwrap())
+                .env_clear()
+                .env("PATH", system_paths::SYSTEM_PATH_MIN)
+                .env("CARGO", self.0.join("cargo"))
+                .env("CARGO_TARGET_DIR", self.0.join("target"))
+                .env("SPIRA_GATE_FILES", self.0.join("files"))
+                .output()
+                .unwrap();
+            Out {
+                code: o.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+            }
+        }
+    }
+
+    #[test_id(tjpokze)]
+    #[test]
+    fn a_compile_that_lost_a_file_of_its_build_folder_is_no_red_and_the_branchs_own_error_is() {
+        let w = tree("lost-file", false);
+        let root = spira_config::resolve::checkout_root_for_process().unwrap();
+        std::fs::copy(
+            root.join("spira/build-fence.sh"),
+            w.join("spira/build-fence.sh"),
+        )
+        .unwrap();
+        std::fs::write(w.join("files"), "c/src/lib.rs\n").unwrap();
+        let lib = w.join("target/debug/deps/libx-00000000000000bb.rmeta");
+        let judged = |message: String| {
+            let line = serde_json::json!({
+                "reason": "compiler-message",
+                "message": {"level": "error", "message": message, "rendered": message, "children": []},
+            });
+            let script = serde_json::json!({
+                "reason": "build-script-executed",
+                "out_dir": w.join("target/debug/build/c-00000000000000aa/out"),
+            });
+            testkit::write_exe(
+                w.join("cargo"),
+                &format!("#!/bin/sh\ncat <<'EOF'\n{script}\n{line}\nEOF\nexit 101\n"),
+            );
+            red(
+                &G(0),
+                &RealFence(w.to_path_buf()),
+                &w.join("."),
+                &w.join("."),
+                "b",
+                "base",
+                "sp-a",
+                false,
+                &[],
+            )
+            .unwrap()
+        };
+        let missing = format!("extern location for x does not exist: {}", lib.display());
+        let lost = judged(missing.clone());
+        assert!(certify_anyway(&lost), "{lost:?}");
+        assert!(
+            lost.text.lines().next().unwrap().contains(&format!(
+                "{} is missing from the build folder",
+                lib.display()
+            )),
+            "{lost:?}"
+        );
+        let never_generated = w.join("target/debug/build/c-00000000000000aa/out/gen.rs");
+        for message in [
+            "unresolved import `nope`".to_string(),
+            format!(
+                "couldn't read `{}`: No such file or directory",
+                never_generated.display()
+            ),
+        ] {
+            let own = judged(message);
+            assert!(!certify_anyway(&own) && !own.harness, "{own:?}");
+        }
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(&lib, "").unwrap();
+        let there = judged(missing);
+        assert!(!certify_anyway(&there), "{there:?}");
     }
 
     #[test_id(t90s6ng)]

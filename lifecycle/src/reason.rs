@@ -342,7 +342,8 @@ mod tests {
                 reason: GateRedReason::SuitesFailed,
                 step: None,
                 message: None,
-                deny: None
+                deny: None,
+                run_started: None,
             }
         );
     }

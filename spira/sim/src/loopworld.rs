@@ -1046,6 +1046,7 @@ impl Lc {
                                     step: None,
                                     message: None,
                                     deny: None,
+                                    run_started: None,
                                 },
                             )
                             .is_ok(),
@@ -1458,6 +1459,7 @@ fn sift_send_back(w: &World, input: &str) -> Result<String, String> {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         },
     )?;
     Ok("{}".into())

@@ -4075,17 +4075,16 @@ pub fn file_deploy_fault_incident(env: &Env, repo: &Repo, head: &str) -> Result<
     filed_id(&out)
 }
 
-/// What `incident file` answered with: its stdout is one JSON object naming the bead in `id`, or
-/// the alarm the event is held on in `held`.
+/// The bead `incident file` answered with in `id`; an answer naming none filed nothing.
 fn filed_id(out: &str) -> Result<String, String> {
     let answer: serde_json::Value = serde_json::from_str(out.trim())
         .map_err(|e| format!("incident.sh file: answer is not JSON ({e})"))?;
-    ["id", "held"]
-        .iter()
-        .find_map(|k| answer.get(k).and_then(serde_json::Value::as_str))
-        .filter(|name| !name.is_empty())
+    answer
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| "incident.sh file: nothing was filed or held".to_string())
+        .ok_or_else(|| format!("incident.sh file: no item was filed: {}", out.trim()))
 }
 
 /// Folds the round tree's `config-delta.d` fragments into `config-delta.toml` as one commit,
@@ -6087,7 +6086,8 @@ fn file_bug(
 }
 
 /// One seeded run that failed on the base too, as a job: the incident's reference is the scenario
-/// and the promise, so a later seed breaking the same promise is a note on the open job.
+/// and the promise, so a later seed breaking the same promise is a note on the open job. A note keeps only the body's
+/// head, so the replay command goes before the details.
 pub fn file_sim_mistake(
     env: &Env,
     repo: &Repo,
@@ -6100,7 +6100,7 @@ pub fn file_sim_mistake(
         .map(|s| format!("seed {}: {}\n", s.seed, s.detail))
         .collect();
     let body = format!(
-        "Seeded runs of the simulated world {scenario} broke a promise on the base, without the round's members: {promise}.\n{found}\nPlay one again with `sim run spira/sim/scenarios/{scenario}.toml --seed {seed}`. A seed stops meaning the same run once the code changes, so whoever fixes this turns it into a `[[fail]]` script of the failure at its exact moment, and does not rely on the seed.",
+        "Seeded runs of the simulated world {scenario} broke a promise on the base, without the round's members: {promise}.\nPlay one again with `sim run spira/sim/scenarios/{scenario}.toml --seed {seed}`. A seed stops meaning the same run once the code changes, so whoever fixes this turns it into a `[[fail]]` script of the failure at its exact moment, and does not rely on the seed.\n{found}",
         scenario = m.scenario,
         promise = m.promise,
         seed = m.seed,
@@ -6768,6 +6768,21 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         repo: Err("no release".into()),
         home_repo: "home".into(),
         home_ships_release: Ok(true),
+    }
+}
+
+#[cfg(test)]
+mod filed_answer_tests {
+    use super::filed_id;
+    use spira_test_id::test_id;
+
+    #[test_id(tbkn0oy)]
+    #[test]
+    fn only_an_answer_naming_an_item_is_a_filing() {
+        assert_eq!(filed_id(r#"{"id":"it-1"}"#), Ok("it-1".to_string()));
+        for none in [r#"{"id":null}"#, r#"{"id":null,"held":"alarm/r"}"#] {
+            assert!(filed_id(none).is_err(), "{none}");
+        }
     }
 }
 

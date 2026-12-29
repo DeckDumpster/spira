@@ -3739,7 +3739,13 @@ fn settings_refused(
     if adders.is_empty() {
         w.err(format!("queue {label}: {key} was refused on the round VM and no member's diff adds it: the harness is the cause (the round VM's script or config does not provide it); no member is counted against"));
         w.out("fault-owner=harness");
-        return FAULT;
+        return infra_pass(
+            w,
+            label,
+            c,
+            batch,
+            &format!("{key} was refused on the round VM: {}", f.cause),
+        );
     }
     for m in adders {
         let reason = format!("{}'s diff adds {key}, which the round VM refused: {}\nThe VM script's log, last lines:\n{}", m.id, f.cause, f.tail);
@@ -3770,12 +3776,118 @@ fn settings_refused(
     FAULT
 }
 
-/// Whether the round's CI declaration is the round's base's, so no member's diff chose what the
-/// round VM was asked to run. An unrecorded base counts against no member.
-fn declaration_unchanged(w: &World, base: &str, path: &Path, wt: &Path) -> bool {
-    base.is_empty()
-        || fs::read_to_string(wt.join(gate::own::DECL)).ok()
-            == w.git.file_at(path, base, gate::own::DECL)
+/// The members a CI entry's failure itself shows to be its cause, each with the words for its
+/// red: the failure names the image or command the member's declaration changes, or a compile
+/// error in a file only that member changes. A round VM that refused to start shows neither.
+fn named_by_failure(
+    w: &World,
+    path: &Path,
+    base: &str,
+    members: &[Member],
+    cause: &str,
+    output: &str,
+) -> Vec<(String, String)> {
+    if base.is_empty() || cause.contains(VM_REFUSED_PREFIX) {
+        return Vec::new();
+    }
+    let entry_at = |rev: &str| {
+        w.git
+            .file_at(path, rev, gate::own::DECL)
+            .and_then(|t| gate::own::parse_ci_entry(&t))
+    };
+    let landed = entry_at(base);
+    let mut named = Vec::new();
+    let mut changed = |key: &str, of: fn(&gate::own::CiEntry) -> Option<&str>| {
+        let was = landed.as_ref().and_then(of);
+        let changers: Vec<(&Member, String)> = members
+            .iter()
+            .filter_map(|m| {
+                let value = entry_at(&m.tip).as_ref().and_then(of)?.to_string();
+                (Some(value.as_str()) != was && cause.contains(&value)).then_some((m, value))
+            })
+            .collect();
+        // A member stacked on another carries that one's change without making it.
+        for (m, value) in &changers {
+            let carried = changers.iter().any(|(o, v)| {
+                o.id != m.id
+                    && v == value
+                    && o.tip != m.tip
+                    && w.git.is_ancestor(path, &o.tip, &m.tip)
+            });
+            if !carried {
+                named.push((
+                    m.id.clone(),
+                    format!(
+                        "{}'s diff changes {key} in {} to {value}, which the failure names: {cause}",
+                        m.id,
+                        gate::own::DECL
+                    ),
+                ));
+            }
+        }
+    };
+    changed("image", |e| e.image.as_deref());
+    changed("ci_entry", |e| Some(&e.command));
+    for (error, at) in build_errors(output) {
+        let Some(file) = at.and_then(|a| a.split(':').next()) else {
+            continue;
+        };
+        let changers: Vec<&Member> = members
+            .iter()
+            .filter(|m| {
+                member_changes(w, path, base, &m.tip).is_some_and(|c| c.iter().any(|p| p == file))
+            })
+            .collect();
+        if let [m] = changers[..] {
+            named.push((
+                m.id.clone(),
+                format!(
+                    "{}'s diff changes {file}, where the build failed: {error}",
+                    m.id
+                ),
+            ));
+        }
+    }
+    named.sort();
+    named.dedup_by(|a, b| a.0 == b.0);
+    named
+}
+
+/// Ejects the members `named` by the failure of a round in which no test ran.
+fn eject_named(
+    w: &World,
+    by: &str,
+    label: &str,
+    c: &Ctx,
+    batch: &str,
+    why: &str,
+    named: Vec<(String, String)>,
+) -> i32 {
+    for (id, evidence) in named {
+        let rc = eject(
+            w,
+            by,
+            batch,
+            &id,
+            Some(&c.r.name),
+            &Text::Arg(format!("{evidence}\n{why}")),
+            UNIT_RED,
+            true,
+            false,
+            true,
+            "",
+            LeaseCheck::Inside,
+        );
+        if rc == OK {
+            note_pass_end(c, std::slice::from_ref(&id), PassEnd::Ejected);
+            w.out(format!("fault-owner={id}"));
+        } else {
+            w.err(format!(
+                "queue {label}: could not eject {id}, which the failure names (rc={rc})"
+            ));
+        }
+    }
+    FAULT
 }
 
 /// Whether `text` holds `key` as a whole word: `FOO_X` is not named by `FOO_X_ROOT`.
@@ -3825,9 +3937,99 @@ pub(super) fn keep_vm_stderr(results: &Path, err: &str) {
     }
 }
 
-/// Consecutive passes ending without a verdict, with a member in common, that make the member the
-/// cause.
+/// Consecutive passes that ran tests and ended without a verdict, with a member in common, that
+/// make the member the cause.
 const FAULTED_PASSES_RED: usize = 2;
+
+/// The same machine's fault this many times in a row stops the repository's rounds.
+const MACHINE_FAULTS_STOP: usize = 2;
+
+fn machine_fault_of(c: &Ctx) -> PathBuf {
+    rounds_dir(c).join(format!("machine-fault-{}", c.r.name))
+}
+
+/// The fault's first line without the words that differ between two runs of one failure.
+fn fault_signature(why: &str) -> String {
+    why.lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|t| match t.contains(|c: char| c.is_ascii_digit()) {
+            true => "#",
+            false => t,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Records a round in which no test ran and no member is at fault. The same fault twice in a row
+/// stops the repository's rounds and tells the operator once; only a person starts them again.
+fn note_machine_fault(w: &World, c: &Ctx, batch: &str, why: &str) {
+    if scoped_stop::stop_for(&c.s.run, &c.r.name, ROUNDS_LANE).is_some() {
+        return;
+    }
+    let file = machine_fault_of(c);
+    let signature = fault_signature(why);
+    let seen = fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| {
+            let (n, s) = t.split_once(' ')?;
+            (s == signature).then(|| n.parse::<usize>().ok())?
+        })
+        .unwrap_or(0)
+        + 1;
+    if seen < MACHINE_FAULTS_STOP {
+        if let Err(e) = write_atomic(&file, &format!("{seen} {signature}")) {
+            w.err(format!(
+                "queue: the machine fault of {batch} is not recorded: {e}"
+            ));
+        }
+        return;
+    }
+    let refusal = why.lines().next().unwrap_or_default();
+    let restart = format!("queue round start {} --by <owner> --reason <why>", c.r.name);
+    let stopped = scoped_stop::pause_repo_typed(
+        &c.s.run,
+        &c.r.name,
+        &[ROUNDS_LANE.to_string()],
+        LC_ACTOR,
+        &format!(
+            "the same machine fault twice in a row: {}",
+            one_line(refusal)
+        ),
+        "the cause is fixed and a person starts them",
+        w.clock.now(),
+        tsd::stop::Reason::Incident,
+        None,
+    );
+    w.rounds.stop(&c.s.run, &c.r.name);
+    if let Err(e) = stopped {
+        w.err(format!(
+            "queue: the rounds of {} could not be stopped: {e}",
+            c.r.name
+        ));
+        return;
+    }
+    let _ = fs::remove_file(&file);
+    w.err(format!(
+        "queue: the rounds of {} are stopped: the same machine fault twice in a row; once the cause is fixed: {restart}",
+        c.r.name
+    ));
+    w.lib.notify(
+        &c.s.mailbox,
+        &c.r.name,
+        &format!(
+            "Rounds of {} stopped, the same machine fault twice: {}",
+            c.r.name,
+            one_line(&bounded_text(refusal))
+        ),
+        &format!(
+            "Round {batch} of {} is the second in a row in which no test ran, for the same reason. No member is implicated and nobody was ejected. No new round is cut and nothing retries on a timer. Once the cause is fixed, start them again with:\n\n  {restart}\n\nWhat the round said:\n{}",
+            c.r.name,
+            bounded_text(why)
+        ),
+    );
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PassEnd {
@@ -3852,6 +4054,9 @@ fn ledger_of(c: &Ctx) -> PathBuf {
 
 fn note_pass_end(c: &Ctx, ids: &[String], end: PassEnd) {
     use std::io::Write;
+    if end != PassEnd::Faulted {
+        let _ = fs::remove_file(machine_fault_of(c));
+    }
     if ids.is_empty() {
         return;
     }
@@ -3977,18 +4182,7 @@ fn no_output_pass(w: &World, label: &str, c: &Ctx, batch: &str, err: &str) -> i3
     if save(w, label, c, &kv).is_err() {
         return VM_NO_OUTPUT;
     }
-    if n == 2 {
-        w.lib.notify(
-            &c.s.mailbox,
-            &c.r.name,
-            &format!("Round {batch} parked: its VM produced no output twice on {head}"),
-            &format!(
-                "Round {batch} of {} ended {n} passes running on {head} with a VM that answered ssh and never started the round, on a fresh VM each time. No member is implicated and nobody was ejected; the round is parked open. The VM's boot log is in the round's results ({}). The image or the provider is the cause.",
-                c.r.name,
-                rounds_dir(c).join(format!("{batch}.results")).display()
-            ),
-        );
-    }
+    note_machine_fault(w, c, batch, &why);
     VM_NO_OUTPUT
 }
 
@@ -4009,7 +4203,7 @@ fn setup_fault(results: &Path, ran_suites: bool) -> Option<String> {
 /// A pass that faulted in its own setup holds no verdict and implicates no member: it is not
 /// counted toward any ejection and its identity is not remembered. certify exits [`SETUP_FAULT`],
 /// and the round is certified again by its driver.
-fn setup_fault_pass(w: &World, label: &str, batch: &str, line: &str, err: &str) -> i32 {
+fn setup_fault_pass(w: &World, label: &str, c: &Ctx, batch: &str, line: &str, err: &str) -> i32 {
     warn_unrecorded(
         w,
         label,
@@ -4020,6 +4214,9 @@ fn setup_fault_pass(w: &World, label: &str, batch: &str, line: &str, err: &str) 
     w.err(format!("queue {label}: certify rc={SETUP_FAULT}: INCOMPLETE {line}; the pass faulted in its setup before any suite or test phase ran, so the round is not judged and no member is implicated\n{}", tail(err, 20)));
     w.out(format!("fault={SETUP_FAULT_KEY}"));
     w.out(line);
+    if let Ok(_g) = lock(w, label, c) {
+        note_machine_fault(w, c, batch, line);
+    }
     SETUP_FAULT
 }
 
@@ -4041,7 +4238,8 @@ fn unavailable_pass(w: &World, label: &str, c: &Ctx, batch: &str, pass: &str) ->
     infra_pass(w, label, c, batch, &why)
 }
 
-const INFRA_KEY: &str = "infra-fault";
+/// The line by which the round's driver learns that the machine, not a member, left no verdict.
+const INFRA_FAULT: &str = "fault=infra-fault";
 
 /// The probe's line from a pass refused because its test daemon was not ready.
 fn test_daemon_unready(results: &Path) -> Option<String> {
@@ -4068,43 +4266,11 @@ fn test_daemon_pass(w: &World, label: &str, c: &Ctx, batch: &str, line: &str, er
 }
 
 /// A pass the infrastructure left unjudged (no VM, boot, checkout, image or test daemon) holds no
-/// verdict, so it touches no member and no pass ledger: the next certify places the pass again.
-/// The second on one head is paged under the infrastructure cause.
+/// verdict, so it touches no member and no pass ledger.
 fn infra_pass(w: &World, label: &str, c: &Ctx, batch: &str, why: &str) -> i32 {
-    w.out(format!("fault={INFRA_KEY}"));
-    let _g = match lock(w, label, c) {
-        Ok(g) => g,
-        Err(_) => return FAULT,
-    };
-    let Ok(mut kv) = load(w, label, c, batch) else {
-        return FAULT;
-    };
-    let head = kv.get("head").unwrap_or("").to_string();
-    let n = kv
-        .get(INFRA_KEY)
-        .and_then(|v| v.split_once(':'))
-        .filter(|(h, _)| *h == head)
-        .and_then(|(_, n)| n.parse::<u32>().ok())
-        .unwrap_or(0)
-        + 1;
-    set(&mut kv, INFRA_KEY, &format!("{head}:{n}"));
-    if save(w, label, c, &kv).is_err() {
-        return FAULT;
-    }
-    if n == 2 {
-        w.lib.notify(
-            &c.s.mailbox,
-            &c.r.name,
-            &format!(
-                "Round {batch} cannot be placed, no verdict twice on {head}: {}",
-                one_line(&bounded_text(why))
-            ),
-            &format!(
-                "Round {batch} of {} ended {n} passes on {head} with no verdict. No member is implicated and nobody was ejected; the pass is placed again on the next certify. The infrastructure is the cause:\n{}",
-                c.r.name,
-                bounded_text(why)
-            ),
-        );
+    w.out(INFRA_FAULT);
+    if let Ok(_g) = lock(w, label, c) {
+        note_machine_fault(w, c, batch, why);
     }
     FAULT
 }
@@ -4120,7 +4286,7 @@ fn deny_list_unresolved(w: &World, by: &str, label: &str, c: &Ctx, batch: &str, 
         pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
     );
     w.err(format!("queue {label}: {why}; the round is not judged"));
-    faulted_pass(w, by, label, c, batch, &why, None, UNIT_RED)
+    faulted_pass(w, by, label, c, batch, &why, None, UNIT_RED, false)
 }
 
 /// round-vm judged the pass but the queue cannot read it: the reader is at fault, so no member is
@@ -4218,11 +4384,11 @@ fn inputs_shown(steps: &[StepInputs]) -> String {
         .join("; ")
 }
 
-/// The pass of `batch` ended without a verdict: remember it, and eject each member that has now
-/// been aboard for [`FAULTED_PASSES_RED`] such passes. When every member of a multi-member pass
-/// qualifies, nothing separates them from the host, so none is ejected. When `results` reports the
-/// inputs of the steps that faulted, only a suspect whose diff reaches one is ejected; none
-/// reaching is the host's. Returns [`FAULT`] either way.
+/// The pass of `batch` ended without a verdict. When tests ran, each member that has now been
+/// aboard for [`FAULTED_PASSES_RED`] such passes is ejected, unless that is every member of a
+/// multi-member pass. When `results` reports the inputs of the steps that faulted, only a suspect
+/// whose diff reaches one is ejected. When no test ran, those inputs are the only ground for an
+/// eject, and a pass that charges nobody is the machine's fault.
 #[allow(clippy::too_many_arguments)]
 fn faulted_pass(
     w: &World,
@@ -4233,7 +4399,26 @@ fn faulted_pass(
     why: &str,
     results: Option<&Path>,
     suite: &str,
+    tests_ran: bool,
 ) -> i32 {
+    let steps = match results.map(step_inputs).transpose() {
+        Ok(steps) => steps.unwrap_or_default(),
+        Err(e) => {
+            w.err(format!(
+                "queue {label}: {e} — the fault is counted against no member"
+            ));
+            return match tests_ran {
+                true => FAULT,
+                false => infra_pass(w, label, c, batch, why),
+            };
+        }
+    };
+    if !tests_ran && steps.is_empty() {
+        return infra_pass(w, label, c, batch, why);
+    }
+    if tests_ran {
+        let _ = fs::remove_file(machine_fault_of(c));
+    }
     let members = match record_of(w, c, batch) {
         Ok(kv) => kv.map_or_else(Vec::new, |kv| kv.members()),
         Err(e) => {
@@ -4248,15 +4433,6 @@ fn faulted_pass(
         .map(|m| (m, faulted_run(c, &m.id)))
         .filter(|(_, n)| *n >= FAULTED_PASSES_RED)
         .collect();
-    let steps = match results.map(step_inputs).transpose() {
-        Ok(steps) => steps.unwrap_or_default(),
-        Err(e) => {
-            w.err(format!(
-                "queue {label}: {e} — the fault is counted against no member"
-            ));
-            return FAULT;
-        }
-    };
     let mut evidence: BTreeMap<String, String> = BTreeMap::new();
     let mut charged: Vec<(&Member, usize)> = suspects.clone();
     if !steps.is_empty() {
@@ -4324,7 +4500,13 @@ fn faulted_pass(
             format!("each diff reaches {}", inputs_shown(&steps))
         };
         keep_suspects(w, c, batch, why, &why_inseparable, &charged);
-        return FAULT;
+        return match tests_ran {
+            true => FAULT,
+            false => infra_pass(w, label, c, batch, why),
+        };
+    }
+    if !tests_ran && charged.is_empty() {
+        return infra_pass(w, label, c, batch, why);
     }
     for (m, n) in charged {
         let id = &m.id;
@@ -4461,6 +4643,7 @@ struct Cut {
     unreached: usize,
     /// A `ci_entry` round's own account of the cut; a harness round's is its suite counts.
     why: Option<String>,
+    tests_ran: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4516,7 +4699,12 @@ pub(super) fn certify(
         host_only,
         &mut over,
     );
-    while let Some(Cut { unreached, why }) = over.take() {
+    while let Some(Cut {
+        unreached,
+        why,
+        tests_ran,
+    }) = over.take()
+    {
         let _g = match lock(w, label, &c) {
             Ok(g) => g,
             // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
@@ -4556,6 +4744,10 @@ pub(super) fn certify(
         };
         w.err(format!("queue {label}: CAPACITY FAULT over-cap twice round={batch} head={head} unreached={first},{unreached} — no member is implicated, nobody is ejected; the round stays open"));
         w.out(format!("fault=capacity unreached={first},{unreached}"));
+        if !tests_ran {
+            let cut = why.as_deref().unwrap_or("over-cap before any suite ran");
+            note_machine_fault(w, &c, batch, cut);
+        }
         if kv.get("capacity-paged") != Some(head.as_str()) {
             let pass = w.lc.batch_pass(batch).map_or(0, |(n, _)| n);
             let results = rounds_dir(&c).join(format!("{batch}.results"));
@@ -4942,6 +5134,7 @@ fn native_round_pass(
         *over = Some(Cut {
             unreached: 0,
             why: Some(why),
+            tests_ran: true,
         });
         return Err(FAULT);
     }
@@ -4979,6 +5172,7 @@ fn native_round_pass(
             &format!("{why}\n{shown}"),
             Some(&results),
             &unjudged[0],
+            unjudged.len() < p.round_check.len(),
         ));
     }
     let record = p.round_check_record();
@@ -5522,7 +5716,7 @@ fn certify_pass_run(
             );
             w.err(format!("queue {label}: {why}; the round is not judged"));
             say_fault(w, &why);
-            return faulted_pass(w, by, label, c, batch, &why, None, UNIT_RED);
+            return faulted_pass(w, by, label, c, batch, &why, None, UNIT_RED, false);
         };
         let deny_path = results.join(DENY_LIST);
         if let Err(e) = w
@@ -5563,6 +5757,17 @@ fn certify_pass_run(
         if ci_result_ok(&results) && out.rc == 2 {
             out.rc = 0;
         }
+        let shown_by_failure = |cause: &str| {
+            let members = match record_of(w, c, batch) {
+                Ok(kv) => kv.map_or_else(Vec::new, |kv| kv.members()),
+                Err(e) => {
+                    w.err(format!("queue {label}: cannot read the members of {batch}: {e} — the fault is counted against no member"));
+                    Vec::new()
+                }
+            };
+            let output = format!("{}{}", out.out, out.err);
+            named_by_failure(w, path, &base, &members, cause, &output)
+        };
         if let Some(why) = ci_entry_cut(
             &results,
             out.rc,
@@ -5586,6 +5791,7 @@ fn certify_pass_run(
             *over = Some(Cut {
                 unreached: 0,
                 why: Some(why),
+                tests_ran: results.join("ci.started").exists(),
             });
             return FAULT;
         } else if out.rc == 1 && ci_result_red(&results) {
@@ -5598,7 +5804,16 @@ fn certify_pass_run(
             say_fault(w, "vm-lost: the round VM died under the pass");
             return lost_vm_pass(w, label, batch, &out.err);
         } else if let Some(line) = setup_fault(&results, false).filter(|_| out.rc != 0) {
-            return setup_fault_pass(w, label, batch, &line, &out.err);
+            let named = shown_by_failure(&line);
+            return match named.is_empty() {
+                true => setup_fault_pass(w, label, c, batch, &line, &out.err),
+                false => {
+                    let v = Verdict::Incomplete(&bounded_text(&line));
+                    let ended = pass_verdict_event(w, batch, &v, false);
+                    warn_unrecorded(w, label, batch, "the incomplete pass", ended);
+                    eject_named(w, by, label, c, batch, &line, named)
+                }
+            };
         } else if out.rc != 0 {
             let why = round_fault(&results).map_or_else(
                 || {
@@ -5624,20 +5839,13 @@ fn certify_pass_run(
             say_fault(w, &why);
             let why_shown = format!("{why}\n{shown}");
             if !results.join("ci.result").exists() {
-                if results.join("ci.started").exists() {
-                    w.err(format!(
-                        "queue {label}: the CI entry started, so a member's diff may be why it left no verdict"
-                    ));
-                } else if declaration_unchanged(w, &base, path, &wt) {
-                    return infra_pass(w, label, c, batch, &why_shown);
-                } else {
-                    w.err(format!(
-                        "queue {label}: {} differs from the round's base, so a member's diff may be why the CI entry never ran",
-                        gate::own::DECL
-                    ));
-                }
+                let named = shown_by_failure(&why);
+                return match named.is_empty() {
+                    true => infra_pass(w, label, c, batch, &why_shown),
+                    false => eject_named(w, by, label, c, batch, &why_shown, named),
+                };
             }
-            return faulted_pass(w, by, label, c, batch, &why_shown, None, UNIT_RED);
+            return faulted_pass(w, by, label, c, batch, &why_shown, None, UNIT_RED, true);
         }
     } else if attest.is_none() {
         let results = rounds_dir(c).join(format!("{batch}.results"));
@@ -5736,6 +5944,7 @@ fn certify_pass_run(
             *over = Some(Cut {
                 unreached,
                 why: None,
+                tests_ran: found.iter().any(|(_, s)| s != "unreached"),
             });
             return FAULT;
         }
@@ -5749,7 +5958,7 @@ fn certify_pass_run(
             return no_output_pass(w, label, c, batch, &out.err);
         }
         if let Some(line) = setup_fault(&results, !found.is_empty()) {
-            return setup_fault_pass(w, label, batch, &line, &out.err);
+            return setup_fault_pass(w, label, c, batch, &line, &out.err);
         }
         if let Some(line) = daemon_unready.filter(|_| !matches!(out.rc, 0 | 1)) {
             return test_daemon_pass(w, label, c, batch, &line, &out.err);
@@ -5802,6 +6011,7 @@ fn certify_pass_run(
                 (None, None) => vm_exit_cause(rc, &out.err),
             }),
         };
+        let tests_ran = !found.is_empty() || !phase_red.is_empty();
         if let Some(why) = fault {
             warn_unrecorded(
                 w,
@@ -5847,6 +6057,7 @@ fn certify_pass_run(
                     &format!("{why}\n{}", f.tail),
                     Some(&results),
                     UNIT_RED,
+                    tests_ran,
                 );
             }
             return faulted_pass(
@@ -5858,6 +6069,7 @@ fn certify_pass_run(
                 &format!("{why}\n{shown}"),
                 Some(&results),
                 UNIT_RED,
+                tests_ran,
             );
         }
         reds.extend(
@@ -5925,7 +6137,6 @@ fn certify_pass_run(
         let mut judged = kv.clone();
         judged.remove("over-cap");
         judged.remove(NO_OUTPUT_KEY);
-        judged.remove(INFRA_KEY);
         set(&mut judged, "red", &reds.join(","));
         let ride = Ride::with(w, &judged);
         let recorded = (if reds != [BUILD_RED] {
@@ -6008,7 +6219,6 @@ fn certify_pass_run(
     let mut judged = kv.clone();
     judged.remove("over-cap");
     judged.remove(NO_OUTPUT_KEY);
-    judged.remove(INFRA_KEY);
     set(&mut judged, "ran", &ran.to_string());
     let runner = pass_runner_in_round(w, batch, &rounds_dir(c).join(format!("{batch}.results")));
     let ride = Ride::with(w, &judged);

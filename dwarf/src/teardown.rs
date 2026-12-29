@@ -692,7 +692,15 @@ impl Run<'_> {
         );
     }
 
+    /// The build folder is given back only here: the fast tier compiles in it, and a released
+    /// folder may be trimmed or leased to another session.
     pub fn teardown(&mut self, rc: i32) -> i32 {
+        let rc = self.settle(rc);
+        self.release_build_dir();
+        rc
+    }
+
+    fn settle(&mut self, rc: i32) -> i32 {
         let mut rc = rc;
         let id = self.s.bead.clone();
         let f = self.rune.name.clone();
@@ -708,9 +716,6 @@ impl Run<'_> {
             self.phase("teardown");
         }
         self.remove_session_containers();
-        // A submitted bead's gate is already waiting for this directory, and nothing of the
-        // session builds in it once its containers are gone.
-        self.release_build_dir();
         self.fixture_drop();
         self.remove_tmpdir();
         self.remove_scratch();
@@ -832,6 +837,8 @@ impl Run<'_> {
             .and_then(|_| self.running_sign_in());
         if i.sent_back {
             // the row is already back in the queue: nothing to gather, nothing to charge
+        } else if self.s.silent_start {
+            i.silent_start = true;
         } else if self.handed_on(&id) {
             i.handed_on = true;
         } else if self.s.usage_refusal.is_some() {
@@ -924,6 +931,14 @@ impl Run<'_> {
                 let why = sent_back_why.unwrap_or_default();
                 self.note(&format!("Session stopped: this bead was sent back ({why}) after `work submit` while the session still ran. Branch spira/{id} is kept; anything uncommitted is left in the worktree."));
                 self.log(&format!("{f}: {id} sent back while the session ran — stopped, nothing released, no attempt charged"));
+                return self.finish(rc, &status);
+            }
+            NoteKey::SilentStart => {
+                self.release();
+                self.bump_requeue(&cause);
+                self.log(&format!(
+                    "{f}: {id} released — no launch wrote a first line, no attempt charged"
+                ));
                 return self.finish(rc, &status);
             }
             NoteKey::HandedOn => {

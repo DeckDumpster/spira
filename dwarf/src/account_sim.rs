@@ -81,15 +81,17 @@ fn violations(accts: &[Acct], picked: Option<usize>) -> Vec<String> {
             v.push(format!("a second session on {i}, within 10% of its 5h cap"));
         }
         if !pays(a) {
-            v.push(format!("{i} cannot pay for a session by its averages"));
+            v.push(format!(
+            "{i} cannot pay for a session by its averages, or the default cost where it has none"
+        ));
         }
         if a.week.is_none() {
             v.push(format!("{i} has no reading"));
         }
-    } else if let Some(i) = accts
-        .iter()
-        .position(|a| a.running == 0 && a.week.is_some() && pays(a))
-    {
+    } else if let Some(i) = accts.iter().position(|a| {
+        let held = a.five.is_some_and(|f| f >= 0.9 || a.costs.five.is_none());
+        a.week.is_some() && pays(a) && (a.running == 0 || !held)
+    }) {
         v.push(format!("none picked while {i} is eligible"));
     }
     v
@@ -147,6 +149,35 @@ fn for_every_seed_the_pick_keeps_its_invariants() {
             );
         }
     }
+}
+
+/// Sessions a pool of five runs on three accounts with no cost seen, each with `five` as its
+/// 5h window's use.
+fn pooled(five: Option<f64>) -> Vec<usize> {
+    let mut accts = vec![
+        Acct {
+            week: Some(0.1),
+            week_hours: 100.0,
+            five,
+            five_hours: 3.0,
+            running: 0,
+            costs: Costs::default(),
+        };
+        3
+    ];
+    for _ in 0..5 {
+        if let Some(i) = choose(&accts, &P).0 {
+            accts[i].running += 1;
+        }
+    }
+    accts.iter().map(|a| a.running).collect()
+}
+
+#[test_id(tas0004)]
+#[test]
+fn three_accounts_with_no_cost_carry_the_pool_of_five_unless_a_5h_cost_is_unseen() {
+    assert_eq!(pooled(None).iter().sum::<usize>(), 5);
+    assert_eq!(pooled(Some(0.1)), [1, 1, 1]);
 }
 
 struct SimAcct {

@@ -128,7 +128,7 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<target root>/host-round/` | The host round's `debug` and `spawn-tally` build directories, which its checkout's `target/` links to, and under `built/<tree id>/` up to two green rounds' builds (or why there is none) until a landing takes one. The bytes nothing else links count toward `SPIRA_GATE_TARGET_CAP_MIB`; it is never evicted or reaped. |
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with its `spawn-tally` build and the commit it was built from. |
 | `$CARGO_HOME/spira-spawn-tally/<content hash>/clippy.toml` | The `spawn-tally` fence's clippy config, as clippy reads it. Never rewritten. |
-| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=<package>:release` or `<package>:tree(<first touched path or unreadable input>)` per `bin` package, comma-separated, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>][,prebuild_wait:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none; `prebuild_wait` is the part of the setup a gate spent waiting for a running `gate prebuild` of a commit its tree holds, left out of `take_on` and present only on a gate that waited), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
+| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=<package>:release` or `<package>:tree(<first touched path or unreadable input>)` per `bin` package, comma-separated, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>][,prebuild_wait:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none; `prebuild_wait` is the part of the setup a gate spent waiting for a running `gate prebuild` of a commit its tree holds, left out of `take_on` and present only on a gate that waited), `test_binaries_linked=` and `test_binaries_reused=` (the test programs the build linked, and those it listed that were already linked), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
 | `<run>/tsd/gate-out-<time>.log` | The whole output of a gate that did not pass, cut to its last mebibyte; the newest 50 are kept. The `out=` field of the log line names it. |
 
 ## How it works
@@ -194,7 +194,8 @@ state it died in with a growing `age_s`.
 8. Run. The tools, the fences, the build and the tests run as separate phases. A unit composition builds the
    selected crates' test binaries and then runs two tiers with `cargo nextest`, one process per test, inside
    the test sandbox (`tools/test-sandbox/runner`): the unit tier is the crates' library and binary targets,
-   and the integration tier is their `tests/` targets, which include the simulator's scenarios. Each tier has
+   and the integration tier is their `tests/` targets, which include the simulator's scenarios. The build and
+   both tiers select with `--tests`, so a target marked `test = false` is not linked. Each tier has
    its own per-test deadline. Tests on the deny list are left out. A sandbox that cannot start `cargo nextest`
    is no verdict, never a red.
 9. Attribution. On a red, the gate decides whose it is (see "Whose red it is").
@@ -312,7 +313,10 @@ downloaded package's: such a package reads nothing of a tree, though its `OUT_DI
 packages the paths their fingerprint, dep-info and build-script record name under the other tree are rewritten to
 the gate's own, so the first compile does not rebuild them for a missing `OUT_DIR` file. The
 repository's last pooled directory is cloned rather than moved, so gates running at once all start warm. A gate
-that built in its builder's directory clones it into the pool when the pool has nothing newer than an hour.
+that built in its builder's directory copies it into the pool: bytes of its own for every file, since the
+builder can write into what is only linked. It hashes each compiled file when the build ends; a copy that no
+longer matches, or was not there then, is left out, and the rest are listed in `builder-copied`. An adoption
+removes a listed file whose bytes changed, and a gate that links over one drops its line.
 
 A clone shares the build output instead of copying it. The libraries, metadata and programs, which cargo, rustc
 and the linker only ever replace with new files, are hard links. Whatever they write into (dep-info, split debug
@@ -324,7 +328,8 @@ A directory a gate handed on was built before whatever has landed since, so each
 compile it again. The pool instead keeps a `landed-*` directory, with the prebuild's lock and the commit it is
 handing on, which every gate that adopts it clones and only the next landing's displaces. A gate whose tree
 holds the commit a running prebuild has claimed waits for it. A builder's directory is passed over when the
-landed directory holds a commit the tree has and the builder's checks did not. The pool's cap bounds the
+landed directory holds a commit the tree has and the builder's checks did not, unless the gate is at
+the very tip the builder tested. The pool's cap bounds the
 landed directory like the others, and it is evicted after them.
 
 `gate prebuild` fills it after each landing. A round on this host compiles under the gates' own profile (`dev`),
@@ -335,11 +340,22 @@ executor, no record, another filesystem, another `rustc`, or no round built the 
 reason and compiles. It reads the landing ref under its lock, so landings that queue behind one are one build,
 of the newest.
 
+A round on this host takes from the pool in the other direction (`round-vm take-programs`, after its release
+build and before its test build): the entry nearest its checkout is shared into a staging directory, each
+`builder-copied` file whose bytes no longer match its hash is removed, and the directory is aged and cleaned
+as a gate's adoption is. It then replaces the round's `debug` and `spawn-tally`, so cargo links only what
+differs. The entry stays pooled, and a builder's folder is never read. With nothing to take (an empty pool,
+a commit the round cannot fetch, a failed clean, a VM or executor round) the round links as without one.
+
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
 directory: a cold build is slow, a wrongly warm one is a wrong verdict. A unit gate for a bead also waits up to
 `SPIRA_GATE_BUILDER_DIR_WAIT_SECS` for that bead's own session to release its build directory and then builds
 in it; a submitted session's directory is kept from other sessions for its gate. When the directory cannot be
 used the gate says why and builds as it would without one.
+
+A gate that prepared a build directory and did not build in the builder's names the reason in its log line,
+`builder_unused=`: `not-a-unit-gate`, `no-wait-configured`, `no-bead`, `no-build-dir-recorded`, `no-tmpfs`,
+`built-without-<commit>` (passed over for the landed directory), `held`, `taken`, `gone` or `unusable`.
 
 #### Why a kept directory compiled
 
@@ -362,6 +378,8 @@ the landing's tree check accepts it. A failed build empties `target/release`, so
 cannot be shipped from it. The verdict is unchanged either way.
 
 ### Clocks
+
+A step with a limit of its own prints `gate-own-clock begin` and `gate-own-clock end` around the part that limit bounds. Between them neither the cap, the deadline nor the stall watch runs; the seconds are logged as their own phase, `gate-own:<s>` (`base-gate-own`), and `SPIRA_GATE_TIMEOUT` still bounds the whole command. One step does this: `round-image-preflight`, the round image's setup, which the branch's gate runs to its end under `SPIRA_PREFLIGHT_TIMEOUT` (the round runs it too).
 
 `SPIRA_GATE_DEADLINE` is the tests' clock. The `tools`, `fences`, `build` and `publish` phases, and the same
 phases of the base trial, are not charged to it; every other phase is, including the rerun of red tests, except the seconds cargo spends compiling inside the unit `test` phase (its `Finished ... in` lines): the deadline's clock does not run while it compiles, and those seconds are left out of `test_clock=` and `unit_run_secs=`. The compile stays in `phases=` as `test-build:<s>` and in `test_recompiled=1` (a `Finished` line with no `Compiling` line before it is cargo waiting on the host over a fresh build: off the clock too, but counted in neither), and is bounded by `SPIRA_GATE_BUILD_STALL` and `SPIRA_GATE_TIMEOUT` alone. The alert in `spira/metrics/grafana/provisioning/alerting/gate-recompile.yaml` reports it from `test_recompiled`. A charged phase runs under the smaller of `SPIRA_GATE_TIMEOUT` and what is left of
@@ -393,7 +411,7 @@ cores whatever the pool size. No lock descriptor is inherited by the commands a 
 
 A unit trial whose test phase is red, with failing tests named, first runs those tests once more on the same
 tree, before the landing ref is checked out, whatever else is red in the run. The rerun selects every target
-kind the test phase ran (`--lib --bins` and `--test '*'`). This is one discriminating run, not a retry, and
+kind the test phase ran (`--tests`). This is one discriminating run, not a retry, and
 it is charged to the deadline. Each failing test is then one of:
 
 | Result | Meaning | Consequence |
@@ -409,7 +427,9 @@ only when there is none.
 
 One gate records at most three flips, in the order the tests first failed. A flip past the third is held back:
 it gets no bead and no row, and the item fails as `branch-red` whatever the landing ref shows, because that
-many flips is the host and no base comparison can clear a test that passed its rerun. A flip whose fix bead
+many flips is the host and no base comparison can clear a test that passed its rerun. The one exception: when the
+judge was asked, ruled `host` every time, and nothing else about the tests is the branch's, the held flips share that
+ruling and the run is `NO_VERDICT reason=host`: nobody is charged and the tip is gated again. A flip whose fix bead
 cannot be filed or whose registry row cannot be written is `NO_VERDICT reason=flip-unrecorded`; a flip is
 never passed without its record. A flipped test with no test id cannot hold a row and stays the branch's red.
 When every failing test flipped and none was held back, the tests are settled: the verdict is PASS when
@@ -557,11 +577,16 @@ never sees an unexplained failure. The common reasons:
 | `cgroup-unavailable` | NO_VERDICT, exit 1 | The CPU-quota scope could not be created. |
 | `died` | NO_VERDICT | The gate was signalled while waiting or during a phase. |
 | `cancelled` | NO_VERDICT | `gate cancel` was honoured. |
+| `host` | NO_VERDICT | The gate judge ruled the host caused every red test it was asked about, and the flip cap kept others from it. The tip is gated again. |
 | `host-round` | NO_VERDICT | The gate-worker cancelled the run because a round took the host. Nothing is recorded in the lifecycle and the job is queued again. |
 | `exit-101` | NO_VERDICT | The gate panicked. |
 
 A replayed red says how it clears: the tree is judged again when the landing ref moves, since the key
 carries the merged tree, or once the red is absolved through the landing queue.
+
+Every run prints `gate: STARTED=<epoch seconds>` (a replay prints the judging run's), and the red it records
+carries it. A tip whose red was absolved takes no red from a run that started no later: the certify answers
+`refused` with cause `withdrawn`, and that red is not cached.
 
 ## How it is tested
 

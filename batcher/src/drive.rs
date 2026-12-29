@@ -836,6 +836,16 @@ fn held<O: RoundOps>(
     }
 }
 
+/// The members at the tips the round's mends recorded: a return may carry mends of the others.
+fn at_mended_tips<O: RoundOps>(
+    ops: &mut O,
+    mut members: Vec<Member>,
+) -> Result<Vec<Member>, String> {
+    let tips = ops.mended_tips(&members)?;
+    take_tips(&mut members, &tips);
+    Ok(members)
+}
+
 /// Moves each member named in `tips` to it; true when any tip changed.
 fn take_tips(members: &mut [Member], tips: &BTreeMap<Id, String>) -> bool {
     let mut moved = false;
@@ -1237,7 +1247,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             unjudged.retain(|u| !u.row.is_some_and(|r| carried.reds.iter().any(|c| c == r)));
         }
     }
-    if mended {
+    if mended || !returned.is_empty() {
         let tips = ops.mended_tips(&rest)?;
         moved |= take_tips(&mut rest, &tips);
     }
@@ -1498,6 +1508,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                     "every member was returned by a mender".into(),
                 ));
             }
+            let survivors = at_mended_tips(ops, survivors)?;
             members = ops.rebuild(&survivors)?;
             if members.is_empty() {
                 return Ok(RoundEnd::Emptied(
@@ -1626,6 +1637,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             if survivors.is_empty() {
                 return Ok(RoundEnd::Emptied("round emptied by ejection".into()));
             }
+            let survivors = at_mended_tips(ops, survivors)?;
             members = ops.rebuild(&survivors)?;
             if members.is_empty() {
                 return Ok(RoundEnd::Emptied(
@@ -3076,6 +3088,50 @@ mod tests {
             (MainKind::Verify, vec!["test-a.sh".to_string()])
         );
         assert_eq!(landed(&end), ["m1", "m3"]);
+    }
+
+    #[test_id(tm3v8qe)]
+    #[test]
+    fn a_return_that_mends_another_member_runs_on_without_the_one_and_with_the_others_fix() {
+        let returned = |suite: &str| Failure {
+            suite: suite.into(),
+            ..said(Outcome::Returned, &["m2"], "bad")
+        };
+        let fixed: BTreeMap<Id, String> = [("m3".to_string(), "m3-fixed".to_string())].into();
+        // Answered when asked, seen beside the running pass, and already on the row at the start.
+        let asked = (
+            Fake::of(vec![red(&["test-a.sh"])]),
+            Ops::saying("test-a.sh", said(Outcome::Returned, &["m2"], "bad")),
+        );
+        let beside = (
+            Fake::default(),
+            Ops {
+                mid_pass: vec![returned("test-a.sh")],
+                ..Ops::default()
+            },
+        );
+        let already = (
+            Fake {
+                prior_filter: Some(integration_red()),
+                ..Fake::default()
+            },
+            Ops {
+                mid_pass: vec![returned("unit-tests")],
+                ..Ops::default()
+            },
+        );
+        for (mut f, mut ops) in [asked, beside, already] {
+            ops.tips = fixed.clone();
+            let end = run(&mut f, &mut ops, three());
+            assert_eq!(
+                ops.rebuilt.last().unwrap(),
+                &[
+                    ("m1".to_string(), "m1-tip".to_string()),
+                    ("m3".to_string(), "m3-fixed".to_string()),
+                ]
+            );
+            assert_eq!(landed(&end), ["m1", "m3"]);
+        }
     }
 
     #[test_id(t1taova)]

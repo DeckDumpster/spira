@@ -857,7 +857,7 @@ mod tests {
         let env = fs::read_to_string(home.join("cargo.env")).unwrap_or_default();
         if cargo_rc == 0 && build == "unit" {
             assert!(
-                ran.contains("--lib --bins"),
+                ran.contains("--tests -E not kind(test)"),
                 "the unit phase's targets: {ran}"
             );
             assert!(
@@ -1094,13 +1094,12 @@ mod tests {
             .nth(1)
             .and_then(|a| a.split("\n}\n").next())
             .expect("unit_nextest");
-        let lib_bins = spira_config::unit_tier::LIB_BINS;
         assert!(
             unit_arm.contains(&spira_config::unit_tier::unit_words(
                 cfg,
                 Some("dev"),
                 "$scope",
-                lib_bins
+                None
             )),
             "{unit_arm}"
         );
@@ -1109,7 +1108,7 @@ mod tests {
                 cfg,
                 Some("dev"),
                 "--workspace",
-                lib_bins
+                None
             )),
             "{round_cmd}"
         );
@@ -1210,7 +1209,7 @@ mod tests {
         );
         assert!(
             args.contains("-p spira-runtime -p gate")
-                && args.contains("--test *")
+                && args.contains("--tests -E kind(test)")
                 && args.contains("--features integration"),
             "{args}"
         );
@@ -1390,7 +1389,7 @@ mod tests {
         let (_, _, args) = attr_job("unit", "loom=a::b", 0, "unit-tests.result");
         assert!(
             args.contains("-p loom")
-                && args.contains("--lib --bins")
+                && args.contains("--tests -E not kind(test)")
                 && args.contains("-- --exact a::b"),
             "{args}"
         );
@@ -1413,7 +1412,8 @@ mod tests {
             arm.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
                 Some("dev"),
-                "$scope"
+                "$scope",
+                None
             )),
             "{arm}"
         );
@@ -1421,7 +1421,8 @@ mod tests {
             round_cmd.contains(&spira_config::unit_tier::integration_words(
                 "\"$HOME/round-nextest.toml\"",
                 Some("dev"),
-                "--workspace"
+                "--workspace",
+                None
             )),
             "{round_cmd}"
         );

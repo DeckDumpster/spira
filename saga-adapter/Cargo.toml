@@ -6,6 +6,11 @@ edition = "2021"
 publish = false
 description = "saga-adapter — the program a release ships to run a session's tool and print its saga."
 
+[[bin]]
+name = "saga-adapter"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 libc = "0.2"
 saga = { path = "../saga" }
