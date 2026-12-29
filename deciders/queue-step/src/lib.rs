@@ -623,6 +623,9 @@ pub struct Step {
     pub body: String,
     #[serde(default)]
     pub unit: String,
+    /// NOTIFY: the mail is about a verdict pass, so it names what that pass refused.
+    #[serde(default)]
+    pub about_verdict: bool,
     /// The act is the queue settling a green batch the forge was asked to merge: it sends no mail.
     #[serde(default)]
     pub armed: bool,
@@ -779,16 +782,18 @@ impl Machine<'_> {
     }
 
     fn notify(&mut self, subject: String, body: String, head: &str) {
-        self.acts.push(
-            Step {
-                key: format!("{}/{subject}/{head}", self.repo),
-                subject,
-                body,
-                head: head.into(),
-                ..self.step_of()
-            }
-            .act(NOTIFY),
-        );
+        let step = self.note(subject, body, head);
+        self.acts.push(step.act(NOTIFY));
+    }
+
+    fn note(&self, subject: String, body: String, head: &str) -> Step {
+        Step {
+            key: format!("{}/{subject}/{head}", self.repo),
+            subject,
+            body,
+            head: head.into(),
+            ..self.step_of()
+        }
     }
 
     /// The batch is done with: it is not acted on again.
@@ -848,11 +853,11 @@ impl Machine<'_> {
         };
         // The engine refuses a repeated key only while the first is in flight.
         if self.rc.failed_said.as_deref() != Some(said.as_str()) {
-            self.notify(
-                format!("judgement for {} failed", b.batch),
-                why,
-                &b.batch,
-            );
+            let step = Step {
+                about_verdict: true,
+                ..self.note(format!("judgement for {} failed", b.batch), why, &b.batch)
+            };
+            self.acts.push(step.act(NOTIFY));
             self.rc.failed_said = Some(said);
         }
         // Never settled: a still-red batch must be driven again.
