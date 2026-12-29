@@ -2221,24 +2221,20 @@ fn tag_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<Stri
 
 /// The image `head`, the round as assembled, needs when a member of it changes a tag input and
 /// nothing holds it: every such member is skipped with the tag, `head` to build it from, and
-/// `of`, the unlanded members whose changes make that image up. No round builds one.
+/// `of`, the unlanded members whose changes make that image up. No round builds one. An image
+/// that cannot be named leaves members out of this cut ([`image_unknown`]).
 fn image_absent(
     w: &World,
-    (name, repo): (&str, &Path),
+    at: (&str, &Path),
+    base: &str,
     head: &str,
-    changers: &[String],
+    changers: &[&Member],
     of: &[String],
 ) -> Vec<Skip> {
-    let all = changers.join(", ");
-    let Some((tag, executor)) = image_at(
-        w,
-        (name, repo),
-        &all,
-        head,
-        "queue round open",
-        "admitted; the pass refuses an absent image",
-    ) else {
-        return Vec::new();
+    let (tag, executor) = match image_at(w, at, head) {
+        Ok(None) => return Vec::new(),
+        Ok(Some(absent)) => absent,
+        Err(e) => return image_unknown(w, at, base, (head, &e), changers, of),
     };
     let with = if of.len() > 1 {
         format!(" for {} together", of.join(", "))
@@ -2247,7 +2243,8 @@ fn image_absent(
     };
     changers
         .iter()
-        .map(|id| {
+        .map(|m| {
+            let id = &m.id;
             let why = match &executor {
                 Some(ex) => format!(
                     "{id}: the round's head {head} needs testenv image localhost/spira-testenv:{tag}{with}, which round executor {ex} does not hold, and no round builds one — not admitted; it is readmitted once the executor holds the image"
@@ -2270,8 +2267,64 @@ fn image_absent(
         .collect()
 }
 
+/// Who is left out of this cut when `head`'s image cannot be named: the members whose own image,
+/// merged onto `base`, cannot be either; when each can and only their joint one cannot, all but
+/// the first, which is then tried alone.
+fn image_unknown(
+    w: &World,
+    at: (&str, &Path),
+    base: &str,
+    (head, joint): (&str, &str),
+    changers: &[&Member],
+    of: &[String],
+) -> Vec<Skip> {
+    let left = |id: &str, rev: &str, e: &str| {
+        Skip {
+        again: true,
+        ..skip(
+            id,
+            "image-unknown",
+            format!(
+                "{id}: which testenv image {rev} needs cannot be found out ({}) — left out of this cut; the next one asks again",
+                e.lines().collect::<Vec<_>>().join(" | ")
+            ),
+        )
+    }
+    };
+    if of.len() > 1 {
+        let own: Vec<Skip> = changers
+            .iter()
+            .filter_map(|m| {
+                let rev = merged_onto(w, at.1, base, &m.tip);
+                let e = image_at(w, at, &rev).err()?;
+                Some(left(&m.id, &rev, &e))
+            })
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
+    }
+    let kept = usize::from(of.len() > 1 && of.len() == changers.len());
+    changers
+        .iter()
+        .skip(kept)
+        .map(|m| left(&m.id, head, joint))
+        .collect()
+}
+
+/// `tip` merged onto `base`, or `tip` itself when it already holds `base` or cannot be merged.
+fn merged_onto(w: &World, repo: &Path, base: &str, tip: &str) -> String {
+    let merged = if w.git.is_ancestor(repo, base, tip) {
+        None
+    } else {
+        w.git.merged_tree(repo, base, tip)
+    };
+    merged.unwrap_or_else(|| tip.to_string())
+}
+
 /// The tag of the testenv image `tip`, merged onto `base`, needs when it changes a tag input and
-/// the place `name`'s rounds run lacks it, as [`image_at`] answers.
+/// the place `name`'s rounds run lacks it, as [`image_at`] answers; an unreadable check is
+/// reported under `verb` and answers `None`.
 pub(super) fn absent_image_tag(
     w: &World,
     (name, repo): (&str, &Path),
@@ -2284,42 +2337,26 @@ pub(super) fn absent_image_tag(
     if tag_inputs_touched(w, repo, base, tip).is_empty() {
         return None;
     }
-    let merged = if w.git.is_ancestor(repo, base, tip) {
+    image_at(w, (name, repo), &merged_onto(w, repo, base, tip)).unwrap_or_else(|e| {
+        w.err(format!(
+            "{verb}: cannot check {id}'s testenv image ({e}) — {unreadable_rule}"
+        ));
         None
-    } else {
-        w.git.merged_tree(repo, base, tip)
-    };
-    image_at(
-        w,
-        (name, repo),
-        id,
-        merged.as_deref().unwrap_or(tip),
-        verb,
-        unreadable_rule,
-    )
+    })
 }
 
 /// The tag of the testenv image `rev` needs when the place `name`'s rounds run lacks it, and the
-/// round executor that lacks it when the repository names one; an unreadable check is reported
-/// under `verb` and answers `None`.
+/// round executor that lacks it when the repository names one; `Err` is why nobody can say.
 fn image_at(
     w: &World,
     (name, repo): (&str, &Path),
-    id: &str,
     rev: &str,
-    verb: &str,
-    unreadable_rule: &str,
-) -> Option<(String, Option<String>)> {
+) -> Result<Option<(String, Option<String>)>, String> {
     match w.scripts.image_check(name, repo, rev) {
-        ImageCheck::Present => None,
-        ImageCheck::Absent(tag) => Some((tag, None)),
-        ImageCheck::ExecutorAbsent { tag, executor } => Some((tag, Some(executor))),
-        ImageCheck::Unreadable(e) => {
-            w.err(format!(
-                "{verb}: cannot check {id}'s testenv image ({e}) — {unreadable_rule}"
-            ));
-            None
-        }
+        ImageCheck::Present => Ok(None),
+        ImageCheck::Absent(tag) => Ok(Some((tag, None))),
+        ImageCheck::ExecutorAbsent { tag, executor } => Ok(Some((tag, Some(executor)))),
+        ImageCheck::Unreadable(e) => Err(e),
     }
 }
 
@@ -2339,6 +2376,8 @@ pub struct Skip {
     pub image: Option<ImageNeed>,
     /// The round executor that lacks the image, when the repository names one.
     pub executor: Option<String>,
+    /// Out of this cut only: what refused it may pass with its tip and the base unchanged.
+    pub again: bool,
     pub why: String,
 }
 
@@ -2348,12 +2387,13 @@ fn skip(id: &str, kind: &'static str, why: String) -> Skip {
         kind,
         image: None,
         executor: None,
+        again: false,
         why,
     }
 }
 
 /// The typed record a refused open prints on stdout for each member it did not admit, one per
-/// line: `refused=<id> kind=<kind> [image=<tag> rev=<sha> of=<ids>] [executor=<adapter>] why=<line>`. A caller re-cuts without these members.
+/// line: `refused=<id> kind=<kind> [image=<tag> rev=<sha> of=<ids>] [executor=<adapter>] [again=next-cut] why=<line>`. A caller re-cuts without these members.
 pub fn refused_record(s: &Skip) -> String {
     let image = s
         .image
@@ -2365,8 +2405,9 @@ pub fn refused_record(s: &Skip) -> String {
         .as_ref()
         .map(|ex| format!(" executor={ex}"))
         .unwrap_or_default();
+    let again = if s.again { " again=next-cut" } else { "" };
     format!(
-        "refused={} kind={}{image}{executor} why={}",
+        "refused={} kind={}{image}{executor}{again} why={}",
         s.id, s.kind, s.why
     )
 }
@@ -2818,10 +2859,9 @@ fn open_with_steps(
         !tag_inputs_touched(w, &path, &landed_sha, tip).is_empty()
             && !pending.iter().any(|p| p.member.id == id)
     };
-    let changers: Vec<String> = merged
+    let changers: Vec<&Member> = merged
         .iter()
         .filter(|m| changes_image(&m.id, &m.tip))
-        .map(|m| m.id.clone())
         .collect();
     if !changers.is_empty() {
         let mut of: Vec<String> = seen
@@ -2836,9 +2876,16 @@ fn open_with_steps(
             .filter(|m| changes_image(&m.id, &m.tip))
             .map(|m| m.id)
             .collect();
-        of.extend(changers.iter().cloned());
+        of.extend(changers.iter().map(|m| m.id.clone()));
         let head = w.git.rev_parse(&wt, "HEAD").unwrap_or_default();
-        skips.extend(image_absent(w, (&repo_name, &path), &head, &changers, &of));
+        skips.extend(image_absent(
+            w,
+            (&repo_name, &path),
+            &landed_sha,
+            &head,
+            &changers,
+            &of,
+        ));
         steps.lap("image");
     }
     if !skips.is_empty() {

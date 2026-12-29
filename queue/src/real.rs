@@ -1886,11 +1886,12 @@ impl Scripts for RealScripts {
             Ok(r) => r,
             Err(e) => return ImageCheck::Unreadable(e),
         };
-        // batch-job: git archive and a tag computation, hang-guarded at 60 s
+        // batch-job: a tag computation, and a build of testenv when the commit names images
+        // differently; hang-guarded at 30 min
         // FORK-EDGE: machine leg round-vm (image-check)
         match Command::new("timeout")
             .args([
-                "60",
+                "1800",
                 round_vm.as_str(),
                 "image-check",
                 "--repo",

@@ -50,6 +50,7 @@ pub(super) fn refusal(c: &Ctx, path: &Path, id: &str, tip: &str) -> Option<Skip>
         kind: KIND,
         image: None,
         executor: None,
+        again: false,
         why,
     })
 }

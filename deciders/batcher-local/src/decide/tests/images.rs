@@ -254,3 +254,17 @@ fn a_merged_image_of_one_member_that_fails_sends_that_member_back_at_its_own_tip
         (members(&["b1"]), "merged")
     );
 }
+
+#[test_id(ti7qy8q)]
+#[test]
+fn a_refusal_that_leaves_this_cut_only_is_asked_again_with_tip_and_base_unchanged() {
+    let refused = Opened {
+        refused: vec![("b1".into(), "image-unknown".into(), "unnamed".into())],
+        again: ["b1".to_string()].into(),
+        ..Opened::default()
+    };
+    let d = reply(&round_assembled(&["b1"]), ROUND_OPEN, ok(&refused));
+    assert!(rc(&d.carry).refused.is_empty());
+    let later = observed(&d.carry, pooled(&["b1"]));
+    assert_eq!(leg_asked(&later, ASSEMBLE).members, members(&["b1"]));
+}

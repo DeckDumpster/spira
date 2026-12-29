@@ -544,6 +544,34 @@ pub fn image_trees(run: &Path, repo: &str) -> Vec<String> {
     tags
 }
 
+/// The command that builds the checkout `tree`'s image, and whether it is the tree's own
+/// `testenv`: a tree that names images differently gets the right tag from no other.
+fn image_build_argv(testenv: String, tree: &Path, log: &Path) -> (Vec<String>, bool) {
+    let in_tree = |p: &str| std::fs::read_to_string(tree.join(p)).ok();
+    let own = tree.join(spira_config::recipe::CONTAINERFILE).is_file()
+        && round_vm::recipe::changed_tag_function(&round_vm::recipe::TAG_FUNCTION, &in_tree)
+            .is_some();
+    let mut argv = if own {
+        let manifest = tree.join("Cargo.toml").display().to_string();
+        "cargo run -q --locked --release -p testenv --manifest-path"
+            .split(' ')
+            .map(String::from)
+            .chain([manifest, "--".into()])
+            .collect()
+    } else {
+        vec![testenv]
+    };
+    argv.extend([
+        "container".into(),
+        "image".into(),
+        "--tree".into(),
+        tree.display().to_string(),
+        "--keep-log".into(),
+        log.display().to_string(),
+    ]);
+    (argv, own)
+}
+
 /// Cuts the build's checkout and starts the build as its own unit, a scope so that what it
 /// wrote comes back on its `unit.ran`. A build of the tag already running is left alone.
 pub fn start_image_build(
@@ -565,16 +593,12 @@ pub fn start_image_build(
     let log = run
         .join("worktree")
         .join(bl::image_log_name(&leg.repo, &leg.image));
-    let argv = vec![
-        testenv,
-        "container".into(),
-        "image".into(),
-        "--tree".into(),
-        tree.display().to_string(),
-        "--keep-log".into(),
-        log.display().to_string(),
-    ];
-    start_scope(units, bl::NAME, &leg.unit, argv, vars, None)
+    let mut vars = vars;
+    let (argv, own) = image_build_argv(testenv, &tree, &log);
+    if own {
+        vars.extend(spira_config::build::cargo_home_env_from_process());
+    }
+    start_scope(units, bl::NAME, &leg.unit, argv, vars, own.then_some(tree))
 }
 
 pub fn image_build(p: &Ports, input: &str) -> Result<String, String> {
@@ -1335,7 +1359,13 @@ pub fn opened_refusing(refused: Vec<io::Refused>) -> Opened {
         .iter()
         .filter_map(|r| Some((r.id.clone(), r.executor.clone()?)))
         .collect();
+    let again = refused
+        .iter()
+        .filter(|r| r.again)
+        .map(|r| r.id.clone())
+        .collect();
     Opened {
+        again,
         refused: refused.into_iter().map(|r| (r.id, r.kind, r.why)).collect(),
         images,
         built,
@@ -1902,6 +1932,32 @@ mod tests {
         assert_eq!(undriven_since(2000, true, &rounds), 2000);
         assert_eq!(undriven_since(2000, false, &[round(100, true, None)]), 2000);
         assert_eq!(undriven_since(2000, false, &[]), 2000);
+    }
+
+    #[test_id(tmubw02)]
+    #[test]
+    fn a_tree_that_names_its_image_differently_is_built_by_its_own_testenv() {
+        let tree = testkit::TempDir::new("image-argv");
+        let write = |path: &str, text: &str| {
+            let full = tree.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        };
+        write(spira_config::recipe::CONTAINERFILE, "FROM a\n");
+        for (path, text) in round_vm::recipe::TAG_FUNCTION {
+            write(path, text);
+        }
+        let log = tree.path().join("log");
+        let argv = |tree: &std::path::Path| super::image_build_argv("installed".into(), tree, &log);
+        let (same, own) = argv(tree.path());
+        assert_eq!((same[0].as_str(), own), ("installed", false));
+
+        write("spira-config/src/recipe.rs", "// renamed\n");
+        let (changed, own) = argv(tree.path());
+        assert!(own);
+        assert_eq!(changed[0], "cargo");
+        let tail = changed.iter().position(|a| a == "--").unwrap() + 1;
+        assert_eq!(changed[tail..], same[1..]);
     }
 
     #[test_id(th37ukw)]

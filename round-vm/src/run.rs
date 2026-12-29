@@ -2869,43 +2869,33 @@ impl Host for GitHost {
                 .filter(|o| o.status.success())?;
             String::from_utf8(o.stdout).ok()
         };
-        if let Some(path) = crate::recipe::changed_tag_function(&crate::recipe::TAG_FUNCTION, &show)
-        {
-            return Err(format!(
-                "cannot tell: {commit} differs from this host's testenv in {path}, which names the image; build it from a checkout of {commit} with `{}`",
-                spira_config::recipe::HAND_BUILD
-            ));
-        }
+        let testenv =
+            match crate::recipe::changed_tag_function(&crate::recipe::TAG_FUNCTION, &show) {
+                None => None,
+                Some(path) => Some(
+                    spira_config::process::cfg("SPIRA_RUN")
+                        .map_err(|e| format!("SPIRA_RUN: {e}"))
+                        .and_then(|run| {
+                            let cache = Path::new(&run).join("tag-testenv");
+                            crate::naming::testenv_of(tree, commit, &cache, &show)
+                        })
+                        .map_err(|e| {
+                            format!("cannot tell: {commit} names its image in {path} differently from this host's testenv: {e}")
+                        })?,
+                ),
+            };
         let scratch = self.state_dir.join(format!(".tag.{}", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
         let r = (|| {
-            let mut archive = command("git")
-                .args([
-                    "-C",
-                    &tree.to_string_lossy(),
-                    "archive",
-                    "--format=tar",
-                    commit,
-                ])
-                .args(spira_config::recipe::TAG_INPUTS)
-                .stdout(Stdio::piped())
-                .counted()
-                .spawn()
-                .map_err(|e| format!("git archive: {e}"))?;
-            let out = archive.stdout.take().ok_or("git archive: no stdout")?;
-            let st = command("tar")
-                .arg("-x")
-                .arg("-C")
-                .arg(&scratch)
-                .stdin(out)
-                .counted()
-                .status()
-                .map_err(|e| format!("tar: {e}"))?;
-            if !archive.wait().map_err(|e| e.to_string())?.success() || !st.success() {
-                return Err(format!("cannot read the image closure of {commit}"));
-            }
-            let o = command("testenv")
+            // Another naming may read other files: then the whole tree is its harness.
+            let inputs: &[&str] = if testenv.is_some() {
+                &[]
+            } else {
+                &spira_config::recipe::TAG_INPUTS
+            };
+            crate::naming::extract(tree, commit, &scratch, inputs)?;
+            let o = command(testenv.as_deref().unwrap_or(Path::new("testenv")))
                 .args(["container", "tag"])
                 .env("SPIRA_TESTENV_HARNESS", &scratch)
                 .counted()
