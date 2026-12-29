@@ -43,9 +43,16 @@ Under your own identity, into empty directories on the new machine:
 
 ```sh
 aws s3 sync "$OLD_URL" offbox --exclude 'claude-sessions/*' --only-show-errors
+REST=${OLD_URL#s3://}; BUCKET=${REST%%/*}; PREFIX=${REST#"$BUCKET"}; PREFIX=${PREFIX#/}
+aws s3 sync "s3://$BUCKET/hourly/$PREFIX" offbox --only-show-errors
+aws s3 sync "s3://$BUCKET/hourly-chain/$PREFIX" offbox --only-show-errors
 spira-lc admin-restore --from offbox --out restored/control.db
 lc-backup.sh restore --from offbox --db "$DB" --into restored/dolt
 ```
+
+The control store's snapshots are kept apart from `OLD_URL`
+([where, and for how long](../operating.md#restoring-the-control-store-from-its-off-box-backup)). A machine
+lost more than 7 days ago has no hourly ones left: take a daily or the latest one, as described there.
 
 **Success:** the first restore replays through the head recorded in step 1, and the second names the
 commit of the newest manifest.

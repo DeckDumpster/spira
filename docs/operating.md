@@ -512,10 +512,50 @@ destination needs only a copy.
 
 ### Restoring the control store from its off-box backup
 
-The destination holds `snapshot/<rev>` (a whole store), `sum/<rev>` (that snapshot's SHA-256) and
-`revlog/<from>-<to>` (the commits between).
+In a `spira.lc_backup_url` of `s3://<bucket>/<prefix>/`, the control store's objects put their kind ahead of
+the prefix. In a `file://<dir>/` destination they are `<dir>/<kind>/...`.
 
-1. Download them into an empty directory:
+| Object | What it is | Expires after |
+|---|---|---|
+| `hourly/<prefix>/snapshot/<rev>` | every snapshot (a whole store) | 7 days |
+| `hourly-chain/<prefix>/sum/<rev>` | that snapshot's SHA-256 | 8 days |
+| `hourly-chain/<prefix>/revlog/<from>-<to>` | the commits between snapshots | 8 days |
+| `daily/<prefix>/snapshot/<rev>` | the first snapshot of each UTC day | 90 days |
+| `daily-chain/<prefix>/sum/<rev>` | its SHA-256 | 91 days |
+| `latest/<prefix>/snapshot` | a copy of the newest daily one, its SHA-256 in its first line | never |
+
+The bucket's lifecycle rule does the expiring (`infra/backup-retention/`, applied by the bucket's owner);
+nothing in the harness deletes. A version that expired or was replaced is kept 7 more days. `latest` is the
+one object ever overwritten, once a day, so it can be up to a day older than the newest hourly snapshot,
+and it stays when uploads stop. A store that commits nothing takes no new snapshot, so a quiet day has no
+daily one. A snapshot uploaded before the kinds came first in the key, under `<prefix>/snapshot/`, expires
+after 90 days, and its sum and runs after 91. `<db>/files/`, `<db>/manifests/`, `archive/` and the lease
+never expire.
+
+1. Download into an empty directory. Take one of these.
+
+The newest state, or any hourly snapshot of the last 7 days:
+
+```
+aws s3 sync s3://<bucket>/hourly/<prefix>/ offbox/ --profile <your profile>
+aws s3 sync s3://<bucket>/hourly-chain/<prefix>/ offbox/ --profile <your profile>
+```
+
+One day's snapshot, up to 90 days back. Take it and its sum alone: the runs between it and newer ones have
+expired, so a restore refuses them as a gap. `aws s3 ls s3://<bucket>/daily/<prefix>/snapshot/` dates each.
+
+```
+aws s3 cp s3://<bucket>/daily/<prefix>/snapshot/<rev> offbox/snapshot/<rev> --profile <your profile>
+aws s3 cp s3://<bucket>/daily-chain/<prefix>/sum/<rev> offbox/sum/<rev> --profile <your profile>
+```
+
+The latest snapshot, when the others have expired:
+
+```
+aws s3 cp s3://<bucket>/latest/<prefix>/snapshot offbox/latest --profile <your profile>
+```
+
+A backup made before the kinds came first in the key:
 
 ```
 aws s3 sync s3://<bucket>/<prefix>/ offbox/ --profile <your profile> \
@@ -526,13 +566,15 @@ aws s3 sync s3://<bucket>/<prefix>/ offbox/ --profile <your profile> \
 
 ```
 spira-lc admin-restore --from offbox --out <path>
+spira-lc admin-restore --latest offbox/latest --out <path>     # for the latest snapshot
 ```
 
-It takes the newest snapshot, checks it against its sum, replays every run after it and prints the
-snapshot file it chose. It refuses, naming what is wrong, a snapshot whose sum is missing or differs, a
-gap between runs, and an `--out` that exists; a refusal leaves no `--out`. It never falls back to an older
-snapshot. A run missing after the newest one downloaded cannot be detected, so compare the revision it
-says it replayed through with what you expect.
+`--from` takes the newest snapshot downloaded, checks it against its sum, replays every run after it and
+prints the snapshot file it chose. `--latest` checks the object against its first line and replays nothing.
+Both refuse, naming what is wrong, a snapshot whose sum is missing or differs and an `--out` that exists,
+and `--from` a gap between runs; a refusal leaves no `--out`. Neither falls back to an older snapshot. A run
+missing after the newest one downloaded cannot be detected, so compare the revision it says it replayed
+through with what you expect.
 
 A restored store is marked: nothing of a repository with a live item is claimed, put in a round or published
 until `spira-lc admin-restore check --apply` (`world start` runs it) has looked up its items' commits. An item
@@ -604,8 +646,7 @@ The restored planning store is as old as the manifest's stamp, while the control
 
 Retention at the destination must never expire `<db>/files/` or `archive/`: a table file is uploaded once
 and every later manifest may still name it, and the newest `archive/test-registry-*` object is the only
-off-box copy of the test registry. Revision-log runs and snapshot sums must not expire sooner than
-snapshots.
+off-box copy of the test registry.
 
 When the data directory is RAM-backed (`spira.dolt_durable` is set), `store-persist` also keeps a copy on
 local disk: `store-persist age` prints how old the newest finished pass is and exits 1 past its bound, and

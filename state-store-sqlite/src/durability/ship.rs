@@ -860,7 +860,7 @@ mod tests {
     #[test]
     fn a_refused_snapshot_takes_its_sum_up_again_and_only_a_days_first_is_set_apart() {
         let clock = runtime::ports::VirtualClock::new(DAY_MS);
-        let fs = runtime::ports::SimFs::new(1, Default::default(), Arc::new(clock.clone()));
+        let fs = runtime::ports::SimFs::new(1, Default::default(), clock.clone());
         let dir = Path::new("ship");
         let queue = |name: &str| {
             for kind in [SUM, SNAPSHOT] {

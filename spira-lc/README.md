@@ -360,8 +360,9 @@ of the oldest unshipped revision.
 `ship-status` never waits on the shipper thread: each tick publishes what it saw, and a publication older than
 `SPIRA_LC_SHIP_MAX_AGE_SECS` (or two ticks, if longer) is answered as cannot tell.
 
-`admin-restore --from D --out P` rebuilds a store from a directory laid out as the destination is, taking its
-newest snapshot and checking it against its sum; `--snapshot F --revlog D` names the snapshot instead. Either
+`admin-restore --from D --out P` rebuilds a store from a directory holding `snapshot/`, `sum/` and `revlog/`,
+taking its newest snapshot and checking it against its sum; `--latest F` restores the latest snapshot's object
+and `--snapshot F --revlog D` names the snapshot instead. Each
 refuses a gap, a damaged run or an existing output. `admin-drill` restores the uploaded copies into a scratch
 directory and compares the result with a fold of the same log. `admin-dolt-ship` and `admin-dolt-assemble` do
 the equivalent for the planning store's backup directory (`admin-dolt-assemble --from D --db NAME` reads a
