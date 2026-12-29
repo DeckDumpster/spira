@@ -73,7 +73,7 @@ fn release_status(
     let o = Command::new("timeout")
         .arg("5")
         .arg(release_bin)
-        .args(["status", "--json"])
+        .args(["status", "--json", head])
         .counted()
         .output()
         .map_err(|e| format!("cannot run {release_bin}: {e}"))?;
@@ -300,6 +300,24 @@ mod tests {
         assert_eq!(
             Cause::parse(release::machine::Cause::StoreCannotTell.as_str()),
             Some(Cause::StoreCannotTell)
+        );
+    }
+
+    #[test_id(tq7n4we)]
+    #[test]
+    fn the_head_is_asked_for_by_name_so_an_archived_release_still_answers() {
+        let dir = testkit::TempDir::new("source-deploy-ask");
+        let bin = dir.path().join("release");
+        testkit::write_exe(
+            &bin,
+            r#"#!/bin/sh
+[ "$3" = h1 ] || exit 1
+echo '{"current":"c0","releases":[{"sha":"h1","state":"rolled_back"}]}'
+"#,
+        );
+        assert_eq!(
+            release_status(&bin.display().to_string(), "h1"),
+            Ok(("c0".into(), "rolled_back".into(), None))
         );
     }
 

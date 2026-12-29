@@ -9906,7 +9906,7 @@ fn release_status_json_prints_both_outcomes_of_a_failed_activation_as_fields() {
     p.adapter.not_ready(A, "cache is cold");
     p.activate(&sc, B).unwrap_err();
 
-    let all = machine::status_all_json(&p.w.cfg.state_dir().unwrap(), Some(A)).unwrap();
+    let all = machine::status_all_json(&p.w.cfg.state_dir().unwrap(), Some(A), &[]).unwrap();
 
     let b = all["releases"]
         .as_array()
