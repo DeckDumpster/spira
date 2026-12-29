@@ -25,8 +25,8 @@ server), `duckdb` (the query engine), `mosquitto` (the message broker), `gh`, `j
 `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `eu-stack` (elfutils), `clang` and `terraform`. Tailscale is opt-in through `spira.tailscale`: where it is true the installer
 builds `spira-env-tailscale`, which adds the pinned `tailscale`. The
 installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`, so `nix`
-must be installed first. `doctor` warns when a program `deps.toml` marks `provider = "spira-env"` resolves
-from anywhere else.
+must be installed first. `doctor` warns when a program in the environment's `bin/` resolves from anywhere
+else.
 
 **Programs the host supplies.** Only what `nix` cannot, besides Linux, its systemd user manager and `nix`.
 `spira-config deps provided host` prints the programs `deps.toml` marks this way.

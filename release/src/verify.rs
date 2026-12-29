@@ -1,7 +1,6 @@
 //! `release verify <sha>` (DESIGN.md "verify"). Reports every failure, not just the first.
 
 use crate::config::Config;
-use crate::deps_check::{self, SpiraEnv};
 use crate::fsutil;
 use crate::manifest::Manifest;
 use crate::spira_env::{self, Nix};
@@ -130,11 +129,8 @@ pub fn findings(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Findings, Str
     problems.extend(crate::symbols::problems(&rel));
     if o.pre_activate {
         match pre_activate_env(cfg, &rel) {
-            Ok(envs) => problems.extend(deps_problems(&rel, &envs[2].1, o.nix, cfg.tailscale())),
-            Err(e) => problems.push(format!("deps: cannot build the release's own PATH: {e}")),
-        }
-        match pre_activate_env(cfg, &rel) {
             Ok(envs) => {
+                problems.extend(env_problems(&rel, o.nix, cfg.tailscale()));
                 let mut envs = envs.to_vec();
                 let scratch = match staged_config(cfg, &rel) {
                     Ok(Some((dir, spec))) => {
@@ -204,38 +200,34 @@ fn pre_activate_script(rel: &Path, envs: &[(String, String)]) -> Vec<String> {
     }
 }
 
-/// The dependency check, against the env `rel`'s own flake builds. The build is linked in a
-/// scratch dir: the installed env link is activation's to move.
-pub(crate) fn deps_problems(
+/// Whether the env `rel`'s own flake pins builds. The build is linked in a scratch dir: the
+/// installed env link is activation's to move. A release with no flake pins none.
+pub(crate) fn env_problems(
     rel: &Path,
-    path: &str,
     nix: &dyn Nix,
     tailscale: Result<bool, String>,
 ) -> Vec<String> {
-    if !spira_env::has_flake(rel) {
-        return deps_check::problems(rel, path, SpiraEnv::Installed);
+    let flake = ["flake.nix", "flake.lock"];
+    if !flake.iter().any(|f| rel.join(f).exists()) {
+        return Vec::new();
     }
-    let scratch = match crate::config_delta::scratch_dir() {
-        Ok(d) => d,
-        Err(e) => return cannot_build(rel, path, &e),
+    let built = || -> Result<(), String> {
+        if !spira_env::has_flake(rel) {
+            return Err(format!("it carries only one of {}", flake.join(" and ")));
+        }
+        let tailscale = tailscale?;
+        let scratch = crate::config_delta::scratch_dir()?;
+        let built = nix.build(
+            &spira_env::target(rel, tailscale),
+            &scratch.join("spira-env"),
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+        built
     };
-    let out = scratch.join("spira-env");
-    let tailscale = match tailscale {
-        Ok(t) => t,
-        Err(e) => return cannot_build(rel, path, &e),
-    };
-    let problems = match nix.build(&spira_env::target(rel, tailscale), &out) {
-        Ok(()) => deps_check::problems(rel, path, SpiraEnv::Built(&out.join("bin"))),
-        Err(e) => cannot_build(rel, path, &e),
-    };
-    let _ = std::fs::remove_dir_all(&scratch);
-    problems
-}
-
-fn cannot_build(rel: &Path, path: &str, why: &str) -> Vec<String> {
-    let mut problems = vec![format!("deps: cannot build the release's spira-env: {why}")];
-    problems.extend(deps_check::problems(rel, path, SpiraEnv::Unbuilt));
-    problems
+    match built() {
+        Ok(()) => Vec::new(),
+        Err(e) => vec![format!("deps: cannot build the release's spira-env: {e}")],
+    }
 }
 
 /// The config layers with the release's own delta applied, in a scratch dir, and the

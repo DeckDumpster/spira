@@ -137,6 +137,36 @@ pub fn member_bins(manifest: &toml::Table, has_main: bool) -> Result<Vec<String>
     }
 }
 
+/// Every binary name the members of the workspace at `root` ship ([`member_bins`]): what a
+/// release carries in `bin/`. Read from the manifests, so it cannot drift from what cargo builds.
+pub fn expected_bins(root: &Path) -> Result<Vec<String>, String> {
+    let members = root_members(root)?
+        .filter(|m| !m.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{} names no workspace members",
+                root.join("Cargo.toml").display()
+            )
+        })?;
+    let mut names = Vec::new();
+    for rel in members {
+        let dir = root.join(rel);
+        let manifest = dir.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
+        let table: toml::Table = text
+            .parse()
+            .map_err(|e| format!("cannot parse {}: {e}", manifest.display()))?;
+        let has_main = dir.join("src").join("main.rs").is_file();
+        names.extend(
+            member_bins(&table, has_main).map_err(|e| format!("{} {e}", manifest.display()))?,
+        );
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 /// `dir` and the directory of every crate that depends on it, transitively.
 pub fn dependents_of<'a>(crates: &'a [Krate], dir: &'a str, with_dev: bool) -> BTreeSet<&'a str> {
     let mut seen: BTreeSet<&str> = BTreeSet::from([dir]);

@@ -628,11 +628,33 @@ fn deps_path() -> PathBuf {
     PathBuf::from(env::var("SPIRA_HOME").unwrap_or_default()).join("deps.toml")
 }
 
+fn cmd_require(bins: &[String]) -> ExitCode {
+    let bins: Vec<&str> = bins.iter().map(String::as_str).collect();
+    let path = env::var("PATH").unwrap_or_default();
+    let conf_file = env::var("SPIRA_TOML_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "$SPIRA_TOML".to_string());
+    match spira_config::deps::require(&bins, &path, &conf_file) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprint!("{msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `deps list|tier|purpose|absent|require ...` (sp-wqj3o, "wave 4.10") — `conf.sh`'s own
 /// `spira_deps_list`/`spira_bin_tier`/`spira_bin_purpose`/`spira_bin_absent`/`spira_require`,
 /// now reading `deps.toml` in-process ([`spira_config::deps`]) instead of a `python3
 /// tomllib` subshell `conf.sh` ran unconditionally at every source of itself.
 fn cmd_deps(args: &[String]) -> ExitCode {
+    // `require` reads no list.
+    if let Some(("require", bins @ [_, ..])) =
+        args.split_first().map(|(verb, rest)| (verb.as_str(), rest))
+    {
+        return cmd_require(bins);
+    }
     let deps = spira_config::deps::load(&deps_path());
     match args.first().map(String::as_str) {
         Some("list") => {
@@ -683,21 +705,6 @@ fn cmd_deps(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("require") if args.len() > 1 => {
-            let bins: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-            let path = env::var("PATH").unwrap_or_default();
-            let conf_file = env::var("SPIRA_TOML_FILE")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "$SPIRA_TOML".to_string());
-            match spira_config::deps::require(&deps, &bins, &path, &conf_file) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(msg) => {
-                    eprint!("{msg}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
         _ => {
             eprintln!("usage: spira-config deps <list [tier]|tier <bin>|purpose <bin>|absent <bin>|require <bin>...>");
             ExitCode::FAILURE

@@ -401,13 +401,12 @@ export COCKPIT_CLIENT_IDLE_SECS \
 # and it is the only reason a fresh box gets a sentence instead of a shell error.
 #
 # WAVE 4.10 (sp-wqj3o): one-line shim onto `spira-config deps require`, which does the
-# `command -v` search and prints the same diagnostic itself, in-process. SPIRA_HOME and
-# SPIRA_TOML_FILE are passed on THIS ONE CALL'S OWN ENVIRONMENT, not by exporting them first
+# `command -v` search and prints the same diagnostic itself, in-process. SPIRA_TOML_FILE is
+# passed on THIS ONE CALL'S OWN ENVIRONMENT, not by exporting it first
 # — same reasoning as every other `spira-config` call this file already makes.
 # --------------------------------------------------------------------------------------
 spira_require() {        # spira_require <bin> [<bin>...] -> 0, or 1 having named each one
-    SPIRA_HOME="$SPIRA_HOME" SPIRA_TOML_FILE="$SPIRA_TOML_FILE" \
-        spira-config deps require "$@"
+    SPIRA_TOML_FILE="$SPIRA_TOML_FILE" spira-config deps require "$@"
 }
 
 # --------------------------------------------------------------------------------------

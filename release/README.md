@@ -122,18 +122,18 @@ every regular file, `bin/` included, and `<path> -> <target>` for every symlink.
 `verify` reports all failures, not the first. It checks that `MANIFEST` names the sha and matches the tree
 byte for byte, that nothing is writable, that every program a unit template starts exists and is executable,
 that the programs keep their function names (needed for crash reports), and that `model-bin/` is complete.
-Unless `--no-pre-activate` is given it also checks that every runtime-tier external program resolves on the
-release's own `PATH`, and runs the release's `spira/pre-activate.sh` under the release's own environment.
+Unless `--no-pre-activate` is given it also checks that the release's flake builds, and runs the release's
+`spira/pre-activate.sh` under the release's own environment.
 
 The manifest check fails on a listed file that is missing or hashes differently, a symlink that points
 elsewhere, and any file or symlink the manifest does not list. The function-name check reads the symbol table
 of `bin/spira-lc` without running it and requires a symbol under `spira_lc::` and the symbol `sqlite3_step`.
-The dependency check reads files only and starts nothing; a row with a minimum version is judged from the
-program's store directory name. For a release that carries a flake, the rows provided by the pinned tool
-environment are resolved in the environment that flake builds, linked in a scratch directory, so the installed
-environment is not touched by a `verify`. Both the dependency check and `pre-activate.sh` run with
-`SPIRA_RELEASE` and `PATH` set from the release under verification, never inherited from the caller, so the
-programs judged are the release's own.
+The flake is built into a scratch directory, so the installed environment is not touched by a `verify`, and
+`verify` says nothing about it: activation installs the release's environment, and `doctor` reports one that
+is older than the running release's flake. A flake that does not build, or only one of `flake.nix` and
+`flake.lock`, fails; a release with neither pins no environment. `pre-activate.sh` runs with `SPIRA_RELEASE`
+and `PATH` set from the release under verification, never inherited from the caller, so the programs judged
+are the release's own.
 
 ### Judging a release by its own code
 

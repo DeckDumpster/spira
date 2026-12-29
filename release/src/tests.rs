@@ -5907,144 +5907,24 @@ fn the_shipped_store_server_unit_is_notify_with_a_finite_start_bound() {
     assert!(bound.parse::<u64>().is_ok_and(|n| n > 0), "{bound}");
 }
 
-// ---------------------------------------------------------------- verify: runtime dependencies from files
+// ---------------------------------------------------------------- verify: the release's flake builds
 
-fn dep_row(name: &str, version_min: &str) -> String {
-    format!("[[dep]]\nname = \"{name}\"\ntier = \"runtime\"\nversion_min = \"{version_min}\"\nversion_probe = \"{name} --version\"\n")
-}
-
-fn deps_problems(rel: &Path, path: &str) -> Vec<String> {
-    crate::deps_check::problems(rel, path, crate::deps_check::SpiraEnv::Installed)
-}
-
-fn stub(path: &Path, body: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    testkit::write_exe(path, body);
-}
-
-#[test_id(tbmnuzu)]
-#[test]
-fn verify_names_a_runtime_program_missing_from_the_release_path_as_a_deps_problem() {
+/// Verifies release A, carrying `files` and no `spira/deps.toml`, with `nix`, over an installed
+/// env that no flake of it built. Asserts that verify left that env alone, and returns its
+/// `deps:` problems.
+fn verify_a_release_carrying(files: &[&str], nix: FakeNix, pre_activate: bool) -> Vec<String> {
     let w = World::with_git(FakeGit::default());
-    let rel = w.cfg.releases.join(A);
-    file(
-        &rel.join("spira/deps.toml"),
-        &dep_row("spira-no-such-runtime-program", ""),
-    );
-    let m = Manifest {
-        commit: A.into(),
-        built: None,
-        repo: None,
-        entries: Manifest::scan(&rel).unwrap(),
-    };
-    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    let o = verify::VerifyOpts {
-        pre_activate: true,
-        system_dirs: vec![],
-        clean_worker: None,
-        nix: &FakeNix::default(),
-    };
-    let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(
-        p.iter()
-            .any(|p| p.starts_with("deps: spira-no-such-runtime-program:")),
-        "{p:?}"
-    );
-    stub(
-        &rel.join("bin/spira-no-such-runtime-program"),
-        "#!/bin/sh\n",
-    );
-    let m = Manifest {
-        commit: A.into(),
-        built: None,
-        repo: None,
-        entries: Manifest::scan(&rel).unwrap(),
-    };
-    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    let o = verify::VerifyOpts {
-        pre_activate: true,
-        system_dirs: vec![],
-        clean_worker: None,
-        nix: &FakeNix::default(),
-    };
-    let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(
-        !p.iter().any(|p| p.starts_with("deps:")),
-        "a program on the release's own bin resolves: {p:?}"
-    );
-    let o = verify::VerifyOpts {
-        pre_activate: false,
-        system_dirs: vec![],
-        clean_worker: None,
-        nix: &FakeNix::default(),
-    };
-    let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(
-        !p.iter().any(|p| p.starts_with("deps:")),
-        "--no-pre-activate skips the check: {p:?}"
-    );
-}
-
-#[test_id(t5aaqcy)]
-#[test]
-fn the_shipped_manifest_verifies_on_a_path_with_no_bd() {
-    let text = fs::read_to_string(
-        spira_config::resolve::checkout_root_for_process()
-            .unwrap()
-            .join("spira/deps.toml"),
-    )
-    .unwrap();
-    let d = TempDir::new("deps-no-bd");
-    let bin = d.path().join("bin");
-    let runtime: Vec<_> = spira_config::deps::parse(&text)
-        .unwrap()
-        .deps
-        .into_iter()
-        .filter(|d| d.tier == "runtime")
-        .collect();
-    assert!(
-        runtime.iter().any(|d| d.name == "dolt"),
-        "positive control: the shipped manifest loaded"
-    );
-    for dep in runtime.iter().filter(|d| !d.name.starts_with("bd")) {
-        stub(&bin.join(&dep.name), "#!/bin/sh\n");
-    }
-    let rel = d.path().join("rel");
-    file(&rel.join("spira/deps.toml"), &text);
-    assert_eq!(
-        deps_problems(&rel, &bin.display().to_string()),
-        Vec::<String>::new()
-    );
-}
-
-const ENV_PROG: &str = "spira-no-such-env-program";
-
-/// Verifies release A, a flake release whose `spira-env` row names [`ENV_PROG`], plus any
-/// `more_rows`, with `nix`, over an installed env on verify's PATH that ships `installed`. Asserts that verify
-/// left the installed env alone, and returns its `deps:` problems.
-fn verify_a_flake_release(nix: FakeNix, installed: &[&str], more_rows: &str) -> Vec<String> {
-    let w = World::with_git(FakeGit::default());
-    let held = installed_env(&w, "installed-spira-env");
-    for prog in installed {
-        stub(&held.join("bin").join(prog), "#!/bin/sh\n");
-    }
+    installed_env(&w, "installed-spira-env");
     let linked = fs::read_link(env_link(&w)).unwrap();
     let rel = w.cfg.releases.join(A);
-    file(
-        &rel.join("spira/deps.toml"),
-        &format!(
-            "{}provider = \"spira-env\"\n{more_rows}",
-            dep_row(ENV_PROG, "")
-        ),
-    );
-    release_gains(&w, A, &FLAKE);
+    release_gains(&w, A, files);
     let nix = FakeNix {
         store: w._sb.p().join("store"),
         ..nix
     };
 
     let o = verify::VerifyOpts {
-        pre_activate: true,
+        pre_activate,
         system_dirs: vec![],
         clean_worker: None,
         nix: &nix,
@@ -6058,162 +5938,57 @@ fn verify_a_flake_release(nix: FakeNix, installed: &[&str], more_rows: &str) -> 
     );
     assert!(!home_of(&w).join(spira_config::SPIRA_ENV_PREV_REL).exists());
     let log = nix.log.borrow();
-    let [NixCall::Build { target, out, .. }] = &log[..] else {
-        panic!("want one build and no root: {log:?}")
-    };
-    assert_eq!(target, &spira_env::target(&rel, false));
-    assert_ne!(out, &env_link(&w));
-    assert!(
-        fs::symlink_metadata(out).is_err() && !out.parent().unwrap().exists(),
-        "the scratch link is left: {}",
-        out.display()
-    );
+    if pre_activate && files == FLAKE {
+        let [NixCall::Build { target, out, .. }] = &log[..] else {
+            panic!("want one build and no root: {log:?}")
+        };
+        assert_eq!(target, &spira_env::target(&rel, false));
+        assert_ne!(out, &env_link(&w));
+        assert!(
+            fs::symlink_metadata(out).is_err() && !out.parent().unwrap().exists(),
+            "the scratch link is left: {}",
+            out.display()
+        );
+    } else {
+        assert_eq!(*log, Vec::<NixCall>::new());
+    }
     p.into_iter().filter(|p| p.starts_with("deps:")).collect()
 }
 
-#[test_id(t4962w5)]
+#[test_id(tfni2h7)]
 #[test]
-fn verify_finds_a_spira_env_program_only_the_releases_own_flake_ships() {
-    let p = verify_a_flake_release(
-        FakeNix {
-            provides: vec![ENV_PROG],
-            ..FakeNix::default()
-        },
-        &[],
-        "",
-    );
+fn verify_passes_a_release_whose_flake_builds_whatever_env_is_installed() {
+    let p = verify_a_release_carrying(&FLAKE, FakeNix::default(), true);
     assert_eq!(p, Vec::<String>::new());
-}
-
-#[test_id(ta4x16z)]
-#[test]
-fn verify_refuses_a_spira_env_program_the_releases_flake_drops_though_the_installed_env_has_it() {
-    let p = verify_a_flake_release(FakeNix::default(), &[ENV_PROG], "");
-    assert!(
-        p.len() == 1 && p[0].starts_with(&format!("deps: {ENV_PROG}:")),
-        "{p:?}"
-    );
 }
 
 #[test_id(tv1gevw)]
 #[test]
 fn verify_reports_a_spira_env_that_does_not_build_as_one_problem_in_nixs_words() {
-    let p = verify_a_flake_release(
-        FakeNix {
-            fails: Some("attribute 'spira-env' missing"),
-            ..FakeNix::default()
-        },
-        &[],
-        "",
-    );
+    let nix = FakeNix {
+        fails: Some("attribute 'spira-env' missing"),
+        ..FakeNix::default()
+    };
     assert_eq!(
-        p,
+        verify_a_release_carrying(&FLAKE, nix, true),
         vec![
             "deps: cannot build the release's spira-env: attribute 'spira-env' missing".to_string()
         ]
     );
 }
 
-#[test_id(ts2irlh)]
+#[test_id(tasu462)]
 #[test]
-fn verify_judges_a_flake_releases_other_rows_on_its_path_whether_or_not_the_env_builds() {
-    const HOST_PROG: &str = "spira-no-such-host-program";
-    let host_row = dep_row(HOST_PROG, "");
-    let built = FakeNix {
-        provides: vec![ENV_PROG],
-        ..FakeNix::default()
-    };
-    assert_eq!(
-        verify_a_flake_release(built, &[HOST_PROG], &host_row),
-        Vec::<String>::new()
-    );
-    let broken = FakeNix {
-        fails: Some("boom"),
-        ..FakeNix::default()
-    };
-    let p = verify_a_flake_release(broken, &[], &host_row);
-    assert!(
-        p.len() == 2 && p[1].starts_with(&format!("deps: {HOST_PROG}: not on PATH")),
-        "{p:?}"
-    );
-}
-
-#[test_id(tyq957n)]
-#[test]
-fn a_spira_env_program_below_version_min_in_the_built_env_points_at_the_flake() {
-    let d = TempDir::new("deps-built-version");
-    let bin = d.path().join("store/abc123-slowtool-1.4.2/bin");
-    stub(&bin.join("slowtool"), "#!/bin/sh\n");
-    let rel = d.path().join("rel");
-    file(
-        &rel.join("spira/deps.toml"),
-        &format!("{}provider = \"spira-env\"\n", dep_row("slowtool", "1.10")),
-    );
-    let p = crate::deps_check::problems(&rel, "", crate::deps_check::SpiraEnv::Built(&bin));
-    assert!(
-        p.len() == 1
-            && p[0].contains("1.4.2")
-            && p[0].contains("flake.lock")
-            && !p[0].contains("spira.path"),
-        "{p:?}"
-    );
+fn verify_refuses_a_release_that_carries_half_a_flake() {
+    let p = verify_a_release_carrying(&FLAKE[..1], FakeNix::default(), true);
+    assert!(p.len() == 1 && p[0].contains("only one of"), "{p:?}");
 }
 
 #[test_id(tx2oupg)]
 #[test]
 fn verify_without_pre_activate_calls_no_nix_for_a_flake_release() {
-    let w = World::with_git(FakeGit::default());
-    file(
-        &w.cfg.releases.join(A).join("spira/deps.toml"),
-        &dep_row(ENV_PROG, ""),
-    );
-    release_gains(&w, A, &FLAKE);
-    let nix = FakeNix::default();
-    let o = verify::VerifyOpts {
-        pre_activate: false,
-        system_dirs: vec![],
-        clean_worker: None,
-        nix: &nix,
-    };
-    let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(!p.iter().any(|p| p.starts_with("deps:")), "{p:?}");
-    assert_eq!(*nix.log.borrow(), Vec::<NixCall>::new());
-}
-
-#[test_id(tfmpvdw)]
-#[test]
-fn verify_finds_a_spira_env_program_in_the_env_bin_without_a_link_or_a_tail() {
-    let w = World::with_git(FakeGit::default());
-    let prog = "spira-no-such-env-program";
-    let rel = w.cfg.releases.join(A);
-    file(
-        &rel.join("spira/deps.toml"),
-        &format!("{}provider = \"spira-env\"\n", dep_row(prog, "")),
-    );
-    let m = Manifest {
-        commit: A.into(),
-        built: None,
-        repo: None,
-        entries: Manifest::scan(&rel).unwrap(),
-    };
-    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    let home = w.cfg.home().unwrap();
-    let in_env = PathBuf::from(spira_config::spira_env_bin(&home.display().to_string())).join(prog);
-    stub(&in_env, "#!/bin/sh\n");
-    let o = verify::VerifyOpts {
-        pre_activate: true,
-        system_dirs: vec![],
-        clean_worker: None,
-        nix: &FakeNix::default(),
-    };
-    let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(!p.iter().any(|p| p.starts_with("deps:")), "{p:?}");
-    fs::remove_file(&in_env).unwrap();
-    let p = verify::verify(&w.cfg, A, &o).unwrap();
-    assert!(
-        p.iter().any(|p| p.starts_with(&format!("deps: {prog}:"))),
-        "{p:?}"
-    );
+    let p = verify_a_release_carrying(&FLAKE, FakeNix::default(), false);
+    assert_eq!(p, Vec::<String>::new());
 }
 
 #[test_id(tqeytds)]
@@ -6402,76 +6177,6 @@ fn pre_activate_checks_a_single_file_spec_as_before() {
     assert!(r.seen.contains(&format!("queue {spec}\n")), "{}", r.seen);
 }
 
-#[test_id(tbhmdm1)]
-#[test]
-fn deps_problems_never_start_the_program_they_resolve() {
-    let d = TempDir::new("deps-stub");
-    let marker = d.path().join("ran");
-    let bin = d.path().join("bin");
-    stub(
-        &bin.join("slowtool"),
-        &format!("#!/bin/sh\nsleep 30\ntouch {}\n", marker.display()),
-    );
-    let rel = d.path().join("rel");
-    file(&rel.join("spira/deps.toml"), &dep_row("slowtool", ""));
-    assert_eq!(
-        deps_problems(&rel, &bin.display().to_string()),
-        Vec::<String>::new()
-    );
-    assert!(!marker.exists());
-}
-
-#[test_id(th3nb25)]
-#[test]
-fn deps_problems_judge_version_min_by_the_store_directory_name() {
-    let d = TempDir::new("deps-store");
-    let store = d.path().join("store/abc123-slowtool-1.4.2");
-    stub(&store.join("bin/slowtool"), "#!/bin/sh\n");
-    let bin = d.path().join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(store.join("bin/slowtool"), bin.join("slowtool")).unwrap();
-    let path = bin.display().to_string();
-    let rel = d.path().join("rel");
-    file(&rel.join("spira/deps.toml"), &dep_row("slowtool", "1.4"));
-    assert_eq!(deps_problems(&rel, &path), Vec::<String>::new());
-    file(&rel.join("spira/deps.toml"), &dep_row("slowtool", "1.10"));
-    let p = deps_problems(&rel, &path);
-    assert!(
-        p.len() == 1
-            && p[0].starts_with("deps: slowtool:")
-            && p[0].contains("1.4.2")
-            && p[0].contains("spira.path"),
-        "{p:?}"
-    );
-    let plain = d.path().join("plain");
-    stub(&plain.join("slowtool"), "#!/bin/sh\n");
-    let p = deps_problems(&rel, &plain.display().to_string());
-    assert!(
-        p.len() == 1 && p[0].contains(&plain.join("slowtool").display().to_string()),
-        "no recorded version names the path: {p:?}"
-    );
-}
-
-#[test_id(t74h76i)]
-#[test]
-fn deps_problems_refuse_a_dangling_link_and_an_unparseable_manifest() {
-    let d = TempDir::new("deps-bad");
-    let bin = d.path().join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(d.path().join("gone"), bin.join("slowtool")).unwrap();
-    let rel = d.path().join("rel");
-    file(&rel.join("spira/deps.toml"), &dep_row("slowtool", ""));
-    let p = deps_problems(&rel, &bin.display().to_string());
-    assert!(p.len() == 1 && p[0].starts_with("deps: slowtool:"), "{p:?}");
-    file(&rel.join("spira/deps.toml"), "[[dep\n");
-    assert_eq!(deps_problems(&rel, &bin.display().to_string()).len(), 1);
-    assert_eq!(
-        deps_problems(&d.path().join("none"), "").len(),
-        1,
-        "unreadable is a problem"
-    );
-}
-
 // ---------------------------------------------------------------- spira-env
 
 /// One nix call, with how the installed unit and `current` stood when it was made.
@@ -6497,8 +6202,6 @@ struct FakeNix {
     current: PathBuf,
     fails: Option<&'static str>,
     root_fails: bool,
-    /// Executables each built env ships in its `bin/`.
-    provides: Vec<&'static str>,
     /// A failing root also leaves the env link impossible to repoint.
     restore_blocked: Option<PathBuf>,
     log: RefCell<Vec<NixCall>>,
@@ -6538,9 +6241,6 @@ impl spira_env::Nix for FakeNix {
             .unwrap();
         let dest = self.store_path(release);
         fs::create_dir_all(&dest).unwrap();
-        for prog in &self.provides {
-            stub(&dest.join("bin").join(prog), "#!/bin/sh\n");
-        }
         fsutil::atomic_symlink(out, &dest.display().to_string())
     }
     fn add_root(&self, root: &Path, store_path: &Path) -> Result<(), String> {
@@ -6850,7 +6550,7 @@ fn the_env_target_names_the_tailscale_package_only_where_tailscale_is_on_and_an_
 fn a_deps_check_whose_tailscale_key_is_unreadable_reports_it_by_name_and_builds_nothing() {
     let t = TempDir::new("env-deps-ts");
     let (rel, _home, nix) = stamping(&t);
-    let p = crate::verify::deps_problems(&rel, "", &nix, Err("SPIRA_TAILSCALE is not set".into()));
+    let p = crate::verify::env_problems(&rel, &nix, Err("SPIRA_TAILSCALE is not set".into()));
     assert!(
         p[0].contains("cannot build") && p[0].contains("SPIRA_TAILSCALE"),
         "{p:?}"

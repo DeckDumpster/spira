@@ -85,12 +85,12 @@ begins with `/` is that directory, `/tmp` for one; an undeclared directory of th
 
 | Section | What is read | Level and advice |
 |---|---|---|
-| release tools | Each program in the `release` tier of `deps.toml`, plus `gate.sh`, looked up on `PATH`. | `FAIL not on PATH: <names>`, with the `PATH` in force and a note that the launcher sets it. |
+| release tools | Each program the release's workspace declares (the list `release build` copies into `bin/`), plus `gate.sh`, looked up on `PATH`. | `FAIL not on PATH: <names>`, with the `PATH` in force and a note that the launcher sets it. `FAIL` when the workspace cannot be read. |
 | hotfix | Output of `release status`. | A line starting `ALERT` is `FAIL`: land the fix or `release rollback`. A `RUNNING UNLANDED` line alone is `warn`. |
 | config files | Four steps, stopping at the first failure: `SPIRA_TOML` is set; every layer exists; the merged document validates; every key file under `<home>/conf.d` whose name starts `SPIRA_` or `COCKPIT_` resolves. | `FAIL` at each step; the last names every key that does not resolve. |
 | runes overlays | Rune overlay files under `SPIRA_RUNES_OVERLAY`. | Always `ok`; lists each active overlay. |
 | operator overrides | The overrides tool's own self-check. | One `FAIL override: <line>` per line it reports. |
-| spira-env | The digest stamped beside the installed tool environment against the digest of this release's `flake.nix` and `flake.lock`; then each program `deps.toml` marks as provided by the environment. | All `warn`: not installed; no stamp; drifted (shows both digests); a provided program missing from the environment; one that resolves from outside it; one whose version line contains `dev:`. Advice: re-run install or activate a release. Runs no `nix`. Also reads nix.conf (`$NIX_CONF_DIR`, else `/etc/nix`): `warn` naming `min-free` / `max-free` when either is unset, with the lines to add; it changes nothing. |
+| spira-env | The digest stamped beside the installed tool environment against the digest of this release's `flake.nix` and `flake.lock`; then each program in the environment's `bin/`. | All `warn`: not installed; no stamp; drifted, which is how an environment older than the release's flake shows (both digests); `bin/` that cannot be listed or is empty; a program whose name resolves from outside it; such a copy whose version line contains `dev:`. Advice: re-run install or activate a release. Runs no `nix`. Also reads nix.conf (`$NIX_CONF_DIR`, else `/etc/nix`): `warn` naming `min-free` / `max-free` when either is unset, with the lines to add; it changes nothing. |
 
 ### Store
 
