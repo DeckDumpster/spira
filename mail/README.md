@@ -147,7 +147,8 @@ looks that name up in each mailbox's `new/` then `cur/`, and opens nothing. Mail
 (delivered by an earlier version) is not found: an answer to it is delivered as an answer to an unknown id.
 No mail verb opens every file of a mailbox: `list` and `read` open the mail they show, `tidy::scan` the one
 mailbox it tidies, `reconcile::pending` the replies inside its window and their originals, and `prune` the
-archived mail past its keep time.
+archived mail past its keep time. `prune` alone lists the archive. A reply archived inside the window is also
+linked into `archive/replies/`, which is all `pending` reads of the archive.
 
 ## How it fails
 

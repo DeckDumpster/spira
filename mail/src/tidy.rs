@@ -152,12 +152,43 @@ fn ask_owner(program: &str, envs: &[(String, String)], detail: &str) -> bool {
         .map_or(true, |s| s.code() != Some(CONDITION_ENDED))
 }
 
+/// The archived replies `reconcile::pending` may still have to apply, linked here so that it never
+/// lists the archive.
+pub(crate) const RECENT_REPLIES: &str = "replies";
+
+fn recent(path: &Path) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    now.saturating_sub(maildir::mtime_secs(path)) <= crate::reconcile::WINDOW_S
+}
+
+fn link_if_reply(path: &Path, replies: &Path, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    let is_reply = recent(path)
+        && maildir::read_text(path)
+            .is_ok_and(|t| !message::header_ci_before_blank(&t, "in-reply-to").is_empty());
+    if !is_reply {
+        return Ok(());
+    }
+    match fs::hard_link(path, replies.join(name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Moves each of `paths` into `<mail_root>/archive/cur`, creating the archive mailbox first. A
 /// source already gone is a no-op; a path outside `mail_root` is refused. Returns how many moved.
 pub fn archive(mail_root: &Path, paths: &[std::path::PathBuf]) -> Result<usize, String> {
     let archive_dir = mail_root.join("archive");
+    let replies = archive_dir.join(RECENT_REPLIES);
     maildir::mail_ensure(&archive_dir)
+        .and_then(|()| fs::create_dir_all(&replies))
         .map_err(|e| format!("cannot create archive mailbox: {e}"))?;
+    for old in maildir::sorted_entries(&replies) {
+        if !recent(&old) {
+            let _ = fs::remove_file(old);
+        }
+    }
     let mut moved = 0;
     let mut failed = vec![];
     for path in paths {
@@ -174,7 +205,9 @@ pub fn archive(mail_root: &Path, paths: &[std::path::PathBuf]) -> Result<usize, 
         if !path.exists() {
             continue;
         }
-        match fs::rename(path, archive_dir.join("cur").join(name)) {
+        let moving = link_if_reply(path, &replies, name)
+            .and_then(|()| fs::rename(path, archive_dir.join("cur").join(name)));
+        match moving {
             Ok(()) => moved += 1,
             Err(e) => failed.push(format!("{}: {e}", path.display())),
         }

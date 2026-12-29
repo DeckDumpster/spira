@@ -132,7 +132,8 @@ pub struct Pending {
 }
 
 /// Every reply in `mail_root`'s mailboxes younger than [`WINDOW_S`] whose ledger under
-/// `state_dir` is not `complete`: `new/` before `cur/`, one per Message-ID.
+/// `state_dir` is not `complete`: `new/` before `cur/`, one per Message-ID. Of the archive it
+/// reads only the replies `tidy::archive` set aside.
 pub fn pending(mail_root: &Path, state_dir: &Path, now_s: u64) -> Vec<Pending> {
     pending_with(mail_root, state_dir, now_s, &mut |p| {
         maildir::read_text(p).ok()
@@ -179,7 +180,12 @@ fn pending_with(
     let mut files = vec![];
     for sub in ["new", "cur"] {
         for mbox in &mailboxes {
-            files.extend(maildir::sorted_entries(&mail_root.join(mbox).join(sub)));
+            let folder = match (mbox.as_str(), sub) {
+                ("archive", "new") => continue,
+                ("archive", _) => crate::tidy::RECENT_REPLIES,
+                _ => sub,
+            };
+            files.extend(maildir::sorted_entries(&mail_root.join(mbox).join(folder)));
         }
     }
     let mut cache = TextCache::new();
@@ -516,6 +522,23 @@ mod tests {
         assert_eq!(got[0].orig.as_ref().unwrap().subject, "from-b-new");
         let first = find_message_by_id(&root, "dup@spira").unwrap();
         assert!(first.starts_with(root.join("b")));
+    }
+
+    #[test_id(tq7m3xd)]
+    #[test]
+    fn a_reply_archived_before_it_was_applied_is_still_pending() {
+        let fx = Fx::new();
+        let q = fx.question("concierge", "");
+        fx.reply(&q, "r1", "yes");
+        let inbox = fx.root().join("concierge");
+        let replies: Vec<PathBuf> = ["new", "cur"]
+            .iter()
+            .flat_map(|sub| maildir::sorted_entries(&inbox.join(sub)))
+            .collect();
+        assert_eq!(crate::tidy::archive(&fx.root(), &replies), Ok(2));
+        let got = fx.pending();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].key, "r1@spira");
     }
 
     #[test_id(tv7u2ih)]
