@@ -8,9 +8,9 @@ use spira_config::unit_tier::{nextest_red_in, quoted};
 use super::forge_batch::{self, Open};
 use super::helpers::report_refused_filing;
 use super::{
-    claim_binds, idents, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK,
-    USAGE,
+    claim_binds, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK, USAGE,
 };
+use crate::ident::{self, suite_name};
 use crate::lock::{self, Acquire, Guard};
 use crate::model::{LandMode, Member};
 use crate::ports::{ref_branch, NotFiled, Rerun};
@@ -28,13 +28,32 @@ pub fn verdict(w: &World, repo: &str) -> i32 {
     let Ok(c) = resolve(w, "verdict", Some(repo)) else {
         return FAIL;
     };
-    if idents(w, "verdict", &[("repo", &c.r.name)]).is_err() {
+    if verdict_idents(w, &c, &[("repo", &c.r.name)]).is_err() {
         return FAIL;
     }
     if require_lc(w, "verdict").is_err() {
         return FAIL;
     }
     pass(w, &c)
+}
+
+/// The file under `queue/<repo>/` naming what the last pass refused, for the mail that reports it.
+const REFUSED_NAME: &str = "refused-name";
+
+/// [`super::idents`] for a verdict pass: a refusal is also left for the mail about the pass.
+pub(super) fn verdict_idents(w: &World, c: &Ctx, pairs: &[(&str, &str)]) -> Result<(), i32> {
+    for (kind, value) in pairs {
+        if let Err(e) = ident::check(kind, value) {
+            w.err(format!("queue verdict: {e} — refused"));
+            if let Err(why) = write_atomic(&c.queue_file(REFUSED_NAME), &format!("{e}\n")) {
+                w.err(format!(
+                    "queue verdict: the refusal was not recorded: {why}"
+                ));
+            }
+            return Err(FAIL);
+        }
+    }
+    Ok(())
 }
 
 /// One verdict pass for a resolved repository — `queue step` calls this in process.
@@ -46,6 +65,7 @@ pub fn pass(w: &World, c: &Ctx) -> i32 {
         ));
         return FAIL;
     };
+    let _ = std::fs::remove_file(c.queue_file(REFUSED_NAME));
     match c.r.mode {
         LandMode::QueueLocal => {
             let rc = settle_forge_leftovers(w, c, &path);
@@ -239,9 +259,9 @@ fn ends_unread_wait(out: &str) -> bool {
 
 /// The red suites of a check-status answer, de-duplicated, as a CSV.
 pub fn red_suites_csv(out: &str) -> String {
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     for l in tagged(out, "red-suite: ") {
-        for s in l.split_whitespace() {
+        for s in l.split_whitespace().map(suite_name) {
             if !seen.contains(&s) {
                 seen.push(s);
             }
@@ -343,7 +363,13 @@ fn test_red_csv(out: &str) -> String {
             seen.push("tests".into());
         }
     }
-    seen.join(",")
+    let mut names: Vec<String> = Vec::new();
+    for name in seen.iter().map(|s| suite_name(s)) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(",")
 }
 
 /// The failed test a step-log line names: a pytest `FAILED <id>::<test>` or a nextest red.
@@ -2289,7 +2315,7 @@ fn call_forge_mender(w: &World, c: &Ctx, b: &Batch, faulty: &[(Member, Vec<Strin
     let suite = if suite.is_empty() {
         "forge-step".to_string()
     } else {
-        suite
+        suite_name(&suite)
     };
     if super::round::forge_failed(w, batch_id, &b.head, &suite).is_err() {
         return;

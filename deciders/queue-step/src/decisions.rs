@@ -448,6 +448,7 @@ fn a_red_batch_judged_less_than_a_cadence_ago_is_not_judged_again() {
     let (d, leg) = judging(1_000);
     let failed = red().ran(NAME, &leg, Exit::Code(1), &d.carry, 2_000);
     assert_eq!(names(&failed), [NOTIFY]);
+    assert!(step_in(only(&failed, NOTIFY)).about_verdict);
     let soon = red().look(&failed.carry, 1_000 + CADENCE_MS - 1);
     assert!(names(&soon).is_empty(), "{:?}", soon.effects);
     let due = red().look(&failed.carry, 1_000 + CADENCE_MS);

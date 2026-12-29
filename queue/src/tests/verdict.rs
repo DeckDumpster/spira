@@ -2189,6 +2189,47 @@ fn a_pytest_failure_with_no_annotations_is_a_test_red_not_a_setup_red() {
     assert!(t.out().contains("called mender (sp-fix1)"), "{}", t.out());
 }
 
+#[test_id(tz1tto1)]
+#[test]
+fn a_red_step_of_any_name_goes_to_one_mender_in_one_pass() {
+    let long = "x".repeat(300);
+    for step in [
+        "cargo test (status 101)",
+        "lint, then test",
+        "build/test",
+        "-x",
+        "✗ ✗",
+        &long,
+    ] {
+        let t = T::new(LandMode::Queue);
+        lc_batch(&t);
+        let red = format!("red\nstep-log: !! CI FAILED during step: {step}\n");
+        assert_eq!(pass_on(&t, &red), 0, "{step}: {}", t.err());
+        assert_eq!(red_forge_creates(&t).len(), 1, "{step}: {}", t.err());
+        assert!(
+            t.out().contains("called mender (sp-fix1)"),
+            "{step}: {}",
+            t.out()
+        );
+    }
+}
+
+#[test_id(tm8s5yg)]
+#[test]
+fn a_name_the_pass_refuses_is_left_for_its_mail_until_the_next_pass() {
+    let t = T::new(LandMode::Queue);
+    t.open_record("pr=1 2\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\n");
+    assert_eq!(t.run(&["verdict", "spira"]), 1);
+    let refused = t.qfile("refused-name");
+    assert_eq!(
+        fs::read_to_string(&refused).unwrap(),
+        "pr '1 2' contains ' '\n"
+    );
+    lc_batch(&t);
+    assert_eq!(pass_on(&t, "pending\n"), 0, "{}", t.err());
+    assert!(!refused.exists());
+}
+
 const MCP_FAILED: &str = "FAILED tests/test_mcp_tools.py::test_x - AttributeError: module 'tests.mcp_world' has no attribute 'FIXTURE'";
 
 /// `lc_batch` with sp-a's diff holding the red test's file.

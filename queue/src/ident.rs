@@ -32,6 +32,35 @@ pub fn check(kind: &str, s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Room a suite name may take in a mender's file name, `/` costing its `%2F`.
+const MAX_SUITE: usize = 160;
+
+/// The suite named by a CI step or check: `raw` itself where it is already an identifier that
+/// fits a file name, else one made from it. A name derived here is never refused by [`check`].
+pub fn suite_name(raw: &str) -> String {
+    let cost = |s: &str| s.len() + 2 * s.matches('/').count();
+    if check("suite", raw).is_ok() && cost(raw) <= MAX_SUITE {
+        return raw.to_string();
+    }
+    let slug = raw
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "._/:@+~^".contains(c)))
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let named = slug.chars().any(|c| c.is_ascii_alphanumeric());
+    if named && cost(&slug) <= MAX_SUITE {
+        return slug;
+    }
+    let hash = raw.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mut kept = if named { slug } else { "step".into() };
+    while cost(&kept) > MAX_SUITE - 17 {
+        kept.pop();
+    }
+    format!("{kept}-{hash:016x}")
+}
+
 /// A filesystem path identifier: same rule, but spaces are not allowed either and the
 /// length cap is PATH_MAX-ish rather than a ref's.
 pub fn check_path(kind: &str, s: &str) -> Result<(), String> {
@@ -87,6 +116,26 @@ mod tests {
         assert!(check("x", "a;b").is_err());
         assert!(check("x", "").is_err());
         assert!(check("x", &"a".repeat(MAX_IDENT + 1)).is_err());
+    }
+
+    #[test_id(tsu1tnm)]
+    #[test]
+    fn a_suite_name_is_kept_when_it_is_one_and_made_into_one_when_it_is_not() {
+        for s in ["unit", "suites", "tests/test_x.py", "gate-lint"] {
+            assert_eq!(suite_name(s), s);
+        }
+        assert_eq!(
+            suite_name("cargo test (status 101)"),
+            "cargo-test-status-101"
+        );
+        let long = "x".repeat(300);
+        let slashes = "a/".repeat(100);
+        for s in ["a,b", "-x", "✗ ✗", "()", &long, &slashes] {
+            let name = suite_name(s);
+            assert!(check("suite", &name).is_ok(), "{s}: {name}");
+            assert!(name.len() + 2 * name.matches('/').count() <= MAX_SUITE);
+        }
+        assert_ne!(suite_name(&long), suite_name(&"x".repeat(301)));
     }
 
     #[test_id(twvirn9)]

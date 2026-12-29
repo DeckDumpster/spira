@@ -131,6 +131,18 @@ pub fn queue_note(env: &Env, input: &str) -> Result<String, String> {
         "" => String::new(),
         e => format!("{}\n", episode_line(e)),
     };
+    let refused = if asked["about_verdict"].as_bool() == Some(true) {
+        let file = std::path::Path::new(&(env.pins)("SPIRA_QUEUE_DIR")?)
+            .join(field("repo"))
+            .join("refused-name");
+        match std::fs::read_to_string(&file) {
+            Ok(name) => format!("\nThe pass refused a name: {}", name.trim()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => format!("\nWhether the pass refused a name is unread: {e}"),
+        }
+    } else {
+        String::new()
+    };
     send(
         env.mails.base.as_ref(),
         Letter {
@@ -143,7 +155,7 @@ pub fn queue_note(env: &Env, input: &str) -> Result<String, String> {
             bead: "",
             digest: false,
             body: format!(
-                "## Note\nRepository: {}\n{episode}{}\n",
+                "## Note\nRepository: {}\n{episode}{}{refused}\n",
                 field("repo"),
                 field("body")
             ),

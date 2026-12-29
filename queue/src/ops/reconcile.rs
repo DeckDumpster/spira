@@ -46,7 +46,7 @@ pub fn ended(w: &World, c: &Ctx, path: &Path, file: &Open, kv: &Kv) -> Option<i3
     {
         return None;
     }
-    if idents(w, "verdict", &[("pr", &pr)]).is_err() {
+    if super::verdict::verdict_idents(w, c, &[("pr", &pr)]).is_err() {
         return Some(FAIL);
     }
     Some(
