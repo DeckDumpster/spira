@@ -149,9 +149,15 @@ fn listen(socket: &Path, filter: &str, client_id: &str, shared: &Shared) {
     let mut watch = SocketWatch::new(socket);
     // Whether the broker's socket has just appeared, so a refusal is a not-yet.
     let mut announced = false;
+    let mut said = None;
     loop {
         // Unarmed, the next try is a [`RETRY`] away.
-        let _ = watch.arm();
+        if let Err(why) = watch.arm() {
+            if said.as_ref() != Some(&why) {
+                eprintln!("spira-pub: {why}; the broker is tried again on a timer");
+                said = Some(why);
+            }
+        }
         watch.drain();
         let attempt = |_| {
             let ended = session(socket, filter, client_id, shared, None);

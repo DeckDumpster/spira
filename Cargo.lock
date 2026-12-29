@@ -753,6 +753,7 @@ dependencies = [
 name = "doctor"
 version = "1.0.0"
 dependencies = [
+ "file-watch",
  "libc",
  "runtime",
  "spira-config",
@@ -2715,6 +2716,7 @@ dependencies = [
  "bytes",
  "decider",
  "desired-state-pure",
+ "file-watch",
  "forge",
  "gh-intake",
  "hel",
