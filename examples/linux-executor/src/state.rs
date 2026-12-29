@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use spira_provider_sdk::compile_clock::{process_start, process_stat_fields};
+use spira_provider_sdk::{compile_clock::process_start, process};
 
 pub struct State(PathBuf);
 
@@ -24,10 +24,7 @@ impl Proc {
     }
 
     pub fn running(&self) -> bool {
-        process_stat_fields(self.pid).is_some_and(|f| {
-            f.first().map(String::as_str) != Some("Z")
-                && f.get(19).and_then(|t| t.parse().ok()) == Some(self.start)
-        })
+        process::info(self.pid).is_some_and(|i| !i.ended && i.start == self.start)
     }
 }
 

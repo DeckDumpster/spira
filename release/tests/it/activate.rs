@@ -11,6 +11,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use testkit::ClearedEnv as _;
 
 use release::manifest::Manifest;
 use testkit::TempDir;
@@ -25,6 +29,14 @@ struct Install {
     dir: TempDir,
     bus: PathBuf,
     sha: String,
+    late: Arc<Late>,
+}
+
+/// A reply the bus holds back: the one that opens the read before `unit`'s restart.
+#[derive(Default)]
+struct Late {
+    unit: OnceLock<&'static str>,
+    loads: AtomicUsize,
 }
 
 impl Install {
@@ -66,10 +78,19 @@ impl Install {
         .unwrap();
 
         testkit::write_exe(
+            rel.join("bin/unit-ensure"),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> {}/ensured\n",
+                dir.path().display()
+            ),
+        );
+        testkit::write_exe(
             dir.join("systemctl"),
             &format!(
-                "#!/bin/sh\nshift\ncase \"$1\" in\nrestart) echo \"$2\" >> {}/restarts ;;\nesac\n",
-                dir.path().display()
+                "#!/bin/sh\nshift\ncase \"$1\" in\ndaemon-reload) [ ! -e {0}/late-reset ] || sleep {2} ;;\nreset-failed) [ \"$2\" != \"$(cat {0}/late-reset 2>/dev/null)\" ] || sleep {2} ;;\nrestart) echo \"$2\" >> {0}/restarts\n[ ! -e {0}/again/$2.json ] || mv {0}/again/$2.json \"{1}\" ;;\nesac\n",
+                dir.path().display(),
+                live_units(&dir).display(),
+                LATE.as_secs(),
             ),
         );
         std::fs::write(
@@ -81,9 +102,17 @@ impl Install {
         )
         .unwrap();
         let bus = dir.join("bus");
-        serve_user_manager(UnixListener::bind(&bus).unwrap());
+        let late = Arc::new(Late::default());
+        serve_user_manager(UnixListener::bind(&bus).unwrap(), late.clone());
+        #[cfg(target_os = "macos")]
+        plant_live_units(&dir);
         let sha = sha.to_string();
-        let install = Install { dir, bus, sha };
+        let install = Install {
+            dir,
+            bus,
+            sha,
+            late,
+        };
         install.seal();
         install
     }
@@ -116,7 +145,7 @@ impl Install {
     /// `command` with the fixture's environment and no other but `PATH`.
     fn isolated(&self, mut command: Command) -> Command {
         command
-            .env_clear()
+            .env_cleared()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.dir.join("home"))
             .env("SPIRA_UNIT_DIR", self.dir.join("units"))
@@ -168,7 +197,8 @@ impl Install {
     fn assert_activated(&self, out: Output) {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{}: {said}", out.status);
-        let restarts = std::fs::read_to_string(self.dir.join("restarts")).unwrap();
+        let restarts = std::fs::read_to_string(self.dir.join("restarts"))
+            .unwrap_or_else(|e| panic!("no restarts ({e}): {said}"));
         for unit in UNITS {
             assert!(restarts.lines().any(|l| l == unit), "{restarts}: {said}");
         }
@@ -280,6 +310,10 @@ fn verifying_then_activating_a_release_that_adds_a_key_counts_no_resolve_failure
     std::os::unix::fs::symlink(&older, install.dir.join("releases/current")).unwrap();
     let xdg = install.dir.join("xdg");
     std::fs::create_dir_all(xdg.join("systemd/user")).unwrap();
+    for unit in UNITS {
+        let own = xdg.join("systemd/user").join(unit);
+        std::os::unix::fs::symlink(install.dir.join("units").join(unit), own).unwrap();
+    }
     let spec = format!(
         "{}:{}",
         install.dir.join("base.toml").display(),
@@ -441,17 +475,94 @@ fn an_activation_inheriting_the_own_unit_redrives_locked_fd_succeeds() {
     install.assert_activated(out);
 }
 
+/// Longer than the reply limit a bus connection has unless it asks for more.
+const LATE: Duration = Duration::from_secs(6);
+
+#[test_id(tq7m2xd)]
+#[test]
+fn an_activation_waits_for_a_late_read_before_a_restart_and_restarts_each_unit_once() {
+    let install = Install::new();
+    install.late.unit.set(UNITS[0]).unwrap();
+
+    let out = install.activate();
+
+    assert!(install.late.loads.load(SeqCst) >= 2, "no reply was held");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let waiting = format!("no answer yet to the invocation of {}", UNITS[0]);
+    assert!(said.contains(&waiting), "{said}");
+    install.assert_activated(out);
+    assert_restarted_once_each(&install);
+}
+
+#[test_id(tk3w9fa)]
+#[test]
+fn an_activation_waits_for_a_late_reload_and_reset_and_restarts_each_unit_once() {
+    let install = Install::new();
+    std::fs::write(install.dir.join("late-reset"), UNITS[0]).unwrap();
+
+    let out = install.activate();
+
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    for call in ["daemon-reload", "reset-failed"] {
+        let waiting = format!("no answer yet to `systemctl {call}");
+        assert!(said.contains(&waiting), "{said}");
+    }
+    install.assert_activated(out);
+    assert_restarted_once_each(&install);
+    let ensured = std::fs::read_to_string(install.dir.join("ensured")).unwrap();
+    assert_eq!(ensured, "--retire --wait-for-systemd\n");
+}
+
+fn assert_restarted_once_each(install: &Install) {
+    let restarts = std::fs::read_to_string(install.dir.join("restarts")).unwrap();
+    let mut restarted: Vec<&str> = restarts.lines().collect();
+    restarted.sort_unstable();
+    let mut each_once = UNITS.to_vec();
+    each_once.sort_unstable();
+    assert_eq!(restarted, each_once);
+}
+
 /// Enough of the user manager's bus for `release` to watch a restart: every unit is `active`, and
 /// reading one is followed by the signal that a new invocation of it is up.
-fn serve_user_manager(listener: UnixListener) {
+/// Where a Mac's units say they run, in this install's home.
+fn live_units(dir: &Path) -> PathBuf {
+    dir.join("home/Library/Application Support/spira/units/live")
+}
+
+/// What the message bus answers on Linux, where a Mac's reader looks: both units up under this
+/// process, and beside them the run each has once it is restarted.
+#[cfg(target_os = "macos")]
+fn plant_live_units(dir: &Path) {
+    use spira_provider_sdk::process;
+    let config = dir.join("home/.config/systemd");
+    std::fs::create_dir_all(&config).unwrap();
+    std::os::unix::fs::symlink(dir.join("units"), config.join("user")).unwrap();
+    let own = std::process::id();
+    let start = process::info(own).unwrap().start;
+    for (at, run) in [(live_units(dir), 1), (dir.join("again"), 2)] {
+        std::fs::create_dir_all(&at).unwrap();
+        for unit in UNITS {
+            let record = serde_json::json!({
+                "name": unit, "invocation": format!("{unit}-{run}"), "started_ms": run,
+                "supervisor": {"pid": own, "start": start}, "boot": process::boot_id(),
+                "coalition": 0, "main": null, "phase": "Up", "since_ms": run,
+                "installed": true, "restarts": 0, "next_ms": null, "last_ms": null,
+            });
+            std::fs::write(at.join(format!("{unit}.json")), record.to_string()).unwrap();
+        }
+    }
+}
+
+fn serve_user_manager(listener: UnixListener, late: Arc<Late>) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || answer(stream));
+            let late = late.clone();
+            std::thread::spawn(move || answer(stream, &late));
         }
     });
 }
 
-fn answer(mut s: UnixStream) {
+fn answer(mut s: UnixStream, late: &Late) {
     let mut line = Vec::new();
     let mut b = [0u8; 1];
     while !line.ends_with(b"\r\n") {
@@ -475,6 +586,10 @@ fn answer(mut s: UnixStream) {
         let arg = call.body.first().and_then(|v| v.as_str()).unwrap_or("");
         let out = match call.member.as_deref() {
             Some("LoadUnit") => {
+                // The first load of a unit reads its state; the second is the read before its restart.
+                if late.unit.get() == Some(&arg) && late.loads.fetch_add(1, SeqCst) == 1 {
+                    std::thread::sleep(LATE);
+                }
                 let mut body = Vec::new();
                 str_(&mut body, &unit_object_path(arg));
                 reply(serial, call.serial, "o", &body)

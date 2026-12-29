@@ -677,16 +677,14 @@ async fn lc_cli_json(loom: &Loom, args: &[&str]) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("spira-lc {}: {e}", args.join(" ")))
 }
 
-#[cfg(target_os = "linux")]
 type HostManager = Arc<runtime::units::SessionUnits>;
 
 /// This process's connection to the user manager, opened once; `Err` says why there is none.
-#[cfg(target_os = "linux")]
 fn host_manager() -> Result<&'static HostManager, String> {
     static MANAGER: std::sync::OnceLock<Result<HostManager, String>> = std::sync::OnceLock::new();
     MANAGER
         .get_or_init(|| {
-            runtime::units::SystemdUnits::connect(Arc::new(runtime::ports::WallClock))
+            runtime::units::connect(Arc::new(runtime::ports::WallClock))
                 .map(Arc::new)
                 .map_err(|e| e.to_string())
         })
@@ -695,27 +693,13 @@ fn host_manager() -> Result<&'static HostManager, String> {
 }
 
 fn host_units() -> Option<&'static dyn runtime::units::Units> {
-    #[cfg(target_os = "linux")]
-    {
-        host_manager()
-            .ok()
-            .map(|m| &**m as &dyn runtime::units::Units)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    host_manager()
+        .ok()
+        .map(|m| &**m as &dyn runtime::units::Units)
 }
 
 fn host_changes() -> Result<Arc<dyn runtime::units::UnitChanges>, String> {
-    #[cfg(target_os = "linux")]
-    {
-        host_manager().map(|m| m.clone() as Arc<dyn runtime::units::UnitChanges>)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Err("no user manager on this platform".into())
-    }
+    host_manager().map(|m| m.clone() as Arc<dyn runtime::units::UnitChanges>)
 }
 
 /// The store's round/batch views, loaded once and kept current by their watch on a thread of

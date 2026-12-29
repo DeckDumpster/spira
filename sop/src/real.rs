@@ -301,6 +301,16 @@ fn deadline_secs(verb: &str) -> &'static str {
 
 /// One git call of [`commit_page`] in the checkout at `top`.
 fn wiki_git(top: &str, args: &[&str]) -> Result<String, String> {
+    if args[0] == "push" {
+        let limit = spira_config::outside::limit_named(deadline_secs(args[0]));
+        let out = spira_config::outside::change_within("git", limit)
+            .arg("-C")
+            .arg(top)
+            .args(args)
+            .stdin(Stdio::null())
+            .output();
+        return git_said(args, out);
+    }
     let mut cmd = spira_config::bounded::bounded_for("git", deadline_secs(args[0]));
     // A status killed at its deadline while refreshing the index would orphan index.lock.
     if args[0] == "status" {
@@ -311,8 +321,12 @@ fn wiki_git(top: &str, args: &[&str]) -> Result<String, String> {
         .arg(top)
         .args(args)
         .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("git {}: {e}", args[0]))?;
+        .output();
+    git_said(args, out)
+}
+
+fn git_said(args: &[&str], out: std::io::Result<std::process::Output>) -> Result<String, String> {
+    let out = out.map_err(|e| format!("git {}: {e}", args[0]))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -354,6 +368,7 @@ fn commit_page_with(
             }
             return Err(format!("{e} (page committed locally, not pushed)"));
         }
+        // outside-door: `wiki_git`, which `run` is, sends a push through the door.
         run(&["push"]).map_err(|e| format!("{e} (page committed locally, not pushed)"))?;
         return Ok(Some(format!("sop: committed and pushed {out_path}")));
     }

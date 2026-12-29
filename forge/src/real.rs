@@ -93,6 +93,10 @@ fn run_as(
             }
         }
     };
+    answer(out, merge_stderr)
+}
+
+fn answer(out: std::process::Output, merge_stderr: bool) -> GhOut {
     let mut stdout = out.stdout;
     if merge_stderr {
         stdout.extend_from_slice(&out.stderr);
@@ -104,12 +108,58 @@ fn run_as(
     }
 }
 
+/// A write, through the door: never past its limit, whatever `GH_TIMEOUT` says.
+fn write(repo: Option<&Path>, args: &[&str], input: Option<&[u8]>, merge_stderr: bool) -> GhOut {
+    match spira_gh() {
+        Ok(gh) => write_as(&gh, &gh_timeout(), repo, args, input, merge_stderr),
+        Err(e) => {
+            warn!("forge: {e}");
+            unrun()
+        }
+    }
+}
+
+fn unrun() -> GhOut {
+    GhOut {
+        code: -1,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    }
+}
+
+fn write_as(
+    gh: &str,
+    timeout: &str,
+    repo: Option<&Path>,
+    args: &[&str],
+    input: Option<&[u8]>,
+    merge_stderr: bool,
+) -> GhOut {
+    let limit = spira_config::outside::limit_named(timeout);
+    let mut c = spira_config::outside::change_within(gh, limit);
+    c.args(args);
+    if let Some(r) = repo {
+        c.current_dir(r);
+    }
+    let ran = match input {
+        Some(bytes) => c.output_fed(bytes),
+        None => c.output(),
+    };
+    ran.map_or_else(|_| unrun(), |out| answer(out, merge_stderr))
+}
+
 impl Gh for RealGh {
     fn call(&self, repo: Option<&Path>, args: &[&str]) -> GhOut {
         counted(args, run(repo, args, None, false))
     }
     fn call_merged(&self, repo: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> GhOut {
         counted(args, run(repo, args, input, true))
+    }
+    fn change(&self, repo: Option<&Path>, args: &[&str]) -> GhOut {
+        counted(args, write(repo, args, None, false))
+    }
+    fn change_merged(&self, repo: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> GhOut {
+        counted(args, write(repo, args, input, true))
     }
 }
 
@@ -159,6 +209,18 @@ mod tests {
     use spira_test_id::test_id;
 
     // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(td975zr)]
+    #[test]
+    fn a_gh_write_past_its_limit_is_killed_and_says_so() {
+        let out = write_as("sleep", "0.2", None, &["30"], None, true);
+        assert_eq!(out.code, spira_config::bounded::EXIT_DEADLINE);
+        assert!(
+            out.text().contains("was killed at its 0.2s deadline"),
+            "{}",
+            out.text()
+        );
+    }
+
     #[test_id(tgdec8d)]
     #[test]
     fn a_gh_call_counts_timeout_and_the_gh_it_runs_in_the_threads_tally() {

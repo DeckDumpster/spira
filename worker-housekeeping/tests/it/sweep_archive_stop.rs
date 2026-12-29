@@ -168,6 +168,7 @@ impl Rig {
     fn session_ended(&self, transcript: &Path) {
         let registered = release::session_hook::resolve(
             &self.release,
+            "",
             &sys_path(),
             &self.toml.display().to_string(),
             self.dir.join("settings.json"),
@@ -259,6 +260,30 @@ fn the_pass_after_a_start_stores_a_long_idle_transcript_appended_to_while_stoppe
     for root in [Root::Default, Root::Persona] {
         stopped_appends_then_start(root, 10);
     }
+}
+
+#[test_id(tz8c3g9)]
+#[test]
+fn a_watch_that_lost_events_says_why_it_walks_every_root_and_a_first_pass_says_nothing() {
+    let rig = Rig::new(Root::Default);
+    let mut sweeper = Sweeper::default();
+    let mut pass = |lose: bool| {
+        if lose {
+            sweeper.lose_events();
+        }
+        let mut said = vec![];
+        sweeper
+            .observe_saying(&rig.paths, &mut |line| said.push(line.to_string()))
+            .unwrap();
+        said
+    };
+    assert_eq!(pass(false), Vec::<String>::new());
+    let said = pass(true);
+    assert!(
+        matches!(&said[..], [line] if line.contains("overflowed") && line.ends_with("walking every root")),
+        "{said:?}"
+    );
+    assert_eq!(pass(false), Vec::<String>::new());
 }
 
 #[test_id(tpw4vun)]

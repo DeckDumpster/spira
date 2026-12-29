@@ -2,10 +2,20 @@ experimental = ["wrapper-scripts"]
 [profile.default]
 slow-timeout = { period = "5s", terminate-after = 6 }
 status-level = "skip"
+[test-groups]
+disk-flush = { max-threads = 3 }
 [scripts.wrapper.stall-capture]
 command = { command-line = "debug/stall-capture 5 2", relative-to = "target" }
+[scripts.wrapper.stall-capture-new-scripts]
+command = { command-line = "debug/stall-capture 5 24", relative-to = "target" }
 [scripts.wrapper.stall-capture-tests]
 command = { command-line = "debug/stall-capture 60 2", relative-to = "target" }
+# macOS inspects each newly written script when it first runs, one at a time for the whole machine.
+# A unit test that writes some waits for every other one that does, so its hang limit is longer there.
+[[profile.default.scripts]]
+filter = "not kind(test)"
+platform = 'cfg(target_os = "macos")'
+run-wrapper = "stall-capture-new-scripts"
 [[profile.default.scripts]]
 filter = "not kind(test)"
 run-wrapper = "stall-capture"
@@ -13,5 +23,14 @@ run-wrapper = "stall-capture"
 filter = "kind(test)"
 run-wrapper = "stall-capture-tests"
 [[profile.default.overrides]]
+filter = "not kind(test)"
+platform = 'cfg(target_os = "macos")'
+slow-timeout = { period = "5s", terminate-after = 30 }
+[[profile.default.overrides]]
 filter = "kind(test)"
 slow-timeout = { period = "60s", terminate-after = 6 }
+# macOS flushes a file through the drive's own cache, and every writer on the machine waits for it.
+[[profile.default.overrides]]
+filter = "package(store-persist) or package(state-store-sqlite)"
+platform = 'cfg(target_os = "macos")'
+test-group = "disk-flush"

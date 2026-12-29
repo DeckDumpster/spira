@@ -10,8 +10,9 @@ where the harness keeps its logs, stamps and scratch state.
 
 ## What the machine needs
 
-The harness is a set of user-level systemd units, so the machine needs Linux with a systemd user manager
-for the account that will own the installation. Everything else falls into three groups.
+The harness is a set of user-level service units. On Linux they are systemd's, so the machine needs a systemd
+user manager for the account that will own the installation. An Apple-silicon Mac works too, with the limits
+under [On a Mac](#on-a-mac). Everything else falls into three groups.
 
 **The harness's own programs.** These come with a release: `<release>/bin` holds the compiled programs and
 `<release>/spira` the scripts. Nothing is installed into system directories.
@@ -42,6 +43,12 @@ from anywhere else.
 
 Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
 `/nix/store` copy of `bwrap` or `podman` has no profile.
+
+**A kernel setting (Linux).** `fs.inotify.max_user_instances` limits how many file watches one user holds open, across
+every service and test run together. Ubuntu's default of 128 is too low: a full integration run holds up to 88 of its own, beside what the services hold. Set
+it in `/etc/sysctl.d/`, for example `fs.inotify.max_user_instances = 1024`. A program that carries on without its watch for this
+reason says so with `os error 24` and the setting's name, and `doctor` warns when a test run would not fit in what is
+left.
 
 **The container backend.** `SPIRA_CONTAINER_BACKEND` is `podman` or `docker`; `init` asks which. With `docker`,
 `SPIRA_DOCKER_HOST` names the daemon: a `unix://` URL with an absolute path, such as
@@ -77,6 +84,25 @@ program is missing.
 start. Besides programs it checks the configuration, the stores, the compilation cache, where heavy-write
 directories sit on disk, the installed units, the cockpit and the git hooks; the full list is in the
 [doctor document](../doctor/README.md). The installer runs it for you as its first phase.
+
+### On a Mac
+
+`unitctl`, released under the names `systemctl`, `systemd-run` and `systemd-notify`, reads the same unit files
+and has launchd run them. Units run while the account is signed in to the desktop. What differs:
+
+- The runtime directory is `~/.local/run`.
+- launchd holds no cgroup, so `CPUQuota`, `MemoryMax` and their like are not enforced. `unitctl` names the ones it
+  does not hold.
+- `spira-env` also supplies `bash` and the GNU tools the scripts are written for, and must come before the
+  system's own on `PATH`.
+- Containers run in Podman's own Linux machine. `podman` and `claude` are often outside a login shell's reach
+  for a unit: `spira.path` names the folders they are in.
+- A `queue.local` repository's landing rounds run in a Linux virtual machine: `round-lima setup --tree <checkout>`
+  makes it, and `repo.<name>.round_executor` names `<releases>/current/bin/round-lima`. Run `setup` again after each
+  release ([`round-lima`](../round-lima/README.md)).
+- macOS's own Seatbelt stands in for `bwrap` around tests. It hides the same things but mounts nothing: a test sees
+  its tree where it is, and there is no `/tmp` for it but the one `TMPDIR` names. A boxed session mounts the host's
+  own programs in a Linux container, so it does not run.
 
 ## Where the first programs come from
 
@@ -319,7 +345,7 @@ names them as clauses:
 one is not and 2 when it could not tell. `repo-contract scaffold <name> --into <worktree>` writes the files
 the tree lacks and never overwrites one; it refuses to write into the registered checkout itself. A
 repository with Rust code must also list `step bash spira/build-fence.sh` in its `gate.steps`, which
-`doctor` checks.
+`doctor` checks: a failure for the home repository, a warning for any other.
 
 ## Getting a release onto the machine
 

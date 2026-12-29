@@ -2,12 +2,29 @@
 //! itself is the provider SDK's, so one total serves `SysProc`, `spira_config::bounded` and a
 //! provider built on the SDK.
 
+#[cfg(target_os = "linux")]
 use std::io::Read;
+#[cfg(target_os = "linux")]
 use std::path::Path;
+
+#[cfg(target_os = "macos")]
+mod mac;
 
 pub use spira_provider_sdk::tally::*;
 
 /// User plus system CPU this thread has spent, in microseconds; `None` where it cannot be read.
+#[cfg(not(target_os = "linux"))]
+pub fn thread_cpu_us() -> Option<u64> {
+    // SAFETY: writes one timespec this frame owns.
+    let mut spent: libc::timespec = unsafe { std::mem::zeroed() };
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut spent) } != 0 {
+        return None;
+    }
+    Some(spent.tv_sec as u64 * 1_000_000 + spent.tv_nsec as u64 / 1000)
+}
+
+/// User plus system CPU this thread has spent, in microseconds; `None` where it cannot be read.
+#[cfg(target_os = "linux")]
 pub fn thread_cpu_us() -> Option<u64> {
     // SAFETY: `rusage` is plain data, valid zeroed, and `getrusage` writes only into it.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
@@ -18,7 +35,22 @@ pub fn thread_cpu_us() -> Option<u64> {
     Some(us(usage.ru_utime) + us(usage.ru_stime))
 }
 
+/// Read calls one [`thread_read_calls`] sample adds to the next.
+#[cfg(target_os = "macos")]
+pub const SAMPLE_READS: u64 = 0;
+
 /// Read calls this thread has made; `None` where they cannot be read.
+#[cfg(target_os = "macos")]
+pub fn thread_read_calls() -> Option<u64> {
+    Some(mac::made())
+}
+
+/// Read calls one [`thread_read_calls`] sample adds to the next.
+#[cfg(target_os = "linux")]
+pub const SAMPLE_READS: u64 = 1;
+
+/// Read calls this thread has made; `None` where they cannot be read.
+#[cfg(target_os = "linux")]
 pub fn thread_read_calls() -> Option<u64> {
     // One read takes the whole file, so a sample adds exactly one call to the next.
     let mut buf = [0u8; 512];
@@ -34,7 +66,7 @@ pub fn thread_read_calls() -> Option<u64> {
 
 /// Read calls this thread has made since `before`, a [`thread_read_calls`] sample, whose own read is left out.
 pub fn read_calls_since(before: u64) -> Option<u64> {
-    Some(thread_read_calls()?.saturating_sub(before + 1))
+    Some(thread_read_calls()?.saturating_sub(before + SAMPLE_READS))
 }
 
 #[cfg(test)]

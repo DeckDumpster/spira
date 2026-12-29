@@ -126,6 +126,78 @@ pub struct Uploader {
     pub deadline: Duration,
 }
 
+/// What S3 answered one request on one object, whatever the status.
+#[derive(Debug, Clone, Default)]
+pub struct ObjectReply {
+    pub status: u16,
+    pub etag: Option<String>,
+    /// The `Date` and `Last-Modified` headers, both S3's clock.
+    pub date: Option<String>,
+    pub last_modified: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// The longest body [`object_request`] reads.
+const MAX_OBJECT_BYTES: u64 = 64 * 1024;
+
+/// One signed request on one small object, with `headers` (`if-match`, `if-none-match`) signed.
+/// `Err` is a request S3 did not answer, which may or may not have been applied.
+pub fn object_request(
+    c: &S3Creds,
+    method: &str,
+    bucket: &str,
+    key: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    deadline: Duration,
+) -> Result<ObjectReply, String> {
+    use std::io::Read;
+    let url = object_url(c, bucket, key);
+    let sum = sha256_hex(body);
+    let date = now_amz_date();
+    let mut headers: Vec<(&str, &str)> = headers.to_vec();
+    if let Some(t) = &c.session_token {
+        headers.push(("x-amz-security-token", t));
+    }
+    let auth = sign(c, method, &url, &headers, &sum, &date);
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(deadline.min(CONNECT_BOUND))
+        .timeout(deadline)
+        .build();
+    let mut req = agent
+        .request(method, &url)
+        .set("x-amz-content-sha256", &sum)
+        .set("x-amz-date", &date)
+        .set("Authorization", &auth);
+    for (k, v) in &headers {
+        req = req.set(k, v);
+    }
+    let sent = if method == "PUT" {
+        req.send_bytes(body)
+    } else {
+        req.call()
+    };
+    let resp = match sent {
+        Ok(resp) | Err(ureq::Error::Status(_, resp)) => resp,
+        Err(e) => return Err(format!("{method} {key}: {e}")),
+    };
+    let header = |name| resp.header(name).map(|v| v.trim().to_string());
+    let mut reply = ObjectReply {
+        status: resp.status(),
+        etag: header("etag"),
+        date: header("date"),
+        last_modified: header("last-modified"),
+        body: Vec::new(),
+    };
+    if method != "HEAD" {
+        resp.into_reader()
+            .take(MAX_OBJECT_BYTES)
+            .read_to_end(&mut reply.body)
+            .map_err(|e| format!("{method} {key}: {e}"))?;
+    }
+    Ok(reply)
+}
+
 /// `connect` bound of every request: a batch-job bound.
 const CONNECT_BOUND: Duration = Duration::from_secs(5);
 

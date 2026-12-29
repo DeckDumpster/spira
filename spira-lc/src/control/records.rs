@@ -122,6 +122,27 @@ pub struct Readiness {
     pub judged_for_claim: bool,
 }
 
+/// The verdicts read from files on the host, as the publisher spells them: a scoped stop or a
+/// reservation, and a live session in the worktree. Each ends with no change in the store.
+const HOST_VERDICTS: [&str; 2] = ["stopped", "occupied"];
+
+impl Readiness {
+    /// Whether this judgement refuses a claim of `row` at `now`. A host verdict does not, nor a
+    /// snooze that ran out: nothing judges the record again when either ends, so taken as an
+    /// answer it would refuse every later claim. The claim view reads them afresh before a claim.
+    pub fn refuses_claim(&self, row: &LifecycleRow, now: i64) -> bool {
+        let over = match self.verdict.as_deref() {
+            Some("snoozed") => !row
+                .reason
+                .as_deref()
+                .is_some_and(|r| spira_store::lc_state::still_snoozed(r, now)),
+            Some(v) => HOST_VERDICTS.contains(&v),
+            None => false,
+        };
+        self.judged_for_claim && !self.claimable && !over
+    }
+}
+
 /// One member of a round, at the tip it was cut at.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Member {

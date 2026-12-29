@@ -10,6 +10,7 @@ use batcher::drive::{self, RoundOps, RoundRunner};
 use crate::attribute::Attribution;
 use crate::io::HeldEject;
 use crate::opts::Opts;
+use crate::seeds::SeedRed;
 use crate::vm;
 
 /// What the judgement reaches outside itself for.
@@ -18,6 +19,14 @@ pub trait Edge {
     type Ops: RoundOps;
     /// Each member's paths changed against the round's base.
     fn changed(&self, members: &[Member]) -> BTreeMap<String, Vec<String>>;
+    /// The seeded-run red standing against the round tree: no pass ran it.
+    fn seed_red(&self) -> Option<SeedRed> {
+        None
+    }
+    /// The member whose merge turns `red` red on the round tree; `None` when the run passes there.
+    fn culprit(&self, _red: &SeedRed, _members: &[Member]) -> Result<Option<String>, String> {
+        Err("no seeded run can be played again".into())
+    }
     /// The deny list in force when no pass is followed.
     fn current_deny(&self) -> Result<vm::DenySnapshot, String>;
     /// The runner and the round's effects, for `suites` on the round tree.
@@ -121,6 +130,9 @@ pub fn attribute<E: Edge>(
         .line());
     }
     let changed = edge.changed(&members);
+    if let Some(red) = edge.seed_red() {
+        return Ok(attribute_seeds(edge, &suites, changed, members, &red).line());
+    }
     let deny = match o.after_pass.as_deref() {
         Some(pass) => vm::DenySnapshot::from_pass(pass).ok_or_else(|| {
             format!(
@@ -140,6 +152,29 @@ pub fn attribute<E: Edge>(
     let end = edge.settle(&mut runner, &mut ops, end);
     let mended = edge.mended(&ops);
     Ok(outcome(end, mended, || edge.head()).line())
+}
+
+/// Whatever stops a seeded-run red from being attributed ends the round unjudged, so the same
+/// tips are not cut again.
+fn attribute_seeds<E: Edge>(
+    edge: &mut E,
+    suites: &[String],
+    changed: BTreeMap<String, Vec<String>>,
+    members: Vec<Member>,
+    red: &SeedRed,
+) -> Attribution {
+    let judged = edge.current_deny().and_then(|deny| {
+        let (mut runner, mut ops) = edge.open(suites, changed, &deny, Default::default())?;
+        let end =
+            drive::return_for_seeds(&mut ops, members, &red.said, |left| edge.culprit(red, left));
+        edge.settle(&mut runner, &mut ops, end)
+    });
+    match judged {
+        Ok(end) => outcome(Ok(end), false, || edge.head()),
+        Err(why) => {
+            Attribution::Faulted(format!("{}; it could not be attributed: {why}", red.said))
+        }
+    }
 }
 
 fn outcome(
@@ -201,5 +236,131 @@ mod tests {
             r#"{"id":"m1","reason":"r","csv":"","said":""}"#
         );
         assert_eq!(said(&held), Attribution::Blocked(held.clone()));
+    }
+
+    struct Seeded<'a> {
+        saved: crate::replay_run::ReplayEdge<'a>,
+        /// The answers to each replay of the run, in order.
+        culprits: std::cell::RefCell<Vec<Result<Option<String>, String>>>,
+    }
+
+    impl<'a> Edge for Seeded<'a> {
+        type Runner = crate::replay_run::ReplayRunner;
+        type Ops = crate::replay_run::ReplayOps;
+
+        fn seed_red(&self) -> Option<SeedRed> {
+            Some(SeedRed {
+                scenario: "world-a".into(),
+                seed: 41,
+                said: "world-a seed 41: run failed\nbatcher asked w hel.new".into(),
+            })
+        }
+        fn culprit(&self, _: &SeedRed, _: &[Member]) -> Result<Option<String>, String> {
+            self.culprits.borrow_mut().remove(0)
+        }
+        fn changed(&self, m: &[Member]) -> BTreeMap<String, Vec<String>> {
+            self.saved.changed(m)
+        }
+        fn current_deny(&self) -> Result<vm::DenySnapshot, String> {
+            Ok(vm::DenySnapshot {
+                text: String::new(),
+                at: 0,
+                lifted: vec![],
+                claimed: vec![],
+            })
+        }
+        fn open(
+            &mut self,
+            suites: &[String],
+            changed: BTreeMap<String, Vec<String>>,
+            deny: &vm::DenySnapshot,
+            own: vm::RoundCommits,
+        ) -> Result<(Self::Runner, Self::Ops), String> {
+            self.saved.open(suites, changed, deny, own)
+        }
+        fn settle(
+            &mut self,
+            r: &mut Self::Runner,
+            o: &mut Self::Ops,
+            end: Result<drive::RoundEnd, String>,
+        ) -> Result<drive::RoundEnd, String> {
+            self.saved.settle(r, o, end)
+        }
+        fn mended(&self, _: &Self::Ops) -> bool {
+            false
+        }
+        fn current(&self, b: &str) -> Result<Vec<String>, String> {
+            self.saved.current(b)
+        }
+        fn head(&self) -> String {
+            self.saved.head()
+        }
+    }
+
+    /// The attribution of a seed red after a pass that left no deny list, and what was ejected.
+    fn seeded(culprits: &[Result<Option<&str>, &str>]) -> (Attribution, crate::replay_run::Done) {
+        let dir = testkit::TempDir::new("judge-seeded");
+        let at = dir.path();
+        std::fs::create_dir_all(at.join("results")).unwrap();
+        std::fs::write(
+            at.join("round.json"),
+            r#"{"batch":"b","base":"s","cut_head":"h","head":"h","members":[],"red_suites":[],"place":null,"round_commit_paths":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(at.join("expect.json"), r#"{"ejected":[],"survivors":[]}"#).unwrap();
+        let fixture = crate::replay_run::Fixture::load(at, &at.join("scratch")).unwrap();
+        let mut edge = Seeded {
+            saved: crate::replay_run::ReplayEdge::new(&fixture),
+            culprits: std::cell::RefCell::new(
+                culprits
+                    .iter()
+                    .map(|c| c.map(|id| id.map(str::to_string)).map_err(str::to_string))
+                    .collect(),
+            ),
+        };
+        let o = Opts {
+            after_pass: Some(at.join("results")),
+            ..Opts::default()
+        };
+        let members = ["m1", "m2", "m3"].map(|id| bare_member(id, "tip")).to_vec();
+        let line = attribute(&o, &mut edge, members, Ok(vec![])).unwrap();
+        let done = std::mem::take(&mut *edge.saved.done.borrow_mut());
+        (Attribution::parse(&line).unwrap(), done)
+    }
+
+    #[test_id(tdc615s)]
+    #[test]
+    fn a_seed_red_returns_the_member_tied_to_it_alone_with_the_whole_message() {
+        let (end, done) = seeded(&[Ok(Some("m2")), Ok(None)]);
+        let Attribution::Land { members, .. } = end else {
+            panic!("{end:?}");
+        };
+        let left: Vec<&str> = members.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(left, ["m1", "m3"]);
+        assert_eq!(done.ejected, ["m2"]);
+        let (_, why) = &done.evidence[0];
+        assert!(
+            why.contains("world-a seed 41") && why.contains("batcher asked w hel.new"),
+            "{why}"
+        );
+    }
+
+    #[test_id(tu7i8ac)]
+    #[test]
+    fn a_seed_red_tied_to_no_member_ends_the_round_unjudged_and_ejects_nobody() {
+        let (end, done) = seeded(&[Err("the simulator did not build")]);
+        assert!(matches!(end, Attribution::Faulted(_)), "{end:?}");
+        assert!(done.ejected.is_empty());
+    }
+
+    #[test_id(tyj39cu)]
+    #[test]
+    fn a_run_still_red_after_one_member_left_returns_the_next_before_the_rest_land() {
+        let (end, done) = seeded(&[Ok(Some("m1")), Ok(Some("m3")), Ok(None)]);
+        let Attribution::Land { members, .. } = end else {
+            panic!("{end:?}");
+        };
+        assert_eq!(members, [("m2".to_string(), "tip".to_string())]);
+        assert_eq!(done.ejected, ["m1", "m3"]);
     }
 }

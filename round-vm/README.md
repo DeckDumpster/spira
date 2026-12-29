@@ -118,7 +118,7 @@ blamed. It is never read as an absent image and a round never falls to the other
 
 ## State it owns
 
-Under the state directory (`SPIRA_ROUND_VM_STATE_DIR`):
+Under the state directory (`SPIRA_ROUND_VM_STATE_DIR`; when it is empty, `round-vm` under `SPIRA_RUN`):
 
 | Path | What it is |
 |---|---|
@@ -216,7 +216,7 @@ and is the same in every call of one run. The adapter answers by exit status:
 |---|---|---|
 | `driver` | none | stdout `release=<text>` and `contract=<hex>`: what `round-vm driver` prints on the executor; an adapter forwards it unchanged. Asked before anything else; a contract other than this release's, a missing one, or a failing verb ends the pass with exit 2, no verdict and nothing prepared, naming the executor, the driver's release and both contracts. The contract is a digest of the scripts a pass performs, so a changed step changes it. `round-vm` writes the answer beside the results as `runner.driver` |
 | `image` | `--tag TAG` | stdout `present` or `absent`: whether the executor holds `localhost/spira-testenv:TAG` |
-| `prepare` | `--name NAME --tree DIR --commit SHA` | none. Makes the exact commit `SHA` of the git checkout at `DIR` (on the controller) available to the executor as checkout `NAME`. Called with `round` for the pass's commit, `base` for the landing ref the pass is judged against (when there is one) and `attr-<job>` for each attribution rerun |
+| `prepare` | `--name NAME --tree DIR --commit SHA` | none. Makes the exact commit `SHA` of the git checkout at `DIR` (on the controller) available to the executor as checkout `NAME`, with that checkout's tags: a check of a release reads them. Called with `round` for the pass's commit, `base` for the landing ref the pass is judged against (when there is one) and `attr-<job>` for each attribution rerun |
 | `clear` | none | none. Drops results an earlier pass left where this one's are fetched from |
 | `run` | the job as JSON on stdin | the pass's log on stdout and stderr, which `round-vm` shows on its own stderr; the exit status is the pass's. Runs the round on checkout `round` in the adapter's own working directory |
 | `attr` | `--name attr-<job>`, the job as JSON on stdin | exit status of the rerun on checkout `attr-<job>`; its results are fetched from `attr-results/<job>/` |
@@ -359,8 +359,9 @@ Each pass, on the host or in a VM, starts its own cache server at a port of its 
 
 The home is kept bounded while the slot is held. Before and after the pass, `host::reclaim` removes
 `round-scratch`, `attr`, `attr-results` and `attr-target`; the warm `round-work/target`, `round-resume` and
-`round-releases` stay. After the unit-test build the script deletes from `target/unittest/deps` every
-artifact the build no longer names, because cargo never removes a superseded artifact itself; a listing
+`round-releases` stay. After the unit-test build the script deletes from `target/unittest` every
+artifact the build no longer names (files in `deps/`; since cargo 1.100, whole units under `build/`,
+build scripts' excepted), because cargo never removes a superseded artifact itself; a listing
 that fails or is empty deletes nothing and never changes the verdict.
 
 A foreign repository's pass uses `<run>/host-round-foreign`, because its script removes `~/round-work`.

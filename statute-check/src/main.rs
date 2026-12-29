@@ -1,10 +1,12 @@
+use spira_store::lc_call::LcClient;
+use statute_check::chat;
 use statute_check::doors::{self, Registry};
 use statute_check::hook::{self, Inputs};
 use statute_check::{load_shelf, rank, render, Vocab, DEFAULT_MAX};
 use std::io::Read;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: statute-check [opts] <description...>\n       statute-check [opts] --command <cmdline> [--context <text>]\n       statute-check hook [--call] [opts]    (PreToolUse payload, or call-started line, on stdin)\n       statute-check hook --compacted [opts]    (PostCompact payload on stdin)\n\nopts: --dir <shelf>  --vocab <file>  --max <n>  --state <dir>  --log <file>  --doors <file>  --doors-log <file>\nPrints the statutes in force that govern the text, best first, each in full. Exit 1 when none\ngovern it; exit 2 when the shelf cannot be read.";
+const USAGE: &str = "usage: statute-check [opts] <description...>\n       statute-check [opts] --command <cmdline> [--context <text>]\n       statute-check hook [--call] [opts]    (PreToolUse payload, or call-started line, on stdin)\n       statute-check hook --compacted [opts]    (PostCompact payload on stdin)\n       statute-check hook --stop [opts]    (Stop payload on stdin)\n\nopts: --dir <shelf>  --vocab <file>  --max <n>  --state <dir>  --log <file>  --doors <file>  --doors-log <file>\nPrints the statutes in force that govern the text, best first, each in full. Exit 1 when none\ngovern it; exit 2 when the shelf cannot be read.";
 
 struct Opts {
     dir: Option<PathBuf>,
@@ -19,6 +21,8 @@ struct Opts {
     call: bool,
     /// `--compacted`: the session's context was compacted.
     compacted: bool,
+    /// `--stop`: the session has replied.
+    stop: bool,
     context: String,
     words: Vec<String>,
 }
@@ -35,6 +39,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         command: None,
         call: false,
         compacted: false,
+        stop: false,
         context: String::new(),
         words: Vec::new(),
     };
@@ -59,6 +64,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             }
             "--call" => o.call = true,
             "--compacted" => o.compacted = true,
+            "--stop" => o.stop = true,
             "--command" => o.command = Some(val("--command")?),
             "--context" => o.context = val("--context")?,
             "-h" | "--help" => return Err(String::new()),
@@ -117,10 +123,53 @@ fn unread(why: &str) -> i32 {
     2
 }
 
+fn persona() -> Option<String> {
+    std::env::var("SPIRA_RUNE").ok().filter(|r| !r.is_empty())
+}
+
+/// The open questions; a list that cannot be read exempts no reply.
+fn open_asks() -> Vec<String> {
+    let read = spira_store::lifecycle_row::lc_bin()
+        .and_then(|bin| LcClient::for_bin(&bin))
+        .and_then(|c| {
+            c.within(std::time::Duration::from_secs(10))
+                .call(&["list-asks", "--state", "OPEN"])
+                .map_err(|e| e.to_string())
+        })
+        .and_then(|r| match r.code {
+            0 => spira_store::asks::parse(&r.text()),
+            code => Err(format!("list-asks exited {code}: {}", r.text())),
+        });
+    match read {
+        Ok(asks) => asks.into_iter().map(|a| a.ask_id).collect(),
+        Err(e) => {
+            eprintln!("statute-check: the open questions cannot be read: {e}");
+            Vec::new()
+        }
+    }
+}
+
+fn run_stop(raw: &str) -> i32 {
+    let out = chat::hook(
+        raw,
+        persona().as_deref(),
+        &|| cfg_path(&None, "SPIRA_RUN", ""),
+        &open_asks,
+        std::time::SystemTime::now(),
+    );
+    if let Some(out) = out {
+        print!("{out}");
+    }
+    0
+}
+
 fn run_hook(o: &Opts) -> i32 {
     let mut raw = String::new();
     if let Err(e) = std::io::stdin().read_to_string(&mut raw) {
         return unread(&format!("an input that cannot be read: {e}"));
+    }
+    if o.stop {
+        return run_stop(&raw);
     }
     if o.compacted {
         let done = saga_claude::hook_session(&raw).and_then(|session| {
@@ -150,7 +199,7 @@ fn run_hook(o: &Opts) -> i32 {
     let doors = doors_of(o);
     let cwd = call.cwd().unwrap_or("");
     let found = hook::find(command, doors.as_ref());
-    let persona = std::env::var("SPIRA_RUNE").ok().filter(|r| !r.is_empty());
+    let persona = persona();
     let own_bead = std::env::var("SPIRA_WORK_BEAD_ID")
         .ok()
         .filter(|b| !b.is_empty());

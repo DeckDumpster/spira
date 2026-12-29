@@ -54,7 +54,7 @@ pub const FAST: TierSpec = TierSpec {
         "deliveries/",
         "duties/",
     ],
-    topics: &["ref/#", "world/state", "stop/#"],
+    topics: &["ref/#", "world/state", "stop/#", "cost/units"],
     needs_view_dir: true,
 };
 
@@ -939,6 +939,7 @@ mod tests {
             config_digest: None,
             logs: &logs,
             snapshot: &|| None,
+            costs: &|| Err("no broker".into()),
         };
         Some(view::gather(fast, &env, NOW.load(Ordering::SeqCst)))
     }

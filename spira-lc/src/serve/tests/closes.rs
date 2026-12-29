@@ -214,7 +214,7 @@ fn closing_the_bead_of_an_answered_ask_keeps_the_closers_account() {
 }
 
 fn settle_pass(settler: &crate::settle::Settler, w: &World) {
-    settler.pass(&mut &*w, &mut &*w, &mut || Ok(1));
+    settler.pass(&mut &*w, &mut &*w, &mut |_| Ok(1));
 }
 
 #[test_id(th3m6x7)]
@@ -356,7 +356,7 @@ fn a_failing_store_close_is_retried_three_passes_then_given_up() {
     let mut bd = Fails(&w, Default::default());
     for pass in 1..=3 {
         assert!(settler.owes(), "still owed before pass {pass}");
-        settler.pass(&mut &w, &mut bd, &mut || Ok(1));
+        settler.pass(&mut &w, &mut bd, &mut |_| Ok(1));
     }
     assert_eq!(bd.1.get(), 3);
     assert!(!settler.owes(), "given up to reconcile-content");

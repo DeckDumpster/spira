@@ -241,18 +241,7 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
             // runs testenv, which runs podman — conmon daemonizes and outlives the trial)
             // must not inherit it (sp-ohwg7). close_range is the fast path; a kernel too
             // old for it (< 5.9) falls back to fcntl(F_SETFD) per fd.
-            const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                libc::c_uint::MAX,
-                CLOSE_RANGE_CLOEXEC,
-            );
-            if r != 0 {
-                for fd in 3..4096 {
-                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
-            }
+            spira_provider_sdk::host::cloexec_above_stderr();
             Ok(())
         });
     }

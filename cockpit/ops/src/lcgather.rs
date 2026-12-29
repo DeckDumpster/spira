@@ -36,6 +36,8 @@ pub struct Env<'a> {
     pub logs: &'a dyn Fn() -> Result<(Closed24h, Vec<EdgeRow>), String>,
     /// The snapshot retained on `cockpit/snapshot`; `None` when it cannot be read.
     pub snapshot: &'a dyn Fn() -> Option<String>,
+    /// The costs retained on `cost/units`.
+    pub costs: &'a dyn Fn() -> Result<spira_pub::costs::Costs, String>,
 }
 
 /// How long a read of the 24 h counts stands.
@@ -822,16 +824,15 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
             store_failed(s, e);
         }
     }
-    if s.asks.iter().any(|a| a.title.is_empty()) {
+    if !s.asks.is_empty() {
         let ids = s
             .asks
             .iter()
-            .filter(|a| a.title.is_empty())
             .map(|a| a.id.as_str())
             .collect::<Vec<_>>()
             .join(",");
         match plan_items(env, &["plan", "items", "--ids", &ids]) {
-            Ok(rows) => crate::lcview::fill_ask_titles(&mut s.asks, &rows),
+            Ok(rows) => crate::lcview::fill_asks(&mut s.asks, &mut s.meta, &rows),
             Err(e) => store_failed(s, e),
         }
     }
@@ -1096,6 +1097,10 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         }
     }
     gather_cockpit_env((env.snapshot)(), &mut s, &mut held.cockpit_env);
+    match (env.costs)() {
+        Ok(c) => s.costs = Some(c),
+        Err(e) => s.costs_error = Some(e),
+    }
     gather_vm_runs(env, &mut s, last.as_ref());
     gather_gate_runs(env, &mut s, &mut held.gate, last.as_ref());
     if let Some(l) = &last {
@@ -1279,6 +1284,10 @@ mod tests {
         Ok("[]".into())
     }
 
+    fn no_costs() -> Result<spira_pub::costs::Costs, String> {
+        Err("no costs".into())
+    }
+
     fn env<'a>(run_dir: &'a Path, lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>) -> Env<'a> {
         Env {
             run_dir,
@@ -1291,6 +1300,7 @@ mod tests {
             config_digest: None,
             logs: &no_logs,
             snapshot: &no_snapshot,
+            costs: &no_costs,
         }
     }
 
@@ -1745,6 +1755,154 @@ mod tests {
             );
         }
         assert!(doc.closed.is_none(), "{:?}", doc.closed);
+    }
+
+    /// The ask bead `mail send` creates, as its title and labels.
+    #[derive(Default)]
+    struct FiledAsk(std::cell::RefCell<(String, Vec<String>)>);
+
+    impl mail::bead::Bd for FiledAsk {
+        fn ensure_ask(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn close(&self, _: &str, _: &str) -> Result<(), LcError> {
+            Ok(())
+        }
+        fn run(&self, args: &[String], _: Option<&str>) -> mail::bead::BdOut {
+            let stdout = match args[0].as_str() {
+                "create" => {
+                    let labels = args[3].split(',').map(String::from).collect();
+                    *self.0.borrow_mut() = (args[1].clone(), labels);
+                    "sp-new1\n"
+                }
+                _ => "[]",
+            };
+            mail::bead::BdOut {
+                stdout: stdout.into(),
+                ..Default::default()
+            }
+        }
+    }
+
+    const FIRST_RULING: &str = "law-scratch-disk-growth-is-refused";
+    const SECOND_RULING: &str = "law-scratch-disk-proposals-need-a-measurement";
+
+    fn filed(subject: &str, shelf: bool) -> (String, Vec<String>) {
+        let dir = testkit::TempDir::new("lcgather-law");
+        let root = dir.path();
+        for d in ["mail/operator/new", "run", "shelf"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for (slug, text) in [
+            (
+                FIRST_RULING,
+                "Proposals to grow the scratch disk are refused.",
+            ),
+            (
+                SECOND_RULING,
+                "A scratch disk proposal states what was measured.",
+            ),
+        ] {
+            std::fs::write(root.join(format!("shelf/{slug}.txt")), text).unwrap();
+        }
+        let env = mail::env::Env {
+            mail_root: root.join("mail"),
+            kinds_dir: root.join("kinds"),
+            index_file: root.join("index"),
+            mute: false,
+            loom_budget_ms: 1000,
+            repeat_window_s: 0,
+            tidy_fresh_s: 0,
+            id_prefix: "sp".into(),
+            ask_label: "needs-x".into(),
+            db: "db".into(),
+            bd_conn_retries: 0,
+            operator_actor: "op".into(),
+            run_dir: root.join("run"),
+            home: root.to_path_buf(),
+            mail_from: None,
+            lint_considered: Some("test".into()),
+            repeat_considered: Some("test".into()),
+            operator_considered: None,
+            statute_guards: String::new(),
+            statute_dir: root.join(if shelf { "shelf" } else { "no-shelf" }),
+            statute_considered: None,
+            allow_blocking: false,
+            bead_id: None,
+            lock_timeout_ms: 1000,
+            condition: None,
+        };
+        let args = mail::cmds::SendArgs {
+            mailbox: "operator",
+            from: None,
+            subject,
+            kind: "question",
+            default: "refuse",
+            class: "policy",
+            bead: "",
+            urgent: false,
+            digest: false,
+            dry_run: false,
+            requested_by: "",
+        };
+        let body = "## Class basis\nit is policy\n## What was read\nthe statutes\n";
+        let ask = FiledAsk::default();
+        mail::cmds::send(&ask, &env, &args, body.into()).unwrap();
+        ask.0.into_inner()
+    }
+
+    fn pane(title: &str, labels: &[String], width: usize) -> String {
+        let dir = testkit::TempDir::new("lcgather-law-pane");
+        let asks = serde_json::json!([{"ask_id": "sp-new1", "title": title}]).to_string();
+        let items = serde_json::json!({"items": [{"id": "sp-new1", "labels": labels}]}).to_string();
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list-asks"] => asks.clone(),
+                ["plan", "items", "--ids", "sp-new1"] => items.clone(),
+                _ => "[]".into(),
+            })
+        };
+        let view = dir.path().join("view");
+        publish_once(&env(dir.path(), &lc), 1_000, &view).unwrap();
+        let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
+        let ui = crate::lctui::Ui::default();
+        let frame = crate::lctui::layout(&crate::lcview::view(&doc), &ui, width, 40);
+        let ansi = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
+        let lines: Vec<_> = frame
+            .lines
+            .iter()
+            .map(|l| ansi.replace_all(l, "").into_owned())
+            .collect();
+        lines.join("\n")
+    }
+
+    #[test_id(tlw4q7m)]
+    #[test]
+    fn a_filed_questions_line_on_the_pane_says_what_law_was_found_however_long_it_is() {
+        let long = format!("Grow the scratch disk {}?", "and then ".repeat(70));
+        let (ruled_title, ruled) = filed(&long, true);
+        let (none_title, none) = filed("Rename the zebra?", true);
+        let (failed_title, failed) = filed("Rename the zebra?", false);
+        for width in [163, 70] {
+            let p = pane(&ruled_title, &ruled, width);
+            assert!(p.contains(&format!("law: {FIRST_RULING}")), "{p}");
+            assert!(p.contains(SECOND_RULING) || p.contains("(+1 more)"), "{p}");
+            let p = pane(&none_title, &none, width);
+            assert!(p.contains("law: none found"), "{p}");
+            let p = pane(&failed_title, &failed, width);
+            assert!(p.contains("law: lookup failed"), "{p}");
+        }
+    }
+
+    #[test_id(tlw4r2d)]
+    #[test]
+    fn a_question_recording_no_lookup_claims_nothing_and_one_naming_rulings_in_its_title_shows_them(
+    ) {
+        let p = pane("Grow the disk?", &[], 163);
+        assert!(p.contains("Grow the disk?") && !p.contains("law:"), "{p}");
+        let p = pane("Grow the disk? — rulings found: law-a, law-b", &[], 163);
+        assert!(p.contains("law: law-a, law-b"), "{p}");
+        assert!(!p.contains("rulings found"), "{p}");
     }
 
     fn duty_json(id: &str, opened_at: i64, overdue: bool) -> String {

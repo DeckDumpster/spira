@@ -49,6 +49,7 @@ pub struct Fake {
     pub cockpit_snapshot: RefCell<Result<(), String>>,
     pub stray: RefCell<Vec<String>>,
     pub stdout: RefCell<Vec<String>>,
+    pub watches_held: RefCell<usize>,
     pub sccache_help: RefCell<Option<String>>,
     pub sccache_show_stats: RefCell<Option<String>>,
     pub sccache_dav_addr: RefCell<Option<String>>,
@@ -115,6 +116,7 @@ impl Default for Fake {
             scheduler_status: RefCell::new(None),
             stray: RefCell::new(Vec::new()),
             stdout: RefCell::new(Vec::new()),
+            watches_held: RefCell::new(0),
             sccache_help: RefCell::new(None),
             sccache_show_stats: RefCell::new(None),
             sccache_dav_addr: RefCell::new(None),
@@ -287,6 +289,9 @@ impl World for Fake {
     }
     fn sccache_show_stats(&self) -> Option<String> {
         self.sccache_show_stats.borrow().clone()
+    }
+    fn inotify_instances_held(&self) -> usize {
+        *self.watches_held.borrow()
     }
     fn git_daemon_base_paths(&self, _port: u16) -> Vec<String> {
         self.daemon_bases.borrow().clone()
@@ -594,6 +599,7 @@ fn rust_repo(f: &Fake, name: &str, checkout_ref: &str, gate: DefinitionAnswer) {
     f.cargo_dirs
         .borrow_mut()
         .push((PathBuf::from(format!("r/{name}")), checkout_ref.into()));
+    f.dirs.borrow_mut().push(PathBuf::from(format!("r/{name}")));
     f.gate_defs.borrow_mut().insert(name.into(), Ok(gate));
 }
 
@@ -657,7 +663,7 @@ fn gate_compile_check_testenv_build_tier_is_ok() {
 
 #[test_id(ti4emoq)]
 #[test]
-fn gate_compile_check_testenv_without_build_tier_fails() {
+fn gate_compile_check_testenv_without_build_tier_is_ok() {
     let f = Fake::default();
     rust_repo(
         &f,
@@ -666,12 +672,7 @@ fn gate_compile_check_testenv_without_build_tier_fails() {
         answer("queue.local", DefinitionSource::Testenv, "testenv x", false),
     );
     let out = check_gate_compile_check(&f);
-    assert_eq!(out[0].level, Level::Fail);
-    assert!(
-        out[0].msg.contains("declares no build tier"),
-        "{}",
-        out[0].msg
-    );
+    assert_eq!(out[0].level, Level::Ok, "{}", out[0].msg);
 }
 
 #[test_id(t3h90da)]
@@ -829,7 +830,26 @@ fn gate_compile_check_unresolved_gate_fails() {
         .detail
         .as_deref()
         .unwrap_or("")
-        .contains("<unresolved: no gate.steps>"));
+        .contains("no gate.steps"));
+}
+
+#[test_id(tqlqipj)]
+#[test]
+fn a_gate_finding_is_fatal_for_the_home_repository_and_a_warning_for_any_other() {
+    let f = Fake::default();
+    f.set("SPIRA_HOME_REPO", "harness");
+    for name in ["harness", "product"] {
+        rust_repo(
+            &f,
+            name,
+            "local/main",
+            answer("queue.local", DefinitionSource::Column, "", false),
+        );
+    }
+    assert_eq!(
+        levels(&check_gate_compile_check(&f)),
+        vec![Level::Fail, Level::Warn]
+    );
 }
 
 // ============================================================================ store
@@ -1490,6 +1510,11 @@ fn disk_placement_fails_a_volume_path_on_root_while_the_graphroot_is_elsewhere()
     );
 }
 
+/// A directory no test's scratch shares a device with.
+fn another_device() -> &'static Path {
+    Path::new(system_paths::DEV)
+}
+
 #[test_id(ts3up4x)]
 #[test]
 fn judge_placement_follows_a_symlink_to_where_it_lands() {
@@ -1513,7 +1538,7 @@ fn judge_placement_follows_a_symlink_to_where_it_lands() {
         other => panic!("same device as the passed root must be on root: {other:?}"),
     }
     assert_eq!(
-        crate::real::judge_placement(&link, Path::new(system_paths::PROC), ""),
+        crate::real::judge_placement(&link, another_device(), ""),
         Elsewhere
     );
     assert!(matches!(
@@ -1719,10 +1744,7 @@ fn same_device_follows_a_symlink_and_reports_unstatable_as_none() {
     std::os::unix::fs::symlink(&file, &link).unwrap();
     assert_eq!(same_device(&file, d.path()), Some(true));
     assert_eq!(same_device(&link, d.path()), Some(true));
-    assert_eq!(
-        same_device(&file, Path::new(system_paths::PROC)),
-        Some(false)
-    );
+    assert_eq!(same_device(&file, another_device()), Some(false));
     assert_eq!(same_device(&d.path().join("missing"), d.path()), None);
 }
 
@@ -2077,6 +2099,7 @@ fn a_retired_mail_client_key_still_set_is_never_checked() {
 }
 
 #[test_id(tj1fldf)]
+#[cfg(target_os = "linux")]
 #[test]
 fn operator_channel_missing_inotify_fails_when_operated() {
     let f = Fake::default();
@@ -2087,6 +2110,7 @@ fn operator_channel_missing_inotify_fails_when_operated() {
 }
 
 #[test_id(t6vmao1)]
+#[cfg(target_os = "linux")]
 #[test]
 fn operator_channel_missing_inotify_warns_when_not_operated() {
     let f = Fake::default();
@@ -2095,6 +2119,48 @@ fn operator_channel_missing_inotify_warns_when_not_operated() {
     assert!(out
         .iter()
         .any(|l| l.level == Level::Warn && l.msg.contains("inotifywait")));
+}
+
+// ============================================================================ file watches
+
+#[cfg(target_os = "linux")]
+#[test_id(tnk63ei)]
+#[test]
+fn file_watches_warn_only_when_a_test_run_would_not_fit_in_what_is_left() {
+    let f = Fake::default();
+    let limit = 200;
+    f.contents.borrow_mut().insert(
+        system_paths::INOTIFY_MAX_USER_INSTANCES.into(),
+        format!("{limit}\n"),
+    );
+    *f.watches_held.borrow_mut() = limit - TEST_RUN_WATCHES;
+    let fits = check_file_watches(&f);
+    assert_eq!(levels(&fits), vec![Level::Ok]);
+    assert!(fits[0].msg.starts_with("112 of 200 "), "{}", fits[0].msg);
+
+    *f.watches_held.borrow_mut() += 1;
+    let short = check_file_watches(&f);
+    assert_eq!(levels(&short), vec![Level::Warn]);
+    let detail = short[0].detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("fs.inotify.max_user_instances=1024 | sudo tee"),
+        "{detail}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test_id(tk0g9do)]
+#[test]
+fn an_unreadable_watch_limit_is_said_not_counted_as_room() {
+    let f = Fake::default();
+    let out = check_file_watches(&f);
+    assert_eq!(levels(&out), vec![Level::Warn]);
+    run(&f);
+    let report = f.stdout.borrow().join("\n");
+    assert!(
+        report.contains("file watches\n  warn  cannot tell fs.inotify.max_user_instances"),
+        "{report}"
+    );
 }
 
 // ============================================================================ concierge singleton
@@ -2251,6 +2317,27 @@ fn prod_checkout_probe_failure_fails() {
     f.set("SPIRA_RELEASES", "fixture/releases");
     *f.unit_execs.borrow_mut() = Err("Failed to connect to bus".into());
     assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Fail]);
+}
+
+#[test_id(t6lse9t)]
+#[test]
+fn identity_pages_fail_when_two_repositories_are_registered_and_no_page_can_be_read() {
+    let f = Fake::default();
+    *f.repo_names.borrow_mut() = vec!["a".into()];
+    assert_eq!(levels(&check_identity_pages(&f)), vec![Level::Ok]);
+    *f.repo_names.borrow_mut() = vec!["a".into(), "b".into()];
+    f.set("SPIRA_WIKI", "w");
+    let unset = check_identity_pages(&f);
+    assert_eq!(levels(&unset), vec![Level::Fail]);
+    assert!(
+        unset[0].msg.contains("SPIRA_IDENTITY_PROJECTS"),
+        "{}",
+        unset[0].msg
+    );
+    f.set("SPIRA_IDENTITY_PROJECTS", "projects");
+    assert_eq!(levels(&check_identity_pages(&f)), vec![Level::Fail]);
+    f.dirs.borrow_mut().push("w/projects".into());
+    assert_eq!(levels(&check_identity_pages(&f)), vec![Level::Ok]);
 }
 
 #[test_id(tzd96f1)]

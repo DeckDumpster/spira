@@ -75,7 +75,10 @@ pub fn observe(e: &Ports, input: &str) -> Result<String, String> {
                 f.read_at_ms = req.now_ms;
                 snap.repos.insert(name.clone(), f);
             }
-            Err(err) => failed.push(format!("{name}: {err}")),
+            Err(err) => {
+                eprintln!("{OBSERVE}: no item of {name} can be screened: {err}");
+                failed.push(format!("{name}: {err}"));
+            }
         }
     }
     if !repos.is_empty() && snap.repos.is_empty() {

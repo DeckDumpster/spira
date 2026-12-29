@@ -9,7 +9,7 @@
 use crate::alert_drill::Client;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -64,6 +64,9 @@ fn in_own_scope(args: &[&str]) -> std::process::Command {
 
 /// Err is why nothing here can leave the run's unit.
 fn user_manager() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        return Err("a Mac has no scopes".into());
+    }
     let out = in_own_scope(&["true"])
         .output()
         .map_err(|e| format!("systemd-run: {e}"))?;
@@ -98,16 +101,10 @@ fn lock(file: &File, operation: libc::c_int, within: Duration) -> Result<(), Str
 
 /// The run's process, held so that its end is an event; `None` when it has already ended.
 fn process(pid: u32) -> Result<Option<OwnedFd>, String> {
-    // SAFETY: pidfd_open takes no pointer; the descriptor it returns is owned below.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    if fd >= 0 {
-        // SAFETY: a new descriptor nothing else owns.
-        return Ok(Some(unsafe { OwnedFd::from_raw_fd(fd as i32) }));
-    }
-    let e = std::io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::ESRCH) => Ok(None),
-        _ => Err(format!("pidfd_open {pid}: {e}")),
+    match spira_provider_sdk::host::exit_fd(pid) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        Err(e) => Err(format!("cannot watch process {pid}: {e}")),
     }
 }
 
@@ -315,7 +312,7 @@ fn start(dir: &Path, secs: u64, command: &[String]) -> Result<i32, String> {
     // SAFETY: prctl is async-signal-safe and touches no memory of the parent.
     unsafe {
         c.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            spira_provider_sdk::host::die_with_parent();
             Ok(())
         })
     };

@@ -1,7 +1,6 @@
 //! sd_notify, sent only from the dispatch loop's own thread: a loop that hangs stops
 //! kicking, which is how systemd's watchdog sees a hang and not only a death. A send never blocks.
 
-use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -14,10 +13,7 @@ const WATCHDOG: &str = "WATCHDOG=1";
 
 fn destination(socket: Option<&str>) -> std::io::Result<Option<SocketAddr>> {
     match socket.filter(|s| !s.is_empty()) {
-        Some(s) => Ok(Some(match s.strip_prefix('@') {
-            Some(name) => SocketAddr::from_abstract_name(name.as_bytes())?,
-            None => SocketAddr::from_pathname(s)?,
-        })),
+        Some(s) => spira_provider_sdk::host::notify_address(s).map(Some),
         None => Ok(None),
     }
 }
@@ -185,11 +181,13 @@ mod tests {
         assert_eq!(a.as_pathname(), Some(Path::new("run/notify.sock")));
     }
 
+    #[cfg(target_os = "linux")]
     #[test_id(td1lfpc)]
     #[test]
     fn an_at_prefixed_destination_is_an_abstract_address() {
         let a = destination(Some("@notify")).unwrap().unwrap();
-        assert_eq!(a.as_abstract_name(), Some(&b"notify"[..]));
+        let name = std::os::linux::net::SocketAddrExt::as_abstract_name(&a);
+        assert_eq!(name, Some(&b"notify"[..]));
     }
 
     #[test_id(tlg3xsm)]

@@ -261,7 +261,10 @@ try:
         data = tomllib.load(f)
 except Exception:
     sys.exit(0)
+here = "macos" if sys.platform == "darwin" else sys.platform
 for c in data.get("compat", []):
+    if c.get("os", here) != here:
+        continue
     print(f"{c['name']}\t{c['alias']}")
 _COMPAT_PY
 )

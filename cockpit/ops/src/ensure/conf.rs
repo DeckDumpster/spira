@@ -190,33 +190,27 @@ impl Conf {
 mod tests {
     use super::*;
 
-    fn declares(script: &str, line: &str) -> bool {
-        script.lines().any(|l| l.trim() == line)
-    }
-
     // covers: UC-operator-launchers-12
     #[test_id(tglouh4)]
     #[test]
     fn the_names_shared_with_concierge_sh_are_the_ones_it_declares() {
-        assert!(
-            !declares(
-                "SCOPE_UNIT=\"another\"\n",
-                "SCOPE_UNIT=\"spira-concierge-session\""
-            ),
-            "the matcher must say no to a script that declares something else"
-        );
-        let script =
-            std::fs::read_to_string(testkit::manifest_dir().join("../../concierge.sh")).unwrap();
+        let source = |f: &str| {
+            let dir = testkit::manifest_dir().join("../../concierge/src");
+            std::fs::read_to_string(dir.join(f)).unwrap()
+        };
         let scope = SESSION_SCOPE.strip_suffix(".scope").unwrap();
-        for line in [
-            format!("SCOPE_UNIT=\"{scope}\""),
-            "SESSION=\"${CONCIERGE_SESSION:-concierge}\"".to_string(),
-            "SOCKET=\"${CONCIERGE_SOCKET:-concierge}\"".to_string(),
+        for (file, words) in [
+            ("scope.rs", format!("pub const UNIT: &str = \"{scope}\";")),
+            (
+                "main.rs",
+                "var_or(\"CONCIERGE_SESSION\", \"concierge\")".into(),
+            ),
+            (
+                "main.rs",
+                "var_or(\"CONCIERGE_SOCKET\", \"concierge\")".into(),
+            ),
         ] {
-            assert!(
-                declares(&script, &line),
-                "concierge.sh no longer declares {line}"
-            );
+            assert!(source(file).contains(&words), "{file} lacks {words}");
         }
     }
 }

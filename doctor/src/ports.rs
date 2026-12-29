@@ -107,6 +107,10 @@ pub trait World {
 
     // ---- operator channel ----
 
+    /// The inotify instances held by the processes this user can read, which the limit counts
+    /// together.
+    fn inotify_instances_held(&self) -> usize;
+
     // ---- concierge singleton ----
     /// `bash <concierge.sh> _stray-holders` -> PIDs, one per line, empty when none.
     fn concierge_stray_holders(&self, concierge_sh: &Path) -> Vec<String>;

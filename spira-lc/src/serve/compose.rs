@@ -57,6 +57,13 @@ pub(crate) const COMPONENTS: &[Component] = &[
         ],
     },
     Component {
+        name: "lease holder",
+        effects: &[
+            "extends the lease object at lease_url",
+            "writes what it would have refused to lease.log in the run directory",
+        ],
+    },
+    Component {
         name: "store bridge",
         effects: &[PUBLISHES_STATE, PUBLISHES_SESSIONS],
     },
@@ -132,6 +139,7 @@ pub(crate) struct Edges {
     pub run_dir: Result<PathBuf, String>,
     pub store: Option<StoreEdge>,
     pub off_box: Option<Result<OffBox, String>>,
+    pub lease: Option<crate::lease::served::Edge>,
     pub broker: Result<BrokerEdge, String>,
     pub clock: Arc<dyn Clock>,
     pub pace: Arc<dyn Pace>,
@@ -180,9 +188,11 @@ impl Edges {
             limits,
             deadlines,
             metrics_endpoint,
+            fdstore: record::FdStore::of_service(run_dir.as_deref().ok()),
             run_dir,
             store,
             off_box,
+            lease: crate::lease::served::Edge::from_process(),
             broker,
             tap: (
                 crate::control::topic_tap::FLUSH,
@@ -190,7 +200,6 @@ impl Edges {
             ),
             clock: Arc::new(WallClock),
             pace: Arc::new(Sleeps),
-            fdstore: record::FdStore::from_env(),
         })
     }
 }
@@ -323,6 +332,15 @@ pub(crate) fn compose(
         ),
     };
     mark("shipper");
+    if let Some(edge) = &edges.lease {
+        let installed = edges
+            .run_dir
+            .clone()
+            .and_then(|run| crate::lease::served::install(edge, &run, host, edges.pace.clone()));
+        if let Err(e) = installed {
+            eprintln!("spira-lc serve: the lease is not watched: {e}");
+        }
+    }
     if let Some(store) = &control {
         crate::control::bridge::serve(
             store,

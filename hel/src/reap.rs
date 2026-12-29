@@ -22,7 +22,9 @@
 //! bd status witness), and the base through an explicit `base`/`remote` parameter the caller
 //! resolves however it already does.
 
-use spira_config::bounded::Counted as _;
+use spira_config::bounded::{bounded_for, Counted as _};
+use spira_config::scratch_tree;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -67,7 +69,7 @@ pub fn spira_caller() -> Option<String> {
         if pid == 1 {
             break;
         }
-        let Ok(raw) = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)) else {
+        let Ok(raw) = spira_config::proc_table::cmdline(pid) else {
             break;
         };
         let cmd: Vec<String> = raw
@@ -89,20 +91,10 @@ pub fn spira_caller() -> Option<String> {
         if let Some(name) = first {
             out.push(name);
         }
-        let Ok(stat) = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)) else {
+        let Some(seen) = spira_config::proc_table::info(pid) else {
             break;
         };
-        let Some(ppid) = stat
-            .rsplit(')')
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
-            break;
-        };
-        pid = ppid;
+        pid = seen.parent;
     }
     if out.is_empty() {
         None
@@ -171,10 +163,7 @@ pub fn worktree_of(repo: &Path, br: &str) -> Option<PathBuf> {
 }
 
 fn pid_alive(pid: &str) -> bool {
-    let pid = pid.trim();
-    !pid.is_empty()
-        && pid.chars().all(|c| c.is_ascii_digit())
-        && Path::new(&format!("{}/{pid}", system_paths::PROC)).is_dir()
+    spira_config::proc_table::exists_named(pid.trim())
 }
 
 /// lib.sh `hold_alive <pidfile>`: 0 if the recorded pid is a live process. Unlike
@@ -609,6 +598,7 @@ pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
     let Some(common) = g.git_common_dir() else {
         return true;
     };
+    clear_session_leftovers(reaplog_path, repo, &common);
 
     let prunable_path = |name: &str| -> Option<PathBuf> {
         let gd =
@@ -657,6 +647,55 @@ pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
     }
     g.worktree_prune();
     true
+}
+
+/// Locked registrations a killed `worktree add` left under a finished session's scratch, which
+/// prune skips. Reads files only until it finds one.
+fn clear_session_leftovers(reaplog_path: &Path, repo: &Path, common: &Path) {
+    let Ok(admins) = std::fs::read_dir(common.join("worktrees")) else {
+        return;
+    };
+    let mut git = |args: &[&OsStr]| {
+        let mut c = bounded_for("git", "0");
+        c.arg("-C").arg(repo).args(args).stdin(Stdio::null());
+        scratch_tree::answer(c.output())
+    };
+    for admin in admins.flatten().map(|e| e.path()) {
+        if !admin.join("locked").exists() {
+            continue;
+        }
+        let Ok(gitdir) = std::fs::read_to_string(admin.join("gitdir")) else {
+            continue;
+        };
+        let Some(tree) = Path::new(gitdir.trim()).parent() else {
+            continue;
+        };
+        if !left_by_finished_session(tree) {
+            continue;
+        }
+        let name = tree.display().to_string();
+        match scratch_tree::clear_broken(&mut git, tree) {
+            Ok(true) => reaplog(
+                reaplog_path,
+                "PRUNED",
+                &name,
+                "cleared what a killed git worktree add left in a finished session",
+            ),
+            Ok(false) => {}
+            Err(why) => reaplog(reaplog_path, "REFUSED", &name, &why),
+        }
+    }
+}
+
+/// Under a `session-tmp-<pid>` that is gone, or whose session is.
+fn left_by_finished_session(tree: &Path) -> bool {
+    tree.ancestors().any(|dir| {
+        dir.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(spira_config::SESSION_TMP_PREFIX))
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .is_some_and(|pid| !dir.is_dir() || !spira_config::proc_table::exists(pid))
+    })
 }
 
 /// The subjects of the commits of `br` whose patch is on no landing ref and no `spira/*`
@@ -1367,12 +1406,27 @@ pub fn reap_landed_branch(
     ReapOutcome::Done
 }
 
+#[cfg(not(target_os = "macos"))]
+fn cgroup_of(proc_root: &Path, pid: u32) -> String {
+    std::fs::read_to_string(proc_root.join(pid.to_string()).join("cgroup")).unwrap_or_default()
+}
+
+/// macOS has no such folder of its own, so one that is there was given.
+#[cfg(target_os = "macos")]
+fn cgroup_of(proc_root: &Path, pid: u32) -> String {
+    if proc_root.is_dir() {
+        let given = proc_root.join(pid.to_string()).join("cgroup");
+        return std::fs::read_to_string(given).unwrap_or_default();
+    }
+    runtime::units::cgroup_of(pid)
+}
+
 /// The dwarf units the given pids run under, from their cgroups, by either name
 /// (`runtime::units::is_dwarf_unit`).
 pub fn dwarf_units(proc_root: &Path, pids: &[u32]) -> Vec<String> {
     let mut units: Vec<String> = pids
         .iter()
-        .filter_map(|p| std::fs::read_to_string(proc_root.join(p.to_string()).join("cgroup")).ok())
+        .map(|p| cgroup_of(proc_root, *p))
         .flat_map(|t| {
             runtime::units::dwarf_units_in_cgroup(&t)
                 .into_iter()
@@ -1711,7 +1765,7 @@ mod tests {
 
         let run = tempdir();
         let mut child = Kill(Some(
-            Command::new(format!("{}/cat", system_paths::USR_BIN))
+            Command::new("cat")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1774,8 +1828,10 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
+        // A script that runs the tests is named ahead of them.
+        let by = spira_caller().unwrap_or(exe);
         assert!(
-            content.trim_end().ends_with(&format!("[by {exe}]")),
+            content.trim_end().ends_with(&format!("[by {by}]")),
             "{content}"
         );
     }
@@ -2094,6 +2150,28 @@ mod tests {
         )
         .is_ok());
         assert!(!Git(&repo).branch_exists("spira/sp-gone"));
+    }
+
+    #[test_id(tm4x8vn)]
+    #[test]
+    fn pruning_clears_a_killed_add_of_a_finished_session_and_keeps_a_live_ones() {
+        let run = tempdir();
+        let repo = fixture_repo(&run);
+        let live = run.join(format!("session-tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&live).unwrap();
+        let trees = [run.join("session-tmp-4294967294/gone"), live.join("busy")];
+        for tree in &trees {
+            let at = tree.to_str().unwrap();
+            testkit::git(&repo, &["worktree", "add", "-q", "--detach", at, "main"]);
+            let admin = repo.join(".git/worktrees").join(tree.file_name().unwrap());
+            std::fs::write(admin.join("locked"), "initializing").unwrap();
+            std::fs::remove_dir_all(tree).unwrap();
+        }
+
+        assert!(prune_worktrees(&run.join("reap.log"), &repo));
+
+        assert!(!repo.join(".git/worktrees/gone").exists());
+        assert!(repo.join(".git/worktrees/busy").exists());
     }
 
     // covers: UC-landed-audit-reaping-15

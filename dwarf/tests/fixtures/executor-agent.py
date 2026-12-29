@@ -10,7 +10,10 @@ def ask(argv):
     s = socket.socket(socket.AF_UNIX)
     s.connect(os.environ["SPIRA_LC_SOCKET"])
     s.sendall((json.dumps(argv) + "\n").encode())
-    s.shutdown(socket.SHUT_WR)
+    try:
+        s.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass  # A Mac refuses when the door has answered and closed already; the reply is there.
     return s.makefile().read()
 
 

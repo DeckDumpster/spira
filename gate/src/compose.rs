@@ -939,7 +939,7 @@ pub fn run_all(cmd: &str) -> String {
         return cmd.to_string();
     };
     let mark = |name: &str| {
-        format!("[ -z \"${{SPIRA_GATE_STEPS:-}}\" ] || printf '%s\\t%(%s)T\\n' '{name}' -1 >>\"$SPIRA_GATE_STEPS\"\n")
+        format!("[ -z \"${{SPIRA_GATE_STEPS:-}}\" ] || printf '%s\\t%s\\n' '{name}' \"$(date +%s)\" >>\"$SPIRA_GATE_STEPS\"\n")
     };
     let mut s = String::from("_g_rc=0; _g_hard=0\n");
     for st in &steps {

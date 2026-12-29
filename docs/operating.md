@@ -147,8 +147,8 @@ the issue; once it has its cover sheet it is an ordinary item, and landing it co
 
 A filing `--for builder` enters through Skuld's queue and gets its cover sheet first: what was expected, what
 "done" means, limits, what it waits for and a priority, added to the same item above the request, which is never
-rewritten. Skuld can instead ask a question or retire the request. Replacing or appending to the body of a
-builder item that is still waiting sends it back to Skuld.
+rewritten. Skuld can instead ask a question or retire the request. Nothing added after a ready sheet sends the
+item back to Skuld: the next builder reads it.
 
 Three more flags shape a work bead. `--parent <id>` files it under a parent bead. `--stack-after <id>` says it
 builds on another bead's unlanded work. `--target "<metric> <op> <value>"` writes a `Target:` line into the
@@ -207,7 +207,7 @@ whose verification command passes. An ask that stops applying for any other reas
 | Hold every item that arrives | `world hold-incoming --why T [--review-by ISO] [--owner O]` | Each item born or promoted from then on carries a manual hold; rounds and running work carry on. Let one through with `spira-lc unhold <id> manual`. |
 | Stop holding arrivals | `world release-incoming` | Turns that off and lifts the holds it placed that still stand; prints each id lifted or left. |
 | Hold one repository's rounds | `batcher pause-set --repo R --by operator --reason T` | `pause-lift` resumes, `pause-show` prints. A `--by` other than `concierge` or `operator` is refused. |
-| Cut again a round that ended unjudged | `batcher recut --repo R --batch ID --by operator --reason "<what changed>"` | Allows one cut. `ID` is the latest round named by `alarm/round-unjudged:R`. |
+| Cut again a round that ended without landing | `batcher recut --repo R --batch ID --by operator --reason "<what changed>"` | One cut of that round's members and no others, or a refusal saying why. For an unjudged round, `ID` is the latest one `alarm/round-unjudged:R` names. |
 | Suspend one unit or condition | `ctrl suspend <subject> --reason <text> --owner <bead> [--until YYYY-MM-DD]` | Repair tasks leave the subject alone. `ctrl resume <subject>` ends it; `ctrl list` prints all; `ctrl divergence` shows where the record and the units disagree. |
 | Change the dwarf limits | `dwarves set <n>`, `dwarves unset`, `dwarves pool <n>` | Sets the fleet ceiling (`spira.max_live_dwarves`) or the task pool (`spira.max_dwarves`). |
 | Pause for an account outage | `capacity.sh pause <seconds>`, `capacity.sh resume` | `capacity.sh status` says whether a pause is in force. |
@@ -495,7 +495,7 @@ independent fold of the audited writes.
 starts it again.
 
 **Planning store.** `lc-backup.sh run` uploads each database's new table files and a manifest (the unit
-`lc-backup.timer` runs it twice a day). `lc-backup.sh age` exits 0 while every database's newest good
+`lc-backup.timer` runs it every five minutes). `lc-backup.sh age` exits 0 while every database's newest good
 backup is within `spira.lc_backup_max_age`. `lc-backup.sh drill` runs once a week
 (`lc-backup-drill.timer`). It restores both stores with the two restore commands below, over the local
 copies laid out as the destination is, then compares each database's row counts with the live store's.
@@ -504,6 +504,10 @@ defers.
 
 `run` and `drill` end by pushing each store's last good backup and last passed drill (`0` for none) to
 the metrics store, where Grafana pages when either is stale or has never been told.
+
+The scheduler uploads what the control store's server stages, and a halt holds that too. On a halted
+installation, `spira-lc admin-ship-drain` uploads what is staged; run it and `lc-backup.sh run`, with
+the upload credential in the environment, before another machine takes over.
 
 The upload credential can only add objects. Nothing in the harness reads, lists or deletes the
 destination, so you download a backup under your own identity, then restore the local copy. A `file://`
@@ -590,6 +594,8 @@ It refuses a file the manifest names and the download lacks, naming it, and a `<
 3. Put it in place with the database server stopped. `dolt-beads.service` refuses a manual stop; the
 comment in the unit says how to allow one. Move the old `<db>` out of the data directory
 (`spira.dolt_data`), move `<dir>/<db>` into it, restore that refusal and start the server. With
+the server up again, move `<run>/statutes` and `<run>/memories-cache.json` aside: they are copies of the old
+store that readers ask first, and each is made again from the new one. With
 `spira.dolt_durable` set, the start keeps a database already in the data directory, and `store-persist`
 copies it to the durable directory on a later pass.
 
@@ -611,6 +617,26 @@ To restore from there, stop every writer of the registry, copy the newest object
 `spira.test_registry_path` names, remove any `-wal` and `-shm` files beside it, and start the writers.
 
 No destination, an unreadable stamp and an age past the limit are all reported as failures, never skipped.
+
+## The active-installation lease
+
+With `spira.lease_url` set, one object in S3 says which installation is active. `lc-serve` extends it every
+minute while this installation holds it, and for now **only watches**: it refuses nothing, and writes to
+`lease.log` in the run directory each change to work and each change outside that it would have refused.
+Empty, the default, means there is no lease.
+
+- `spira.lease_url` is `s3://<bucket>/<key>`, naming the one object: `lease/active.json` in the backup bucket,
+  outside the backups' prefixes. No lifecycle rule may expire it.
+- `spira.lease_key_file` is a file of `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_DEFAULT_REGION`
+  lines, mode 0600. It is not the backup's upload key. It needs `s3:GetObject` and `s3:PutObject` on that one
+  object, and nothing else. Without `s3:ListBucket`, S3 answers 403 for a missing object as for a bad key.
+- Restart `lc-serve` after changing either.
+
+The first time, and whenever the object is missing or damaged, `spira-lc lease acquire --force --why <why>`
+creates it. `lease show` says who holds it and `lease check` asks S3 whether this installation still does.
+To hand over: `world stop --all`, `lc-backup.sh run`, `spira-lc admin-ship-drain`, `spira-lc lease release`,
+which refuses until both backups are complete; then `spira-lc lease acquire` on the other machine. A lease
+nobody released can be taken 10 minutes after its last extension.
 
 ## Files to read first
 

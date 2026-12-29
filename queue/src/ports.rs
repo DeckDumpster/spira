@@ -221,7 +221,8 @@ pub trait Git {
     /// `for-each-ref --format='%(refname:short) %(objectname)' <prefix>*`.
     fn branches(&self, repo: &Path, prefix: &str) -> Vec<(String, String)>;
     fn worktree_prune(&self, repo: &Path);
-    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> bool;
+    /// `Err` is git's own words.
+    fn worktree_add_detached(&self, repo: &Path, path: &Path, sha: &str) -> Result<(), String>;
     fn worktree_remove(&self, repo: &Path, path: &Path);
     /// Puts `wt` at `sha` in place (`reset --hard` + `clean -fd`), adding it only when it has
     /// no `.git`; `Err` is git's own stderr, last lines.
@@ -489,7 +490,7 @@ pub trait Scripts {
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool;
     /// Stops those scopes and waits for each to exit, leaving the legs that drive the round.
     fn stop_pass_scopes(&self, repo: &str, batch: &str) -> Result<Vec<String>, String>;
-    /// A user unit's `ActiveState` (`systemctl --user show -p ActiveState --value`); empty when unreadable.
+    /// A user unit's `ActiveState` (`systemctl --user show -p ActiveState --value`); `unknown` when unreadable.
     fn unit_active_state(&self, unit: &str) -> String;
     /// `round-vm run <tree> --results-dir <results> --base <base> --round-batch <batch> --round-repo <repo>` under `timeout <wall_secs>`: the full
     /// corpus of `tree` on the round VM. Exit 0/1 ran (the results say which suites are red);

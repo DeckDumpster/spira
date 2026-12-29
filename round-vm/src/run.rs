@@ -522,6 +522,16 @@ sccache_end() {
 /// What the round runs to start and stop its cache server.
 pub const SCCACHE_SERVER_FNS: &str = sccache_server_fn!();
 
+/// The system's folders on a round's `PATH`. A Mac's own lack `timeout`, `flock` and `setsid`, so
+/// there the pinned folder the script was started with, the one holding `setsid`, comes first.
+macro_rules! system_path {
+    () => {
+        r#"system_path="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+if [ "$(uname)" = Darwin ] && setsid_at="$(command -v setsid)"; then system_path="${setsid_at%/*}:$system_path"; fi
+"#
+    };
+}
+
 /// The container client a pass starts its containers with, on the backend the host sent (`$27`, `$28`):
 /// a round VM's is always Podman. An unusable backend is a fault with no verdict, never an absent image.
 macro_rules! container_client_fn {
@@ -595,7 +605,9 @@ pub const FOREIGN_SCRIPT: &str = concat!(
 host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-" ctr_backend="${27}" ctr_endpoint="${28:-}" ctr_fit_secs="${30}"
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export pids_limit
-export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+"#,
+    system_path!(),
+    r#"export PATH="$system_path"
 rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list
 "#,
     round_copy_fn!(),
@@ -722,6 +734,7 @@ macro_rules! unit_env_words {
         concat!(r#"env -i RUST_TEST_THREADS="#, spira_config::run_test_threads_literal!(), r#" CARGO_BUILD_JOBS="$(nproc)" HOME="$HOME" PATH="$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
         CARGO_HOME="$CARGO_HOME" RUSTC_WRAPPER="${RUSTC_WRAPPER:-}" SCCACHE_IGNORE_SERVER_IO_ERROR=1 SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-}" \
         SCCACHE_WEBDAV_ENDPOINT="${SCCACHE_WEBDAV_ENDPOINT:-}" SCCACHE_WEBDAV_KEY_PREFIX="${SCCACHE_WEBDAV_KEY_PREFIX:-}" \
+        "#, spira_config::base_dirs_words!("$PWD", "${CARGO_TARGET_DIR:-$PWD/target}"), r#" \
         ${SPIRA_TEST_DOCKER_HOST:+SPIRA_TEST_DOCKER_HOST="$SPIRA_TEST_DOCKER_HOST"} \
         ${SPIRA_TEST_DOCKER_BIN:+SPIRA_TEST_DOCKER_BIN="$SPIRA_TEST_DOCKER_BIN"} \
         ${ROUND_TEST_DOCKER_LOCKED:+ROUND_TEST_DOCKER_LOCKED="$ROUND_TEST_DOCKER_LOCKED"} \
@@ -910,6 +923,7 @@ macro_rules! round_script {
     r#"set -Eeuo pipefail
 unset SPIRA_HOME
 "#,
+    system_path!(),
     pass_home_export!(),
     r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
@@ -965,7 +979,7 @@ drop_probe_fixture() {
 setup_unbuilt() {
     printf 'phase=%s\n' "$1" > ~/round-unbuilt || return 1
     printf '%s' "$deny_list" > ~/round-deny-list || return 1
-    printf 'export PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\nexport SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$HOME/spira-env/bin:${CARGO_HOME:-}/bin:$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" "$HOME/round-deny-list" "$members" > "$HOME/round-launcher.env"
+    printf 'export PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\nexport SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$HOME/spira-env/bin:${CARGO_HOME:-}/bin:$HOME/.cargo/bin:$system_path" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" "$HOME/round-deny-list" "$members" > "$HOME/round-launcher.env"
 }
 round_exit() {
     local rc=$? dir="$HOME/round-work/.runtime/spira/batch-results" i
@@ -997,7 +1011,7 @@ case "$testenv_network" in default|offline) ;; *) echo "round-vm: the host sent 
 case "$testenv_fixture_security" in '["'*'"]') ;; *) echo "round-vm: the host sent no testenv fixture security profile ('$testenv_fixture_security'); a round never takes it from the tree" >&2; exit 2 ;; esac
 case "$tailscale" in true|false) ;; *) echo "round-vm: the host sent no tailscale setting ('$tailscale'); a round never takes it from the tree" >&2; exit 2 ;; esac
 t_start=$(date +%s)
-export PATH="${cache_home:-$HOME/.cargo}/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="${cache_home:-$HOME/.cargo}/bin:$system_path"
 if ! command -v cargo >/dev/null 2>&1; then
     echo "round-vm: cargo not found on PATH ($PATH) — the template is missing a Rust toolchain" >&2
     exit 127
@@ -1109,7 +1123,7 @@ if ! build_env; then
     fi
 fi
 env_path="$(readlink -f "$HOME/spira-env")"
-export PATH="$HOME/spira-env/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="$HOME/spira-env/bin:$HOME/.cargo/bin:$system_path"
 echo "round-vm: spira-env $env_path ($(dolt version | head -n1))" >&2
 # sp-xjnzl-2: warm conf.sh's own generated fragment (conf.d.keys.generated.sh —
 # gitignored, never present after a fresh clone) ONCE,
@@ -1180,7 +1194,7 @@ fi
 command -v bwrap >/dev/null || { echo "round-vm: installing bubblewrap (the image has none)" >&2; DEBIAN_FRONTEND=noninteractive apt-get update -qq >&2 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >&2; }
 "#,
     $vm_only,
-    r#"export PATH="$CARGO_HOME/bin:$HOME/spira-env/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+    r#"export PATH="$CARGO_HOME/bin:$HOME/spira-env/bin:$HOME/.cargo/bin:$system_path"
 rustc_id="$(rustc -vV | sed -n 's/^\(release\|commit-hash\): //p' | tr '\n' ' ')"
 echo "round-vm: round rustc $rustc_id" >&2
 if [ -d ~/round-work/target ] && [ "$(cat ~/round-work/target/.rustc-id 2>/dev/null)" != "$rustc_id" ]; then
@@ -1198,6 +1212,9 @@ export SCCACHE_IGNORE_SERVER_IO_ERROR=1
 export SCCACHE_WEBDAV_ENDPOINT="http://${host_addr}:9431"
 export SCCACHE_WEBDAV_KEY_PREFIX="/"
 export SCCACHE_ERROR_LOG="$HOME/sccache-error.log"
+export "#,
+    spira_config::base_dirs_words!("$HOME/round-work", "$HOME/round-work/target"),
+    r#"
 sccache_mode="with sccache"
 if ! sccache_begin; then
     echo "round-vm: sccache server would not start; building WITHOUT sccache (cold, slower)" >&2
@@ -1239,19 +1256,25 @@ unit_bins() {
 }
 # Cargo rewrites a lost dep-info only on a relink, and testkit cannot judge a binary's age without it.
 drop_unit_binaries_without_dep_info() {
-    local f n=0
-    for f in "$HOME/round-work/target/unittest/deps"/*; do
-        [[ -f $f && -x $f && ${f##*/} =~ -[0-9a-f]{16}$ && ! -e $f.d ]] || continue
+    local f n=0 t="$HOME/round-work/target/unittest"
+    for f in "$t"/deps/* "$t"/build/*/*/out/*; do
+        [[ -f $f && -x $f && ! -e $f.d ]] || continue
+        case "$f" in
+            "$t"/deps/*) [[ ${f##*/} =~ -[0-9a-f]{16}$ ]] || continue ;;
+            # Cargo from 1.100: build/<package>/<hash>/out; a build script's run has no dep-* file.
+            *) [[ ${f##*/} != *.* ]] && compgen -G "${f%/out/*}/fingerprint/dep-*" > /dev/null || continue ;;
+        esac
         rm -f "$f" && n=$((n + 1))
     done
     [ "$n" -eq 0 ] || echo "round-vm: removed ${n} unit-build binaries without dep-info; cargo relinks them" >&2
 }
-# Cargo never deletes a superseded artifact, so deps grows by a generation a round. Keep the files
+# Cargo never deletes a superseded artifact, so the profile grows by a generation a round. Keep the files
 # the build just reported, anything hard-linked to one (a binary is named by its uplifted link,
 # which carries no hash) and the siblings (.d, .rmeta) of every hash so kept; a failed or empty
 # report deletes nothing.
 prune_superseded_unit() {
-    local d="$HOME/round-work/target/unittest/deps" rep="$HOME/round-unit-artifacts.json"
+    local t="$HOME/round-work/target/unittest" rep="$HOME/round-unit-artifacts.json"
+    local d="$t/deps" u file held
     local -A keep_hash=() keep_ino=()
     local f ino size path base n=0 bytes=0 named=0
     if ! { unit_cargo --message-format=json && unit_bins --message-format=json; } > "$rep" 2>/dev/null; then
@@ -1267,20 +1290,32 @@ prune_superseded_unit() {
         if [[ $base =~ -([0-9a-f]{16})(\.|$) ]]; then keep_hash[${BASH_REMATCH[1]}]=1; fi
     done < <(grep -o '"\(filenames\|executable\)":\(\[[^]]*\]\|"[^"]*"\)' "$rep" | grep -o '"/[^"]*"' | tr -d '"')
     rm -f "$rep"
-    if [ "$named" -eq 0 ] || [ ! -d "$d" ]; then
+    if [ "$named" -eq 0 ]; then
         echo "round-vm: unit prune skipped: the build named no files" >&2
         return 0
     fi
     while read -r ino path; do
         [ -n "${keep_ino[$ino]:-}" ] || continue
         if [[ ${path##*/} =~ -([0-9a-f]{16})(\.|$) ]]; then keep_hash[${BASH_REMATCH[1]}]=1; fi
-    done < <(find "$d" -maxdepth 1 -type f -printf '%i %p\n')
+    done < <(find "$d" -maxdepth 1 -type f -printf '%i %p\n' 2>/dev/null)
     while read -r ino size path; do
         base="${path##*/}"
         [[ $base =~ -([0-9a-f]{16})(\.|$) ]] || continue
         [ -z "${keep_hash[${BASH_REMATCH[1]}]:-}" ] && [ -z "${keep_ino[$ino]:-}" ] || continue
         rm -f "$path" && { n=$((n + 1)); bytes=$((bytes + size)); }
-    done < <(find "$d" -maxdepth 1 -type f -printf '%i %s %p\n')
+    done < <(find "$d" -maxdepth 1 -type f -printf '%i %s %p\n' 2>/dev/null)
+    # A new-layout unit goes whole. Build scripts and their runs stay, as they do outside deps.
+    for u in "$t"/build/*/*; do
+        compgen -G "$u/fingerprint/dep-*" > /dev/null && ! compgen -G "$u/fingerprint/dep-build-script-*" > /dev/null || continue
+        [ -z "${keep_hash[${u##*/}]:-}" ] || continue
+        held=""
+        for file in "$u"/out/*; do
+            [ -e "$file" ] && [ -n "${keep_ino[$(stat -c %i "$file")]:-}" ] && held=1
+        done
+        [ -z "$held" ] || continue
+        file="$(find "$u/out" -type f -printf '%s\n' 2>/dev/null | awk '{ n++; b += $1 } END { print n + 0, b + 0 }')"
+        rm -rf "$u" && { n=$((n + ${file% *})); bytes=$((bytes + ${file#* })); }
+    done
     echo "round-vm: unit prune removed ${n} superseded files, ${bytes} bytes" >&2
 }
 write_unit_nextest_config() {
@@ -1345,7 +1380,8 @@ fi
 unit_stream() {
     local hz; hz="$(getconf CLK_TCK 2>/dev/null)" || hz=100
     awk -v total="$1" -v prog="$2" -v name="${3:-unit}" -v tick_lines="${4:-0}" -v hz="$hz" '
-        function clock() { if (tick_lines > 0) return int((NR - 1) / tick_lines); srand(); return srand() }
+        # Some awks seed srand() by the nanosecond, not the second.
+        function clock(   t) { if (tick_lines > 0) return int((NR - 1) / tick_lines); srand(); t = srand(); while (t >= 1e11) t /= 1000; return int(t) }
         function publish(force,   t) {
             if (!dirty) return
             t = clock()
@@ -1580,7 +1616,7 @@ prune_other_releases "$rel_sha"
 export SPIRA_RELEASE="$HOME/round-releases/$rel_sha"
 export SPIRA_HOME="$SPIRA_RELEASE/spira"
 export SPIRA_REPO="$HOME/round-work"
-export PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:$system_path"
 got="$(command -v spira-config || true)"
 if [ "$got" != "$SPIRA_RELEASE/bin/spira-config" ]; then
     echo "round-vm: spira-config resolves to ${got:-nothing}, not the staged release $SPIRA_RELEASE" >&2
@@ -6830,10 +6866,11 @@ mod tests {
                     "docker-rootless = []\n",
                 )
                 .unwrap();
-                testkit::write_exe(
+                testkit::write_exe_answering(
                     d.path().join("docker"),
                     &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\ncase \"$3\" in\nrun) echo '50000 100000' ;;\nps|images|volume) [ -e \"$HOME/unlisted\" ] && rm \"$HOME/unlisted\" && exit 1; cat \"$HOME/$3\" 2>/dev/null; exit 0 ;;\n*) echo '{options}' ;;\nesac\n"),
                 );
+                testkit::write_exe(d.path().join("busybox"), "#!/bin/bash\n");
                 for kind in ["ps", "images", "volume"] {
                     fs::write(d.path().join(kind), format!("others-{kind}\n")).unwrap();
                 }
@@ -6869,8 +6906,12 @@ mod tests {
                             .parent()
                             .unwrap(),
                     )
+                    .env("TMPDIR", d.path())
                     .env("HOME", d.path())
-                    .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+                    .env(
+                        "PATH",
+                        format!("{}:{}", d.path().display(), testkit::script_path()),
+                    )
                     .output()
                     .unwrap();
                 let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -6968,7 +7009,10 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+            .env(
+                "PATH",
+                format!("{}:{}", d.path().display(), testkit::script_path()),
+            )
             .output()
             .unwrap();
         let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -7123,7 +7167,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1));
@@ -7159,7 +7203,7 @@ mod tests {
             bin.join("cargo"),
             "#!/bin/sh\nprintf '%s,%s\\n' \"${RUST_TEST_THREADS:-}\" \"${CARGO_BUILD_JOBS:-}\"\n",
         );
-        let out = std::process::Command::new(system_paths::BIN_BASH)
+        let out = std::process::Command::new("bash")
             .args(["-c", &format!("{UNIT_ENV_FN}\nunit_env test")])
             .env_clear()
             .env("HOME", &home)
@@ -7265,7 +7309,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert!(
@@ -7319,7 +7363,7 @@ mod tests {
             .current_dir(d.path())
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&streamed.stderr);
@@ -7454,7 +7498,7 @@ mod tests {
             .current_dir(d.path())
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -7495,7 +7539,7 @@ mod tests {
             .current_dir(d.path())
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -7543,7 +7587,7 @@ mod tests {
                 .args(["-c", line.trim()])
                 .env_clear()
                 .env("HOME", d.path())
-                .env("PATH", system_paths::SYSTEM_PATH_MIN)
+                .env("PATH", testkit::script_path())
                 .output()
                 .unwrap();
             assert_eq!(
@@ -7567,7 +7611,7 @@ mod tests {
             .current_dir(d.path())
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         (
@@ -7880,7 +7924,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::LOGIN_PATH)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&deps)
@@ -7893,6 +7937,95 @@ mod tests {
 
     const H1: &str = "1111111111111111";
     const H2: &str = "2222222222222222";
+
+    #[test_id(tnl4q2e)]
+    #[test]
+    fn in_cargos_new_layout_a_superseded_unit_goes_whole_and_build_scripts_and_named_units_stay() {
+        let d = TempDir::new();
+        let t = d.path().join("round-work/target/unittest");
+        let put = |rel: String| {
+            let at = t.join(&rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, "0123456789").unwrap();
+        };
+        let (h3, h4, h5) = ("3333333333333333", "4444444444444444", "5555555555555555");
+        for (pkg, hash, print, out) in [
+            ("foo", H1, "dep-lib-foo", "libfoo-1.rlib"),
+            ("foo", H2, "dep-lib-foo", "libfoo-2.rlib"),
+            ("tool", h3, "dep-bin-tool", "tool"),
+            ("foo", h4, "dep-build-script-x", "build_script_build"),
+            ("foo", h5, "run-build-script-x", "generated"),
+        ] {
+            put(format!("build/{pkg}/{hash}/fingerprint/{print}"));
+            put(format!("build/{pkg}/{hash}/out/{out}"));
+        }
+        std::fs::hard_link(t.join(format!("build/tool/{h3}/out/tool")), t.join("tool")).unwrap();
+        let listing = format!(
+            "{{\"filenames\":[\"{t}/build/foo/{H2}/out/libfoo-2.rlib\"]}}\n{{\"executable\":\"{t}/tool\"}}\n",
+            t = t.display()
+        );
+        std::fs::write(d.path().join("stub.json"), listing).unwrap();
+        let script = format!("set -euo pipefail\nunit_cargo() {{ cat \"$HOME/stub.json\"; }}\nunit_bins() {{ :; }}\n{}\nprune_superseded_unit\n", script_fn("prune_superseded_unit"));
+        let out = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", testkit::script_path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let left = |pkg: &str, hash: &str| t.join(format!("build/{pkg}/{hash}")).exists();
+        assert_eq!(
+            [
+                left("foo", H1),
+                left("foo", H2),
+                left("tool", h3),
+                left("foo", h4),
+                left("foo", h5)
+            ],
+            [false, true, true, true, true]
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("removed 1 superseded files, 10 bytes"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test_id(tnl9d4m)]
+    #[test]
+    fn in_cargos_new_layout_only_a_compiles_program_without_dep_info_is_dropped() {
+        let d = TempDir::new();
+        let t = d.path().join("round-work/target/unittest/build/p");
+        let out = |hash: &str, print: &str, name: &str| {
+            let unit = t.join(hash);
+            std::fs::create_dir_all(unit.join("fingerprint")).unwrap();
+            std::fs::create_dir_all(unit.join("out")).unwrap();
+            std::fs::write(unit.join("fingerprint").join(print), "").unwrap();
+            testkit::write_exe(unit.join("out").join(name), "x");
+            unit.join("out").join(name)
+        };
+        let lost = out("1111111111111111", "dep-bin-tool", "tool");
+        let described = out("2222222222222222", "dep-test-lib-p", "p-2222222222222222");
+        std::fs::write(described.with_extension("d"), "").unwrap();
+        let scripted = out("3333333333333333", "run-build-script-x", "helper");
+        let script = format!(
+            "set -euo pipefail\n{}\ndrop_unit_binaries_without_dep_info\n",
+            script_fn("drop_unit_binaries_without_dep_info")
+        );
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", testkit::script_path())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(
+            [lost.exists(), described.exists(), scripted.exists()],
+            [false, true, true]
+        );
+    }
 
     #[test_id(t2bb5ga)]
     #[test]
@@ -7960,7 +8093,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::LOGIN_PATH)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert!(
@@ -8294,7 +8427,7 @@ mod tests {
             .env("HOME", d.path())
             .env(
                 "PATH",
-                format!("{}:{}", d.path().display(), system_paths::SYSTEM_PATH_MIN),
+                format!("{}:{}", d.path().display(), testkit::script_path()),
             )
             .output()
             .unwrap();
@@ -8391,7 +8524,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         (
@@ -8456,7 +8589,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -9537,7 +9670,7 @@ mod tests {
                 .args(["-c", &script, "bash", &cmd])
                 .env_clear()
                 .env("HOME", home.path())
-                .env("PATH", system_paths::USR_BIN)
+                .env("PATH", testkit::script_path())
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -9631,7 +9764,7 @@ mod tests {
                 .args(["-c", &script, "bash", &cmd])
                 .env_clear()
                 .env("HOME", home.path())
-                .env("PATH", system_paths::USR_BIN)
+                .env("PATH", testkit::script_path())
                 .output()
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stderr);
@@ -9913,7 +10046,7 @@ mod tests {
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -10127,7 +10260,7 @@ sleep() {{ :; }}
             .args(["-c", &script])
             .env_clear()
             .env("HOME", home.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         let calls = fs::read_to_string(home.path().join("calls"))
@@ -10936,7 +11069,7 @@ sleep() {{ :; }}
             ])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert!(
@@ -11215,7 +11348,9 @@ sleep() {{ :; }}
             check < clone,
             "cargo must be checked before the clone, not after it fails"
         );
-        let path_export = REMOTE_SCRIPT.find(r#"export PATH="${cache_home:-$HOME/.cargo}/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin""#).expect("puts cargo's install dirs on PATH");
+        let path_export = REMOTE_SCRIPT
+            .find(r#"export PATH="${cache_home:-$HOME/.cargo}/bin:$system_path""#)
+            .expect("puts cargo's install dirs on PATH");
         assert!(
             path_export < check,
             "PATH must be widened before the check that reads it"
@@ -11427,11 +11562,11 @@ sleep() {{ :; }}
             "set -euo pipefail\n{}\ncd \"$HOME/round-work\"\nstage_bins",
             script_fn("stage_bins")
         );
-        let out = std::process::Command::new(system_paths::BIN_BASH)
+        let out = std::process::Command::new("bash")
             .args(["-c", &script])
             .env_clear()
             .env("HOME", d.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -11676,26 +11811,10 @@ sleep() {{ :; }}
 
     /// Blocks until every `names` file is in `dir`, woken by the directory's own change events.
     fn wait_for_files(dir: &Path, names: &[&str]) {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         fs::create_dir_all(dir).unwrap();
-        // SAFETY: a fresh inotify descriptor owned by the OwnedFd; the path is NUL-terminated and owned by this frame.
-        let fd = unsafe { OwnedFd::from_raw_fd(libc::inotify_init1(libc::IN_CLOEXEC)) };
-        let path = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
-        assert!(
-            unsafe {
-                libc::inotify_add_watch(
-                    fd.as_raw_fd(),
-                    path.as_ptr(),
-                    libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE,
-                )
-            } >= 0
-        );
-        let mut events = [0u8; 4096];
-        while !names.iter().all(|f| dir.join(f).is_file()) {
-            // SAFETY: reads into a buffer this frame owns.
-            assert!(
-                unsafe { libc::read(fd.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) } > 0
-            );
+        for name in names {
+            let made = |p: &Path| p.is_file().then_some(());
+            testkit::await_file(&dir.join(name), std::time::Duration::from_secs(60), made);
         }
     }
 
@@ -12657,7 +12776,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let bin = home.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         testkit::write_exe(bin.join("tee"), "#!/bin/sh\necho \"thread 'main' panicked at src/uu/tee/src/tee.rs:188:21:\" >&2\nexit 101\n");
-        format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN)
+        format!("{}:{}", bin.display(), testkit::script_path())
     }
 
     fn bash(home: &TempDir, path: &str, script: &str) -> std::process::Output {
@@ -12707,7 +12826,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                     "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ncase \"$*\" in\n*inspect*) [ -e \"$HOME/removed\" ] || {{ echo id; exit 0; }}; echo 'No such container' >&2; exit 1 ;;\n*' rm '*) if {refuses}; then echo refused >&2; exit 1; fi; : > \"$HOME/removed\" ;;\nesac\n"
                 ),
             );
-            let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+            let path = format!("{}:{}", bin.path().display(), testkit::script_path());
             let fixed = "export PATH=\"";
             let at = from_start.find(fixed).unwrap();
             let end = at + from_start[at..].find('\n').unwrap();
@@ -12769,7 +12888,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             bin.path().join("docker"),
             "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = --cidfile ] && printf cut-id > \"$2\"; shift; done\n",
         );
-        let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+        let path = format!("{}:{}", bin.path().display(), testkit::script_path());
         // The entry's `timeout -k` answers as a cut one does; a cap of 0 has already passed.
         let script = format!(
             "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ if [ \"$1\" = -k ]; then shift 3; \"$@\"; return 124; fi; shift; \"$@\"; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint=unix:///d.sock\nset -- 1 2 3 4 5 6 7 8 0\nimage=img workdir=/work pids_limit=64 on_host=- entry=true cache=() deny=()\nctr_init\n{entry}",
@@ -12817,9 +12936,9 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     fn a_copier_whose_outputs_are_all_dead_reads_to_the_end_and_leaves_the_producers_status_alone()
     {
         let home = TempDir::new();
-        let script = format!("{ROUND_COPY_FN}\nhead -c 1000000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" >/dev/full\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
+        let script = format!("{ROUND_COPY_FN}\nhead -c 200000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" 1</dev/null\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
-        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        let out = bash(&home, &testkit::script_path(), &script);
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
             "0 0 0 0\n0 0\nalive\n",
@@ -12842,7 +12961,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             fs::write(home.path().join("round-script.log"), "").unwrap();
             let script = format!("set -Eeuo pipefail\ntrue &\nscript_err_copy=$! script_out_copy={out_copy}\nwait\n{head}trap round_exit EXIT\nexit 0\n");
             // law-a-unit-test-calls-no-binary: the script is the unit under test.
-            let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+            let out = bash(&home, &testkit::script_path(), &script);
             assert_eq!(out.status.code(), Some(0));
             let marker = fs::read_to_string(
                 home.path()
@@ -12863,7 +12982,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let home = TempDir::new();
         let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase() {{ :; }}\n{testenv}\ncap=60 suites=s.sh rdir=\"$HOME\"{}\nwait $!\nexit $?\n", &REMOTE_SCRIPT[from..to]);
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
-        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        let out = bash(&home, &testkit::script_path(), &script);
         let (stdout, stderr) = (
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
@@ -12891,7 +13010,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let home = TempDir::new();
         let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase_failed() {{ echo \"FAILED $1 $2\"; }}\n{testenv}\nonly=s.sh\n{}", &REMOTE_SCRIPT[from..to]);
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
-        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        let out = bash(&home, &testkit::script_path(), &script);
         assert_eq!(String::from_utf8_lossy(&out.stdout), "FAILED s.sh 3\n");
         let kept = fs::read_to_string(home.path().join("round-runner.out")).unwrap();
         assert_eq!(kept, "batch: running 1 suite(s)\nto-stderr\n");
@@ -12948,7 +13067,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .args(["-c", &script])
             .env_clear()
             .env("HOME", home.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .status()
             .unwrap();
         assert_eq!(st.code(), Some(1));
@@ -12976,7 +13095,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .args(["-c", &script])
             .env_clear()
             .env("HOME", home.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .status()
             .unwrap();
         assert_eq!(st.code(), Some(2));
@@ -13096,7 +13215,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .args(["-c", &script])
             .env_clear()
             .env("HOME", home.path())
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("PATH", testkit::script_path())
             .stderr(Stdio::null())
             .status()
             .unwrap();
@@ -14752,10 +14871,9 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
 
     fn holds_open(path: &Path) -> bool {
         let want = fs::canonicalize(path).unwrap();
-        fs::read_dir(format!("{}/fd", system_paths::PROC_SELF))
+        spira_config::proc_table::open_files(std::process::id())
             .unwrap()
-            .flatten()
-            .any(|e| fs::read_link(e.path()).is_ok_and(|t| t == want))
+            .contains(&want)
     }
 
     #[test_id(ta844fh)]

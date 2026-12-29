@@ -116,7 +116,8 @@ fn cached_file(cache: &Path, key: &str) -> PathBuf {
 /// The tree's flake dev shell; `Undeclared` (nothing spawned) when it has no `flake.nix`
 /// or its flake names no `devShells`: `print-dev-env` would otherwise fall back to a package's
 /// build environment, which is not a shell anyone declared.
-/// Cached at `<cache>/<cache_key>.json`.
+/// Cached at `<cache>/<cache_key>.json`. The call names the nix features it uses, so the machine's
+/// nix settings need not turn them on.
 pub fn shell_env(tree: &Path, nix_bin: &Path, cache: &Path) -> Result<DevShell, String> {
     let Ok(flake_nix) = std::fs::read(tree.join("flake.nix")) else {
         return Ok(DevShell::Undeclared);
@@ -131,6 +132,7 @@ pub fn shell_env(tree: &Path, nix_bin: &Path, cache: &Path) -> Result<DevShell, 
     }
     let cached = cached_file(cache, &key);
     let out = spira_config::bounded::bounded_for(nix_bin, "600")
+        .args(["--extra-experimental-features", "nix-command flakes"])
         .args(["print-dev-env", "--json"])
         .arg(tree)
         .output()
@@ -395,5 +397,24 @@ mod tests {
             matches!(shell_env(&dir, &nix, &cache), Ok(DevShell::Entered(e)) if e.path_dirs().len() == 3)
         );
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    }
+
+    #[test_id(tmtinf2)]
+    #[test]
+    fn a_nix_whose_settings_leave_flakes_off_still_enters() {
+        let dir = testkit::TempDir::new("repo-contract-flakes-off");
+        std::fs::write(dir.join("flake.nix"), "devShells").unwrap();
+        let json = dir.join("out.json");
+        std::fs::write(&json, FIXTURE).unwrap();
+        let body = format!(
+            r#"[ "$1" = --extra-experimental-features ] && [ "$2" = "nix-command flakes" ] || {{ echo disabled >&2; exit 1; }}
+cat {}"#,
+            json.display()
+        );
+        let nix = fake_nix(&dir, &body);
+        assert!(matches!(
+            shell_env(&dir, &nix, &dir.join("cache")),
+            Ok(DevShell::Entered(_))
+        ));
     }
 }
