@@ -4,7 +4,8 @@
 use crate::shell::shell;
 use crate::stuck::{esc, text};
 use axum::http::{header, HeaderMap, StatusCode};
-use mail::{maildir, message, sendmail};
+use cockpit_ops::reply::{answer_message, AskMail, ASK_MAILBOXES};
+use mail::{maildir, message, reconcile, sendmail};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ pub struct Answering<'a> {
     /// Loom's listen address: the login header is believed only from a loopback listener.
     pub addr: &'a str,
     pub mail_root: PathBuf,
+    /// The reply ledger, which says what became of a sent answer.
+    pub ledger: PathBuf,
     pub home: PathBuf,
     pub mute: bool,
     pub actor: &'a str,
@@ -91,24 +94,22 @@ pub struct Asked {
     pub said: Vec<Said>,
 }
 
-/// Where a question put to the operator is read from.
-const BOXES: [&str; 2] = ["operator", "concierge"];
-
 fn bare(id: &str) -> String {
     id.trim().trim_matches(['<', '>']).to_string()
 }
 
 /// Every question mail, by the ask it tracks.
 pub fn asked(mail_root: &std::path::Path) -> BTreeMap<String, Asked> {
-    let mut texts: Vec<String> = BOXES
+    let mut files: Vec<PathBuf> = ASK_MAILBOXES
         .iter()
         .flat_map(|mbox| ["new", "cur"].map(|sub| mail_root.join(mbox).join(sub)))
-        .flat_map(|dir| {
-            let mut files = maildir::sorted_entries(&dir);
-            files.sort_by_key(|f| maildir::mtime_secs(f));
-            files
-        })
-        .filter_map(|f| maildir::read_text(&f).ok())
+        .flat_map(|dir| maildir::sorted_entries(&dir))
+        .collect();
+    // Across the folders: a newer revision may still be unread while an older one has been read.
+    files.sort_by_key(|f| maildir::mtime_secs(f));
+    let mut texts: Vec<String> = files
+        .iter()
+        .filter_map(|f| maildir::read_text(f).ok())
         .collect();
     let head = |t: &str, name: &str| message::header_ci_before_blank(t, name);
     let mut out: BTreeMap<String, Asked> = BTreeMap::new();
@@ -153,18 +154,39 @@ pub fn asked(mail_root: &std::path::Path) -> BTreeMap<String, Asked> {
     out
 }
 
-fn reply_id(ask: &str) -> String {
-    format!("loom-{ask}@spira")
+fn reply_id(ask: &str, attempt: u32) -> String {
+    match attempt {
+        1 => format!("loom-{ask}"),
+        n => format!("loom-{ask}.{n}"),
+    }
 }
 
-/// The words Loom has already sent for `ask`, whether or not they are applied yet.
-pub fn sent(mail_root: &std::path::Path, ask: &str) -> Option<String> {
-    let path = sendmail::find_message_by_id(mail_root, &reply_id(ask))?;
-    Some(
-        maildir::read_text(&path)
-            .map(|t| sendmail::whole_body(&t))
-            .unwrap_or_default(),
-    )
+/// The newest answer Loom has sent for an ask.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sent {
+    pub attempt: u32,
+    pub words: String,
+    /// What the question held when it was sent.
+    pub released: Vec<String>,
+    /// Nothing more will be done with it: if the question is still open, it may be answered again.
+    pub spent: bool,
+    /// Each step of applying it that has failed, once per failure.
+    pub failed: Vec<String>,
+}
+
+pub fn sent(mail_root: &std::path::Path, ledger: &std::path::Path, ask: &str) -> Option<Sent> {
+    let find = |n| sendmail::find_message_by_id(mail_root, &format!("{}@spira", reply_id(ask, n)));
+    let attempt = (1..).take_while(|n| find(*n).is_some()).last()?;
+    let text = maildir::read_text(&find(attempt)?).unwrap_or_default();
+    let (spent, failed) = reconcile::progress(ledger, &format!("{}@spira", reply_id(ask, attempt)));
+    let released = message::header_ci_before_blank(&text, "x-spira-released");
+    Some(Sent {
+        attempt,
+        words: sendmail::whole_body(&text),
+        released: released.split_whitespace().map(str::to_string).collect(),
+        spent,
+        failed,
+    })
 }
 
 /// The number a line or a run of text opens with: `3.`, `3)`, `(3)` or `3:`, then a space.
@@ -315,13 +337,15 @@ pub enum Submitted {
     Failed(StatusCode, String),
 }
 
-/// Takes one posted answer to `ask` (a `show-ask` row) whose text is `description`. Every
+/// Takes one posted answer to `ask` (a `show-ask` row) whose text is `description` and which
+/// holds `held`. Every
 /// refusal returns before anything is written.
 pub fn submit(
     a: &Answering,
     headers: &HeaderMap,
     ask: &Value,
     description: &str,
+    held: &[String],
     form: &Fields,
 ) -> Submitted {
     if let Err(why) = may_answer(a, headers) {
@@ -331,9 +355,11 @@ pub fn submit(
     if text(&ask["state"]) != "OPEN" {
         return Submitted::Closed;
     }
-    if sent(&a.mail_root, &id).is_some() {
+    let before = sent(&a.mail_root, &a.ledger, &id);
+    if before.as_ref().is_some_and(|s| !s.spent) {
         return Submitted::Sent;
     }
+    let attempt = before.map_or(1, |s| s.attempt + 1);
     let Some(q) = asked(&a.mail_root).remove(&id) else {
         return Submitted::Failed(
             StatusCode::CONFLICT,
@@ -345,25 +371,22 @@ pub fn submit(
         Ok(Words::Unanswered(n)) => return Submitted::Unanswered(n),
         Err(why) => return Submitted::Failed(StatusCode::BAD_REQUEST, why),
     };
-    match deliver(a, &id, &q, &body) {
+    match deliver(a, &reply_id(&id, attempt), &q, held, &body) {
         Ok(()) => Submitted::Sent,
         Err(why) => Submitted::Failed(StatusCode::INTERNAL_SERVER_ERROR, why),
     }
 }
 
-fn deliver(a: &Answering, ask: &str, q: &Asked, body: &str) -> Result<(), String> {
-    let subject = q.subject.trim_start_matches("Re: ");
-    let mut raw = String::new();
-    for (name, value) in [
-        ("From", format!("{0} <{0}@spira>", a.actor)),
-        ("Subject", format!("Re: {subject}")),
-        ("X-Spira-Channel", CHANNEL.to_string()),
-        ("Message-ID", format!("<{}>", reply_id(ask))),
-        ("In-Reply-To", format!("<{}>", q.message_id)),
-    ] {
-        raw.push_str(&message::header(name, &value)?);
-    }
-    raw.push_str(&format!("\n{body}\n"));
+/// The reply the pane sends, saying also that it came from Loom and what it releases.
+fn deliver(a: &Answering, id: &str, q: &Asked, held: &[String], body: &str) -> Result<(), String> {
+    let ask = AskMail {
+        message_id: q.message_id.clone(),
+        subject: q.subject.clone(),
+        bead: String::new(),
+    };
+    let headers = message::header("X-Spira-Channel", CHANNEL)?
+        + &message::header("X-Spira-Released", &held.join(" "))?;
+    let raw = headers + &answer_message(&ask, body, id, a.actor);
     sendmail::sendmail(&a.home, &a.mail_root, a.mute, &raw).map(|_| ())
 }
 
@@ -487,7 +510,7 @@ pub struct Question<'a> {
     pub notes: &'a str,
     pub held: &'a [String],
     pub asked: Option<&'a Asked>,
-    pub sent: Option<&'a str>,
+    pub sent: Option<&'a Sent>,
     /// What he typed, kept in its fields.
     pub form: &'a Fields,
     pub outcome: Option<&'a Submitted>,
@@ -507,8 +530,14 @@ fn links(ids: &[String]) -> String {
 }
 
 fn answer_forms(q: &Question, default: &str) -> String {
+    // A spent answer's words come back into the field that can send them again.
+    let mut form = q.form.clone();
+    if let Some(spent) = q.sent.filter(|s| s.spent) {
+        form.entry("answer".into())
+            .or_insert_with(|| spent.words.clone());
+    }
     let action = format!("<form method=post action=\"/beads/{}/answer\">", esc(q.id));
-    let typed = |key: &str| esc(q.form.get(key).map_or("", String::as_str));
+    let typed = |key: &str| esc(form.get(key).map_or("", String::as_str));
     let mut b = String::new();
     if !default.is_empty() {
         b.push_str(&format!(
@@ -550,9 +579,17 @@ fn answer_forms(q: &Question, default: &str) -> String {
 }
 
 fn closed_section(q: &Question, state: &str) -> String {
-    let released = match q.held.is_empty() {
+    let mut held = q.sent.map_or_else(Vec::new, |s| s.released.clone());
+    held.extend(
+        q.held
+            .iter()
+            .filter(|h| !held.contains(h))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    let released = match held.is_empty() {
         true => "It held no item.".to_string(),
-        false => format!("Released {}", links(q.held)),
+        false => format!("Released {}", links(&held)),
     };
     format!(
         "<h2>Closed: {}</h2><p>by {} via {}</p><p>{}</p><p>{released}</p>",
@@ -586,6 +623,32 @@ fn said_section(q: &Question) -> String {
     b
 }
 
+/// An answer sent to a question that is still open: on its way, or spent without closing it.
+fn sent_section(sent: &Sent) -> String {
+    let mut steps = sent.failed.clone();
+    steps.sort();
+    steps.dedup();
+    let failed = match steps.is_empty() {
+        true => String::new(),
+        false => format!(
+            "<p class=\"err red\">Failed {} time(s) applying it, at: {}</p>",
+            sent.failed.len(),
+            esc(&steps.join(", "))
+        ),
+    };
+    let (head, then) = match sent.spent {
+        true => (
+            "Sent, but the question did not close",
+            "Send it again below.",
+        ),
+        false => ("Sent", "Waiting for the reply to close the question."),
+    };
+    format!(
+        "<h2>{head}</h2>{failed}<textarea readonly>{}</textarea><p class=dim>{then}</p>",
+        esc(&sent.words)
+    )
+}
+
 fn kept(form: &Fields) -> String {
     form.iter()
         .filter(|(k, v)| (*k == "answer" || k.starts_with("part")) && !v.is_empty())
@@ -610,16 +673,13 @@ pub fn render_question(q: &Question) -> String {
     if !open && !state.is_empty() {
         b.push_str(&closed_section(q, &state));
     }
-    if let Some(words) = q.sent.filter(|_| open) {
-        b.push_str(&format!(
-            "<h2>Sent</h2><p>{}</p><p class=dim>Waiting for the reply to close the question.</p>",
-            esc(words)
-        ));
+    if let Some(sent) = q.sent.filter(|_| open) {
+        b.push_str(&sent_section(sent));
     }
     b.push_str(&prose(q.description));
     b.push_str(&said_section(q));
     let mut refresh = 0;
-    match (open, q.sent, q.asked) {
+    match (open, q.sent.filter(|s| !s.spent), q.asked) {
         (true, Some(_), _) => refresh = 3,
         (true, None, Some(a)) => b.push_str(&answer_forms(q, &a.default)),
         (true, None, None) => {
@@ -672,6 +732,7 @@ mod tests {
                 operator_login: "op@example.org",
                 addr: "127.0.0.1:1",
                 mail_root: self.root(),
+                ledger: reconcile::ledger_under(self.0.path()),
                 home: self.0.path().to_path_buf(),
                 mute: false,
                 actor: "boss",
@@ -682,7 +743,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
-            mail::reconcile::pending(&self.root(), &self.0.path().join("state"), now)
+            reconcile::pending(&self.root(), &reconcile::ledger_under(self.0.path()), now)
         }
     }
 
@@ -731,7 +792,7 @@ mod tests {
                     .finish()
                     .as_bytes(),
             );
-            let got = submit(&fx.answering(), &operator(), &open(), "q", &posted);
+            let got = submit(&fx.answering(), &operator(), &open(), "q", &[], &posted);
             assert_eq!(got, Submitted::Sent);
             let r = fx.replies().remove(0);
             let o = r.orig.expect("threaded to the question");
@@ -757,13 +818,26 @@ mod tests {
                 &operator(),
                 ask,
                 "q",
+                &["sp-other".to_string()],
                 &form(&[("answer", words)]),
             )
         };
         assert_eq!(send(&open(), "first"), Submitted::Sent);
         assert_eq!(send(&open(), "second"), Submitted::Sent);
         assert_eq!(fx.replies().len(), 1);
-        assert_eq!(sent(&fx.root(), "sp-ask").as_deref(), Some("first"));
+        let ledger = fx.answering().ledger;
+        let first = sent(&fx.root(), &ledger, "sp-ask").unwrap();
+        assert_eq!((first.words.as_str(), first.spent), ("first", false));
+        assert_eq!(first.released, ["sp-other"]);
+
+        // Given up on: the words come back, and may be sent again.
+        for line in ["fail:close", "complete"] {
+            reconcile::mark(&ledger, "loom-sp-ask@spira", line);
+        }
+        let spent = sent(&fx.root(), &ledger, "sp-ask").unwrap();
+        assert!(spent.spent && spent.failed == ["close"], "{spent:?}");
+        assert_eq!(send(&open(), "again"), Submitted::Sent);
+        assert_eq!(sent(&fx.root(), &ledger, "sp-ask").unwrap().words, "again");
 
         let closed = Fx::new("d");
         let got = submit(
@@ -771,6 +845,7 @@ mod tests {
             &operator(),
             &json!({"ask_id": "sp-ask", "state": "ANSWERED"}),
             "q",
+            &[],
             &form(&[("answer", "late")]),
         );
         assert_eq!(got, Submitted::Closed);
@@ -816,7 +891,7 @@ mod tests {
             (&unset, operator(), "no operator login is configured"),
             (&exposed, operator(), "not loopback"),
         ] {
-            let got = submit(a, &h, &open(), "q", &form(&[("answer", "x")]));
+            let got = submit(a, &h, &open(), "q", &[], &form(&[("answer", "x")]));
             assert!(
                 matches!(&got, Submitted::Failed(StatusCode::FORBIDDEN, e) if e.contains(why)),
                 "{why}: {got:?}"
@@ -850,7 +925,7 @@ mod tests {
 
         let fx = Fx::new("d");
         let mut f = form(&[("part1", "yes"), ("part2", " "), ("part3", "Ann\n\nand Bo")]);
-        let send = |f: &Fields| submit(&fx.answering(), &operator(), &open(), BODY, f);
+        let send = |f: &Fields| submit(&fx.answering(), &operator(), &open(), BODY, &[], f);
         assert_eq!(send(&f), Submitted::Unanswered(vec![2]));
         assert!(fx.replies().is_empty());
         f.insert("anyway".into(), "1".into());
@@ -866,10 +941,21 @@ mod tests {
             "r1",
             "In-Reply-To: <q1@spira>\nX-Spira-Kind: revision\nX-Spira-Default: new\n",
         );
+        // An older revision, already read: the newer unread one still wins.
+        fx.mail(
+            "r0",
+            "In-Reply-To: <q1@spira>\nX-Spira-Kind: revision\nX-Spira-Default: older\n",
+        );
+        let root = fx.root().join("operator");
+        std::fs::rename(root.join("new/r0"), root.join("cur/r0:2,S")).unwrap();
+        std::fs::File::open(root.join("cur/r0:2,S"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
         let q = asked(&fx.root()).remove("sp-ask").unwrap();
-        assert_eq!((q.default.as_str(), q.said.len()), ("new", 1));
+        assert_eq!((q.default.as_str(), q.said.len()), ("new", 2));
         let stale = form(&[("take", "1"), ("default", "old")]);
-        let got = submit(&fx.answering(), &operator(), &open(), "q", &stale);
+        let got = submit(&fx.answering(), &operator(), &open(), "q", &[], &stale);
         assert!(matches!(got, Submitted::Failed(..)), "{got:?}");
         assert!(fx.replies().is_empty());
     }

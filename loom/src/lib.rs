@@ -951,6 +951,18 @@ async fn ask_content(loom: &Loom, id: &str) -> Value {
     v.as_array().and_then(|a| a.first()).cloned().unwrap_or(v)
 }
 
+/// The items the ask holds: its work bead, and what the snapshot shows blocked on it.
+fn held_items(loom: &Loom, id: &str, ask: &Value) -> Vec<String> {
+    let mut held = lifecycle_snapshot(loom)
+        .map(|(s, _)| cockpit_ops::blockers::held_by(&s, id))
+        .unwrap_or_default();
+    let work = stuck::text(&ask["work_bead"]);
+    if !work.is_empty() && !held.contains(&work) {
+        held.insert(0, work);
+    }
+    held
+}
+
 async fn question_response(
     loom: &Loom,
     id: &str,
@@ -963,16 +975,11 @@ async fn question_response(
     let comments = lc_json(loom, &["content", "comments", id, "--json"])
         .await
         .unwrap_or_else(|e| json!([{ "author": "comments unread", "text": e }]));
-    let mut held = lifecycle_snapshot(loom)
-        .map(|(s, _)| cockpit_ops::blockers::held_by(&s, id))
-        .unwrap_or_default();
-    let work = stuck::text(&ask["work_bead"]);
-    if !work.is_empty() && !held.contains(&work) {
-        held.insert(0, work);
-    }
+    let held = held_items(loom, id, ask);
     let mail_root = &loom.config().mail_root;
     let asked = asks::asked(mail_root).remove(id);
-    let sent = asks::sent(mail_root, id);
+    let ledger = mail::reconcile::ledger_under(std::path::Path::new(&loom.config().run));
+    let sent = asks::sent(mail_root, &ledger, id);
     let page = asks::render_question(&asks::Question {
         id,
         ask,
@@ -982,7 +989,7 @@ async fn question_response(
         notes: &stuck::text(&content["notes"]),
         held: &held,
         asked: asked.as_ref(),
-        sent: sent.as_deref(),
+        sent: sent.as_ref(),
         form,
         outcome,
     });
@@ -1003,12 +1010,24 @@ async fn answer_route(
     }
     let form = asks::fields(&body);
     let _one = loom.answering.lock().await;
-    let ask = match lc_json(&loom, &["show-ask", &id]).await {
+    let ask = lc_json(&loom, &["show-ask", &id]).await;
+    answered(&loom, &id, &headers, &form, ask).await
+}
+
+/// The response to one posted answer, given the ask as read.
+async fn answered(
+    loom: &Loom,
+    id: &str,
+    headers: &axum::http::HeaderMap,
+    form: &asks::Fields,
+    ask: Result<Value, String>,
+) -> Response {
+    let ask = match ask {
         Ok(ask) => ask,
         Err(e) => {
-            let failed = asks::Submitted::Failed(StatusCode::SERVICE_UNAVAILABLE, e);
             let status = StatusCode::SERVICE_UNAVAILABLE;
-            return question_response(&loom, &id, &Value::Null, status, &form, Some(&failed)).await;
+            let failed = asks::Submitted::Failed(status, e);
+            return question_response(loom, id, &Value::Null, status, form, Some(&failed)).await;
         }
     };
     let cfg = loom.config();
@@ -1016,12 +1035,14 @@ async fn answer_route(
         operator_login: &cfg.operator_login,
         addr: &cfg.addr,
         mail_root: cfg.mail_root.clone(),
+        ledger: mail::reconcile::ledger_under(std::path::Path::new(&cfg.run)),
         home: cfg.home.clone(),
         mute: cfg.mail_mute,
         actor: &cfg.operator_actor,
     };
-    let description = stuck::text(&ask_content(&loom, &id).await["description"]);
-    let outcome = asks::submit(&answering, &headers, &ask, &description, &form);
+    let description = stuck::text(&ask_content(loom, id).await["description"]);
+    let held = held_items(loom, id, &ask);
+    let outcome = asks::submit(&answering, headers, &ask, &description, &held, form);
     let status = match &outcome {
         asks::Submitted::Sent => {
             // See Other: a reload of the page it lands on posts nothing.
@@ -1035,7 +1056,7 @@ async fn answer_route(
         asks::Submitted::Unanswered(_) => StatusCode::OK,
         asks::Submitted::Failed(status, _) => *status,
     };
-    question_response(&loom, &id, &ask, status, &form, Some(&outcome)).await
+    question_response(loom, id, &ask, status, form, Some(&outcome)).await
 }
 
 async fn waiting_route(State(loom): State<Arc<Loom>>) -> Response {
@@ -1710,4 +1731,104 @@ pub fn server_runtime_with(keep_alive: Duration) -> std::io::Result<tokio::runti
 
 pub fn server_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     server_runtime_with(BLOCKING_KEEP_ALIVE)
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    fn loom(at: &std::path::Path) -> Loom {
+        let cfg = Config {
+            lc: "no-such-spira-lc".into(),
+            path: String::new(),
+            budget: Duration::from_secs(1),
+            cache: Duration::ZERO,
+            addr: "127.0.0.1:1".into(),
+            run: at.join("run").display().to_string(),
+            broker_socket: String::new(),
+            scheduler_socket: String::new(),
+            runtime_dir: at.display().to_string(),
+            instance: "test".into(),
+            systemctl: "no-such-systemctl".into(),
+            metrics_endpoint: None,
+            victorialogs_url: String::new(),
+            broker: "no-such-broker".into(),
+            units_install: "no-such-units-install".into(),
+            transitions: Err("unused".into()),
+            operator_login: "op@example.org".into(),
+            mail_root: at.join("mail"),
+            mail_mute: false,
+            operator_actor: "boss".into(),
+            home: at.to_path_buf(),
+        };
+        Loom::with_limits(cfg, Arc::new(|_| Ok(Default::default())))
+    }
+
+    async fn body(r: Response) -> String {
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await;
+        String::from_utf8(bytes.unwrap().to_vec()).unwrap()
+    }
+
+    #[test_id(tk5x748)]
+    #[tokio::test]
+    async fn a_sent_answer_redirects_and_an_unread_ask_keeps_his_words() {
+        let at = testkit::TempDir::new("loom-route");
+        let operator = at.path().join("mail/operator");
+        mail::maildir::mail_ensure(&operator).unwrap();
+        std::fs::write(
+            operator.join("new/q1"),
+            "X-Spira-Kind: question\nX-Spira-Bead: sp-ask\nMessage-ID: <q1@spira>\n\nq\n",
+        )
+        .unwrap();
+        let loom = loom(at.path());
+        let mut headers = HeaderMap::new();
+        headers.insert(asks::LOGIN_HEADER, "op@example.org".parse().unwrap());
+        let form = asks::fields(b"answer=my+words");
+
+        let down = answered(&loom, "sp-ask", &headers, &form, Err("store down".into())).await;
+        assert_eq!(down.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let page = body(down).await;
+        assert!(
+            page.contains("store down") && page.contains(">my words</textarea>"),
+            "{page}"
+        );
+
+        let ask = json!({"ask_id": "sp-ask", "state": "OPEN", "work_bead": "sp-work"});
+        let ok = answered(&loom, "sp-ask", &headers, &form, Ok(ask)).await;
+        assert_eq!(ok.status(), StatusCode::SEE_OTHER);
+        assert_eq!(ok.headers()[header::LOCATION], "/beads/sp-ask"); // not a path: route URL
+    }
+
+    #[test_id(trpt8nr)]
+    #[tokio::test]
+    async fn the_waiting_page_and_its_header_count_what_the_ops_pane_heads() {
+        let at = testkit::TempDir::new("loom-waiting");
+        let snap = cockpit_ops::lcview::Snapshot {
+            now: now_s(),
+            asks: cockpit_ops::lcview::ask_rows(
+                r#"[{"ask_id":"sp-a","title":"first?"},{"ask_id":"sp-b","title":"second?"}]"#,
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let dir = spira_config::cockpit_view_dir(at.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            cockpit_ops::lcview::document_path(&dir),
+            serde_json::to_string(&snap).unwrap(),
+        )
+        .unwrap();
+        let headed = cockpit_ops::lcview::view(&snap).decide.len();
+        let page = body(waiting_route(State(Arc::new(loom(at.path())))).await).await;
+        assert_eq!(headed, 2);
+        assert!(
+            page.contains(&format!("waiting on you {headed}<")),
+            "{page}"
+        );
+        assert!(
+            page.find("first?") < page.find("second?") && page.contains("href=\"/beads/sp-b\""),
+            "{page}"
+        );
+    }
 }

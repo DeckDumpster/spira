@@ -133,7 +133,7 @@ pub struct AskMail {
     pub bead: String,
 }
 
-const ASK_MAILBOXES: [&str; 2] = ["operator", "concierge"];
+pub const ASK_MAILBOXES: [&str; 2] = ["operator", "concierge"];
 
 /// The newest question or decision mail in the operator's or Concierge's box about work bead `id`.
 pub fn find_open_ask(mail_root: &Path, id: &str) -> Option<AskMail> {
@@ -173,10 +173,10 @@ fn read_ask(path: &Path, id: &str) -> Option<AskMail> {
 
 /// The RFC 5322 reply `mail sendmail` reads: threaded to the ask by `In-Reply-To`, which is
 /// what makes sendmail lift the hold and deliver to the asker.
-pub fn answer_message(ask: &AskMail, text: &str, answer_id: &str) -> String {
+pub fn answer_message(ask: &AskMail, text: &str, answer_id: &str, from: &str) -> String {
     let subject = ask.subject.strip_prefix("Re: ").unwrap_or(&ask.subject);
     format!(
-        "From: claude <claude@spira>\nSubject: Re: {subject}\nMessage-ID: <{answer_id}@spira>\nIn-Reply-To: <{}>\n\n{text}\n",
+        "From: {from} <{from}@spira>\nSubject: Re: {subject}\nMessage-ID: <{answer_id}@spira>\nIn-Reply-To: <{}>\n\n{text}\n",
         ask.message_id
     )
 }
@@ -385,7 +385,7 @@ mod tests {
         put(d.path(), "concierge", "c", "Subject: which way?\nX-Spira-Kind: decision\nX-Spira-Work-Bead: sp-abc\nMessage-ID: <m-ask@spira>\n");
         let ask = find_open_ask(d.path(), "sp-abc").unwrap();
         assert_eq!(ask.message_id, "m-ask@spira");
-        let msg = answer_message(&ask, "use A", "ans-1");
+        let msg = answer_message(&ask, "use A", "ans-1", "claude");
         assert!(msg.contains("In-Reply-To: <m-ask@spira>\n"), "{msg}");
         assert!(msg.contains("Subject: Re: which way?\n"), "{msg}");
         assert!(msg.ends_with("\n\nuse A\n"), "{msg}");

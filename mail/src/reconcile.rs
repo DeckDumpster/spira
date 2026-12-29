@@ -268,6 +268,22 @@ fn pending_with(
     out
 }
 
+/// The reply ledger: one line per step taken, which a reply resumes from.
+pub fn ledger_under(run_dir: &Path) -> PathBuf {
+    run_dir.join("mail-reconcile")
+}
+
+/// What `key`'s ledger says: whether nothing more will be done for the reply, and each failed step.
+pub fn progress(state_dir: &Path, key: &str) -> (bool, Vec<String>) {
+    let done = Done::load(state_dir, key);
+    let failed = done
+        .failures
+        .iter()
+        .map(|l| l.trim_start_matches("fail:").to_string())
+        .collect();
+    (done.has("complete"), failed)
+}
+
 /// Appends `line` (a step, `fail:<step>` or `complete`) to `key`'s ledger under `state_dir`.
 pub fn mark(state_dir: &Path, key: &str, line: &str) {
     Done::load(state_dir, key).mark(line);

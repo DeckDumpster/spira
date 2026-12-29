@@ -124,7 +124,7 @@ the steps (see [Runtime tasks](../docs/components/runtime-tasks.md)):
 | Step | Effect |
 |---|---|
 | `note-orig` | note the reply on the tracking bead |
-| `close` | close the tracking bead for kinds `question`, `decision` and `suit`; a refused close becomes a note plus a line in the Concierge's mailbox |
+| `close` | for a question or decision, record the answer on the ask first (closing the bead would withdraw it); close the tracking bead for kinds `question`, `decision` and `suit`; a refused close becomes a note plus a line in the Concierge's mailbox |
 | `note-work` | note the answer on the work bead |
 | `lift` | lift the ask hold on the work bead |
 | `answer` | record the ask as answered |

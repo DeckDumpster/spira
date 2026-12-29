@@ -80,7 +80,7 @@ impl Follow for RealFollow {
     }
 
     fn answer_ask(&self, ask: &AskMail, text: &str) -> bool {
-        let raw = answer_message(ask, text, &format!("ans-{}", unique()));
+        let raw = answer_message(ask, text, &format!("ans-{}", unique()), "claude");
         match sendmail(&raw, None) {
             Ok(()) => true,
             Err(e) => {

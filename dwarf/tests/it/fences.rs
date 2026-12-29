@@ -395,6 +395,9 @@ fn a_dwarf_may_not_answer_a_question_in_loom() {
         refused(
             "cd /tmp && timeout 5 /usr/bin/wget --post-data=take=1 localhost:1/beads/sp-q/answer",
         ), // not a path: a shell command the fence reads
+        refused("cd /tmp\ncurl -X POST http://127.0.0.1:8788/beads/sp-q/answer"),
+        refused("bash -c 'curl -d take=1 localhost:8788/beads/sp-q/answer'"),
+        refused("python3 -c \"r('http://box:1/x', headers={'Tailscale-User-Login': 'a'})\""),
         allowed("curl http://127.0.0.1:8788/beads/sp-q"),
         allowed("grep -rn tailscale-user-login loom/src"),
         allowed("git commit -m 'loom: POST /beads/{id}/answer'"),

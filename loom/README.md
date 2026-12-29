@@ -92,13 +92,15 @@ closes the ask, lifts the item's hold and records his words with channel `loom`;
 itself. "Take the recommendation" sends the ask's recorded default (the newest revision's, else the
 question's). A question whose text has lines numbered from 1 gets a field per number, sent as one numbered
 answer after any empty ones are named. The reply's Message-ID is derived from the ask, so a second send
-delivers nothing.
+delivers nothing, unless
+the first was given up on with the question still open. The page shows which steps of applying it have
+failed, from the reply ledger.
 
 **Who may answer.** `tailscale serve` publishes `loom` to the tailnet and names the signed-in user in
 `Tailscale-User-Login`. An answer is taken only when that equals `SPIRA_OPERATOR_LOGIN`, the listener is
 loopback, and the request did not come from another site's page (`Sec-Fetch-Site`, else `Origin` against
 `Host`). A refusal says why and writes nothing. A dwarf's tool hook refuses it an HTTP client that sends the
-header or calls the route. This is not proof against another process on the machine, which can send the
+header or names the answer route's URL. This is not proof against another process on the machine, which can send the
 header; each answer is recorded with its words and channel. Reading needs no login.
 
 **Bounded cost.** Three rules bound what a request can cost. Every store read and every child process has the
@@ -173,7 +175,7 @@ unnoticed.
 
 ## How it is tested
 
-Unit tests in `src/asks.rs` cover answering against a temporary maildir: the reply `mail.answers` reads,
+Unit tests in `src/asks.rs` and `src/lib.rs` cover answering against a temporary maildir: the reply `mail.answers` reads,
 the refusals, a second send, numbered parts and the question page. The rest were deleted to be rewritten
 beside logic in crates with few dependencies. `tests/no_fork_edges.rs` is the source scan for unmarked child processes, with a planted site as its positive
 control. Not covered: a real
