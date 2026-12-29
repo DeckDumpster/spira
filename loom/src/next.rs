@@ -6,6 +6,7 @@
 //! units snapshot; the routes do the reading.
 
 use crate::now::UnitsState;
+use crate::shell::NAV_CSS;
 use crate::stuck::{dur, esc};
 use crate::units;
 use cockpit_ops::health::inflight::Flight;
@@ -61,8 +62,14 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("vm_runs", "rounds › VM pool"),
     ("progress", "rounds (the one progress bar)"),
     ("now", "header age"),
-    ("decide", "more › questions for you"),
-    ("decide_error", "more › questions for you"),
+    (
+        "decide",
+        "more › questions for you (the count; the rows are at /waiting)",
+    ),
+    (
+        "decide_error",
+        "more › questions for you (the count; the rows are at /waiting)",
+    ),
     (
         "programs",
         "more › programs (a line each stopped one, none when all run)",
@@ -89,7 +96,6 @@ const CSS: &str = ":root{--bg:#0f1318;--row:#151a21;--line:#232a33;--fg:#d8dee9;
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.3 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}\
 a{color:inherit;text-decoration:none}.id{font-weight:600;font-variant-numeric:tabular-nums;color:var(--acc)}\
 header.top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:.1rem .6rem;align-items:center;padding:.35rem .75rem;background:var(--row);border-bottom:1px solid var(--line);font-size:.82rem}\
-nav.tabs{display:flex;gap:.9rem;padding:.3rem .75rem;font-size:.8rem;color:var(--dim);border-bottom:1px solid var(--line)}nav.tabs a.on{color:var(--fg);font-weight:600}\
 .chip{display:inline-block;padding:0 .4rem;border-radius:999px;font-size:.75rem;font-weight:600;background:var(--bar)}\
 .chip.ok{color:var(--green)}.chip.warn{color:var(--amber)}.chip.bad{color:var(--red);background:var(--redbg)}\
 main{padding:0}\
@@ -121,7 +127,7 @@ table.repos{width:100%;table-layout:fixed;border-collapse:collapse;font-size:.8r
 const JS: &str = "(function(){var K='loom-next-open';function load(){try{return JSON.parse(localStorage.getItem(K)||'{}')}catch(e){return{}}}\
 function save(m){try{localStorage.setItem(K,JSON.stringify(m))}catch(e){}}\
 function apply(){var m=load();document.querySelectorAll('details[data-k]').forEach(function(d){var k=d.getAttribute('data-k');if(k in m)d.open=m[k];d.addEventListener('toggle',function(){var n=load();n[k]=d.open;save(n)})})}\
-function tick(){fetch(location.pathname+(location.search?location.search+'&':'?')+'fragment=1',{cache:'no-store'}).then(function(r){return r.json()}).then(function(f){document.getElementById('head').outerHTML=f.head;document.getElementById('main').innerHTML=f.main;apply()}).catch(function(){var h=document.getElementById('head');if(h&&!h.querySelector('.offline'))h.insertAdjacentHTML('beforeend',\"<span class='chip bad offline'>offline</span>\")})}\
+function tick(){fetch(location.pathname+(location.search?location.search+'&':'?')+'fragment=1',{cache:'no-store'}).then(function(r){return r.json()}).then(function(f){document.getElementById('head').outerHTML=f.head;document.querySelector('nav.lm-tabs').outerHTML=f.tabs;document.getElementById('main').innerHTML=f.main;apply()}).catch(function(){var h=document.getElementById('head');if(h&&!h.querySelector('.offline'))h.insertAdjacentHTML('beforeend',\"<span class='chip bad offline'>offline</span>\")})}\
 apply();setInterval(tick,5000)})();";
 
 fn short(sha: &str) -> &str {
@@ -1048,20 +1054,7 @@ fn below(p: &Page) -> String {
     }
     match &v.decide_error {
         Some(e) => b.push_str(&plain(&format!("<span class=\"n red\">?</span><span class=k>questions for you</span><span class=\"small red\">{}</span>", linked(e)))),
-        None => {
-            let rows: String = v
-                .decide
-                .iter()
-                .map(|i| match v.narrowed {
-                    Some(_) if i.repo.is_empty() => item_row(&Item {
-                        repo: "[no repo]".into(),
-                        ..i.clone()
-                    }),
-                    _ => item_row(i),
-                })
-                .collect();
-            b.push_str(&fold("asks", v.narrowed.is_some(), &format!("<span class=n>{}</span><span class=k>questions for you</span><span class=\"small dim\">answer in chat or mail</span>", v.decide.len()), &rows))
-        }
+        None => b.push_str(&format!("<a class=line href=\"/waiting\"><span class=n>{}</span><span class=k>questions for you</span><span class=\"small dim\">open the list ›</span></a>", v.decide.len())),
     }
     let epics: String = v
         .epics
@@ -1138,49 +1131,21 @@ pub fn main_html(p: &Page) -> String {
     )
 }
 
-pub const TABS: [(&str, &str); 5] = [
-    ("overview", "Overview"),
-    ("rounds", "Rounds"),
-    ("dwarves", "Dwarves"),
-    ("stuck", "Stuck"),
-    ("units", "Units"),
-];
-
-fn tabs(active: &str) -> String {
-    let href = |k: &str| {
-        if k == "overview" {
-            format!("{BASE}/")
-        } else {
-            format!("/{k}")
-        }
-    };
-    let mut t = String::from("<nav class=tabs>");
-    for (k, label) in TABS {
-        t.push_str(&format!(
-            "<a href=\"{}\"{}>{label}</a>",
-            href(k),
-            if k == active {
-                " class=on aria-current=page"
-            } else {
-                ""
-            }
-        ));
-    }
-    t.push_str("</nav>");
-    t
+fn tabs(p: &Page) -> String {
+    crate::shell::tabs("overview", crate::now::waiting(p.snap))
 }
 
 pub fn page(p: &Page) -> String {
     format!(
-        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><meta name=color-scheme content=dark><title>Spira</title><style>{CSS}</style><body>{}{}<main id=main>{}</main><script>{JS}</script></body></html>",
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><meta name=color-scheme content=dark><title>Spira</title><style>{CSS}{NAV_CSS}</style><body>{}{}<main id=main>{}</main><script>{JS}</script></body></html>",
         header(p),
-        tabs("overview"),
+        tabs(p),
         main_html(p),
     )
 }
 
 pub fn fragment(p: &Page) -> String {
-    serde_json::json!({ "head": header(p), "main": main_html(p) }).to_string()
+    serde_json::json!({ "head": header(p), "tabs": tabs(p), "main": main_html(p) }).to_string()
 }
 
 #[cfg(test)]
@@ -1271,6 +1236,11 @@ mod tests {
         });
         assert!(html.contains("ONLY alpha"), "{html}");
         assert!(html.contains("<a href=/waiting"), "{html}");
+        assert!(html.contains(">Questions 0</a>"), "{html}");
+        assert!(
+            html.contains("<a class=line href=\"/waiting\">") && !html.contains("chat or mail"),
+            "{html}"
+        );
         assert!(html.contains("href=\"/\">show all repos"), "{html}");
         assert!(html.contains("href=\"/?repo=beta\""), "{html}");
         assert!(

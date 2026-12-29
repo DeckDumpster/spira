@@ -27,13 +27,15 @@ Every route but `POST /beads/<id>/answer` is a `GET`, and every response carries
 the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit/snapshot` is the collector's
 `KEY='VALUE'` snapshot, retained on the broker.
 
+Every HTML page, including one that only says why there is nothing to show, carries the same tab bar (`shell::SECTIONS`), with the number of questions open (`?` when it cannot be read). A question's page keeps a link back to `/waiting` stuck to the top, and once answered says how many questions are left.
+
 | Route | Serves | Data from |
 |---|---|---|
 | `/` | The overview: a folded repositories group (open totals on its header; a row per repository with work, the idle ones behind one row), the state pipeline, live rounds with one progress bar each, dwarves, and folded sections below. With `?repo=<name>` the page is narrowed to that repository. With `?fragment` it returns the same content as JSON for in-place refresh. | The cockpit document; the progress retained on the `round/` topics; `cockpit/snapshot` and the scheduler's status for work in flight; the held units reading. |
 | `/stuck`, `/api/stuck` | One row per bead that moved in the last 24 h or is past its state's 95th-percentile dwell, a bar per state, stuck rows first. | Store reads `ops-transitions`, `ops-view ops_dwell`, `ops-view ops_dwell_p95`. |
 | `/beads/<id>` | One bead's timeline and the rounds it was in; for an id that is an ask, the question: its text with commands in copy blocks, what has been said on it, and the answer and ask-back forms or how it closed. | Store read `ops-bead <id>`; the cockpit document for rounds; for an ask, `show-ask <id>`, the program calls `spira-lc content show|comments <id> --json`, and the question's mail. |
 | `POST /beads/<id>/answer` | Sends the operator's answer, or his question back. | The same. |
-| `/waiting` | "Waiting on you": the rows the ops pane heads WAITING ON YOU, oldest first, with each recommendation and held item, and whether he asked something back. Every page's top bar links to it with the count. | The cockpit document; the mail boxes for recommendations. |
+| `/waiting` | "Waiting on you": the rows the ops pane heads WAITING ON YOU, oldest first, with each recommendation and held item, and whether he asked something back. Every page's tab bar and top bar link to it with the count. | The cockpit document; the mail boxes for recommendations. |
 | `/rounds` | Rounds of the harness repository in the last 24 h, then the batches of the other repositories: each one's open batch and its five newest closed ones. | `list --batches --window 86400` (projection, else store); for other repositories, the directories under `<run>/queue/`, the projection's open and ended batch views, `closed-pr*` archive files and `local-verdict` in the repository's queue directory. |
 | `/rounds/spira/<id>` | One round: members, passes, the suite table of each pass, and the tail of the selected pass log (`?log=<name>`, default newest). | `list --batches --batch <id>`; pass logs under `<run>/vm-results/`. |
 | `/rounds/spira/<id>/log` | The tail of one pass log as plain text (last 120 lines within 48 KiB). | The same. |

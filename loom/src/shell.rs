@@ -2,17 +2,19 @@
 
 use crate::stuck::esc;
 
-pub const SECTIONS: [(&str, &str, &str); 7] = [
+pub const SECTIONS: [(&str, &str, &str); 8] = [
     ("overview", "Overview", "/"),
-    ("dwarves", "Dwarves", "/dwarves"), // not a path: route URL
-    ("goodput", "Goodput", "/goodput"), // not a path: route URL
-    ("rounds", "Rounds", "/rounds"),    // not a path: route URL
-    ("stuck", "Stuck", "/stuck"),       // not a path: route URL
-    ("units", "Units", "/units"),       // not a path: route URL
-    ("factory", "Factory", "/factory"), // not a path: route URL
+    ("waiting", "Questions", "/waiting"), // not a path: route URL
+    ("dwarves", "Dwarves", "/dwarves"),   // not a path: route URL
+    ("goodput", "Goodput", "/goodput"),   // not a path: route URL
+    ("rounds", "Rounds", "/rounds"),      // not a path: route URL
+    ("stuck", "Stuck", "/stuck"),         // not a path: route URL
+    ("units", "Units", "/units"),         // not a path: route URL
+    ("factory", "Factory", "/factory"),   // not a path: route URL
 ];
 
 const BAR_SLOT: &str = "<!--lm-bar-->";
+const COUNT_SLOT: &str = "<!--lm-open-->";
 
 const PAGE_CSS: &str = "main{padding:.2rem .8rem}h2{font-size:.95rem;margin:.9rem 0 .3rem}.card{display:block;padding:.5rem .6rem;margin:.3rem 0;background:#161b22;border:1px solid #1d232b;border-radius:4px;overflow-wrap:anywhere}\
 body{margin:0;font:14px/1.35 system-ui,sans-serif;background:#10141a;color:#d8dee9}\
@@ -29,14 +31,14 @@ h1{font-size:1rem;margin:0}.dim{color:#7d8896}a{color:inherit;text-decoration:no
 table{border-collapse:collapse;width:100%}td{padding:.3rem .5rem;border-bottom:1px solid #1d232b;vertical-align:top;word-break:break-word}\
 tr.refused td{color:#ff6b6d}.legend{display:flex;gap:.6rem;flex-wrap:wrap;padding:.4rem .8rem;font-size:.75rem}.legend i{display:inline-block;width:.7rem;height:.7rem;margin-right:.25rem;border-radius:2px}";
 
-const NAV_CSS: &str = ".lm-top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:.2rem .8rem;align-items:baseline;padding:.4rem .8rem;background:#0b0e13;border-bottom:1px solid #2a323d;font:13px/1.35 system-ui,sans-serif;color:#d8dee9;overflow-wrap:anywhere}\
+pub(crate) const NAV_CSS: &str = ".lm-top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:.2rem .8rem;align-items:baseline;padding:.4rem .8rem;background:#0b0e13;border-bottom:1px solid #2a323d;font:13px/1.35 system-ui,sans-serif;color:#d8dee9;overflow-wrap:anywhere}\
 .lm-top b{letter-spacing:.08em}.lm-top .lm-bad{color:#ff6b6d}.lm-top .lm-dim{color:#7d8896}\
-.lm-tabs{display:flex;gap:.2rem;background:#0b0e13;font:14px/1.2 system-ui,sans-serif;padding:0 .8rem;border-bottom:1px solid #2a323d}\
+.lm-tabs{display:flex;flex-wrap:wrap;gap:.2rem;background:#0b0e13;font:14px/1.2 system-ui,sans-serif;padding:0 .8rem;border-bottom:1px solid #2a323d}\
 .lm-tabs a{padding:.5rem .9rem;color:#9aa5b1;text-decoration:none;border-bottom:2px solid transparent}\
 .lm-tabs a.on{color:#d8dee9;border-bottom-color:#3b82c4}\
-@media(max-width:639px){body{overflow-x:hidden;padding-bottom:3.6rem}\
-.lm-tabs{position:fixed;left:0;right:0;bottom:0;z-index:6;padding:0;border-top:1px solid #2a323d;border-bottom:0}\
-.lm-tabs a{flex:1 1 0;min-width:0;text-align:center;padding:.8rem .1rem;font-size:.8rem;border-bottom:0;border-top:2px solid transparent}\
+@media(max-width:639px){body{overflow-x:hidden;padding-bottom:5.8rem}\
+.lm-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:0;position:fixed;left:0;right:0;bottom:0;z-index:6;padding:0;border-top:1px solid #2a323d;border-bottom:0}\
+.lm-tabs a{min-width:0;text-align:center;padding:.8rem .1rem;font-size:.8rem;border-bottom:0;border-top:2px solid transparent}\
 .lm-tabs a.on{border-top-color:#3b82c4}}";
 
 /// What the top bar says. Every field is read from the lifecycle snapshot the cockpit pane writes.
@@ -50,11 +52,25 @@ pub struct Bar {
     pub age_s: Option<i64>,
 }
 
-pub fn tabs(active: &str) -> String {
+fn count(n: Option<usize>) -> String {
+    n.map_or("?".to_string(), |n| n.to_string())
+}
+
+/// The tab bar every page shows; `open` is the number of questions waiting.
+pub fn tabs(active: &str, open: Option<usize>) -> String {
+    tabs_with(active, &count(open))
+}
+
+fn tabs_with(active: &str, open: &str) -> String {
     let mut t = String::from("<nav class=lm-tabs>");
     for (key, label, href) in SECTIONS {
+        let n = if key == "waiting" {
+            format!(" {open}")
+        } else {
+            String::new()
+        };
         t.push_str(&format!(
-            "<a href=\"{href}\"{}>{label}</a>",
+            "<a href=\"{href}\"{}>{label}{n}</a>",
             if key == active {
                 " class=on aria-current=page"
             } else {
@@ -67,7 +83,7 @@ pub fn tabs(active: &str) -> String {
 }
 
 pub fn waiting_link(n: Option<usize>) -> String {
-    let n = n.map_or("?".to_string(), |n| n.to_string());
+    let n = count(n);
     format!("<a href=/waiting style=\"text-decoration:underline\">waiting on you {n}</a>")
 }
 
@@ -107,17 +123,22 @@ pub fn shell(active: &str, title: &str, refresh_s: u32, body: &str) -> String {
     format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">{refresh}<title>{} · Loom</title><style>{PAGE_CSS}{NAV_CSS}</style><body>{BAR_SLOT}{}{body}</body>",
         esc(title),
-        tabs(active),
+        tabs_with(active, COUNT_SLOT),
     )
 }
 
 pub fn with_bar(html: &str, bar: &Bar) -> String {
-    html.replacen(BAR_SLOT, &bar_html(bar), 1)
+    html.replacen(COUNT_SLOT, &count(bar.waiting), 1)
+        .replacen(BAR_SLOT, &bar_html(bar), 1)
 }
 
 /// A page rendered elsewhere (the lifecycle view) put inside the shell: bar and tabs after its `<body>`.
 pub fn wrap_foreign(html: &str, active: &str, bar: &Bar) -> String {
-    let head = format!("<style>{NAV_CSS}</style>{}{}", bar_html(bar), tabs(active));
+    let head = format!(
+        "<style>{NAV_CSS}</style>{}{}",
+        bar_html(bar),
+        tabs(active, bar.waiting)
+    );
     match html.find("<body>") {
         Some(i) => format!("{}<body>{head}{}", &html[..i], &html[i + 6..]),
         None => format!("{head}{html}"),

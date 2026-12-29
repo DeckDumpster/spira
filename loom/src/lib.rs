@@ -552,17 +552,14 @@ async fn vm_round_route(
     const TAIL: u64 = 256 * 1024;
     let (snap, _) = match lifecycle_snapshot(&loom) {
         Ok(x) => x,
-        Err(e) => return unavailable("round view", &e),
+        Err(e) => return unavailable(&loom, "round view", &e),
     };
     let Some(b) = snap
         .batches
         .iter()
         .find(|b| b.id == batch && !b.log.is_empty())
     else {
-        return html_response(
-            StatusCode::NOT_FOUND,
-            "<!doctype html><p>no such round</p>".into(),
-        );
+        return notice(&loom, StatusCode::NOT_FOUND, 0, "no such round");
     };
     let vm = snap
         .vm_runs
@@ -590,22 +587,18 @@ async fn vm_round_route(
         .collect::<Vec<_>>()
         .join(" ");
     let live = snap.vm_runs.iter().any(|r| !r.held && r.run == b.id);
-    let refresh = if live {
-        "<meta http-equiv=refresh content=5>"
-    } else {
-        ""
-    };
+    let body = format!(
+        "<header><h1>{repo} · {id}</h1></header><main><p>{phase} · VM {vm}</p><p>members {members}</p><p><a href=/>back</a></p><pre style=\"white-space:pre-wrap;word-break:break-all\">{log}</pre></main>",
+        id = stuck::esc(&b.id),
+        repo = stuck::esc(&b.repo),
+        phase = stuck::esc(&b.phase),
+        vm = if vm.is_empty() { "—".to_string() } else { stuck::esc(&vm) },
+        log = stuck::esc(&log),
+    );
+    let page = shell::shell("rounds", &b.id, if live { 5 } else { 0 }, &body);
     html_response(
         StatusCode::OK,
-        format!(
-            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>{refresh}<title>{id}</title><style>body{{font:14px monospace;margin:8px;background:#111;color:#ddd}}a{{color:#8cf}}pre{{white-space:pre-wrap;word-break:break-all}}</style><p>{waiting}</p><h3>{repo} · {id}</h3><p>{phase} · VM {vm}</p><p>members {members}</p><p><a href=/>back</a></p><pre>{log}</pre>",
-            waiting = shell::waiting_link(now::waiting(&snap)),
-            id = stuck::esc(&b.id),
-            repo = stuck::esc(&b.repo),
-            phase = stuck::esc(&b.phase),
-            vm = if vm.is_empty() { "—".to_string() } else { stuck::esc(&vm) },
-            log = stuck::esc(&log),
-        ),
+        shell::with_bar(&page, &now::bar(Some(&snap), now_s())),
     )
 }
 
@@ -775,8 +768,20 @@ fn html_response(status: StatusCode, body: String) -> Response {
         .expect("a response with a valid status and headers")
 }
 
-fn unavailable(what: &str, e: &str) -> Response {
-    html_response(StatusCode::SERVICE_UNAVAILABLE, format!("<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=10><p>{what} unavailable: {}</p>", stuck::esc(e)))
+/// A page that only says why there is nothing to show.
+fn notice(loom: &Loom, status: StatusCode, refresh_s: u32, said: &str) -> Response {
+    let page = shell::shell(
+        "",
+        said,
+        refresh_s,
+        &format!("<main><p>{}</p></main>", stuck::esc(said)),
+    );
+    html_response(status, shell::with_bar(&page, &page_bar(loom)))
+}
+
+fn unavailable(loom: &Loom, what: &str, e: &str) -> Response {
+    let said = format!("{what} unavailable: {e}");
+    notice(loom, StatusCode::SERVICE_UNAVAILABLE, 10, &said)
 }
 
 async fn stuck_rows(loom: &Loom) -> Result<(i64, Vec<stuck::Row>), String> {
@@ -812,7 +817,7 @@ async fn stuck_page_route(State(loom): State<Arc<Loom>>) -> Response {
             StatusCode::OK,
             shell::with_bar(&stuck::render_page(now, &rows), &page_bar(&loom)),
         ),
-        Err(e) => unavailable("stuck view", &e),
+        Err(e) => unavailable(&loom, "stuck view", &e),
     }
 }
 
@@ -903,10 +908,7 @@ async fn stuck_bead_route(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
     if !valid_bead_id(&id) {
-        return html_response(
-            StatusCode::BAD_REQUEST,
-            "<!doctype html><p>not a bead id</p>".into(),
-        );
+        return notice(&loom, StatusCode::BAD_REQUEST, 0, "not a bead id");
     }
     let rounds = lifecycle_snapshot(&loom)
         .map(|(s, _)| bead_rounds_html(&s, &id))
@@ -926,7 +928,7 @@ async fn stuck_bead_route(
         ),
         Ok(_) => ask_page_or_missing(&loom, &id).await,
         Err(e) if e.contains("exited 1") => ask_page_or_missing(&loom, &id).await,
-        Err(e) => unavailable("bead timeline", &e),
+        Err(e) => unavailable(&loom, "bead timeline", &e),
     }
 }
 
@@ -935,11 +937,8 @@ async fn ask_page_or_missing(loom: &Loom, id: &str) -> Response {
         Ok(ask) => {
             question_response(loom, id, &ask, StatusCode::OK, &Default::default(), None).await
         }
-        Err(e) if e.contains("exited 1") => html_response(
-            StatusCode::NOT_FOUND,
-            "<!doctype html><p>no such bead</p>".into(),
-        ),
-        Err(e) => unavailable("ask", &e),
+        Err(e) if e.contains("exited 1") => notice(loom, StatusCode::NOT_FOUND, 0, "no such bead"),
+        Err(e) => unavailable(loom, "ask", &e),
     }
 }
 
@@ -963,6 +962,19 @@ fn held_items(loom: &Loom, id: &str, ask: &Value) -> Vec<String> {
     held
 }
 
+/// The open questions other than `id` that no answer is on its way to.
+fn questions_left(loom: &Loom, ledger: &std::path::Path, id: &str) -> Option<usize> {
+    let (snap, _) = lifecycle_snapshot(loom).ok()?;
+    let view = cockpit_ops::lcview::view(&snap);
+    view.decide_error.is_none().then(|| {
+        view.decide
+            .iter()
+            .filter(|i| i.id != id)
+            .filter(|i| asks::sent(&loom.config().mail_root, ledger, &i.id).is_none_or(|s| s.spent))
+            .count()
+    })
+}
+
 async fn question_response(
     loom: &Loom,
     id: &str,
@@ -980,6 +992,7 @@ async fn question_response(
     let asked = asks::asked(mail_root).remove(id);
     let ledger = mail::reconcile::ledger_under(std::path::Path::new(&loom.config().run));
     let sent = asks::sent(mail_root, &ledger, id);
+    let left = questions_left(loom, &ledger, id);
     let page = asks::render_question(&asks::Question {
         id,
         ask,
@@ -992,6 +1005,7 @@ async fn question_response(
         sent: sent.as_ref(),
         form,
         outcome,
+        left,
     });
     html_response(status, shell::with_bar(&page, &page_bar(loom)))
 }
@@ -1003,10 +1017,7 @@ async fn answer_route(
     body: axum::body::Bytes,
 ) -> Response {
     if !valid_bead_id(&id) {
-        return html_response(
-            StatusCode::BAD_REQUEST,
-            "<!doctype html><p>not a bead id</p>".into(),
-        );
+        return notice(&loom, StatusCode::BAD_REQUEST, 0, "not a bead id");
     }
     let form = asks::fields(&body);
     let _one = loom.answering.lock().await;
@@ -1063,7 +1074,7 @@ async fn answered(
 async fn waiting_route(State(loom): State<Arc<Loom>>) -> Response {
     let (snap, _) = match lifecycle_snapshot(&loom) {
         Ok(x) => x,
-        Err(e) => return unavailable("waiting on you", &e),
+        Err(e) => return unavailable(&loom, "waiting on you", &e),
     };
     let view = cockpit_ops::lcview::view(&snap);
     let asked = asks::asked(&loom.config().mail_root);
@@ -1175,7 +1186,7 @@ async fn goodput_page_route(State(loom): State<Arc<Loom>>) -> Response {
                 shell::with_bar(&goodput::render_page(&snap, now), &bar),
             )
         }
-        Err(e) => unavailable("goodput view", &e),
+        Err(e) => unavailable(&loom, "goodput view", &e),
     }
 }
 
@@ -1210,7 +1221,7 @@ async fn dwarves_page_route(State(loom): State<Arc<Loom>>) -> Response {
                 ),
             )
         }
-        Err(e) => unavailable("dwarves view", &e),
+        Err(e) => unavailable(&loom, "dwarves view", &e),
     }
 }
 
@@ -1274,15 +1285,9 @@ async fn round_route(
                     &now::bar(Some(&snap), now_s()),
                 ),
             ),
-            None => html_response(
-                StatusCode::NOT_FOUND,
-                "<!doctype html><p>no such round</p>".into(),
-            ),
+            None => notice(&loom, StatusCode::NOT_FOUND, 0, "no such round"),
         },
-        Err(_) => html_response(
-            StatusCode::NOT_FOUND,
-            "<!doctype html><p>no such round</p>".into(),
-        ),
+        Err(_) => notice(&loom, StatusCode::NOT_FOUND, 0, "no such round"),
     }
 }
 
@@ -1407,10 +1412,7 @@ async fn rounds_page_route(State(loom): State<Arc<Loom>>) -> Response {
         }
         Err(e) => {
             let page = shell::shell("rounds", "Rounds", 15, &format!("<header><h1>Rounds</h1></header><main><p class=dim>round records unavailable: {}</p>{forge}</main>", stuck::esc(&e)));
-            html_response(
-                StatusCode::OK,
-                shell::with_bar(&page, &shell::Bar::default()),
-            )
+            html_response(StatusCode::OK, shell::with_bar(&page, &page_bar(&loom)))
         }
     }
 }
@@ -1470,10 +1472,7 @@ async fn round_page_route(
     uri: axum::http::Uri,
 ) -> Response {
     if !safe_id(&id) {
-        return html_response(
-            StatusCode::BAD_REQUEST,
-            "<!doctype html><p>not a round id</p>".into(),
-        );
+        return notice(&loom, StatusCode::BAD_REQUEST, 0, "not a round id");
     }
     match round_detail(&loom, &id).await {
         Ok(Some((batch, stale, logs))) => {
@@ -1496,11 +1495,8 @@ async fn round_page_route(
                 ),
             )
         }
-        Ok(None) => html_response(
-            StatusCode::NOT_FOUND,
-            "<!doctype html><p>no such round</p>".into(),
-        ),
-        Err(e) => unavailable("round", &e),
+        Ok(None) => notice(&loom, StatusCode::NOT_FOUND, 0, "no such round"),
+        Err(e) => unavailable(&loom, "round", &e),
     }
 }
 
@@ -1641,7 +1637,7 @@ async fn next_route(State(loom): State<Arc<Loom>>, uri: axum::http::Uri) -> Resp
     });
     let (mut snap, age) = match lifecycle_snapshot(&loom) {
         Ok(x) => x,
-        Err(e) => return unavailable("overview", &e),
+        Err(e) => return unavailable(&loom, "overview", &e),
     };
     let now = now_s();
     // The retained values are read fresh, so the bar is live; the
@@ -1825,12 +1821,136 @@ mod route_tests {
         let page = body(waiting_route(State(Arc::new(loom(at.path())))).await).await;
         assert_eq!(headed, 2);
         assert!(
-            page.contains(&format!("waiting on you {headed}<")),
+            page.contains(&format!("waiting on you {headed}<"))
+                && page.contains(&format!(">Questions {headed}</a>")),
             "{page}"
         );
         assert!(
             page.find("first?") < page.find("second?") && page.contains("href=\"/beads/sp-b\""),
             "{page}"
         );
+    }
+
+    /// The lifecycle document with one open question per id in `open`, and one running round.
+    fn write_snapshot(at: &std::path::Path, open: &[&str]) {
+        let asks: Vec<Value> = open
+            .iter()
+            .map(|id| json!({ "ask_id": id, "title": "q?" }))
+            .collect();
+        let log = at.join("round.log");
+        std::fs::write(&log, "line\n").unwrap();
+        let snap = cockpit_ops::lcview::Snapshot {
+            now: now_s(),
+            asks: cockpit_ops::lcview::ask_rows(&json!(asks).to_string()).unwrap(),
+            batches: vec![cockpit_ops::lcview::BatchRow {
+                id: "b1".into(),
+                repo: "alpha".into(),
+                log: log.display().to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let dir = spira_config::cockpit_view_dir(at);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            cockpit_ops::lcview::document_path(&dir),
+            serde_json::to_string(&snap).unwrap(),
+        )
+        .unwrap();
+    }
+
+    async fn get_page(addr: std::net::SocketAddr, path: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let ask = format!("GET {path} HTTP/1.1\r\nhost: loom\r\nconnection: close\r\n\r\n");
+        s.write_all(ask.as_bytes()).await.unwrap();
+        let mut got = String::new();
+        s.read_to_string(&mut got).await.unwrap();
+        got
+    }
+
+    #[test_id(t7c1qg6)]
+    #[tokio::test]
+    async fn every_page_holds_the_questions_tab_with_the_number_open() {
+        for open in [&[][..], &["sp-a"], &["sp-a", "sp-b", "sp-c"]] {
+            let at = testkit::TempDir::new("loom-tabs");
+            write_snapshot(at.path(), open);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let app = router(Arc::new(loom(at.path())));
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            for path in [
+                "/",
+                "/waiting",
+                "/dwarves",
+                "/goodput",
+                "/rounds",
+                "/rounds/b1",
+                "/rounds/nope",
+                "/rounds/alpha/b1",
+                "/rounds/alpha/nope",
+                "/rounds/spira/nope",
+                "/rounds/spira/no%20id",
+                "/stuck",
+                "/units",
+                "/factory",
+                "/beads/sp-a",
+                "/beads/no%20id",
+            ] {
+                let page = get_page(addr, path).await;
+                let tabs = page
+                    .split_once("<nav class=lm-tabs>")
+                    .and_then(|(_, rest)| rest.split_once("</nav>"))
+                    .unwrap_or_else(|| panic!("{path}: no tab bar: {page}"))
+                    .0;
+                let n = open.len();
+                assert!(
+                    tabs.contains("href=\"/waiting\"")
+                        && tabs.contains(&format!(">Questions {n}</a>")),
+                    "{path}: {tabs}"
+                );
+                assert_eq!(tabs.matches("<a ").count(), shell::SECTIONS.len(), "{path}");
+                assert!(!page.contains("<!--lm-"), "{path}: {page}");
+            }
+        }
+    }
+
+    #[test_id(tt4gtrv)]
+    #[tokio::test]
+    async fn after_each_of_the_three_actions_the_page_holds_the_way_back_and_what_is_left() {
+        for (posted, left) in [
+            ("take=1", Some("1 question left.")),
+            ("answer=words", Some("1 question left.")),
+            ("back=why", None),
+        ] {
+            let at = testkit::TempDir::new("loom-after");
+            write_snapshot(at.path(), &["sp-ask", "sp-b"]);
+            let operator = at.path().join("mail/operator");
+            mail::maildir::mail_ensure(&operator).unwrap();
+            std::fs::write(
+                operator.join("new/q1"),
+                "X-Spira-Kind: question\nX-Spira-Default: yes\nX-Spira-Bead: sp-ask\nMessage-ID: <q1@spira>\n\nq\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(at.path().join("runes")).unwrap();
+            std::fs::write(at.path().join("runes/concierge.md"), "").unwrap();
+            let loom = loom(at.path());
+            let mut headers = HeaderMap::new();
+            headers.insert(asks::LOGIN_HEADER, "op@example.org".parse().unwrap());
+            let ask = json!({"ask_id": "sp-ask", "state": "OPEN"});
+            let form = asks::fields(posted.as_bytes());
+            let sent = answered(&loom, "sp-ask", &headers, &form, Ok(ask.clone())).await;
+            assert_eq!(sent.status(), StatusCode::SEE_OTHER, "{posted}");
+            let shown = question_response(&loom, "sp-ask", &ask, StatusCode::OK, &form, None).await;
+            let page = body(shown).await;
+            assert!(
+                page.contains("<div class=back><a href=/waiting>"),
+                "{posted}: {page}"
+            );
+            match left {
+                Some(left) => assert!(page.contains(left), "{posted}: {page}"),
+                None => assert!(!page.contains(" left."), "{posted}: {page}"),
+            }
+        }
     }
 }
