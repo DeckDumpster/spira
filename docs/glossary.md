@@ -350,7 +350,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Live amendment**: a change sent to a working dwarf, which must acknowledge it before any other tool
   call. [work](../work/README.md)
 - **Lock**: a key under `locks/` in the control store with a time to live. [state-store](../state-store/README.md)
-- **Loom**: the read-only web view over the stores and the cockpit's snapshot files, served by `loom`.
+- **Loom**: the web view over the stores and the cockpit's snapshot files, served by `loom`; the operator answers
+  questions there.
   [loom](../loom/README.md)
 - **Loop world**: a `driver = "loop"` scenario: the scheduler's real task registrations in one process, with
   every effect a double. [simulator](components/simulator.md)

@@ -499,13 +499,14 @@ pub fn header(p: &Page) -> String {
         ));
     }
     format!(
-        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}{}</span><span class=dim>{} · {} ms · {}</span>{chips}</header>",
+        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}{}</span>{}<span class=dim>{} · {} ms · {}</span>{chips}</header>",
         world_chip(v),
         esc(&v.release),
         esc(short(&v.release)),
         crate::now::dwarves(p.snap),
         v.ceiling,
         all_repos(v),
+        crate::shell::waiting_link(crate::now::waiting(p.snap)),
         if p.age_s <= 1 { "now".to_string() } else { format!("{} ago", dur(p.age_s)) },
         v.gather_ms,
         cockpit_ops::lcview::collect_label(v),
@@ -1269,6 +1270,7 @@ mod tests {
             age_s: 0,
         });
         assert!(html.contains("ONLY alpha"), "{html}");
+        assert!(html.contains("<a href=/waiting"), "{html}");
         assert!(html.contains("href=\"/\">show all repos"), "{html}");
         assert!(html.contains("href=\"/?repo=beta\""), "{html}");
         assert!(

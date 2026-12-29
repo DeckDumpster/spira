@@ -182,6 +182,16 @@ if [ -z "$reason" ]; then
     esac
 fi
 
+# Answering a question is the operator's alone. Loom believes the login header from anything on
+# this machine, so a command that sends it, or names the answer route's URL, is refused.
+if [ -z "$reason" ]; then
+    _sends_login="tailscale-user-login[\"']?[[:space:]]*:"
+    _answer_url="(https?://|:[0-9]+)[^[:space:]\"']*/beads/[^/[:space:]\"']+/answer"
+    if [[ "${cmd,,}" =~ $_sends_login || "${cmd,,}" =~ $_answer_url ]]; then
+        reason="dwarves may not answer the operator's questions in Loom: only the operator answers; ask with work ask"
+    fi
+fi
+
 # release's mutating subcommands (activate, install-tarball, rollback — sp-jsnbm: the
 # release crate's DESIGN.md) replace activate.sh's own fence entry: deploy.sh and
 # land-local are the only callers. build/verify/prune/status/stage/canary stay allowed —

@@ -56,7 +56,7 @@ machine gets is in [install/README.md](../install/README.md).
 | Planning store persistence | `dolt-persist.service` | `store-persist run`. Copies a RAM-backed planning store to disk on an interval. Installed only when a durable copy is configured. |
 | Message broker | `spira-broker.service` | `mosquitto` on a Unix socket, no TCP. Keeps retained values across a restart. Every activation restarts it. |
 | Subscribers | `spira-sub@<name>.service` | `spira-sub run`, one per subscribing session. Holds the session's topic filters and delivers news into it. |
-| Web view | `spira-loom.service` | `loom`. Read-only HTTP pages over the stores and the cockpit's snapshot files. |
+| Web view | `spira-loom.service` | `loom`. HTTP pages over the stores and the cockpit's snapshot files; its one write is the operator's answer to a question, sent as mail. |
 | Compiler cache | `sccache-dav.service` | `sccache-dav`. The cache store shared by round builds. Installed only when its address is configured. |
 | Observability stack | `spira-metrics-vm`, `-logs`, `-collector`, `-grafana` | Four containers: the metrics store, the log store, the telemetry collector and the dashboards. |
 | Unit-run recorder | `spira-unit-run-dbus.service` | `unit-run watch`. Records one row per execution of a user unit and publishes how each ended. |

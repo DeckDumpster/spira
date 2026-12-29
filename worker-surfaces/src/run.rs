@@ -498,7 +498,7 @@ pub(crate) mod tests {
             run(&env, mail_reconcile::MARK, &job("close")),
             Ok("m1/close".into())
         );
-        let ledger = answers::ledger_under(&root.path().join("run"));
+        let ledger = ::mail::reconcile::ledger_under(&root.path().join("run"));
         assert!(std::fs::read_dir(&ledger).unwrap().next().is_some());
     }
 

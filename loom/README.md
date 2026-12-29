@@ -1,9 +1,10 @@
 # loom
 
-`loom` is the harness's read-only web endpoint: an HTTP server that shows where work stands (beads by state,
+`loom` is the harness's web endpoint: an HTTP server that shows where work stands (beads by state,
 rounds, stuck beads, dwarves, systemd units) as HTML pages and JSON. It exists so that the state of the
 harness can be read from a browser without a terminal, at a cost bounded by time and not by the number of
-viewers. It writes nothing to any store. It reads the control store through
+viewers. It writes nothing to any store; its one write is the operator's answer to a question, a mail reply
+(see "Answering a question"). It reads the control store through
 [`spira-store`](../spira-store/README.md) and [`store-view`](../store-view/README.md), the cockpit's snapshot
 files through `cockpit-ops`, the scheduler's status over its socket, systemd through `systemctl` and the
 `runtime` bus connection, the declared unit set through `spira-desired-state`, and the metrics and log stores
@@ -22,7 +23,7 @@ serves. The unit `spira-loom.service` runs `spira/loom.sh`, which loads the harn
 | 1 | The configuration does not resolve, the async runtime could not start, or serving failed. |
 | 2 | The listen address could not be bound. |
 
-Every route is a `GET`, and every response carries `Cache-Control: no-store`. "Cockpit document" below means
+Every route but `POST /beads/<id>/answer` is a `GET`, and every response carries `Cache-Control: no-store`. "Cockpit document" below means
 the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit/snapshot` is the collector's
 `KEY='VALUE'` snapshot, retained on the broker.
 
@@ -30,7 +31,9 @@ the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit/sn
 |---|---|---|
 | `/` | The overview: a folded repositories group (open totals on its header; a row per repository with work, the idle ones behind one row), the state pipeline, live rounds with one progress bar each, dwarves, and folded sections below. With `?repo=<name>` the page is narrowed to that repository. With `?fragment` it returns the same content as JSON for in-place refresh. | The cockpit document; the progress retained on the `round/` topics; `cockpit/snapshot` and the scheduler's status for work in flight; the held units reading. |
 | `/stuck`, `/api/stuck` | One row per bead that moved in the last 24 h or is past its state's 95th-percentile dwell, a bar per state, stuck rows first. | Store reads `ops-transitions`, `ops-view ops_dwell`, `ops-view ops_dwell_p95`. |
-| `/beads/<id>` | One bead's timeline and the rounds it was in; for an id that is an ask, the ask and its text. | Store read `ops-bead <id>`; the cockpit document for rounds; for an ask, `show-ask <id>` and the program call `spira-lc content show <id> --json`. |
+| `/beads/<id>` | One bead's timeline and the rounds it was in; for an id that is an ask, the question: its text with commands in copy blocks, what has been said on it, and the answer forms or how it closed. | Store read `ops-bead <id>`; the cockpit document for rounds; for an ask, `show-ask <id>`, the program calls `spira-lc content show|comments <id> --json`, and the question's mail. |
+| `POST /beads/<id>/answer` | Sends the operator's answer. | The same. |
+| `/waiting` | "Waiting on you": the rows the ops pane heads WAITING ON YOU, oldest first, with each recommendation and held item. Every page's top bar links to it with the count. | The cockpit document; the mail boxes for recommendations. |
 | `/rounds` | Rounds of the harness repository in the last 24 h, then the batches of the other repositories: each one's open batch and its five newest closed ones. | `list --batches --window 86400` (projection, else store); for other repositories, the directories under `<run>/queue/`, the projection's open and ended batch views, `closed-pr*` archive files and `local-verdict` in the repository's queue directory. |
 | `/rounds/spira/<id>` | One round: members, passes, the suite table of each pass, and the tail of the selected pass log (`?log=<name>`, default newest). | `list --batches --batch <id>`; pass logs under `<run>/vm-results/`. |
 | `/rounds/spira/<id>/log` | The tail of one pass log as plain text (last 120 lines within 48 KiB). | The same. |
@@ -49,7 +52,9 @@ the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit/sn
 
 | Config key | Meaning |
 |---|---|
-| `SPIRA_LOOM_ADDR` | Listen address; the default is `127.0.0.1:8788`. |
+| `SPIRA_LOOM_ADDR` | Listen address; the default is `127.0.0.1:8788`. Answers are taken only while it is loopback. |
+| `SPIRA_OPERATOR_LOGIN` | The tailnet login an answer is taken from; empty (the default) takes none. |
+| `SPIRA_MAIL`, `SPIRA_MAIL_MUTE`, `SPIRA_OPERATOR_ACTOR` | The mail root, whether delivered mail is already seen, and the name an answer is sent under. |
 | `SPIRA_LOOM_BUDGET_MS` | The deadline on one store read or one child process behind a request. |
 | `SPIRA_LOOM_CACHE_S` | How long a built answer is held (default 15). |
 | `SPIRA_RUN`, `SPIRA_RUNTIME_SOCKET`, `SPIRA_PATH` | The run directory, the scheduler's socket, the path child processes run with. |
@@ -64,7 +69,7 @@ whose operation is the first path segment; the push happens after the response.
 
 ## State it owns
 
-None on disk. `families.conf` is a source file compiled into the units page: one rule per line (`session`,
+None of its own on disk; an answer is a message in the maildirs `mail` owns. `families.conf` is a source file compiled into the units page: one rule per line (`session`,
 `named` or `system`, a glob where `*` is anything and `#` one digit, and a family label). In memory `loom`
 holds:
 
@@ -80,6 +85,23 @@ holds:
 | One `store_view::Projection` | The life of the process. |
 
 ## How it works
+
+**Answering a question.** The answer is the reply mail already carries: a message with `In-Reply-To` naming
+the question's mail, delivered to the asker's mailbox with `X-Spira-Channel: loom`. The `mail.answers` task
+closes the ask, lifts the item's hold and records his words with channel `loom`; `loom` closes nothing
+itself. "Take the recommendation" sends the ask's recorded default (the newest revision's, else the
+question's). A question whose text has lines numbered from 1 gets a field per number, sent as one numbered
+answer after any empty ones are named. The reply's Message-ID is derived from the ask, so a second send
+delivers nothing, unless
+the first was given up on with the question still open. The page shows which steps of applying it have
+failed, from the reply ledger.
+
+**Who may answer.** `tailscale serve` publishes `loom` to the tailnet and names the signed-in user in
+`Tailscale-User-Login`. An answer is taken only when that equals `SPIRA_OPERATOR_LOGIN`, the listener is
+loopback, and the request did not come from another site's page (`Sec-Fetch-Site`, else `Origin` against
+`Host`). A refusal says why and writes nothing. A dwarf's tool hook refuses it an HTTP client that sends the
+header or names the answer route's URL. This is not proof against another process on the machine, which can send the
+header; each answer is recorded with its words and channel. Reading needs no login.
 
 **Bounded cost.** Three rules bound what a request can cost. Every store read and every child process has the
 budget as a deadline; a child is killed at the deadline. Built answers are held for a time and shared by all
@@ -153,7 +175,8 @@ unnoticed.
 
 ## How it is tested
 
-The unit tests were deleted to be rewritten beside logic in crates with few dependencies. The only test now is
-`tests/no_fork_edges.rs` is the source scan for unmarked child processes, with a planted site as its positive
+Unit tests in `src/asks.rs` and `src/lib.rs` cover answering against a temporary maildir: the reply `mail.answers` reads,
+the refusals, a second send, numbered parts and the question page. The rest were deleted to be rewritten
+beside logic in crates with few dependencies. `tests/no_fork_edges.rs` is the source scan for unmarked child processes, with a planted site as its positive
 control. Not covered: a real
 systemd manager, a real metrics or log store, a real `broker`, and the pages in a browser.
