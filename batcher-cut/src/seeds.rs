@@ -83,6 +83,22 @@ pub fn seed_red(file: &Path, head: &str) -> Option<SeedRed> {
     })
 }
 
+/// The seed red this attribution of `batch` at `head` is for, and the pass it follows. The certify
+/// leg names the round's own results, where no pass of a red head ever ran; a pass kept elsewhere
+/// ran its suites, and its reds are attributed first.
+pub fn standing(
+    run: &Path,
+    batch: &str,
+    head: &str,
+    after_pass: Option<&Path>,
+) -> (Option<SeedRed>, Option<PathBuf>) {
+    let certified = after_pass.is_none_or(|p| p == io::round_results_dir(run, batch));
+    match seed_red(&verdict_file(run, batch), head).filter(|_| certified) {
+        Some(red) => (Some(red), None),
+        None => (None, after_pass.map(Path::to_path_buf)),
+    }
+}
+
 /// The index of the commit of `chain` that turns the run red. The commit before the chain passes
 /// and its last one fails; anything a probe cannot play leaves it untold.
 pub fn first_failing(
@@ -115,7 +131,7 @@ pub fn culprit(
     base: &str,
     red: &SeedRed,
     members: &[(String, String)],
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let listed = crate::gitport::output(
         Command::new("git")
             .arg("-C")
@@ -145,20 +161,25 @@ pub fn culprit(
 }
 
 /// The member whose merge is the first commit `play` fails in `listed` (`rev-list --parents`,
-/// oldest first).
+/// oldest first); `None` when the last one passes.
 fn merger_of(
     listed: &str,
     members: &[(String, String)],
-    play: impl FnMut(&str) -> Played,
-) -> Result<String, String> {
+    mut play: impl FnMut(&str) -> Played,
+) -> Result<Option<String>, String> {
     let commits: Vec<Vec<&str>> = listed.lines().map(|l| l.split(' ').collect()).collect();
     let chain: Vec<String> = commits.iter().map(|c| c[0].to_string()).collect();
+    match chain.last().map(|head| play(head)) {
+        Some(Played::Passed) => return Ok(None),
+        Some(Played::Unplayed(why)) => return Err(format!("the round tree not played: {why}")),
+        _ => {}
+    }
     let at = first_failing(&chain, play)?;
     let merged = commits[at].get(2).copied().unwrap_or_default();
     members
         .iter()
         .find(|(_, tip)| tip == merged)
-        .map(|(id, _)| id.clone())
+        .map(|(id, _)| Some(id.clone()))
         .ok_or_else(|| format!("the run first fails at {}, no member's merge", chain[at]))
 }
 
@@ -784,9 +805,29 @@ mod tests {
                 }
             })
         };
-        assert_eq!(failing_from("m2").as_deref(), Ok("sp-b"));
-        assert_eq!(failing_from("m1").as_deref(), Ok("sp-a"));
+        assert_eq!(failing_from("m2"), Ok(Some("sp-b".into())));
+        assert_eq!(failing_from("m1"), Ok(Some("sp-a".into())));
         assert!(failing_from("fold").is_err());
+        assert_eq!(merger_of(listed, &members, |_| Played::Passed), Ok(None));
+    }
+
+    #[test_id(tlk41jp)]
+    #[test]
+    fn a_seed_red_stands_for_the_certify_leg_and_leaves_a_corpus_passs_reds_to_that_pass() {
+        let d = dir("standing");
+        std::fs::create_dir_all(d.path().join("rounds")).unwrap();
+        std::fs::write(
+            verdict_file(d.path(), "b"),
+            "red abc\nfailing run: world-a 41\nrun failed\n",
+        )
+        .unwrap();
+        let certify = io::round_results_dir(d.path(), "b");
+        let (red, pass) = standing(d.path(), "b", "abc", Some(&certify));
+        assert_eq!((red.map(|r| r.seed), pass), (Some(41), None));
+        let corpus = d.path().join("corpus-results");
+        let followed = standing(d.path(), "b", "abc", Some(&corpus));
+        assert_eq!(followed, (None, Some(corpus.clone())));
+        assert_eq!(standing(d.path(), "b", "def", Some(&certify)).0, None);
     }
 
     #[test_id(tfcppwm)]

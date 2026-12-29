@@ -23,8 +23,8 @@ pub trait Edge {
     fn seed_red(&self) -> Option<SeedRed> {
         None
     }
-    /// The member whose merge turns `red` red.
-    fn culprit(&self, _red: &SeedRed, _members: &[Member]) -> Result<String, String> {
+    /// The member whose merge turns `red` red on the round tree; `None` when the run passes there.
+    fn culprit(&self, _red: &SeedRed, _members: &[Member]) -> Result<Option<String>, String> {
         Err("no seeded run can be played again".into())
     }
     /// The deny list in force when no pass is followed.
@@ -165,8 +165,8 @@ fn attribute_seeds<E: Edge>(
 ) -> Attribution {
     let judged = edge.current_deny().and_then(|deny| {
         let (mut runner, mut ops) = edge.open(suites, changed, &deny, Default::default())?;
-        let culprit = edge.culprit(red, &members);
-        let end = drive::return_for_seeds(&mut ops, members, &red.said, culprit);
+        let end =
+            drive::return_for_seeds(&mut ops, members, &red.said, |left| edge.culprit(red, left));
         edge.settle(&mut runner, &mut ops, end)
     });
     match judged {
@@ -240,7 +240,8 @@ mod tests {
 
     struct Seeded<'a> {
         saved: crate::replay_run::ReplayEdge<'a>,
-        culprit: Result<String, String>,
+        /// The answers to each replay of the run, in order.
+        culprits: std::cell::RefCell<Vec<Result<Option<String>, String>>>,
     }
 
     impl<'a> Edge for Seeded<'a> {
@@ -254,8 +255,8 @@ mod tests {
                 said: "world-a seed 41: run failed\nbatcher asked w hel.new".into(),
             })
         }
-        fn culprit(&self, _: &SeedRed, _: &[Member]) -> Result<String, String> {
-            self.culprit.clone()
+        fn culprit(&self, _: &SeedRed, _: &[Member]) -> Result<Option<String>, String> {
+            self.culprits.borrow_mut().remove(0)
         }
         fn changed(&self, m: &[Member]) -> BTreeMap<String, Vec<String>> {
             self.saved.changed(m)
@@ -297,7 +298,7 @@ mod tests {
     }
 
     /// The attribution of a seed red after a pass that left no deny list, and what was ejected.
-    fn seeded(culprit: Result<&str, &str>) -> (Attribution, crate::replay_run::Done) {
+    fn seeded(culprits: &[Result<Option<&str>, &str>]) -> (Attribution, crate::replay_run::Done) {
         let dir = testkit::TempDir::new("judge-seeded");
         let at = dir.path();
         std::fs::create_dir_all(at.join("results")).unwrap();
@@ -310,7 +311,12 @@ mod tests {
         let fixture = crate::replay_run::Fixture::load(at, &at.join("scratch")).unwrap();
         let mut edge = Seeded {
             saved: crate::replay_run::ReplayEdge::new(&fixture),
-            culprit: culprit.map(str::to_string).map_err(str::to_string),
+            culprits: std::cell::RefCell::new(
+                culprits
+                    .iter()
+                    .map(|c| c.map(|id| id.map(str::to_string)).map_err(str::to_string))
+                    .collect(),
+            ),
         };
         let o = Opts {
             after_pass: Some(at.join("results")),
@@ -325,7 +331,7 @@ mod tests {
     #[test_id(tdc615s)]
     #[test]
     fn a_seed_red_returns_the_member_tied_to_it_alone_with_the_whole_message() {
-        let (end, done) = seeded(Ok("m2"));
+        let (end, done) = seeded(&[Ok(Some("m2")), Ok(None)]);
         let Attribution::Land { members, .. } = end else {
             panic!("{end:?}");
         };
@@ -342,8 +348,19 @@ mod tests {
     #[test_id(tu7i8ac)]
     #[test]
     fn a_seed_red_tied_to_no_member_ends_the_round_unjudged_and_ejects_nobody() {
-        let (end, done) = seeded(Err("the simulator did not build"));
+        let (end, done) = seeded(&[Err("the simulator did not build")]);
         assert!(matches!(end, Attribution::Faulted(_)), "{end:?}");
         assert!(done.ejected.is_empty());
+    }
+
+    #[test_id(tyj39cu)]
+    #[test]
+    fn a_run_still_red_after_one_member_left_returns_the_next_before_the_rest_land() {
+        let (end, done) = seeded(&[Ok(Some("m1")), Ok(Some("m3")), Ok(None)]);
+        let Attribution::Land { members, .. } = end else {
+            panic!("{end:?}");
+        };
+        assert_eq!(members, [("m2".to_string(), "tip".to_string())]);
+        assert_eq!(done.ejected, ["m1", "m3"]);
     }
 }

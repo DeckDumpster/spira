@@ -1288,54 +1288,63 @@ pub fn attribute_round<R: RoundRunner, O: RoundOps>(
     }
 }
 
-/// A seeded-run red, which no pass ran and no mender judges: the member it was tied to leaves with
-/// its dependents. Untied, the round is held unjudged.
+/// A seeded-run red, which no pass ran and no mender judges: the member `culprit` ties it to leaves
+/// with its dependents, and the run is played again on the rebuilt tree until it passes (`None`).
+/// Untied, the round is held unjudged.
 pub fn return_for_seeds<O: RoundOps>(
     ops: &mut O,
-    members: Vec<Member>,
+    mut members: Vec<Member>,
     said: &str,
-    culprit: Result<Id, String>,
+    mut culprit: impl FnMut(&[Member]) -> Result<Option<Id>, String>,
 ) -> Result<RoundEnd, String> {
-    let culprit = match culprit {
-        Ok(id) => id,
-        Err(why) => {
-            let why = format!("{said}; no member could be tied to it: {why}");
-            return Ok(held(ops, &members, &why, Some(&[SEEDS.to_string()]), false));
-        }
-    };
-    let mut out = BTreeMap::from([(culprit.clone(), vec![SEEDS.to_string()])]);
-    with_dependents(&members, &mut out);
-    for m in members.iter().filter(|m| out.contains_key(&m.id)) {
-        let ejected = if m.id == culprit {
-            let why = format!(
-                "Returned by the seeded runs: spira/{} broke what the base without the round's members keeps.\n{said}",
-                m.id
-            );
-            ops.eject_seeded(m, &why)
-        } else {
-            ops.eject(m, &out[&m.id], false)
+    let mut returned = false;
+    loop {
+        let untied = match culprit(&members) {
+            Ok(Some(id)) if members.iter().any(|m| m.id == id) => Ok(id),
+            Ok(None) if returned => {
+                return Ok(RoundEnd::Land {
+                    members,
+                    attribution_secs: None,
+                })
+            }
+            Ok(Some(id)) => Err(format!("{id} is no member of the round")),
+            Ok(None) => Err("the run passes on the round tree".to_string()),
+            Err(why) => Err(why),
         };
-        if let Err(e) = ejected {
-            return Ok(RoundEnd::EjectRefused(e));
+        let culprit = match untied {
+            Ok(id) => id,
+            Err(why) => {
+                let why = format!("{said}; no member could be tied to it: {why}");
+                return Ok(held(ops, &members, &why, Some(&[SEEDS.to_string()]), false));
+            }
+        };
+        let mut out = BTreeMap::from([(culprit.clone(), vec![SEEDS.to_string()])]);
+        with_dependents(&members, &mut out);
+        for m in members.iter().filter(|m| out.contains_key(&m.id)) {
+            let ejected = if m.id == culprit {
+                let why = format!(
+                    "Returned by the seeded runs: spira/{} broke what the base without the round's members keeps.\n{said}",
+                    m.id
+                );
+                ops.eject_seeded(m, &why)
+            } else {
+                ops.eject(m, &out[&m.id], false)
+            };
+            if let Err(e) = ejected {
+                return Ok(RoundEnd::EjectRefused(e));
+            }
+        }
+        returned = true;
+        members.retain(|m| !out.contains_key(&m.id));
+        if !members.is_empty() {
+            members = ops.rebuild(&members)?;
+        }
+        if members.is_empty() {
+            return Ok(RoundEnd::Emptied(
+                "every member left over the seeded runs".into(),
+            ));
         }
     }
-    let survivors: Vec<Member> = members
-        .into_iter()
-        .filter(|m| !out.contains_key(&m.id))
-        .collect();
-    if survivors.is_empty() {
-        return Ok(RoundEnd::Emptied("round emptied by ejection".into()));
-    }
-    let members = ops.rebuild(&survivors)?;
-    if members.is_empty() {
-        return Ok(RoundEnd::Emptied(
-            "round emptied rebuilding the tree after the seeded runs".into(),
-        ));
-    }
-    Ok(RoundEnd::Land {
-        members,
-        attribution_secs: None,
-    })
 }
 
 /// Ejects the members those returns name, and their dependents; answers who is left. A merge row

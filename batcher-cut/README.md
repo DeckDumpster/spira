@@ -71,7 +71,8 @@ fails is played again on the base without the round's members. If the base passe
 naming the scenario, the promise, the seed and the first run's whole message, and nothing is filed. No pass ran, so the
 attribution (`batcher attribute`) needs no deny list and asks no mender: it plays that run at the round tree's first-parent
 commits (in `<run>/sim-base/<repo>`, bisecting) and returns the member whose merge first fails it, charged under the step
-`sim-seeds`; the rest are certified again. A red it cannot tie to one member (a commit that does not build, the round's
+`sim-seeds`. The run is then played on the rebuilt tree, and the next member that fails it
+leaves too; the rest are certified again once it passes. A red it cannot tie to one member (a commit that does not build, the round's
 own commit, any failure of the attribution) ends the round `round-unjudged`, so those members at those tips are not cut
 again on that base. If the base fails it too, the round goes on and one
 job is filed for the scenario and promise (`incident.sh file`, its reference `sim-mistake:<scenario>:<promise>`), so a later

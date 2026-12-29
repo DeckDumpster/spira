@@ -2340,14 +2340,15 @@ fn attribute_in(
     let round = now().to_string();
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
     let listed = io::set_branch(&repo, &round_branch, &io::head_of(&wt)?).map(|()| Vec::new());
-    let seeded = o.batch.as_deref().and_then(|batch| {
-        let head = io::head_of(&wt).ok()?;
-        batcher_cut::seeds::seed_red(&batcher_cut::seeds::verdict_file(&env_.run, batch), &head)
-    });
+    let (seeded, after_pass) = match (o.batch.as_deref(), io::head_of(&wt)) {
+        (Some(batch), Ok(head)) => {
+            batcher_cut::seeds::standing(&env_.run, batch, &head, o.after_pass.as_deref())
+        }
+        _ => (None, o.after_pass.clone()),
+    };
     let mut edge = LiveEdge {
-        // A pass of an earlier head is not the one a seed red follows: none ran.
-        after_pass: o.after_pass.clone().filter(|_| seeded.is_none()),
         seeded,
+        after_pass,
         o,
         env_: &env_,
         repo: &repo,
@@ -2385,7 +2386,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         &self,
         red: &batcher_cut::seeds::SeedRed,
         members: &[Member],
-    ) -> Result<String, String> {
+    ) -> Result<Option<String>, String> {
         let tips: Vec<(String, String)> = members
             .iter()
             .map(|m| (m.id.clone(), m.tip.clone()))
@@ -2445,9 +2446,11 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         .attribution()
         .after_pass(self.after_pass.clone())
         .with_deny_list(deny)?;
-        if let (Some(b), Some(pass)) = (o.batch.as_deref(), self.after_pass.as_deref()) {
-            io::round_corpus_ended_red(env_, repo, b);
-            if pass.is_dir() {
+        if let Some(b) = o.batch.as_deref() {
+            if self.seeded.is_some() || self.after_pass.is_some() {
+                io::round_corpus_ended_red(env_, repo, b);
+            }
+            if let Some(pass) = self.after_pass.as_deref().filter(|p| p.is_dir()) {
                 io::keep_attributed_pass(&env_.run, b, pass, Some(&io::rounds_prune(env_, b)));
             }
         }
