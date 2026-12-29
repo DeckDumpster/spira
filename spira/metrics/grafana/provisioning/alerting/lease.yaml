@@ -20,7 +20,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: last_over_time(spira_lease_lacking[5m]) and (tlast_over_time(spira_lease_lacking[5m]) == scalar(max(tlast_over_time(spira_lease_lacking[5m]))))
+              expr: max by (why) (last_over_time(spira_lease_lacking[5m]) and (tlast_over_time(spira_lease_lacking[5m]) == scalar(max(tlast_over_time(spira_lease_lacking[5m])))))
           - refId: C
             datasourceUid: __expr__
             model:
