@@ -6888,6 +6888,7 @@ mod review {
                 new: true,
             }],
         );
+        r.begin_ask(1000);
         if state == State::Ended {
             r.state = State::Ended;
             r.ended_by = Some(EndedBy::Session);
@@ -7071,6 +7072,24 @@ mod review {
         let r = reopens(&h);
         assert_eq!(r.len(), 1, "{r:?}");
         assert!(!r[0].contains("Send-back"), "{}", r[0]);
+    }
+
+    #[test_id(tprp4lp)]
+    #[test]
+    fn a_review_still_preparing_is_waited_for_until_it_is_dead_and_is_neither_cut_nor_returned() {
+        let h = armed();
+        let mut preparing = rec(State::Running, false);
+        preparing.asks.clear();
+        preparing.preparations.clear();
+        review_is(&h, preparing);
+        h.run();
+        assert_eq!(*h.tools.review_waits.borrow(), vec![1151]);
+        assert_eq!(
+            *h.tools.review_ended.borrow(),
+            vec![("sp-a".to_string(), EndedBy::Died)]
+        );
+        assert!(reopens(&h).is_empty(), "{:?}", reopens(&h));
+        assert!(h.lc.certified.borrow().is_empty());
     }
 
     #[test_id(tq6hs0n)]

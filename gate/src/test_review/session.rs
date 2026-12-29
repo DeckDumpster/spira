@@ -10,6 +10,7 @@ use std::time::Duration;
 
 pub const SENDBACKS: &str = "test_review_sendbacks";
 pub const SECONDS: &str = "test_review_seconds";
+pub const PREPARING: &str = "test_review_preparing_seconds";
 pub const DIED: &str = "test_review_died";
 pub const CUT: &str = "test_review_cut";
 pub const OUT_OF_FORM: &str = "test_review_out_of_form";
@@ -31,7 +32,13 @@ pub fn push_send_backs(sink: &spira_otel::metrics::MetricsSink, rec: &record::Re
 /// The counts and the seconds of one ended review, for the gate-tooling panel.
 pub fn push_outcome(sink: &spira_otel::metrics::MetricsSink, rec: &record::Record) {
     let mut points = Vec::new();
-    if rec.ended_by != Some(record::EndedBy::Died) {
+    if let Some(secs) = rec.preparations.last() {
+        points.push(spira_otel::metrics::Point::Seconds {
+            name: PREPARING,
+            value: *secs as f64,
+        });
+    }
+    if rec.ended_by != Some(record::EndedBy::Died) && !rec.preparing() {
         points.push(spira_otel::metrics::Point::Seconds {
             name: SECONDS,
             value: rec.duration_secs as f64,
@@ -282,7 +289,9 @@ impl record::Effects for Real {
                 subject: rec.bead.clone(),
                 repo: None,
                 start,
-                duration: Duration::from_secs(rec.duration_secs),
+                duration: Duration::from_secs(
+                    rec.duration_secs + rec.preparations.last().copied().unwrap_or(0),
+                ),
                 result: rec.verdict.clone(),
                 cost: None,
                 tests: Some(rec.tests.len() as u64),
