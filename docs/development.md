@@ -118,13 +118,12 @@ It belongs to whoever runs the harness. No shared repository holds it, and no be
 ## Building
 
 `make build` runs `cargo build --release --workspace`; `spira/build-tarball.sh build --workspace .` then packages a release tarball. The workspace
-manifest defines three profiles that matter:
+manifest defines two profiles that matter:
 
 | Profile | Used for | Settings |
 |---|---|---|
 | `release` | Programs that ship in a release. | Optimisation level 2, no link-time optimisation, 16 codegen units, so the link is a plain linker pass over cached objects. |
-| `unittest` | Test builds in a gate or round. | Inherits `release`; the workspace's own crates are unoptimised, dependencies stay at level 2 so their objects are shared with the release build. |
-| `dev` | A developer's own builds and the gate's tools. | Line-table debug info only; `spira-lint`, `lifecycle-guard` and their parsers are optimised because every gate runs them over the whole tree. |
+| `dev` | Test builds in a gate or round, a developer's own builds and the gate's tools. | No debug info; dependencies are optimised, and so are `spira-lint`, `lifecycle-guard` and their parsers, which every gate runs over the whole tree. One profile for gates and rounds, so a gate can start from a round's build. |
 
 **The leased build directory.** Builds do not share one `target/`. A dwarf session, a gate and a round each
 lease an owned directory and use it as `CARGO_TARGET_DIR`:

@@ -257,6 +257,8 @@ pub fn foreign_home(run_dir: &Path) -> PathBuf {
 
 pub struct HostPlan {
     pub home: PathBuf,
+    /// The gate target root, where a round's build is kept for the landing to hand to gates.
+    pub target_root: Option<PathBuf>,
     /// The backend a pass on this host starts its containers on.
     pub container: Backend,
     pub load: Box<dyn Fn() -> HostLoad + Sync>,
@@ -288,6 +290,11 @@ impl HostPlan {
         )?;
         Ok(Some(HostPlan {
             home: round_home(run_dir),
+            target_root: gate::target::root(
+                &get("SPIRA_GATE_TARGET_ROOT").unwrap_or_default(),
+                &run_dir.to_string_lossy(),
+                gate::target::on_tmpfs(Path::new(system_paths::TMP)),
+            ),
             container,
             remote: Box::new(LocalRemote {
                 home: round_home(run_dir),
@@ -1851,7 +1858,8 @@ mod tests {
             vec![
                 "SPIRA_ROUND_VM_HOST",
                 "SPIRA_CONTAINER_BACKEND",
-                "SPIRA_DOCKER_HOST"
+                "SPIRA_DOCKER_HOST",
+                "SPIRA_GATE_TARGET_ROOT"
             ]
         );
     }
