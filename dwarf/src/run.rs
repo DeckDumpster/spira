@@ -3135,7 +3135,7 @@ impl<'a> Run<'a> {
         })
     }
 
-    pub(crate) fn session(&mut self, work: &Path) -> Result<(), Abort> {
+    pub fn session(&mut self, work: &Path) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let logf = self.s.logf.clone().expect("armed");
         self.log(&format!(
@@ -3222,7 +3222,13 @@ impl<'a> Run<'a> {
         }
         if self.rune.builds {
             self.lease_build_dir(work)?;
-            for (k, v) in spira_config::build::session_env() {
+            let bases = spira_config::build_dir::parse_bases(
+                &self.conf.s(spira_config::build_dir::BASE_ENV),
+            );
+            for (k, v) in spira_config::shares::published(&bases)
+                .map_err(Abort::Harness)?
+                .env()
+            {
                 env.set(&k, &v);
             }
         } else {

@@ -1889,6 +1889,7 @@ impl RealTools {
             .env("SPIRA_GATE_LOCK_WAIT", lock_wait)
             .env("SPIRA_GATE_BEAD", bead);
         self.with_env(&mut c);
+        spira_config::shares::hand_to(&mut c);
         c
     }
 }

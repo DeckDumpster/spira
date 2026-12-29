@@ -162,6 +162,8 @@ const CONDITIONAL: &[&str] = &[
     "CARGO_HOME",
     "CARGO_BUILD_JOBS",
     "RUST_TEST_THREADS",
+    "NEXTEST_TEST_THREADS",
+    spira_config::shares::TESTS_ENV,
     "TF_PLUGIN_CACHE_DIR",
     "RUSTC_WRAPPER",
     "RUSTC",

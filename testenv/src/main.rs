@@ -442,7 +442,6 @@ fn run_or_warm(args: &[String]) -> ExitCode {
         let bound = testenv::scope::initial_bound(
             settings.suite_cap,
             settings.gate_cap,
-            settings.load_wait,
             settings.slot_wait,
             run_args.deadline,
         );
@@ -490,7 +489,6 @@ fn run_or_warm(args: &[String]) -> ExitCode {
         warm_refill: &spawn_refill,
         spawn_sweep: &spawn_sweep,
         runner_exe: std::env::current_exe().unwrap_or_default(),
-        load1: &testenv::timing::load1,
         sleep: &std::thread::sleep,
     };
     let rc = match inv {

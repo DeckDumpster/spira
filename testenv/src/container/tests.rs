@@ -282,12 +282,6 @@ impl Host for Fake {
     fn sysctl(&self, path: &str) -> Option<String> {
         self.sysctls.borrow().get(path).cloned()
     }
-    fn free_disk(&self, _: &Path) -> String {
-        "3.1G".into()
-    }
-    fn free_mem(&self) -> String {
-        "7.5Gi".into()
-    }
     fn owner_dir(&self) -> PathBuf {
         PathBuf::from("tmp")
     }
@@ -895,7 +889,6 @@ fn a_slow_build_beats_every_interval_naming_its_multistage_step() {
         beats[0]
     );
     assert!(beats[0].contains("elapsed 7s") && beats[2].contains("elapsed 21s"));
-    assert!(beats[0].contains("disk 3.1G free, memory 7.5Gi free"));
     assert!(f.errs().contains("testenv:   last output: compiling dolt"));
     assert!(f.errs().contains("at least every 7s"));
     assert!(
@@ -947,7 +940,7 @@ fn a_failed_build_names_disk_exhaustion_or_shows_its_tail() {
         "STEP 2/9: COPY . .\nError: write /var/tmp/x: no space left on device\n".into();
     let c = conf("h");
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1);
-    assert!(f.errs().contains("disk exhausted on this VM (3.1G free)"));
+    assert!(f.errs().contains("disk exhausted on this VM"));
     assert!(f.out.borrow().is_empty());
 
     let f = Fake::new();

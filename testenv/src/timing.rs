@@ -39,19 +39,9 @@ pub struct SuiteTimingRow {
     /// warm slot), `off` (no warm path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warm: Option<String>,
-    /// `__batch__` only: suites that executed, and the host's 1-minute load average at the
-    /// start and end of the run — wall time is not comparable across load.
+    /// `__batch__` only: suites that executed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suites: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub load_start: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub load_end: Option<f64>,
-}
-
-/// The host's 1-minute load average; `None` where it is unreadable.
-pub fn load1() -> Option<f64> {
-    spira_config::proc_table::load_average()
 }
 
 impl SuiteTimingRow {
@@ -79,8 +69,6 @@ impl SuiteTimingRow {
             phases: None,
             warm: None,
             suites: None,
-            load_start: None,
-            load_end: None,
         }
     }
 }
@@ -240,8 +228,6 @@ mod tests {
             phases: None,
             warm: None,
             suites: None,
-            load_start: None,
-            load_end: None,
         }
     }
 
