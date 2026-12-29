@@ -451,6 +451,48 @@ pub fn cut_pool(pool: Vec<Member>, sifted: &BTreeMap<String, String>) -> Vec<Mem
         .collect()
 }
 
+/// Why each member of `want` cannot be cut at its tip, given the pool `have` and what was left
+/// out of it; empty when all can.
+pub fn absent(
+    want: &[(String, String)],
+    have: &[(String, String)],
+    left: &[LeftOut],
+) -> Vec<String> {
+    want.iter()
+        .filter(|w| !have.contains(w))
+        .map(|(id, tip)| {
+            if let Some((_, now)) = have.iter().find(|(h, _)| h == id) {
+                return format!("{id}: its tip moved from {tip} to {now}");
+            }
+            let out = left.iter().find(|l| &l.id == id);
+            match out.map(|l| &l.cause) {
+                Some(Cause::GateUnjudged { paths }) => format!(
+                    "{id}: it changes files its gate owns ({}) and its gate has not passed tip {tip}",
+                    paths.join(", ")
+                ),
+                _ => match out {
+                    Some(l) => format!("{id}: left out of the pool ({})", l.tag()),
+                    None => format!("{id}: not in the pool"),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Why the cut would not take each of `members`: not sifted at its tip, or blocked.
+pub fn unselectable(members: Vec<Member>, sifted: &BTreeMap<String, String>) -> Vec<String> {
+    let unsifted = members
+        .iter()
+        .filter(|m| sifted.get(&m.id) != Some(&m.tip))
+        .map(|m| format!("{}: no sift pass yet at its tip {}", m.id, m.tip))
+        .collect::<Vec<_>>();
+    let (_, blocked) = crate::core::refuse_blocked(members);
+    unsifted
+        .into_iter()
+        .chain(blocked.iter().map(|r| r.to_string()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -260,7 +260,7 @@ pub fn next_due(policy: &Policy, carry: &Carry, now_ms: u64) -> Option<u64> {
         for r in rc.rounds() {
             if r.state == State::Landing && r.land_deferred {
                 let batch = r.batch.as_deref().unwrap_or_default();
-                at.extend(super::land_due_ms(&rc.land_attempts, batch, &r.head));
+                at.push(super::land_due_ms(&rc.land_attempts, batch, &r.head));
             }
             if r.leg.is_some() && leg_state(r.state) {
                 at.push(r.leg_at_ms + LEG_START_GRACE_MS);

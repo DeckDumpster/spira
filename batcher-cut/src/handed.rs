@@ -3,6 +3,7 @@
 //! that was not handed is recorded as asked and refused, so the decider fetches it for the next
 //! turn and does not decide on a row it never saw.
 
+use spira_config::round_ended::{HOST_WAIT, HOST_WAIT_SINCE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -191,6 +192,7 @@ fn open_round_of(row: &Value, now: u64) -> Option<OpenRound> {
         age_secs: get("opened")
             .parse()
             .map_or(0, |t: u64| now.saturating_sub(t)),
+        host_wait: crate::io::host_wait_of(get(HOST_WAIT), get(HOST_WAIT_SINCE)),
     })
 }
 

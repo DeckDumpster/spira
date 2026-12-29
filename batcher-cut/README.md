@@ -25,7 +25,7 @@ program, for tests).
 | `attribute <repo> --members id:tip,... --wt DIR --base SHA [--batch ID] [--after-pass DIR]` | attribute a round whose corpus was red; prints a one-line outcome |
 | `path-attribute <repo> --members ... --reds FILE [--record FILE]` | attribute from paths alone |
 | `pause-set`, `pause-lift`, `pause-show` with `--repo R --by concierge\|operator --reason T` | hold, resume and print a repository's rounds |
-| `recut --repo R --batch ID --by concierge\|operator --reason T` | allow one more cut of the round that ended unjudged as `ID`; `T` says what changed |
+| `recut --repo R --batch ID --by concierge\|operator --reason T` | cut the members of round `ID`, ended without landing, once more and no others; refused, saying why, when a member cannot be cut; `T` says what changed |
 | `save-round --repo R --batch ID --out DIR` | save a finished round as a replay fixture, with secrets removed |
 
 | Exit | Meaning |
