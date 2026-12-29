@@ -342,6 +342,10 @@ impl Outcome {
     }
 }
 
+/// What [`Input::delivered`] holds in a run an operator's look began, for a decider that declares
+/// a forge kind.
+pub const LOOK_DELIVERY: &str = "look";
+
 /// The failures in a row a row retries on its own before it waits for its next cause.
 pub const RETRIES: u32 = 5;
 pub const RETRY_BASE_MS: u64 = 60_000;

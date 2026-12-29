@@ -598,7 +598,7 @@ impl<'a> Lookups<'a> {
 }
 
 /// What GitHub says of each number in `carried` that `issues` lacks, as far as `lookups` goes,
-/// and why each other one is not settled.
+/// and why each one asked about is not settled.
 fn closed_answers(
     http: &dyn gh_intake::ports::Http,
     api: &str,
@@ -618,12 +618,10 @@ fn closed_answers(
     left.rotate_left(start);
     let (mut out, mut unsettled) = (vec![], vec![]);
     for number in left {
-        let answer = if lookups.take() {
-            closed_answer(http, api, slug, number)
-        } else {
-            Err("not asked: the probe's bound on closed-issue lookups was reached".into())
-        };
-        let why = match answer {
+        if !lookups.take() {
+            break;
+        }
+        let why = match closed_answer(http, api, slug, number) {
             Ok(Some(closed)) => {
                 out.push(closed);
                 continue;

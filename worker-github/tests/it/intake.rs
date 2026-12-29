@@ -690,25 +690,34 @@ impl Scheduler {
 
     /// Restarts over a carry that has read `org/app` and holds no number of it.
     fn seen_app(&mut self, api: String) {
+        self.carrying(api, &[]);
+    }
+
+    /// [`Scheduler::seen_app`], holding also the `org/app` entry of each map row in `more`.
+    fn carrying(&mut self, api: String, more: &[(&str, serde_json::Value)]) {
+        let entry = |row: &str, value: &serde_json::Value| {
+            (
+                runtime::rows::entry_key(row, "org/app"),
+                serde_json::json!({ "key": "org/app", "value": value }).to_string(),
+            )
+        };
+        let mut rows = vec![
+            entry("seen", &serde_json::json!([])),
+            ("asking".into(), r#""none""#.to_string()),
+        ];
+        rows.extend(more.iter().map(|(row, value)| entry(row, value)));
         self.rig
             .journal
             .commit(&runtime::journal::Turn {
-                state: [
-                    ("seen", r#"{"key":"org/app","value":[]}"#),
-                    ("asking", r#""none""#),
-                ]
-                .into_iter()
-                .map(|(row, value)| runtime::journal::StateRow {
-                    task: intake::NAME.into(),
-                    skey: if row == "seen" {
-                        runtime::rows::entry_key(row, "org/app")
-                    } else {
-                        row.into()
-                    },
-                    value: value.into(),
-                    at: 0,
-                })
-                .collect(),
+                state: rows
+                    .into_iter()
+                    .map(|(skey, value)| runtime::journal::StateRow {
+                        task: intake::NAME.into(),
+                        skey,
+                        value,
+                        at: 0,
+                    })
+                    .collect(),
                 tasks: [intake::NAME.to_string()].into(),
                 ..Default::default()
             })
@@ -1040,6 +1049,39 @@ fn a_work_filing_that_meets_an_unsettled_verdict_is_filed_within_its_acts_deadli
         ["content ref", "content create", "filing-await wf-1"]
     );
     assert!(u128::from(intake::FILE_DEADLINE_MS) >= spira_store::lc_call::PARKED_WAIT.as_millis());
+}
+
+#[test_id(tv4pn9s)]
+#[test]
+fn a_new_issue_of_a_repository_given_up_on_is_filed_by_a_restarts_catch_up() {
+    let (root, record) = (checkout(), std::sync::Mutex::new(ReadRecord::default()));
+    let github = forge(false);
+    let api = github.api.clone();
+    let mut s = Scheduler::new(github, move |input| {
+        let asked = serde_json::from_str(input).expect("the ask");
+        let (_, snap) = observe_over(&root, &record, &Open(1), &no_refs, asked);
+        serde_json::to_string(&snap).map_err(|e| e.to_string())
+    });
+    s.rig = s.rig.double("intake.gh.file_work", |_| Ok(String::new()));
+    let spent = serde_json::json!(
+        { "bead_repo": HOME_REPO, "count": 6, "since": 1, "why": "no answer", "due": null }
+    );
+    s.carrying(
+        api,
+        &[("open", serde_json::json!([954])), ("failing", spent)],
+    );
+    s.store_wake();
+    s.settle(1_000);
+    let filed: Vec<_> = s
+        .rig
+        .requested()
+        .iter()
+        .filter(|r| r.name == "intake.gh.file_work")
+        .collect();
+    assert!(
+        matches!(&filed[..], [f] if f.input.contains("github:org/app#1")),
+        "{filed:?}"
+    );
 }
 
 #[test_id(tz6rb4k)]

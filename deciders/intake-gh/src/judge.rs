@@ -548,7 +548,9 @@ pub(crate) fn given_up(watch: &Watching, failing: &BTreeMap<String, Failing>) ->
         .filter(|(_, f)| f.count > decider::RETRIES)
         .map(|(key, f)| {
             let subject = Some(f.bead_repo.as_str()).filter(|r| !r.is_empty()).unwrap_or("all");
-            watch.kept(&format!("{UNREAD}{key}"), subject, || {
+            // The reason is part of the id, so a new one is told.
+            let id = conditions::digest_id(&format!("{UNREAD}{key}/"), &f.why);
+            watch.kept(&id, subject, || {
                 keeping_the_end(refusal(&format!("the read of {key} has failed since {} (epoch seconds) and no retry is due until a delivery, a look or a restart — {}", f.since, f.why)))
             })
         })

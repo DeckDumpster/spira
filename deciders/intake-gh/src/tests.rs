@@ -1112,7 +1112,7 @@ fn an_observe_that_keeps_failing_is_retried_on_five_dues_and_then_held_on_all() 
         assert!(line.contains("observe") && line.contains(&NOW.to_string()), "{line}");
         let asked = asks_offline(&d.carry);
         assert!(asked.given_up && !asked.no_start);
-        let (read, _) = asked_by(&look(&d.carry, None));
+        let (read, _) = asked_by(&look(&d.carry));
         assert!(!read.offline, "a look reads an observe given up on");
         let good = observed(&d.carry, &snap(Some(ExistingIssues::File), vec![]));
         assert!(good.carry.watch.held.is_empty() && good.carry.failing.is_empty());
@@ -1166,27 +1166,44 @@ fn a_repository_spent_only_for_an_unsettled_issue_files_its_new_issue_once_read(
     assert_eq!(d.carry.failing.keys().collect::<Vec<_>>(), ["org/repo#3"]);
 }
 
-fn look(carry: &Carry, task: Option<&str>) -> Decision<Carry> {
-    let body = serde_json::json!({ "task": task, "actor": "op", "reason": "r" }).to_string();
-    let event = Event::Heard { tag: LOOK.into(), body };
-    turn_with(event, carry, NOW_MS, Ok(&Facts::default()), &[])
+fn look(carry: &Carry) -> Decision<Carry> {
+    woke(carry, &[decider::LOOK_DELIVERY])
 }
 
 #[test_id(tb8fw2n)]
 #[test]
-fn a_look_asks_for_each_repository_with_spent_retries_and_a_look_elsewhere_for_none() {
+fn a_look_asks_for_each_repository_with_spent_retries_and_leaves_one_with_a_retry_ahead() {
     let mut carry = seen(&[]);
     let failing = |due| Failing { count: 6, due, ..Failing::default() };
     carry.failing.insert("org/spent".into(), failing(None));
     carry.failing.insert("org/issue#4".into(), failing(None));
     carry.failing.insert("org/due".into(), failing(Some(NOW_MS + 1)));
-    for task in [None, Some(NAME)] {
-        let (asked, _) = asked_by(&look(&carry, task));
-        assert!(asked.offline);
-        assert_eq!(asked.delivered, ["org/issue".to_string(), "org/spent".to_string()].into());
-    }
-    assert!(look(&carry, Some("other.task")).effects.is_empty());
-    assert!(look(&seen(&[]), None).effects.is_empty());
+    carry.failing.insert("org/waiting#5".into(), failing(Some(NOW_MS + 1)));
+    carry.failing.insert("org/passed#6".into(), failing(Some(NOW_MS - 1)));
+    carry.reading = Some(NOW_MS - 1);
+    let (asked, _) = asked_by(&look(&carry));
+    assert!(asked.offline);
+    assert_eq!(asked.delivered, ["org/issue".to_string(), "org/spent".to_string()].into());
+    assert_eq!(asked.owed, ["org/due".to_string(), "org/waiting".to_string()].into());
+    assert!(asked_by(&woke(&carry, &[])).0.delivered.is_empty());
+}
+
+#[test_id(tq5dm8r)]
+#[test]
+fn a_new_reason_an_issue_is_not_settled_is_told_and_an_unasked_one_keeps_the_last() {
+    let s = three_unsettled();
+    let d = six_failures(carried_three(), |c| observed(c, &s));
+    let mut unasked = three_unsettled();
+    unasked.unsettled.clear();
+    let kept = observed(&d.carry, &unasked);
+    assert!(given_up_lines(&kept).contains("events: HTTP 403"));
+    let mut other = three_unsettled();
+    other.unsettled[0].why = "issue: HTTP 500".into();
+    assert!(given_up_lines(&observed(&d.carry, &other)).contains("issue: HTTP 500"));
+}
+
+fn given_up_lines(d: &Decision<Carry>) -> String {
+    held_lines(d).into_iter().map(|(_, line)| line).collect()
 }
 
 #[test_id(tz8nv3c)]

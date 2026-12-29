@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::resend;
-use decider::{retry_at_ms, Asked, Decision, Effect, Input, Outcome, Request};
+use decider::{
+    retry_at_ms, Asked, Decision, Effect, Input, Outcome, Request, LOOK_DELIVERY,
+};
 
 use super::judge::{
     given_up, keeping_the_end, limit_after_ms, publication, standing, unclaimable, Topics, UNREAD,
@@ -157,41 +159,28 @@ fn failed(input: &In, mut carry: Carry, key: &str, why: &str, tried: bool) -> De
 }
 
 pub fn woke(input: &In) -> Decision<Carry> {
-    let carry = input.carried;
+    let mut carry = input.carried.clone();
     // A due is taken once: the wakes heard while its read is out ask offline.
-    let reading = read_out(carry, input.now_ms).is_some();
+    let reading = read_out(&carry, input.now_ms).is_some();
     let reached = |due: Option<u64>| !reading && due.is_some_and(|due| due <= input.now_ms);
-    let whole = reached(carry.look_at);
-    let delivered: BTreeSet<String> = input
+    // A look reads what no due will: each read whose retries are spent.
+    let looked = input.delivered.iter().any(|d| d == LOOK_DELIVERY);
+    let whole = reached(carry.look_at)
+        || (looked && spent(&carry.failing).any(|k| k == OBSERVE_FAILING));
+    let mut delivered: BTreeSet<String> = input
         .delivered
         .iter()
         .filter_map(|k| k.strip_prefix(FORGE_KEY_PREFIX)?.split_once(':'))
         .map(|(_, repository)| repository.to_string())
         .collect();
-    let catch_up = !whole && reached(carry.owed_at);
-    ask(input, whole, catch_up, delivered)
-}
-
-/// An operator's look at this task reads what no due will: each read whose retries are spent.
-pub fn looked(input: &In, body: &str) -> Decision<Carry> {
-    let ours = serde_json::from_str::<serde_json::Value>(body)
-        .is_ok_and(|look| look["task"].is_null() || look["task"] == NAME);
-    let failing = &input.carried.failing;
-    let whole = spent(failing).any(|k| k == OBSERVE_FAILING);
-    let delivered: BTreeSet<String> = spent(failing)
-        .filter(|k| k.contains('/'))
-        .map(|k| repository_of(k).to_string())
-        .collect();
-    if !ours || (!whole && delivered.is_empty()) {
-        return waiting(input, input.carried.clone());
+    if looked {
+        delivered.extend(
+            spent(&carry.failing)
+                .filter(|k| k.contains('/'))
+                .map(|k| repository_of(k).to_string()),
+        );
     }
-    ask(input, whole, false, delivered)
-}
-
-/// Asks the observe: every target when `whole`, else the repositories `delivered` names and, on
-/// a `catch_up`, those owed a read.
-fn ask(input: &In, whole: bool, catch_up: bool, delivered: BTreeSet<String>) -> Decision<Carry> {
-    let mut carry = input.carried.clone();
+    let catch_up = !whole && reached(carry.owed_at);
     let cause = whole || catch_up || !delivered.is_empty();
     if cause {
         carry.owed_at = None;
@@ -370,17 +359,15 @@ fn unsettled_issues(
         k.split_once('#').is_none_or(|(of, _)| of != slug) || left.contains_key(k)
     });
     for (key, number) in left {
-        let why = snap
+        let unasked = format!("no answer settled how #{number} closed");
+        record_failure(&mut next.failing, &key, bead_repo, &unasked, now_ms);
+        // One the probe did not ask about keeps the last reason heard.
+        let heard = snap
             .unsettled
             .iter()
-            .find(|u| u.slug == slug && u.number == number)
-            .map_or_else(
-                || format!("no answer settled how #{number} closed"),
-                |u| u.why.clone(),
-            );
-        record_failure(&mut next.failing, &key, bead_repo, &why, now_ms);
-        if let Some(held) = next.failing.get_mut(&key) {
-            held.why = why;
+            .find(|u| u.slug == slug && u.number == number);
+        if let (Some(held), Some(u)) = (next.failing.get_mut(&key), heard) {
+            held.why = u.why.clone();
         }
     }
 }

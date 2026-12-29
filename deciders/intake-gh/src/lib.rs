@@ -40,9 +40,6 @@ pub const EFFECTS: &[&str] = &[
     decider::PUBLISH,
 ];
 
-/// The scheduler's event for an operator's look.
-pub const LOOK: &str = "scheduler.look";
-
 /// The key a failing observe is carried under; a failing page's is its slug, and an unsettled
 /// departed issue's is `<slug>#<number>`.
 pub const OBSERVE_FAILING: &str = "observe";
@@ -451,7 +448,6 @@ impl Decider for Decide {
         Row::Field("reading"),
     ];
     const FORGE: &'static [ForgeKind] = &[ForgeKind::Issue];
-    const HEARS: &'static [&'static str] = &[LOOK];
     const TOPICS: &'static [&'static str] = &["world/state"];
     const WATCHES: &'static [Watch] = &[
         Watch::File(Root::Run, STARTED_FILE),
@@ -475,7 +471,7 @@ impl Decider for Decide {
         match input.event {
             Event::Woke => wake::woke(input),
             Event::Answered { asked, outcome } => wake::answered(input, asked, outcome),
-            Event::Heard { body, .. } => wake::looked(input, body),
+            Event::Heard { .. } => wake::unchanged(input),
         }
     }
 }
