@@ -164,7 +164,7 @@ pub fn run(spec: &SessionSpec, bx: &BoxSpec, stop: &Stop, clock: &dyn SessionClo
     }
     let failed = status("failed");
     drop(prepared);
-    if !ready && stop.signalled().is_none() {
+    if !ready && stop.signalled().is_none() && stop.silent().is_none() {
         return refuse(failed.as_deref().unwrap_or(&format!(
             "the container engine ended rc={rc} before the box was ready"
         )));

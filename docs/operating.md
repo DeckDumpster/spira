@@ -498,6 +498,10 @@ defers.
 `run` and `drill` end by pushing each store's last good backup and last passed drill (`0` for none) to
 the metrics store, where Grafana pages when either is stale or has never been told.
 
+Apart from the backup's timer, the scheduler reads the stamps those runs leave and mails the operator when a
+store is stale or has none, halted or not. `world start` enables and starts the timers, and `doctor` fails on
+one that is off. Nothing reports this while the whole machine is down.
+
 The scheduler uploads what the control store's server stages, and a halt holds that too. On a halted
 installation, `spira-lc admin-ship-drain` uploads what is staged; run it and `lc-backup.sh run`, with
 the upload credential in the environment, before another machine takes over.

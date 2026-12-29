@@ -177,6 +177,7 @@ pub fn run(w: &dyn World) -> i32 {
             title: "systemd units",
             lines: {
                 let mut v = check_failed_units(w);
+                v.extend(check_timers(w));
                 v.extend(check_prod_checkout(w));
                 v.extend(check_dovecot_dropin(w));
                 v
@@ -1359,6 +1360,35 @@ pub fn check_failed_units(w: &dyn World) -> Vec<Line> {
 }
 
 // ============================================================================ prod checkout
+
+/// Every timer the installer enables is installed, enabled and running: one that is not runs
+/// nothing and says nothing.
+pub fn check_timers(w: &dyn World) -> Vec<Line> {
+    let instance = w.env("SPIRA_INSTANCE").unwrap_or_default();
+    install::manifest::timers(&instance)
+        .into_iter()
+        .map(|timer| {
+            let read = |p| w.systemd_user_property(&timer, p);
+            let (Some(file), Some(active)) = (read("UnitFileState"), read("ActiveState")) else {
+                return fail(
+                    format!("cannot ask systemd about {timer}"),
+                    "Check the systemd user manager: systemctl --user status",
+                );
+            };
+            let wrong = match (file.as_str(), active.as_str()) {
+                ("enabled", "active") => return ok(format!("{timer} is enabled and running")),
+                ("", _) => "is missing".to_string(),
+                ("enabled", a) => format!("is enabled but {a}"),
+                (f, _) => format!("is {f}"),
+            };
+            let line = if installing(w) { warn } else { fail };
+            line(
+                format!("{timer} {wrong}, so what it runs never does"),
+                format!("Start it: systemctl --user enable --now {timer} (or: world start)"),
+            )
+        })
+        .collect()
+}
 
 /// Every installed (non-transient, non-dwarf) unit's ExecStart must resolve under
 /// `$SPIRA_RELEASES` or the pinned tool environment's `bin/` (a third-party program such as the

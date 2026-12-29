@@ -37,7 +37,7 @@ pub enum Lapse {
     },
     Refused,
     BatchClosed,
-    /// No mender took the row up by the pickup deadline; the diagnosis says why.
+    /// No mender worked the row, taken or not; the diagnosis says which.
     Unpicked,
 }
 

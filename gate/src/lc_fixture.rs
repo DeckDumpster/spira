@@ -117,6 +117,14 @@ impl LcFixture {
         }
         self
     }
+    /// A red at the row's tip was withdrawn at `at`.
+    pub fn withdrawn(self, at: i64) -> LcFixture {
+        if let Some(r) = self.store.borrow_mut().row.as_mut() {
+            let tip = r.tip.clone().unwrap_or_default();
+            r.withdrawn = Some(lifecycle::bead::Withdrawal { tip, at });
+        }
+        self
+    }
     /// The replies of the next certify calls, in order; later calls are answered normally.
     pub fn replies(self, replies: &[Reply]) -> LcFixture {
         self.replies.borrow_mut().extend(replies.iter().copied());

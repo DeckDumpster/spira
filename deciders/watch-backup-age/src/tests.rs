@@ -12,6 +12,10 @@ fn dbs(rows: &[(&str, Db)]) -> Snapshot {
     Snapshot::Dbs(rows.iter().map(|(n, d)| (n.to_string(), d.clone())).collect())
 }
 
+fn told(names: &[&str]) -> Carry {
+    Carry::Late(names.iter().map(|n| n.to_string()).collect())
+}
+
 fn turn(event: Event, carried: Carry, now_ms: u64) -> Decision<Carry> {
     Decide.decide(&Input {
         event: &event,
@@ -63,7 +67,7 @@ fn fresh_stores_on_an_ok_carry_stay_silent() {
 fn a_store_going_stale_mails_red_once_to_the_operator_with_the_limit_and_the_measure() {
     let snap = dbs(&[("a", Db::Stale { age: 2000 }), ("b", Db::Ok { age: 5 })]);
     let d = observed(&snap, Carry::Ok, 42);
-    assert_eq!(d.carry, Carry::Red);
+    assert_eq!(d.carry, told(&["a"]));
     let [(alert, request)] = &mails(&d)[..] else {
         panic!("one mail: {:?}", d.effects)
     };
@@ -81,9 +85,24 @@ fn a_store_going_stale_mails_red_once_to_the_operator_with_the_limit_and_the_mea
 
 #[test_id(t4uhjei)]
 #[test]
-fn a_red_carry_that_is_still_red_does_not_mail_again() {
-    let d = observed(&dbs(&[("a", Db::Never)]), Carry::Red, 7);
-    assert_eq!((d.carry, d.effects), (Carry::Red, vec![]));
+fn a_store_already_mailed_about_is_not_mailed_again() {
+    let snap = dbs(&[("a", Db::Never)]);
+    for carried in [told(&["a"]), told(&["a", "b"]), Carry::Red] {
+        let d = observed(&snap, carried, 7);
+        assert_eq!((d.carry, d.effects), (told(&["a"]), vec![]));
+    }
+}
+
+#[test_id(tma9dbf)]
+#[test]
+fn a_backup_that_stops_while_a_drill_is_already_late_is_mailed_as_a_backup() {
+    let snap = dbs(&[("a", Db::Stale { age: 2000 }), ("drill:a", Db::Never)]);
+    let d = observed(&snap, told(&["drill:a"]), 7);
+    assert_eq!(d.carry, told(&["a", "drill:a"]));
+    let [(alert, _)] = &mails(&d)[..] else {
+        panic!("one mail: {:?}", d.effects)
+    };
+    assert!(alert.subject.contains("no good backup"), "{}", alert.subject);
 }
 
 #[test_id(tn47dbn)]
@@ -113,7 +132,7 @@ fn a_never_backed_up_store_and_a_late_drill_are_both_red_and_say_which() {
         ),
     ] {
         let d = observed(&snap, Carry::Ok, 1);
-        assert_eq!(d.carry, Carry::Red);
+        assert_ne!(d.carry, Carry::Ok);
         assert!(mails(&d)[0].0.subject.contains(what), "{snap:?}");
     }
 }
@@ -123,7 +142,7 @@ fn a_never_backed_up_store_and_a_late_drill_are_both_red_and_say_which() {
 fn an_unconfigured_destination_or_database_is_red_and_named_in_the_mail() {
     for (snap, named) in [(Snapshot::NoDestination, "no-destination"), (Snapshot::NoDatabase, "no-database")] {
         let d = observed(&snap, Carry::Ok, 1);
-        assert_eq!(d.carry, Carry::Red);
+        assert_eq!(d.carry, told(&[named]));
         assert!(mails(&d)[0].0.subject.contains(named));
     }
 }
@@ -133,7 +152,7 @@ fn an_unconfigured_destination_or_database_is_red_and_named_in_the_mail() {
 fn one_unreadable_stamp_collapses_the_measure_to_unreadable() {
     let snap = dbs(&[("a", Db::Ok { age: 1 }), ("b", Db::Unreadable)]);
     assert_eq!(measured(&snap), "unreadable");
-    assert_eq!(observed(&snap, Carry::Ok, 1).carry, Carry::Red);
+    assert_eq!(observed(&snap, Carry::Ok, 1).carry, told(&["b"]));
 }
 
 #[test_id(t2waula)]

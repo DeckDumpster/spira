@@ -425,7 +425,9 @@ impl MendingRow {
                 said => format!("{what}: {said}"),
             });
         }
-        if self.state == MendingState::Unsure && said.ends_with(MENDER_LOST) {
+        if self.state == MendingState::Unsure
+            && (said.ends_with(MENDER_LOST) || said.ends_with(SILENT_SINCE))
+        {
             return Some(said.to_string());
         }
         if self.state != MendingState::Returned {
@@ -569,6 +571,9 @@ pub const BATCH_CLOSED: &str = "the batch closed; the failure ended with it";
 
 /// The last line of the diagnosis of a failure settled because no mender answered it.
 pub const MENDER_LOST: &str = "its mender ended without a verdict, and no other can be had";
+
+/// Ends the diagnosis of a failure whose mender was started and never wrote a line.
+pub const SILENT_SINCE: &str = "silent since";
 
 /// Actors that may record an outcome for a failure no mender picked.
 pub fn may_settle_unpicked(actor: &str) -> bool {
@@ -1678,6 +1683,15 @@ mod tests {
             MendingEventKind::Environment { at: 1100 },
         );
         assert_eq!(timely.end_account(), None);
+        let taken = format!("taken at noon, {SILENT_SINCE}");
+        let noted = step(
+            &picked(1000),
+            MendingEventKind::Diagnosis {
+                text: taken.clone(),
+            },
+        );
+        let silent = step(&noted, MendingEventKind::Unsure { at: 1100 });
+        assert_eq!(silent.end_account(), Some(taken));
     }
 
     #[test_id(tibwmbw)]

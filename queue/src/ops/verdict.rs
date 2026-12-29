@@ -2815,10 +2815,10 @@ fn returned_by_menders<'a>(w: &World, b: &'a Batch) -> Result<Vec<(&'a Member, S
         .collect())
 }
 
-/// The red batch's menders have ended: close the PR and free the lane. A member whose branch
-/// a mender moved is requeued at the head. When it moved none, the members the menders returned go
-/// to REWORK with the diagnosis and the red's lines. Any other member is requeued at its tip with
-/// its bar lifted: no builder claims a SUBMITTED item, so a barred one would never get a new tip.
+/// The red batch's menders have ended: close the PR and free the lane. The members the menders
+/// returned go to REWORK with the diagnosis and the red's lines, moved or not. Another whose branch
+/// a mender moved is requeued at the head, and any other at its tip with its bar lifted: no builder
+/// claims a SUBMITTED item, so a barred one would never get a new tip.
 ///
 /// The batch ends last: the machine lists no ended batch, so one ended over a refused member is
 /// never driven again.
@@ -2833,22 +2833,20 @@ fn mended_red(w: &World, c: &Ctx, b: &Batch, mender: &str, out: &str, bo: &str) 
     };
     w.git.prune_superseded(b.path, &status);
     let heads: Vec<Option<String>> = b.members.iter().map(|m| moved_head(w, b.path, m)).collect();
-    let returned = if heads.iter().all(Option::is_none) {
-        match returned_by_menders(w, b) {
-            Ok(r) => r,
-            Err(e) => {
-                w.err(format!(
-                    "verdict {name}: PR {pr} red — {bo}mender {mender} ended but its verdict cannot be read: {e}"
-                ));
-                return FAIL;
-            }
+    let returned = match returned_by_menders(w, b) {
+        Ok(r) => r,
+        Err(e) => {
+            w.err(format!(
+                "verdict {name}: PR {pr} red — {bo}mender {mender} ended but its verdict cannot be read: {e}"
+            ));
+            return FAIL;
         }
-    } else {
-        Vec::new()
     };
     let mut requeued = Vec::new();
     for (m, head) in b.members.iter().zip(heads) {
-        if let Some(head) = head {
+        if returned.iter().any(|(r, _)| r.id == m.id) {
+            failed |= super::batch::lc_return(w, &m.id, true).is_err();
+        } else if let Some(head) = head {
             // Submit is illegal from delivery.
             if super::round::requeue_stranded(w, name, &m.id, &head).is_none() {
                 failed = true;
@@ -2882,8 +2880,6 @@ fn mended_red(w: &World, c: &Ctx, b: &Batch, mender: &str, out: &str, bo: &str) 
                 "verdict {name}: {} requeued SUBMITTED at {head}; mender {mender} moved its branch",
                 m.id
             ));
-        } else if returned.iter().any(|(r, _)| r.id == m.id) {
-            failed |= super::batch::lc_return(w, &m.id, true).is_err();
         } else if let Err(e) = super::round::forget_batch_red(c, &m.id, &m.tip) {
             w.err(format!(
                 "verdict {name}: cannot lift {}'s red-tip bar: {e}",
@@ -2905,13 +2901,13 @@ fn mended_red(w: &World, c: &Ctx, b: &Batch, mender: &str, out: &str, bo: &str) 
         w.lib.comment(
             &m.id,
             &format!(
-                "Returned from batch PR {pr}: mender {mender} returned it without moving the branch from {}.\n\n{diagnosis}\n\n{}",
+                "Returned from batch PR {pr}: mender {mender} returned it at {}.\n\n{diagnosis}\n\n{}",
                 m.tip,
                 lines.join("\n")
             ),
         );
         w.out(format!(
-            "verdict {name}: {} REWORK; mender {mender} left its branch at {}",
+            "verdict {name}: {} REWORK; mender {mender} returned it at {}",
             m.id, m.tip
         ));
     }

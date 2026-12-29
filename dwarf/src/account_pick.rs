@@ -91,8 +91,8 @@ pub enum DirScore {
 /// The account whose capacity is worth most, or `None`. Each account's value is its share of the
 /// week left, after the sessions running on it, over the hours until the week resets, times
 /// `1 - exp(-left/near_cap)` for its 5h window. An account is refused when it cannot pay for one
-/// more session by its averages, or has one out and no average yet, or is within `near_cap` of its
-/// 5h cap with one out.
+/// more session by its averages (the default costs until it has them), or has a session out and
+/// either a 5h window with no 5h average yet or less than `near_cap` left of that window.
 pub fn choose(accts: &[Acct], p: &Params) -> (Option<usize>, Vec<Result<Scored, &'static str>>) {
     let verdicts: Vec<_> = accts.iter().map(|a| score(a, p)).collect();
     let mut best: Option<(f64, usize)> = None;
@@ -113,9 +113,6 @@ fn score(a: &Acct, p: &Params) -> Result<Scored, &'static str> {
     let left = 1.0 - week - r * cw;
     if left < cw {
         return Err("the week cannot pay for another session");
-    }
-    if a.costs.week.is_none() && a.running >= 1 {
-        return Err("no cost seen yet and a session is out");
     }
     let mut value = left / a.week_hours.max(MIN_HOURS);
     let mut five = None;
@@ -231,8 +228,8 @@ pub struct Basis<'a> {
     pub open: &'a dyn Fn(&Path) -> bool,
     /// A directory whose reading is used at any age until its window resets.
     pub lasting: &'a dyn Fn(&Path) -> bool,
-    /// A directory whose own sessions are the only source of its reading: with none yet it may
-    /// start one session, which makes the first.
+    /// A directory whose own sessions are the only source of its reading: with none yet it is
+    /// taken as unused, and a session makes the first.
     pub first_by_session: &'a dyn Fn(&Path) -> bool,
     /// Why a directory has no current reading.
     pub why_unknown: &'a dyn Fn(&Path) -> &'static str,
@@ -279,17 +276,9 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
                 running,
                 costs,
             },
-            (None, None) if (b.first_by_session)(d) => Acct {
-                week: Some(0.0),
-                week_hours: 168.0,
-                five: None,
-                five_hours: 0.0,
-                running,
-                costs: Costs::default(),
-            },
             (None, None) => Acct {
-                week: None,
-                week_hours: 0.0,
+                week: (b.first_by_session)(d).then_some(0.0),
+                week_hours: 168.0,
                 five: None,
                 five_hours: 0.0,
                 running,
@@ -401,10 +390,10 @@ mod tests {
 
     #[test_id(tap0003)]
     #[test]
-    fn an_account_with_no_cost_seen_gets_one_session_until_it_has_one() {
+    fn only_an_unseen_5h_cost_holds_an_account_to_one_session() {
         let a = unseen(acct(0.1, 100.0, Some((0.1, 3.0)), 0));
         assert_eq!(choose(&[a], &P).0, Some(0));
-        assert_eq!(choose(&[unseen(acct(0.1, 100.0, None, 1))], &P).0, None);
+        assert_eq!(choose(&[unseen(acct(0.1, 100.0, None, 1))], &P).0, Some(0));
         assert_eq!(
             choose(&[unseen(acct(0.1, 100.0, Some((0.1, 3.0)), 1))], &P).0,
             None

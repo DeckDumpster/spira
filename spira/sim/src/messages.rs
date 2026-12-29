@@ -330,6 +330,7 @@ mod tests {
                 step: None,
                 message: None,
                 deny: Some("d1".into()),
+                run_started: None,
             },
         );
         let sent = t.drain();

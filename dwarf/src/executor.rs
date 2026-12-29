@@ -975,6 +975,13 @@ impl AdapterLauncher {
             last: std::cell::Cell::new(None),
         };
         let rc = session::supervise(spec, stop, &clock, cmd, marks);
+        // It printed nothing, which is its silence and no fault of the executor's.
+        if stop.silent().is_some() {
+            if let Err(e) = self.exec.step("stop", &request) {
+                stop.fail_executor(&format!("the remote stop was not confirmed: {e}"));
+            }
+            return rc;
+        }
         if let Some(why) = failure_text(&failure) {
             return self.lost(stop, &request, &why);
         }

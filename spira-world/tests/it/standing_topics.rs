@@ -198,3 +198,24 @@ fn lifting_a_hold_publishes_empty_on_its_topic() {
     let said = r.call("dwarves", &["lift", &hold.id]);
     assert!(r.stops().is_empty(), "{said}");
 }
+
+#[test_id(tqe4t1s)]
+#[test]
+fn world_start_enables_and_starts_every_timer_the_installer_enables() {
+    let rig = Rig::new("start-timers");
+    let asked = rig.d.path().join("asked");
+    testkit::write_exe(
+        rig.d.path().join("systemctl"),
+        &format!("#!/bin/sh\necho \"$*\" >> {}\n", asked.display()),
+    );
+    let out = rig.call("world", &["start"]);
+    let asked = std::fs::read_to_string(asked).unwrap_or_default();
+    for timer in ["lc-backup.timer", "lc-backup-drill.timer"] {
+        assert!(
+            asked
+                .lines()
+                .any(|l| l == format!("--user enable --now {timer}")),
+            "{timer}: {asked}\n{out}"
+        );
+    }
+}

@@ -30,6 +30,11 @@ pub const FAIL: i32 = 1;
 pub const NOVERDICT: i32 = 75;
 pub const BASEFAIL: i32 = 76;
 
+/// The NO_VERDICT reason of a red the gate judge laid on the host; the pass reads it.
+pub const HOST: &str = "host";
+/// How the sentence that says so begins; the pass puts that line on the item.
+pub const HOST_LINE: &str = "gate: host outcome: ";
+
 /// `spira_gate_outcome`.
 pub fn outcome(st: i32) -> &'static str {
     match st {
@@ -53,6 +58,7 @@ pub struct Verdict {
 /// and ran the branch before the base's fences failed; a refusal means the target itself is suspect.
 pub(crate) fn hands_on_build(vd: &Verdict) -> bool {
     vd.status != NOVERDICT
+        || vd.reason == HOST
         || crate::publish::is_cap_reason(&vd.reason)
         || vd.reason == "base-untestable"
 }
@@ -115,6 +121,8 @@ struct State {
     recording: Option<Recording>,
     gate_log: PathBuf,
     start: u64,
+    /// When the run that judged a replayed red started.
+    replayed_start: Option<u64>,
     waited: u64,
     /// The tree-lock wait at millisecond precision; `waited` truncates a sub-second wait to 0.
     waited_ms: u64,
@@ -183,6 +191,8 @@ struct State {
     tools_from: String,
     build_dir: String,
     cold_reason: String,
+    /// Why a gate that prepared a build directory did not build in its builder's.
+    builder_unused: std::cell::RefCell<String>,
     /// What a unit gate's kept build directory compiled anyway, and cargo's reasons.
     rebuilt: crate::rebuilt::Rebuilt,
     /// The tree certificate (cert.rs) a PASS writes: the merged tree judged, the revision
@@ -263,10 +273,7 @@ fn after_gate_steps(out: &str) -> String {
 /// The command that runs the failing tests of a red unit test phase once more; empty for any other red.
 fn red_rerun_command(comp: &Composition, out: &str) -> String {
     let Composition::Unit {
-        crates,
-        targets,
-        read_check,
-        ..
+        crates, read_check, ..
     } = comp
     else {
         return String::new();
@@ -283,13 +290,7 @@ fn red_rerun_command(comp: &Composition, out: &str) -> String {
         .filter(|t| rerunnable(t))
         .cloned()
         .collect();
-    compose::unit_rerun_command(
-        crates,
-        *targets,
-        &nextest,
-        &parse::cargo_reruns(out),
-        &libtest,
-    )
+    compose::unit_rerun_command(crates, &nextest, &parse::cargo_reruns(out), &libtest)
 }
 
 /// A test name that can be quoted into a rerun's filter.
@@ -413,6 +414,7 @@ fn rerun_red_tests<W: World>(
     };
     let (mut notes, mut judged, mut held, mut charged) = (String::new(), 0, Vec::new(), Vec::new());
     let mut ruled_ours: Vec<String> = Vec::new();
+    let (mut asked, mut host) = (0, Vec::new());
     let mut reading = ReachReading::default();
     for t in cleared {
         let first = parse::red_kind(at.out, &t);
@@ -470,6 +472,7 @@ fn rerun_red_tests<W: World>(
         }
         let judge_cmd = narrowed_rerun(at.out, std::slice::from_ref(&t), &rerun_cmd, at.comp);
         let ruled = judge_cleared(w, &mut at, &t, &again, &judge_cmd);
+        asked += 1;
         let relabel = |reruns: &mut Vec<String>, to: &str| {
             let green = format!("{t}:{first}/green");
             for e in reruns.iter_mut().filter(|e| **e == green) {
@@ -496,6 +499,7 @@ fn rerun_red_tests<W: World>(
         match call {
             FlipCall::Branch => charged.push(format!("gate: the gate judge ruled {t}, {how} on a rerun of the same tree, the branch's: {evidence}")),
             FlipCall::Host => {
+                host.push(t.clone());
                 let line = format!("gate: host — the gate judge ruled the host caused {t}, {how} on a rerun of the same tree; no row, no bead: {evidence}");
                 w.eprint(&line);
                 notes.push_str(&line);
@@ -535,6 +539,19 @@ fn rerun_red_tests<W: World>(
         ));
     }
     let spaced = |l: &[String]| l.join(" ");
+    // The judge ruled the host every time it was asked, so what the cap kept from it goes too.
+    if !held.is_empty()
+        && asked > 0
+        && host.len() == asked
+        && twice.is_empty()
+        && unproven.is_empty()
+        && unrecorded.is_empty()
+        && charged.is_empty()
+    {
+        return Err(v(NOVERDICT, HOST, format!(
+            "{HOST_LINE}the gate judge ruled the host caused every red test it was asked about ({}) and the flip cap ({MAX_GATE_FLIPS}) kept {} from it, so nothing is charged and the gate runs again at this tip.\n{notes}--- first run ---\n{}\n--- rerun ---\n{}",
+            spaced(&host), spaced(&held), parse::tail_bytes(at.out, 4000), parse::tail_bytes(&again, 4000))));
+    }
     let mut tail = String::new();
     tail.push_str(&notes);
     for line in &charged {
@@ -1666,6 +1683,7 @@ impl<'w, W: World> Trial<'w, W> {
             {
                 self.s.suite = red.suite;
                 self.s.replayed = true;
+                self.s.replayed_start = Some(red.started);
                 self.s.replay_note = format!(" replayed=key:{}@{}", self.s.key, red.when);
                 return v(red.status, &red.reason, format!(
                     "gate: this exact tree was already judged red by {name}'s gate at {} ({}) — repeated, not re-run.\ngate: key {} — same tree, same changed files, same command, same harness.\n{}{}",
@@ -3529,13 +3547,14 @@ impl<'w, W: World> Trial<'w, W> {
             };
             let deny = if o == "red" { &self.s.deny_judged } else { "" };
             let bead = self.s.bead.as_str();
+            let started = self.judged_from().to_string();
             crate::recording::record(
                 &Offer {
                     bead,
                     tip: &tip,
                     outcome: o,
                 },
-                &|| w.lc_certify(bead, &tip, o, &d, &step, &message, deny),
+                &|| w.lc_certify(bead, &tip, o, &d, &step, &message, deny, &started),
                 &|| w.lc_row(bead),
             )
         };
@@ -3565,6 +3584,10 @@ impl<'w, W: World> Trial<'w, W> {
             ),
         );
         rec
+    }
+
+    fn judged_from(&self) -> u64 {
+        self.s.replayed_start.unwrap_or(self.s.start)
     }
 
     fn ejected(&self, ctx: &Ctx) -> String {
@@ -3617,6 +3640,7 @@ impl<'w, W: World> Trial<'w, W> {
                 &self.s.suite,
                 &w.utc(),
                 w.stamp(),
+                self.s.start,
                 &self.s.caller,
                 &self.s.branch_tip,
                 &vd.msg,
@@ -3678,14 +3702,19 @@ impl<'w, W: World> Trial<'w, W> {
     }
 
     /// Where the bead's builder built at its last submit, when the bead has one and the wait is configured.
-    fn builders_dir(&self, ctx: &Ctx) -> Option<crate::ports::Builder> {
-        let wait = key::digits(ctx.var("SPIRA_GATE_BUILDER_DIR_WAIT_SECS"))?;
+    fn builders_dir(&self, ctx: &Ctx) -> Result<crate::ports::Builder, &'static str> {
+        let wait =
+            key::digits(ctx.var("SPIRA_GATE_BUILDER_DIR_WAIT_SECS")).ok_or("no-wait-configured")?;
         if self.s.bead.is_empty() {
-            return None;
+            return Err("no-bead");
         }
-        let (tip, dir) = self.w.lc_build_dir(&self.s.bead)?;
-        Some(crate::ports::Builder {
+        let (tip, dir) = self
+            .w
+            .lc_build_dir(&self.s.bead)
+            .ok_or("no-build-dir-recorded")?;
+        Ok(crate::ports::Builder {
             bead: self.s.bead.clone(),
+            tested: tip == self.s.branch_tip,
             tip,
             dir,
             wait: std::time::Duration::from_secs(wait),
@@ -3724,8 +3753,10 @@ impl<'w, W: World> Trial<'w, W> {
         let builder = if in_builders_dir {
             self.builders_dir(ctx)
         } else {
-            None
+            Err("not-a-unit-gate")
         };
+        let not_tried = builder.as_ref().err().map(|why| why.to_string());
+        let builder = builder.ok();
         let began = w.now();
         let prepared = w.target_on_tmpfs(
             tree,
@@ -3746,6 +3777,8 @@ impl<'w, W: World> Trial<'w, W> {
             .set(Some(took.saturating_sub(waited.unwrap_or(0))));
         match prepared {
             Ok(out) => {
+                *self.s.builder_unused.borrow_mut() =
+                    not_tried.or(out.builder_unused).unwrap_or_default();
                 w.eprint(&out.line);
                 Ok(out.build_dir)
             }
@@ -4018,6 +4051,7 @@ impl<'w, W: World> Trial<'w, W> {
         } else {
             &self.s.repo_name
         };
+        w.eprint(&format!("{}{}", crate::STARTED_LINE, self.judged_from()));
         w.eprint(&format!(
             "gate: VERDICT={} reason={} branch={} repo={} suite={} ran={}{}",
             outcome(vd.status),
@@ -4032,7 +4066,17 @@ impl<'w, W: World> Trial<'w, W> {
                 format!(" policy={}", self.s.policy)
             }
         ));
-        if !self.s.replayed && crate::redcache::recordable(vd.status, &vd.reason) {
+        let withdrawn = self
+            .s
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.cause == Some(CertifyCause::Withdrawn));
+        if withdrawn {
+            // A cached copy would repeat the old run's red and be refused until it expired.
+            if let Some(p) = crate::redcache::path(&self.s.verdict_dir, &self.s.key) {
+                w.remove(&p);
+            }
+        } else if !self.s.replayed && crate::redcache::recordable(vd.status, &vd.reason) {
             self.record_red(&vd);
         }
         self.watch_faults(&vd);
@@ -4117,7 +4161,12 @@ impl<'w, W: World> Trial<'w, W> {
                     if self.s.build_dir.is_empty() {
                         String::new()
                     } else {
-                        crate::telemetry::build_dir_meter(&self.s.build_dir)
+                        let unused = self.s.builder_unused.borrow();
+                        let why = match unused.as_str() {
+                            "" => String::new(),
+                            why => format!(" builder_unused={why}"),
+                        };
+                        crate::telemetry::build_dir_meter(&self.s.build_dir) + &why
                     },
                     crate::telemetry::GateRun::default()
                         .with_compile(&self.s.compile)
@@ -4958,7 +5007,7 @@ pub fn run_composed<W: World>(
             go("build", env, &build_cmd, test_secs)
         });
         if metered_unit {
-            compile.add_build(read, "");
+            compile.add_build(read, "", None);
         }
         phases.push(("build".to_string(), wall));
         if rc != 0 || w.signalled() {
@@ -5134,11 +5183,18 @@ pub fn run_composed<W: World>(
         if timed {
             w.remove(&report);
         }
+        let mark = (timed && metered_unit)
+            .then(|| w.build_mark(tree))
+            .flatten();
         let (ran, read) = crate::compile_meter::metered(w, timed && metered_unit, tree, || {
             go(name, asked.as_deref().unwrap_or(step_env), &c, test_secs)
         });
         if timed && metered_unit {
-            compile.add_build(read, if c.contains("--no-run") { &ran.1 } else { "" });
+            let listed = if c.contains("--no-run") { &ran.1 } else { "" };
+            let reused = mark.and_then(|m| {
+                w.written_before(tree, &crate::compile_meter::executables(listed), m)
+            });
+            compile.add_build(read, listed, reused);
         }
         let (mut r, mut o, wall) = ran;
         let cut = unit_test && r == 124 && budget.is_none_or(|b| limits.deadline <= b);
@@ -5276,6 +5332,7 @@ pub fn run_composed<W: World>(
             built_secs += wall;
             if steps.first().is_none_or(|(next, _)| *next != "build") {
                 w.note_first_build(&tree.join("target").join("debug"), built_secs);
+                w.note_built(tree);
             }
         }
         if w.signalled() {

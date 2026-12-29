@@ -811,6 +811,7 @@ pub(crate) fn refusal_name(r: &lifecycle::Refusal) -> String {
         lifecycle::Refusal::NotHolder { .. } => "NotHolder".to_string(),
         lifecycle::Refusal::ManualHoldReason { .. } => "ManualHoldReason".to_string(),
         lifecycle::Refusal::EjectedRedTip { .. } => "EjectedRedTip".to_string(),
+        lifecycle::Refusal::RedWithdrawn { .. } => "RedWithdrawn".to_string(),
         lifecycle::Refusal::MalformedTip { .. } => "MalformedTip".to_string(),
         lifecycle::Refusal::StackUnchanged { .. } => "StackUnchanged".to_string(),
         lifecycle::Refusal::NotManuallyHeld => "NotManuallyHeld".to_string(),

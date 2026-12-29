@@ -4741,6 +4741,150 @@ pub(crate) mod verdict_run {
         );
     }
 
+    /// A launcher whose agent writes its first line only on the launch numbered `speaks_at`,
+    /// and otherwise is ended for its silence.
+    struct Halting {
+        dirs: Mutex<Vec<Option<String>>>,
+        speaks_at: usize,
+    }
+    impl Launcher for Halting {
+        fn run(&self, spec: &SessionSpec, stop: &Stop) -> i32 {
+            let mut dirs = self.dirs.lock().unwrap();
+            dirs.push(spec.env.get("CLAUDE_CONFIG_DIR").cloned());
+            if dirs.len() != self.speaks_at {
+                stop.mark_silent(crate::session::Silent {
+                    waited_s: 60,
+                    procs: vec![],
+                });
+                return 143;
+            }
+            use std::io::Write;
+            let mut log = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&spec.log)
+                .unwrap();
+            writeln!(log, "{{}}").unwrap();
+            0
+        }
+    }
+
+    /// The store of a mender's item `sp-x`, whose failure is WAITING; keeps every mending write.
+    #[derive(Default)]
+    struct MendingStore(Mutex<Vec<String>>);
+    impl Exec for MendingStore {
+        fn exec(&self, prog: &str, args: &[String], i: Option<Vec<u8>>, d: Option<&Path>) -> Out {
+            match (prog, args.first().map(String::as_str)) {
+                ("spira-lc", Some("mending")) if args[1] == "list" => Out::ok(
+                    r#"[{"batch_id":"b1","pass":2,"suite":"s","state":"WAITING","mender":"sp-x"}]"#,
+                ),
+                ("spira-lc", Some("mending")) => {
+                    self.0.lock().unwrap().push(args[1..].join(" "));
+                    Out::ok("")
+                }
+                _ => Lc.exec(prog, args, i, d),
+            }
+        }
+    }
+
+    /// `Run::session` for `rune` signing in on either of two directories.
+    fn quiet_session(rune: &str, speaks_at: usize) -> (Result<(), Abort>, Halting, MendingStore) {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-quiet");
+        let w = root.path().to_path_buf();
+        let a = signed_in_dir(&w);
+        let b = w.join("accounts/second");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::copy(a.join(".credentials.json"), b.join(".credentials.json")).unwrap();
+        let over = format!(
+            "[persona.{rune}]\nmodel = \"claude-x\"\nsign_ins = [\"claude:{}\", \"claude:{}\"]\n",
+            a.display(),
+            b.display()
+        );
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_TOML".into(), spec_over(&w, &over));
+        vars.insert("SPIRA_RUN".into(), w.join("run").display().to_string());
+        vars.insert("SPIRA_MENDER_DEADLINE_SECS".into(), "417".into());
+        let launcher = Halting {
+            dirs: Default::default(),
+            speaks_at,
+        };
+        let store = MendingStore::default();
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &store,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &launcher,
+            "",
+            |r| {
+                r.rune = Rune::from_vars(rune, &Default::default());
+                r.s.bead = "sp-x".into();
+                r.s.logf = Some(w.join("log"));
+                r.conf.run = w.join("run");
+                std::fs::create_dir_all(r.run_dir()).unwrap();
+                let bin = w.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.resolve_sign_in().unwrap();
+                r.session(&w)
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        (res, launcher, store)
+    }
+
+    #[test_id(tiiit9d)]
+    #[test]
+    fn a_silent_start_is_started_again_on_the_other_sign_in() {
+        let (res, launcher, _) = quiet_session("builder", 2);
+        assert_eq!(res, Ok(()));
+        let dirs = launcher.dirs.into_inner().unwrap();
+        assert_eq!(dirs.len(), 2);
+        assert_ne!(dirs[0], dirs[1]);
+    }
+
+    #[test_id(tbn7y8i)]
+    #[test]
+    fn the_third_silent_start_ends_the_run_and_tells_a_menders_round_when_it_was_taken() {
+        let (res, launcher, store) = quiet_session("mender", 0);
+        assert_eq!(res, Err(Abort::Silent));
+        let dirs = launcher.dirs.into_inner().unwrap();
+        assert_eq!(dirs.len(), 3);
+        assert_eq!(dirs[1], dirs[2], "no sign-in left: it stays on the last");
+        let writes = store.0.into_inner().unwrap();
+        assert_eq!(writes.len(), 3, "{writes:?}");
+        assert!(writes[0].starts_with("pickup b1 --pass 2 --suite s --deadline-secs 417"));
+        assert!(writes[1].contains("taken at 1970-01-01T00:00:00Z, silent since"));
+        assert!(writes[2].contains("Unsure"));
+
+        let d = crate::decide::disposition(&crate::decide::DispositionIn {
+            silent_start: true,
+            ..Default::default()
+        });
+        assert!(!d.charge);
+    }
+
+    #[test_id(t6jejy0)]
+    #[test]
+    fn a_menders_failure_is_picked_up_at_its_first_line_with_the_declared_deadline() {
+        let (res, _, store) = quiet_session("mender", 1);
+        assert_eq!(res, Ok(()));
+        assert_eq!(
+            store.0.into_inner().unwrap(),
+            ["pickup b1 --pass 2 --suite s --deadline-secs 417 --actor mender"]
+        );
+    }
+
     #[test_id(tn4us7p)]
     #[test]
     fn with_the_key_unset_a_config_dir_exported_to_the_dwarf_changes_nothing() {
@@ -6235,6 +6379,20 @@ pub(crate) mod verdict_run {
             "{refused}"
         );
         assert!(at(reset).is_ok(), "the reset has passed: a session probes");
+        let room = |now: i64| {
+            crate::restrict::sessions_room(
+                "builder",
+                "",
+                &entries,
+                dir.path(),
+                &dir.path().join("capacity-pause"),
+                now,
+                &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
+            )
+        };
+        assert_eq!(room(2_000), Some(0), "the scheduler asks the same rule");
+        assert_eq!(room(reset), Some(100), "a week at the default 1% a session");
     }
 
     #[test_id(tsg5a2k)]

@@ -26,6 +26,8 @@ pub struct Entry {
     pub reason: String,
     pub suite: String,
     pub when: String,
+    /// When the run that judged it started; 0 when the entry does not say.
+    pub started: u64,
     pub by: String,
     pub msg: String,
 }
@@ -37,11 +39,12 @@ pub fn render(
     suite: &str,
     when: &str,
     at: u64,
+    started: u64,
     by: &str,
     tip: &str,
     msg: &str,
 ) -> String {
-    format!("status={status}\nreason={reason}\nsuite={suite}\nwhen={when}\nat={at}\nby={by}\ntip={tip}\n{SEP}{msg}")
+    format!("status={status}\nreason={reason}\nsuite={suite}\nwhen={when}\nat={at}\nstarted={started}\nby={by}\ntip={tip}\n{SEP}{msg}")
 }
 
 fn records_for_tip(verdicts: &Path, tip: &str) -> impl Iterator<Item = PathBuf> {
@@ -87,6 +90,7 @@ pub fn fresh(entry: &str, ttl: &str, now: u64) -> Option<Entry> {
         reason,
         suite: field("suite").unwrap_or_default(),
         when,
+        started: field("started").and_then(|s| s.parse().ok()).unwrap_or(0),
         by,
         msg: msg.to_string(),
     })
@@ -106,6 +110,7 @@ mod tests {
             "test-x.sh",
             "t",
             100,
+            90,
             "me",
             "tip1",
             "gate: boom\n",
@@ -120,12 +125,13 @@ mod tests {
             ),
             (FAIL, "branch-red", "test-x.sh", "gate: boom\n")
         );
+        assert_eq!(got.started, 90);
         assert!(fresh(&e, "50", 150).is_none());
         assert!(fresh(&e, "", 120).is_none());
         assert!(fresh("garbage", "50", 120).is_none());
-        let nv = render(NOVERDICT, "died", "-", "t", 100, "me", "tip1", "m");
+        let nv = render(NOVERDICT, "died", "-", "t", 100, 90, "me", "tip1", "m");
         assert!(fresh(&nv, "50", 120).is_none());
-        let bf = render(BASEFAIL, "base-red", "-", "t", 100, "me", "tip1", "m");
+        let bf = render(BASEFAIL, "base-red", "-", "t", 100, 90, "me", "tip1", "m");
         assert!(fresh(&bf, "50", 120).is_some());
     }
 

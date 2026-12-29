@@ -520,6 +520,9 @@ const BEAD_STATES: [BeadState; 11] = [
     BeadState::Done,
 ];
 
+/// How `event` begins the refusal of a withdrawn red; `certify` reads its cause from it.
+pub(crate) const RED_WITHDRAWN: &str = "refused: RedWithdrawn";
+
 /// A machine refusal as `event` prints it.
 pub(crate) fn refusal_text(refusal: lifecycle::Refusal) -> String {
     match refusal {
@@ -531,6 +534,9 @@ pub(crate) fn refusal_text(refusal: lifecycle::Refusal) -> String {
         }
         lifecycle::Refusal::AwaitingReply { exit, .. } => format!("refused: AwaitingReply: {exit}"),
         lifecycle::Refusal::Terminal { state } => format!("refused: Terminal: the item is {state}"),
+        lifecycle::Refusal::RedWithdrawn { tip, at } => format!(
+            "{RED_WITHDRAWN}: the red at {tip} was withdrawn at {at} and no gate run has started since"
+        ),
         other => format!("refused: {:?}", Some(other)),
     }
 }

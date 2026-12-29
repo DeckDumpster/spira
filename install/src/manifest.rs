@@ -298,6 +298,13 @@ pub fn union_installed_names(instance: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every timer an install enables on any box, under its installed name.
+pub fn timers(instance: &str) -> Vec<String> {
+    let mut units = build(&Inputs::default()).enable(instance);
+    units.retain(|u| u.ends_with(".timer"));
+    units
+}
+
 /// `inst_name` (units.sh): a `spira-*.service`/`.timer` template gets the instance suffix
 /// appended before its extension; everything else (shared units, and instanced templates,
 /// which are never installed directly) keeps its plain name.

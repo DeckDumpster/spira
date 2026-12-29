@@ -35,6 +35,8 @@ pub struct Fake {
     pub store_meta: RefCell<BTreeMap<PathBuf, StoreMeta>>,
     pub active_units: RefCell<Vec<String>>,
     pub unit_swap_max: RefCell<Option<String>>,
+    /// `(UnitFileState, ActiveState)` of a timer that is not enabled and running.
+    pub timers: RefCell<BTreeMap<String, (String, String)>>,
     pub tcp_open: RefCell<bool>,
     pub root_passwordless: RefCell<Option<bool>>,
     pub bd_first_id: RefCell<Option<String>>,
@@ -103,6 +105,7 @@ impl Default for Fake {
             store_meta: RefCell::new(BTreeMap::new()),
             active_units: RefCell::new(Vec::new()),
             unit_swap_max: RefCell::new(None),
+            timers: RefCell::new(BTreeMap::new()),
             tcp_open: RefCell::new(false),
             root_passwordless: RefCell::new(None),
             bd_first_id: RefCell::new(None),
@@ -233,6 +236,19 @@ impl World for Fake {
         self.active_units.borrow().iter().any(|u| u == unit)
     }
     fn systemd_user_property(&self, unit: &str, property: &str) -> Option<String> {
+        if unit.ends_with(".timer") {
+            let (file, active) = self
+                .timers
+                .borrow()
+                .get(unit)
+                .cloned()
+                .unwrap_or_else(|| ("enabled".into(), "active".into()));
+            return Some(if property == "UnitFileState" {
+                file
+            } else {
+                active
+            });
+        }
         (unit == "dolt-beads.service" && property == "MemorySwapMax")
             .then(|| self.unit_swap_max.borrow().clone())
             .flatten()
@@ -1914,6 +1930,37 @@ fn events_probe_write_discarded_fails() {
     let out = check_events_probe(&f);
     assert_eq!(out[0].level, Level::Fail);
     assert!(out[0].msg.contains("are discarded"));
+}
+
+// ============================================================================ timers
+
+#[test_id(t9tnh21)]
+#[test]
+fn a_backup_timer_never_started_disabled_or_missing_is_reported() {
+    for (file, active, said) in [
+        ("disabled", "inactive", "is disabled"),
+        ("", "inactive", "is missing"),
+        ("enabled", "inactive", "is enabled but inactive"),
+    ] {
+        let f = Fake::default();
+        f.set("SPIRA_INSTANCE", "box");
+        f.timers
+            .borrow_mut()
+            .insert("lc-backup.timer".into(), (file.into(), active.into()));
+        let out = check_timers(&f);
+        let bad: Vec<_> = out.iter().filter(|l| l.level == Level::Fail).collect();
+        assert_eq!(bad.len(), 1, "{said}");
+        assert!(
+            bad[0].msg.contains(&format!("lc-backup.timer {said}")),
+            "{}",
+            bad[0].msg
+        );
+        assert!(
+            out.iter()
+                .any(|l| l.level == Level::Ok && l.msg.contains("lc-backup-drill.timer")),
+            "{said}"
+        );
+    }
 }
 
 // ============================================================================ failed units

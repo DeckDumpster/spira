@@ -49,6 +49,7 @@ pub mod ship_files;
 pub mod ship_pass;
 pub mod ship_remove;
 pub mod signed_out;
+pub mod silent;
 pub mod stack;
 pub mod stop;
 pub mod teardown;

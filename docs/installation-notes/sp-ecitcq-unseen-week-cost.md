@@ -1,0 +1,2 @@
+- A sign-in with no seen week cost is charged the default cost and is no longer held to one session; one with a 5h window and no seen 5h cost still is. An account with no 5h window that has never run is not held to one either.
+- With two or more sign-ins, the scheduler starts no more sessions for a persona than they can carry, and says once when they can carry none. A new reading or a window reset is picked up within a minute.

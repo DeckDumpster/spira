@@ -762,11 +762,28 @@ pub fn whole_crates(args: &[String], members: &[gate::compose::Member]) -> Optio
     (!dirs.is_empty()).then_some(dirs)
 }
 
+/// `--lib` and each bin that holds tests: `--bins` would link the `test = false` ones too. A
+/// package that is no member takes `--lib --bins`, so cargo is the one to refuse it.
+fn unit_targets(crates: &[String], members: &[gate::compose::Member]) -> Vec<String> {
+    let selected: Vec<_> = members
+        .iter()
+        .filter(|m| crates.contains(&m.name))
+        .collect();
+    if crates.iter().any(|c| !members.iter().any(|m| m.name == *c)) {
+        return vec!["--lib".into(), "--bins".into()];
+    }
+    let lib = selected.iter().any(|m| m.targets.lib);
+    let bins = selected.iter().flat_map(|m| &m.tested_bins);
+    lib.then(|| "--lib".to_string())
+        .into_iter()
+        .chain(bins.flat_map(|b| ["--bin".to_string(), b.clone()]))
+        .collect()
+}
+
 /// The cargo commands `work test <args>` runs, in order; empty when there is nothing to test.
 /// `selection` stands in for `-p` words when `args` name no package. Tests compile with
 /// `integration`, as the gate does, when a selected crate declares it; without the caller's own
-/// spelling of it or a target flag the run is `--lib --bins`, the
-/// gate's unit tier. The selected crates' declared test-bins are built first, in the gate's words. `Err` is the flag that asks for the whole workspace.
+/// spelling of it or a target flag the run is the gate's unit tier ([`unit_targets`]). The selected crates' declared test-bins are built first, in the gate's words. `Err` is the flag that asks for the whole workspace.
 pub fn test_plan(
     args: &[String],
     members: &[gate::compose::Member],
@@ -812,7 +829,11 @@ pub fn test_plan(
             extra.extend(["--features", "integration"].map(String::from));
         }
         if !names_a_target(&test) {
-            extra.extend(["--lib", "--bins"].map(String::from));
+            let targets = unit_targets(&crates, members);
+            if targets.is_empty() {
+                return Ok(Vec::new());
+            }
+            extra.extend(targets);
         }
     }
     test.splice(at..at, extra);
@@ -1573,5 +1594,35 @@ mod tests {
             assert!(accepts(v), "{v}");
         }
         assert!(!accepts("no-such-verb"));
+    }
+
+    #[test_id(te6fss2)]
+    #[test]
+    fn a_default_test_run_names_no_target_that_holds_no_test() {
+        let member = |name: &str, lib: bool, tested: &[&str]| gate::compose::Member {
+            name: name.into(),
+            targets: gate::compose::Targets {
+                lib,
+                bin: true,
+                test: false,
+            },
+            bins: vec!["skipped".into()],
+            tested_bins: tested.iter().map(|b| b.to_string()).collect(),
+            ..Default::default()
+        };
+        let members = [member("a", true, &["tool"]), member("b", false, &[])];
+        let run = |packages: &[&str]| {
+            let selection: Vec<String> = packages.iter().map(|p| p.to_string()).collect();
+            test_plan(&[], &members, &selection)
+                .unwrap()
+                .pop()
+                .map(|c| c.join(" "))
+        };
+        assert_eq!(
+            run(&["a", "b"]).unwrap(),
+            "cargo test -p a -p b --lib --bin tool"
+        );
+        assert_eq!(run(&["b"]), None);
+        assert!(run(&["nobody"]).unwrap().ends_with(" --lib --bins"));
     }
 }

@@ -832,6 +832,8 @@ impl Run<'_> {
             .and_then(|_| self.running_sign_in());
         if i.sent_back {
             // the row is already back in the queue: nothing to gather, nothing to charge
+        } else if self.s.silent_start {
+            i.silent_start = true;
         } else if self.handed_on(&id) {
             i.handed_on = true;
         } else if self.s.usage_refusal.is_some() {
@@ -924,6 +926,14 @@ impl Run<'_> {
                 let why = sent_back_why.unwrap_or_default();
                 self.note(&format!("Session stopped: this bead was sent back ({why}) after `work submit` while the session still ran. Branch spira/{id} is kept; anything uncommitted is left in the worktree."));
                 self.log(&format!("{f}: {id} sent back while the session ran — stopped, nothing released, no attempt charged"));
+                return self.finish(rc, &status);
+            }
+            NoteKey::SilentStart => {
+                self.release();
+                self.bump_requeue(&cause);
+                self.log(&format!(
+                    "{f}: {id} released — no launch wrote a first line, no attempt charged"
+                ));
                 return self.finish(rc, &status);
             }
             NoteKey::HandedOn => {
