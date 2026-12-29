@@ -1,8 +1,11 @@
 //! REFLECT JUDGE: a plan with nothing claimable and nothing working, whose open beads are not
 //! parked, is judged by a model leg once per distinct stuck set.
 
+use std::collections::{HashMap, HashSet};
+
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Request, Values};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::sentinel_pure::{
     next_deferral_end_ms, parse_beads, plan_inprog, plan_labels, plan_open, plan_ready, View,
@@ -75,8 +78,39 @@ fn clock_change_ms(config: &Config, now_s: i64, facts: &Facts) -> Option<u64> {
     deferred.into_iter().chain(parked).min()
 }
 
-/// The stuck plan beads when the plan is starved and nothing is parked among them; `None` when the
-/// plan is not stuck.
+fn ends_stopped<'a>(beads: &HashMap<&'a str, &'a Value>, mut id: &'a str) -> bool {
+    let mut seen = HashSet::new();
+    // A blocker cycle reaches no stop.
+    while seen.insert(id) {
+        let Some(bead) = beads.get(id) else { break };
+        match (bead["verdict"].as_str(), bead["blocker"].as_str()) {
+            (Some("stopped"), _) => return true,
+            (Some("blocked"), Some(blocker)) => id = blocker,
+            _ => break,
+        }
+    }
+    false
+}
+
+/// The beads the claim view calls `stopped`, and those `blocked` through a chain ending at one.
+fn held_by_a_stop(claimable: &str) -> Result<HashSet<String>, String> {
+    let view: Value = serde_json::from_str(claimable.trim())
+        .map_err(|e| format!("claimable: not JSON: {e}"))?;
+    let beads: HashMap<&str, &Value> = view["beads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| Some((b["bead_id"].as_str()?, b)))
+        .collect();
+    Ok(beads
+        .keys()
+        .filter(|id| ends_stopped(&beads, id))
+        .map(|id| id.to_string())
+        .collect())
+}
+
+/// The stuck plan beads when the plan is starved, less those parked or held by a stop; `None` when
+/// the plan is not stuck.
 fn stuck(config: &Config, now_s: i64, rows: &str, beads: &str, claimable: &str) -> Result<Option<Vec<String>>, String> {
     let rows = parse_rows(rows)?;
     let beads = parse_beads(beads)?;
@@ -86,12 +120,14 @@ fn stuck(config: &Config, now_s: i64, rows: &str, beads: &str, claimable: &str) 
         return Ok(None);
     }
     let view = View::new(&beads, &rows);
+    let stopped = held_by_a_stop(claimable)?;
     let open: Vec<String> = plan_open(&view, &plan)
         .into_iter()
         .filter(|id| {
-            !rows
-                .iter()
-                .any(|r| r.bead_id == *id && r.parked_until(now_s).is_some())
+            !stopped.contains(id)
+                && !rows
+                    .iter()
+                    .any(|r| r.bead_id == *id && r.parked_until(now_s).is_some())
         })
         .collect();
     Ok((ready == 0 && plan_inprog(&view, &plan) == 0 && !open.is_empty()).then_some(open))
@@ -288,6 +324,30 @@ mod tests {
         assert_eq!(judged(&d)[0].1, serde_json::json!({"ids":["sp-b"]}));
         let all = r#"[{"bead_id":"sp-a","state":"READY","holds":["manual"],"reason":"review-by:2999-01-01 later"}]"#;
         assert!(judged(&turn_with(&config(), NOW_MS, all, BEADS_OPEN, NOTHING_CLAIMABLE, &Carry::default())).is_empty());
+    }
+
+    #[test_id(tjh3jhb)]
+    #[test]
+    fn a_bead_stopped_or_blocked_on_a_stop_is_not_shown_and_a_plan_held_whole_by_one_is_not_judged() {
+        let view = |a: &str, b: &str| {
+            format!(
+                r#"{{"content_error":null,"beads":[{{"bead_id":"sp-a",{a}}},{{"bead_id":"sp-b",{b}}},
+                    {{"bead_id":"sp-x","verdict":"blocked","blocker":"sp-y"}},
+                    {{"bead_id":"sp-y","verdict":"stopped","blocker":null}}]}}"#
+            )
+        };
+        let shown = |claimable: &str| {
+            let d = turn_with(&config(), NOW_MS, ROWS_READY, BEADS_OPEN, claimable, &Carry::default());
+            judged(&d).pop().map(|(_, input)| input["ids"].clone())
+        };
+        let stopped = r#""verdict":"stopped""#;
+        let on_a_chain = r#""verdict":"blocked","blocker":"sp-x""#;
+        assert_eq!(shown(&view(stopped, on_a_chain)), None);
+        assert_eq!(shown(&view(stopped, r#""verdict":"held""#)), Some(serde_json::json!(["sp-b"])));
+        for elsewhere in ["sp-unlisted", "sp-b"] {
+            let blocked = format!(r#""verdict":"blocked","blocker":"{elsewhere}""#);
+            assert_eq!(shown(&view(stopped, &blocked)), Some(serde_json::json!(["sp-b"])), "{elsewhere}");
+        }
     }
 
     #[test_id(ttngjut)]
