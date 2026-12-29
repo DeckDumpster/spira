@@ -188,6 +188,7 @@ pub(crate) fn install(
     run: &Path,
     host: &Host,
     pace: Arc<dyn Pace>,
+    publisher: Result<Publisher, String>,
 ) -> Result<(), String> {
     let lease = S3::new(&edge.url, &edge.key_file).and_then(|bucket| {
         let boot = spira_provider_sdk::process::boot_id().ok_or("the boot id cannot be read")?;
@@ -225,7 +226,7 @@ pub(crate) fn install(
         .map_err(|_| "the lease is already set".to_string())?;
     let halted = run.join("world.halted");
     let host = host.clone();
-    let publisher = Publisher::new("lc-lease")
+    let publisher = publisher
         .inspect_err(|e| eprintln!("spira-lc serve: {ALARM} is not published: {e}"))
         .ok();
     if let Some(p) = &publisher {

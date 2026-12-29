@@ -334,10 +334,10 @@ pub(crate) fn compose(
     };
     mark("shipper");
     if let Some(edge) = &edges.lease {
-        let installed = edges
-            .run_dir
-            .clone()
-            .and_then(|run| crate::lease::served::install(edge, &run, host, edges.pace.clone()));
+        let installed = edges.run_dir.clone().and_then(|run| {
+            let alarm = edges.publisher("lc-lease");
+            crate::lease::served::install(edge, &run, host, edges.pace.clone(), alarm)
+        });
         if let Err(e) = installed {
             eprintln!("spira-lc serve: the lease is not watched: {e}");
         }

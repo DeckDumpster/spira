@@ -449,6 +449,15 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         },
     );
     assert_effect(
+        "lease holder",
+        "publishes alarm/lease while a running installation does not hold the lease",
+        &mut || {
+            s3.plant(br#"{"installation":"other","nonce":"x","backed_up_to":0}"#);
+            steps.step("lease");
+            retained_until_delivered(&broker, "alarm/lease");
+        },
+    );
+    assert_effect(
         "request ledger",
         "keeps an answer in the memory record handed to the descriptor store",
         &mut || {

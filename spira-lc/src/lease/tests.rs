@@ -616,7 +616,6 @@ fn through_a_cut_no_two_installations_may_change_anything_and_the_claims_come_ba
     assert_eq!(gate.refusal(&argv(&["show", "sp-a"])), None);
 
     s3.set(Mode::Up);
-    b.pass(HOLD_FOR.as_secs());
     let said = b.lease.acquire(false).unwrap_err();
     assert!(said.contains("can be taken in 120 seconds"), "{said}");
     a.pass(15 * 60 - HOLD_FOR.as_secs());
@@ -630,7 +629,6 @@ fn through_a_cut_no_two_installations_may_change_anything_and_the_claims_come_ba
 
     s3.set(Mode::Cut);
     a.pass(TAKE_AFTER.as_secs());
-    b.pass(TAKE_AFTER.as_secs());
     s3.set(Mode::Up);
     b.lease.acquire(false).unwrap();
     assert!(
