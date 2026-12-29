@@ -33,6 +33,9 @@
 //! dwarves kept slain, `world.halted` removed so a round driver passes the halt check. Only
 //! `world stop` leaves it; `start` refuses while it holds.
 //!
+//! THE ACTIVE-INSTALLATION LEASE, where `lease_url` is set, is taken by `start` before it lifts
+//! anything (`spira_world::lease`).
+//!
 //! SCOPED PAUSES are recorded state (`spira_config::scoped_stop`), never halts: one repo's
 //! claims, rounds or publish lane, or named beads no dwarf may claim. Running work is never
 //! touched, and every reader treats a stop as deliberate.

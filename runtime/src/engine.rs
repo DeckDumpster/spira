@@ -4700,6 +4700,36 @@ mod tests {
         assert_eq!(e.status().held, 0);
     }
 
+    #[test_id(tsl7b4n)]
+    #[test]
+    fn standing_by_holds_work_apart_from_the_operators_halt() {
+        let journal = MemJournal::new();
+        let mut e = open_writes(&journal).unwrap();
+        e.stand_by_at_boot();
+        let say = |e: &mut Engine, id: &str, stream: &str, tag: EventKindTag, body: &str| {
+            e.submit(id, stream, EventKind::new(tag, body)).unwrap();
+            e.run_until_idle().unwrap();
+        };
+        say(&mut e, "a", "s", "write", "a");
+        say(&mut e, "h", HALT_STREAM, SCHEDULER_HALTED, "operator");
+        say(&mut e, "l1", HALT_STREAM, SCHEDULER_LEASE, "");
+        let st = e.status();
+        assert!(st.halted, "getting the lease back clears no halt");
+        assert_eq!(st.held, 1);
+        say(&mut e, "l2", HALT_STREAM, SCHEDULER_LEASE, "cut");
+        say(&mut e, "r", HALT_STREAM, SCHEDULER_RESUMED, "");
+        assert!(!e.status().halted);
+        assert_eq!(
+            e.status().held,
+            1,
+            "a resume does not work without the lease"
+        );
+        assert_eq!(requested_keys(&journal), [""; 0]);
+        say(&mut e, "l3", HALT_STREAM, SCHEDULER_LEASE, "");
+        assert_eq!(requested_keys(&journal), ["a"]);
+        assert_eq!(e.status().held, 0);
+    }
+
     #[test_id(t0tk0mk)]
     #[test]
     fn a_null_halt_note_row_restores_halted_with_its_held_effects_and_no_note() {
