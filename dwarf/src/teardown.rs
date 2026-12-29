@@ -52,6 +52,19 @@ fn others_refused(log: &str, since: &str, bead: &str) -> Vec<String> {
     out
 }
 
+/// Why a box started no tool on its sign-in's usage.
+pub(crate) fn usage_why(refusal: Option<&spira_config::tool_usage::Gate>) -> String {
+    match refusal {
+        Some(spira_config::tool_usage::Gate::UsedUp { until }) => {
+            format!("its usage is used up until {}", util::iso_utc(*until))
+        }
+        Some(spira_config::tool_usage::Gate::Unreadable(why)) => {
+            format!("its usage could not be read ({why})")
+        }
+        _ => "its usage was refused".to_string(),
+    }
+}
+
 fn remove_path(p: &Path) -> bool {
     match p.symlink_metadata() {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(p).is_ok(),
@@ -985,15 +998,7 @@ impl Run<'_> {
                 let entry = self
                     .running_sign_in()
                     .map_or("the sign-in".to_string(), |e| e.to_string());
-                let why = match &self.s.usage_refusal {
-                    Some(spira_config::tool_usage::Gate::UsedUp { until }) => {
-                        format!("its usage is used up until {}", util::iso_utc(*until))
-                    }
-                    Some(spira_config::tool_usage::Gate::Unreadable(why)) => {
-                        format!("its usage could not be read ({why})")
-                    }
-                    _ => "its usage was refused".to_string(),
-                };
+                let why = usage_why(self.s.usage_refusal.as_ref());
                 self.release();
                 self.bump_requeue(&cause);
                 self.note(&format!("Returned unchanged by dwarf: the box on {entry} started no session because {why}. No attempt was charged, nothing about the work is implied, and the item is claimable now."));

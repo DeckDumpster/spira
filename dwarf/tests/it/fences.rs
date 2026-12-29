@@ -1302,6 +1302,75 @@ fn arm_reference_hook(rig: &Rig, repo: &Path) {
     );
 }
 
+/// A scratch item the lifecycle machine has no row for: nobody holds it.
+struct Unheld;
+
+impl hel::reap::ClaimProbe for Unheld {
+    fn probe(&self, _id: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
+        Ok(None)
+    }
+}
+
+#[test_id(tdr7h2b)]
+#[test]
+fn the_box_drill_removes_its_branch_past_the_hook_and_keeps_one_holding_another_commit() {
+    let rig = Rig::new(&[]);
+    let r = repo(&rig, "r");
+    arm_reference_hook(&rig, &r);
+    let run = rig.dir.join("run");
+    std::fs::create_dir_all(run.join("worktree")).unwrap();
+    let ids = std::cell::Cell::new(0);
+    let sh = |program: &str, args: &[&str], _: Option<&str>| match (program, args) {
+        ("git", _) => {
+            let o = rig.cmd("git").args(args).output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout).into_owned();
+            o.status.success().then_some(said).ok_or_else(|| text(&o))
+        }
+        ("hel", ["destroy-branch", id, branch, repo, why, caller]) => hel::reap::destroy_branch(
+            &run,
+            &run.join("reap.log"),
+            id,
+            branch,
+            Path::new(repo),
+            why,
+            caller,
+            None,
+            &Unheld,
+        )
+        .map(|()| String::new())
+        .map_err(|e| match e {
+            hel::reap::DestroyBranchErr::Refused(m) | hel::reap::DestroyBranchErr::Failed(m) => m,
+            hel::reap::DestroyBranchErr::CertifiedQueued => "certified-queued".to_string(),
+        }),
+        ("lc", ["content", "create", ..]) => {
+            ids.set(ids.get() + 1);
+            Ok(format!("Created issue: sp-dr{}\n", ids.get()))
+        }
+        _ => Ok(String::new()),
+    };
+    let drill = || {
+        let mut s = dwarf::drill::Scratch::create(&sh, "lc", "hel", "r", &r, &run).unwrap();
+        s.cut("main").unwrap();
+        s
+    };
+
+    let mut own = drill();
+    assert!(alive(&r, "spira/sp-dr1"));
+    assert_eq!(own.clean(), Vec::<String>::new());
+    assert!(!alive(&r, "spira/sp-dr1"));
+
+    let mut other = drill();
+    let wt = run.join("worktree/sp-dr2");
+    std::fs::write(wt.join("theirs.txt"), "work\n").unwrap();
+    commit_all(&rig, &wt, "op", "not the drill's");
+    let left = other.clean();
+    assert!(
+        left.len() == 1 && left[0].starts_with("spira/sp-dr2 ") && left[0].contains("is kept"),
+        "{left:?}"
+    );
+    assert!(alive(&r, "spira/sp-dr2"));
+}
+
 // covers: UC-safety-fences-20
 #[test_id(td7yjnu)]
 #[test]
