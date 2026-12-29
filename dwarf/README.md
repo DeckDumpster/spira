@@ -283,7 +283,7 @@ For a submitted bead with its own commit, the fast tier (`fast_tier.rs`) rebases
 the lint and build fence on the branch's diff. A red reopens the bead with a digest of the failure; a
 resubmission of an unchanged red tip is refused without re-running; a fast tier that was killed or could
 not run hands the bead on to certification unjudged. The teardown always ends with a `done` ledger line and
-the release of the build directory. The identity files are removed after every bead operation of the
+the release of the build directory, which is held until the fast tier has ended. The identity files are removed after every bead operation of the
 teardown, because other readers take them as the witness that the dwarf is still at work.
 
 An outcome that is not charged returns the bead with a requeue cause of the form `unjudged-<status>`

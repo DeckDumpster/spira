@@ -2397,6 +2397,127 @@ pub(crate) mod verdict_run {
         );
     }
 
+    #[test_id(tidh7a3)]
+    #[test]
+    fn a_sweep_during_the_fast_tier_deletes_nothing_in_the_sessions_build_folder() {
+        use spira_config::build_dir as bd;
+        let dir = testkit::TempDir::new("dwarf-fast-tier-sweep");
+        let base = dir.path().join("builds");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(work.join("spira")).unwrap();
+        std::fs::write(work.join("spira/build-fence.sh"), "").unwrap();
+        let lease = bd::lease_for(
+            std::slice::from_ref(&base),
+            "sp-a",
+            "spira",
+            1,
+            bd::HolderKind::Hand,
+        )
+        .unwrap();
+        // An output no fingerprint names: a trim removes it at any age.
+        let orphan = lease.dir().join("debug/deps/libx-00000000000000bb.rlib");
+        for f in [
+            orphan.clone(),
+            lease
+                .dir()
+                .join("debug/.fingerprint/y-00000000000000aa/lib-y"),
+        ] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "built").unwrap();
+        }
+        let sweep = || {
+            let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), "spira".to_string())]);
+            let registry =
+                spira_config::repos::Registry::new(Some("spira|x\n"), &env, Path::new("x"));
+            let limits = bd::pool::Limits {
+                budget_bytes: 1 << 30,
+                floor_pct: 10,
+                registry: &registry,
+            };
+            bd::pool::sweep(
+                std::slice::from_ref(&base),
+                &limits,
+                &|| false,
+                std::time::SystemTime::now(),
+                &|_| {
+                    Some(bd::pool::Disk {
+                        used: 0,
+                        free: 100,
+                        total: 100,
+                    })
+                },
+                &|_| 10,
+            );
+        };
+        struct Sweeping<'a> {
+            sweep: &'a (dyn Fn() + Sync),
+            orphan: PathBuf,
+            kept: Mutex<Vec<bool>>,
+        }
+        impl Exec for Sweeping<'_> {
+            fn exec(
+                &self,
+                prog: &str,
+                args: &[String],
+                _: Option<Vec<u8>>,
+                _: Option<&Path>,
+            ) -> Out {
+                if prog == "spira-lc" && args[0] == "show" {
+                    return Out::ok(format!(
+                        r#"{{"bead":{{"bead_id":"{}","state":"SUBMITTED"}}}}"#,
+                        args[1]
+                    ));
+                }
+                if args.iter().any(|a| a == "spira/build-fence.sh") {
+                    (self.sweep)();
+                    self.kept.lock().unwrap().push(self.orphan.exists());
+                }
+                Out::ok("")
+            }
+        }
+        let exec = Sweeping {
+            sweep: &sweep,
+            orphan: orphan.clone(),
+            kept: Default::default(),
+        };
+        let mut vars = crate::tests::complete_vars();
+        vars.insert(
+            "SPIRA_RUN".into(),
+            dir.path().join("run").display().to_string(),
+        );
+        let (seam, notes) = (Seams(Default::default()), Notes(Default::default()));
+        {
+            let _cwd_owner = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+            let cwd = std::env::current_dir().unwrap();
+            with_run_launching(
+                vars,
+                &notes,
+                CleanGit,
+                &exec,
+                &|| 0,
+                &seam,
+                &Mute::default(),
+                &NoLaunch,
+                "",
+                |r| {
+                    r.s.bead = "sp-a".into();
+                    r.s.work = Some(work.clone());
+                    r.s.repo = work.clone();
+                    r.s.build_dir = Some(lease);
+                    r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                    r.teardown(0);
+                    assert!(r.s.build_dir.is_none(), "teardown still holds the lease");
+                },
+            );
+            std::env::set_current_dir(cwd).unwrap();
+        }
+        assert_eq!(*exec.kept.lock().unwrap(), [true]);
+        // The same pass trims it once the folder is released and the gate's reservation is gone.
+        std::fs::remove_file(base.join("spira/1.gate")).ok();
+        sweep();
+        assert!(!orphan.exists(), "the sweep had nothing it could remove");
+    }
+
     #[test_id(tqumq7u)]
     #[test]
     fn a_reservation_that_cannot_be_written_is_logged_with_its_path_and_bead() {

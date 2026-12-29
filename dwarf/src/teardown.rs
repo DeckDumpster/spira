@@ -692,7 +692,15 @@ impl Run<'_> {
         );
     }
 
+    /// The build folder is given back only here: the fast tier compiles in it, and a released
+    /// folder may be trimmed or leased to another session.
     pub fn teardown(&mut self, rc: i32) -> i32 {
+        let rc = self.settle(rc);
+        self.release_build_dir();
+        rc
+    }
+
+    fn settle(&mut self, rc: i32) -> i32 {
         let mut rc = rc;
         let id = self.s.bead.clone();
         let f = self.rune.name.clone();
@@ -708,9 +716,6 @@ impl Run<'_> {
             self.phase("teardown");
         }
         self.remove_session_containers();
-        // A submitted bead's gate is already waiting for this directory, and nothing of the
-        // session builds in it once its containers are gone.
-        self.release_build_dir();
         self.fixture_drop();
         self.remove_tmpdir();
         self.remove_scratch();
