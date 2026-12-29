@@ -135,6 +135,11 @@ What the pass does with a gate's answer follows four rules.
   left for the next pass.
 - A tip is judged once. A tip already certified, already refused, or backing off is skipped.
 
+A red refused because it was withdrawn at that tip reopens nothing; the tip is gated again. A
+`NO_VERDICT reason=host` puts its reason on the item and backs the tip off once. A second in a row at one tip
+files one `gate-unjudged` incident carrying both outputs and holds the tip, across releases, until
+`queue regate` or a new tip.
+
 A run that ends with no verdict backs the tip off for `SPIRA_GATE_BACKOFF` seconds and is then gated again.
 After `SPIRA_NOVERDICT_MAX` such runs in a row at one tip the pass files one `gate-unjudged` incident and
 stops gating that tip until `SPIRA_NOVERDICT_CLASS_WINDOW` ends, the repository's gate reaches a verdict on
