@@ -1183,7 +1183,7 @@ mod published {
         assert_eq!(raised[2], store::READINESS_ALERT);
         assert!(
             raised.windows(2).any(|w| w == ["--status", "True"])
-                && raised.windows(2).any(|w| w == ["--owner", "heimdall"]),
+                && raised.windows(2).any(|w| w == ["--owner", "claim"]),
             "{raised:?}"
         );
         assert!(
@@ -1313,7 +1313,7 @@ mod published {
                 let out = match argv[0].as_str() {
                     "rc" => r#"{"ok":{"items":[],"list_rev":3}}"#.to_string(),
                     "condition" => format!(
-                        r#"{{"rev":3,"conditions":[{{"key":"{}","owner":"heimdall","status":"{}"}}]}}"#,
+                        r#"{{"rev":3,"conditions":[{{"key":"{}","owner":"claim","status":"{}"}}]}}"#,
                         store::READINESS_ALERT,
                         self.1
                     ),

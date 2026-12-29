@@ -92,9 +92,6 @@ pub fn build(inputs: &Inputs) -> Manifest {
     m.units.push(t("lc-backup-drill.timer", true));
     m.units.push(t("spira-runtime.service", true));
     m.units.push(t(crate::broker::UNIT, true));
-    // heimdall's checks run in `spira-heimdall serve`, a resident unit of its own, so they go on
-    // while the scheduler is down.
-    m.units.push(t("spira-heimdall-watch.service", true));
 
     // spira-lc.service: a SYSTEM unit installed by the root installer's --system-user phase,
     // never by the per-instance flow this manifest drives.

@@ -21,8 +21,7 @@ in the group follows that rule, whether it calls the result unobservable, unknow
 
 **2. Debounce.** One bad sample acts on nothing. The reconciler family uses the engine's hysteresis: a gap
 is acted on only after it has stood for a grace period, and one clean pass closes it.
-[heimdall](../../heimdall/README.md) counts consecutive passes instead: a cause must be seen on two passes
-to raise and unseen on two to clear. [strand](../../strand/README.md) keeps an episode per stranded
+[strand](../../strand/README.md) keeps an episode per stranded
 partition with a grace period. [watchtower](../../watchtower/README.md)'s standing conditions are raised once
 they have stood for a per-condition sustain period and cleared on the first reading without them.
 
@@ -31,14 +30,13 @@ on the next pass whether it worked. A remedy that did not close the gap is never
 finding moves to stage 4. Kinds listed in `SPIRA_RECONCILER_SHADOW_KINDS` are observed and recorded but not
 remedied.
 
-**4. Tell someone.** There are four sinks, and which one a detector uses is fixed:
+**4. Tell someone.** There are three sinks, and which one a detector uses is fixed:
 
 | Sink | What it is | Used by |
 |---|---|---|
 | Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | `reconciler` rows, and the gate and landing crates |
-| Alarm topic | A retained value on `alarm/<key>`, standing while the condition is true | `watchtower` (every finding, through `incident`'s `alarm`), `heimdall`, `strand` for `unrostered` only (`alarm/strand/...`) |
-| Condition | A record under `conditions/heimdall/<key>` in the control store | `heimdall` |
-| Mail | One message per gap streak or episode | `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
+| Alarm topic | A retained value on `alarm/<key>`, standing while the condition is true | `watchtower` (every finding, through `incident`'s `alarm`), `strand` for `unrostered` only (`alarm/strand/...`) |
+| Mail | One message per gap streak or episode | `strand` (every kind but `unrostered`), `watchd` and the alarms pass |
 
 An alarm raised through `incident` becomes a bead only when its reference already has a closed bead, so
 that a recurrence gets an open owner.
@@ -59,7 +57,6 @@ disk on a fixed cadence regardless of any finding.
 | `reconciler` | One row per host duty, each taking one step or filing its gap as an incident; the hold sweep and reminders | [README](../../reconciler/README.md) |
 | `reconciler-flow` | The backlog count and its series; judges nothing | [README](../../reconciler-flow/README.md) |
 | `desired-state` | The desired-state composite and the section schemas | [README](../../desired-state/README.md) |
-| `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
 | `watchtower` | The host sweep's readings, host detectors, the `Host` section | [README](../../watchtower/README.md) |
 | `watchd` | Read cursors over watched logs; unread backlog becomes an operator ask | [README](../../watchd/README.md) |
@@ -100,14 +97,13 @@ detector acts and what every other observer does. Four words mark an observer th
 | A container, volume or user unit left by an ended session | `testenv session-reap` at the session's end | none |
 | Queue lock held too long | `reconciler` `queue-lock-age`: incident after grace | none |
 | CI job queued with no runner | decider `queue-stranded-runs`: re-runs the workflow; a job's queued delivery arms a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` after it, which a started or completed delivery disarms, and it reads the forge at no other time | none |
-| Base ref red | decider `main-health`: runs the lint and lifecycle fences on the landing ref and files an incident for a red one. `heimdall` `gate-red-streak/<repo>`: condition and alarm when several beads fail at one line. The gate and landing crates file the round-red incident themselves | none |
-| Gate producing no verdicts | `heimdall` `gate-noverdict-streak/<repo>`: condition and alarm. `watchtower` sweep: alarm for a silent gate | none |
-| Gates building cold | `heimdall` `gate-cold-streak/<repo>`: condition and alarm | none |
-| Sentinel not running | `heimdall` `sentinel-stale`: condition and alarm. `strand` `<task>-silent`: operator mail | none |
+| Base ref red | decider `main-health`: runs the lint and lifecycle fences on the landing ref and files an incident for a red one. The gate and landing crates file the round-red incident themselves | none |
+| Gate producing no verdicts | `watchtower` sweep: alarm for a silent gate | none |
+| Sentinel not running | `strand` `<task>-silent`: operator mail | none |
 | Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition |
 | Slow store reads | alert rules `spira-lc-slow-statement`, `spira-lc-connect-slow`, `spira-lc-requests-over-limit` | none |
 | Scheduler not running | outside this group; see [runtime](runtime.md) | none |
-| Broker down | `heimdall` `broker-down`: condition and one operator mail | none |
+| Broker down | none | the ops pane and Loom name the stopped unit |
 | Unread actionable log lines | `watchd notify`: operator mail | none |
 | A hold nobody is acting on | `reconciler` hold sweep | none |
 
@@ -124,7 +120,7 @@ from the libraries.
   A detector's library must be pure in its decision step and name its effects; see
   [runtime](runtime.md) and [runtime tasks](runtime-tasks.md). The halt and drain stamps in the run
   directory stop remedies group-wide: the reconciler skips, the sentinel runs only
-  `watchtower`'s load fence, and `heimdall` stops judging the sentinel.
+  `watchtower`'s load fence.
 - **Stores.** Conditions, sections, the reconciler lock and incident intake rows all
   live in the control store, whose server `spira-lc` enforces the schemas `desired-state` defines and refuses writes whose
   lock token has expired. See [stores](stores.md). Time-series rows (`reconciler-status`,
@@ -136,8 +132,7 @@ from the libraries.
   dwarf itself and the cockpit; `strand closereason` is shared with the dwarf's close fence. Incident beads
   enter the same queue as any other work and are claimed by the rune their labels name. See
   [dwarves and work](dwarves-and-work.md).
-- **Gates and rounds.** The gate and landing crates file their own incidents through `incident`;
-  `heimdall` reads gate rows and the landing log but writes to neither. See
+- **Gates and rounds.** The gate and landing crates file their own incidents through `incident`. See
   [gates and tests](gates-and-tests.md) and [rounds and landing](rounds-and-landing.md).
 - **Messaging.** Alarm topics are retained values on the broker, and mail to the Concierge and operator goes
   through the mail library in-process. `incident`'s fallback page writes the mailbox directory directly, so

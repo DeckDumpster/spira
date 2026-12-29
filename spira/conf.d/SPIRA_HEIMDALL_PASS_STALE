@@ -1,6 +1,0 @@
-TYPE=u64
-GROUP=heimdall
-DOC=Seconds past the wake the sentinel is owed before Heimdall raises sentinel-stale.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_HEIMDALL_PASS_STALE:=600}"
-SPIRA_CONF_DEFAULT_EOF

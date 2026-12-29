@@ -117,7 +117,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `mail/<mailbox>/<id>` | runtime mail task | yes, cleared when read | `from`, `subject`, `kind`, `at` |
 | `watch/<row>/<subject>` | runtime watch tasks; `dwarf` for `watch/dwarf/submit-blocked`; `queue` and `batcher-cut` for `watch/in-force/<blocker>` | yes, cleared when the condition ends | `level`, `text`, `since`, `at` |
 | `watch/<writer>/event` | runtime watch tasks; `dwarf`, `testenv` through `Reporter`; `spira/overrides.sh` through the program | no | `level`, `text`, `at` |
-| `alarm/<key>` | `heimdall`, `incident` | yes, cleared when ended | `text`, `since`, `at` |
+| `alarm/<key>` | `incident` | yes, cleared when ended | `text`, `since`, `at` |
 | `alarm/grafana/<rule uid>` | `incident grafana-alarms` | yes, cleared when the rule resolves | `text`, `title`, `summary`, `state`, `since`, `at`, `runbook` |
 | `alarm/strand/<name>` | `strand` | yes | `text`, `since`, `at` |
 | `host/pressure` | the scheduler's resident source, `spira-runtime` | yes | `cpu`, `io`, `cpu_over`, `io_over`, `at` |

@@ -1212,26 +1212,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "heimdall"
-version = "1.0.0"
-dependencies = [
- "file-watch",
- "hel",
- "mail",
- "ports",
- "reconciler-engine",
- "runtime",
- "serde",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "testkit",
-]
-
-[[package]]
 name = "hel"
 version = "1.0.0"
 dependencies = [
@@ -5008,7 +4988,6 @@ dependencies = [
  "dwarf",
  "file-watch",
  "filings-collect",
- "heimdall",
  "hel",
  "held-inputs",
  "incident",

@@ -1,4 +1,4 @@
-//! `condition set|clear|ack|silence|list`: a watcher's conditions on the control store, one
+//! `condition set|clear|ack|silence|drop|list`: a watcher's conditions on the control store, one
 //! Kubernetes-style condition per `conditions/<owner>/<key>`. Only the control store serves
 //! them; a condition is never a bd item.
 //!
@@ -38,11 +38,13 @@ pub struct Condition {
     pub silent_until: Option<i64>,
 }
 
-const USAGE: &str = "usage: condition set <key> --type T --reason R --message M [--status True|False] [--owner O] | condition clear <key> --reason R [--message M] [--owner O] | condition ack <key> [--owner O] | condition silence <key> (--until EPOCH | --lift) [--owner O] | condition list [--owner O] [--type T] [--status True|False]";
+const USAGE: &str = "usage: condition set <key> --type T --reason R --message M [--status True|False] --owner O | condition clear <key> --reason R [--message M] --owner O | condition ack <key> --owner O | condition silence <key> (--until EPOCH | --lift) --owner O | condition drop <key> --owner O | condition list --owner O [--type T] [--status True|False]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let rest = args.get(2..).unwrap_or_default();
-    let owner = flag(rest, "--owner").unwrap_or_else(|| "heimdall".into());
+    let Some(owner) = flag(rest, "--owner") else {
+        return (CANNOT_TELL, USAGE.into());
+    };
     if !is_name(&owner) {
         return (
             CANNOT_TELL,
@@ -61,6 +63,15 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         &owner,
         &format!("lc.condition-{}", sub.unwrap_or("")),
     );
+    if sub == Some("drop") {
+        return match store
+            .contract()
+            .delete(&keys::condition(&owner, key), None, &req)
+        {
+            Ok(_) | Err(state_store::Error::NotFound { .. }) => (0, String::new()),
+            Err(e) => cannot_tell(e),
+        };
+    }
     let at = call.now;
     let change: Change = match sub {
         Some("set") => {

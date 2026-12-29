@@ -7,7 +7,7 @@ branch became a shared catch-all across five beads and was never merged — see
 differs from its draft.
 
 Subjects: `incident.sh`, `census.sh` (and the `cluster.py`/`cluster_merge.py`/`covers.py` files it
-calls), the `heimdall.watch` task + the `heimdall` library,
+calls),
 `strand.sh` + `strand-classify.py`, `watchtower.sh`,
 `cockpit.sh livelock` + `strand close-reason`.
 
@@ -20,7 +20,6 @@ piece of tracked work. It does not stay silent, and it does not flood.
 
 Detectors each read one kind of evidence:
 - **watchtower**: cockpit/snapshot, landstate, gate.log and lapse records.
-- **Heimdall**: the sentinel log, DB reachability and the systemd restart count.
 - **strand**: ready beads against live dwarves.
 - **census**: bump_* and reopen events.
 - **livelock**: bead predicates and close reasons.
@@ -49,10 +48,10 @@ hold liveness witnesses.
 
 ## 2. Use cases
 
-Tier key: T0 static · T1 unit · T2 component · T3 integration · T4 acceptance. The 39
+Tier key: T0 static · T1 unit · T2 component · T3 integration · T4 acceptance. The
 declarations live in `ops-detection-remediation.toml`; see that file for id/tier/statement.
-Four of them (37-40 — the lapse writer/reader contract, trigger-lock concurrency, the
-Heimdall-to-panel label contract, and strand partition isolation) carry an
+Some of them (37 and 40 among them — the lapse writer/reader contract and strand partition
+isolation) carry an
 `[use_case.uncovered]` marker: they name behaviour this page's design calls for that no
 suite exercises yet, all deferred to `sp-fhzib.4`, which was reopened separately from this
 bead and has not landed. Every other declared use case has at least one covering
@@ -87,7 +86,6 @@ produced the 36 use cases. Columns marked **applied** reflect code that is actua
 | 09 | Move the REF/CAUSE pairing check to the gate's T0 fence stage. | **Applied**: `spira/incident-cause-lint.sh`, wired into `gate-spira.sh`. |
 | 10 | New suite against a genuinely unreachable bd (gap G1). | **Applied**: `test-incident-spool-drain.sh`. |
 | 11-15 | Extract census's heredoc python to `spira/census/*.py`; table-test on canned rows; keep one server-mode suite for the SQL-writes-events and since-filter contract. | **Applied** (`sp-fhzib.3`): `spira/census/{count,merge,covers,covers_closed}.py`; then moved into Rust (`sp-wj9o75.2`): cells 11, 13, 14, 15 are unit tests in `census/src`, cell 12 in `spira-lc/src/facts.rs`; `test-census-pipeline.sh` and `test-census-tz-boundary.sh` deleted, `test-census.sh` (T3) remains for the real-store rows. |
-| 18-22 | Split Heimdall's classifier half into its own T1 suite; merge the five `test-strand-*` classifier files into one table; the lock suite is now `check::tests` in `strand`. | **Partly applied.** The reconciler half has no test file now (cell 19), the classifier half in the unit tests of `heimdall/src/hosted.rs` (cell 18; `test-heimdall-classify.sh` is gone), and the five `test-strand-*.sh` files are unchanged. `sp-fhzib.4` did this work on the retired branch; it was reopened as its own bead and has not landed on `main`. |
 
 ---
 
@@ -130,8 +128,6 @@ Gaps opened by the original analysis, and their current state:
     new test — the case asserted a property no longer worth a suite of its own once the
     duplicate rows it shared with `test-census-window.sh` were removed.
 13. **G13 (verify-asks timeout/side-effect/hang)** — still open, secondary to this area.
-14. **G14 (Heimdall → operator path checked from one side only)** — still open
-    (`sp-fhzib.4`).
 
 ---
 

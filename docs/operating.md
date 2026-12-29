@@ -398,12 +398,12 @@ A detector that finds something tells you in one of four ways: an alarm (a retai
 reference), a condition record in the control store, or mail.
 
 **To see what stands:** `incident list` prints open incidents and unfiled intake rows.
-`spira-lc condition list` prints standing conditions. `<run>/watchtower.log` carries one line for each host sweep
+`spira-lc condition list --owner <watcher>` prints a watcher's standing conditions. `<run>/watchtower.log` carries one line for each host sweep
 that was not nominal. `watchd status` prints one row per watched log with its unread count, and
 `watchd peek [name]` prints the unread lines without marking them read.
 
 **To clear or quiet one:** an alarm clears itself when its condition ends. `incident alarm --clear
-<reference>` clears one by hand. `spira-lc condition ack` and `condition silence` acknowledge or silence a
+<reference>` clears one by hand. `spira-lc condition ack` and `condition silence` (each with `--owner`) acknowledge or silence a
 condition without closing it. `incident retry [<reference>]` makes unfiled incidents eligible to file now,
 and `incident collapse <dup> --of <keep>` marks a duplicate.
 
@@ -411,12 +411,6 @@ What the common findings mean:
 
 | Finding | Raised by | Meaning | First thing to read |
 |---|---|---|---|
-| `sentinel-stale` | heimdall | The task that calls dwarves has not fired within its bound. | `world scheduler-status --json` |
-| `gate-red-streak/<repo>` | heimdall | Several different beads failed the gate at one line: the landing ref is probably red. | The gate output of any of them |
-| `gate-noverdict-streak/<repo>` | heimdall | Several beads ended with no verdict for one reason: the gate itself is broken. | The gate's log |
-| `gate-cold-streak/<repo>` | heimdall | The newest gates all compiled in a cold build directory: neither the builder's directory nor the warm pool is reaching them. | `build_dir` and `cold_reason` in `<run>/tsd/gate-run.jsonl`, then [gate](../gate/README.md) "Builds" |
-| `broker-down` | heimdall | The message broker refuses connections; nothing is delivered to sessions. | `systemctl --user status spira-broker-<instance>.service` |
-| `builder-still:<bead>` | heimdall | A live builder has written nothing for too long. | `<run>/<bead>.log` |
 | `incident:failed-unit-<unit>` | watchtower | A unit is in the failed state. | The unit's log under `<run>` |
 | `pressure` | watchtower | A standing host condition. | `<run>/watchtower.log` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |

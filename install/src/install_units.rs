@@ -1933,62 +1933,6 @@ mod tests {
         ));
     }
 
-    fn release_host(prod: &str) -> HostValues {
-        HostValues {
-            prod: prod.into(),
-            dolt_mem_limit_mib: "40000".into(),
-            dolt_mem_max_mib: "50000".into(),
-            ..host()
-        }
-    }
-
-    #[test_id(ta3ecfn)]
-    #[test]
-    fn heimdall_is_a_resident_unit_the_installer_renders_and_the_manifest_enables() {
-        let ctx_host = release_host("rel/current/spira");
-        let text = render(
-            "spira-heimdall-watch.service",
-            &std::fs::read_to_string(
-                spira_config::resolve::checkout_root_for_process()
-                    .unwrap()
-                    .join("systemd/spira-heimdall-watch.service"),
-            )
-            .unwrap(),
-            &ctx_host,
-            None,
-        )
-        .unwrap();
-        assert!(
-            text.contains("ExecStart=rel/current/bin/spira-heimdall serve\n"),
-            "{text}"
-        );
-        assert!(text.contains("Restart=always\n"));
-        assert!(
-            !text.contains("Type=oneshot"),
-            "a resident unit is not run once"
-        );
-        let m = build(&Inputs {
-            instance: "prod".into(),
-            dolt_data_set: true,
-            dolt_durable_set: true,
-            sccache_dav_addr_set: true,
-            docker_test: None,
-            repo_is_git_checkout: true,
-            lc_system_mode: false,
-        });
-        assert!(
-            m.enable("prod")
-                .contains(&"spira-heimdall-watch-prod.service".to_string()),
-            "the unit that runs heimdall is registered and enabled"
-        );
-        assert!(
-            !m.units
-                .iter()
-                .any(|u| u.name == "spira-heimdall-watch.timer"),
-            "no timer starts heimdall: it looks on a cause"
-        );
-    }
-
     /// The `spira-*-<instance>.timer` units `rendered` holds: the scheduler hosts the loop, so none is kept.
     fn outside_the_keep_list(rendered: &[(String, String, String)]) -> Vec<String> {
         rendered

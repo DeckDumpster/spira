@@ -94,7 +94,6 @@ Publishers are built at first use, one per client name. Conditions and states ar
 | `mail/<mailbox>/<id>` | `spira-runtime` | unread mail |
 | `pr/<repo>/<n>` | `queue.step` (batch pull requests), `publish` (publish pull requests) | the state of a pull request, with failing checks in `fail` |
 | `issue/<repo>/<n>` | `intake.gh` | an issue seen by intake |
-| `alarm/<key>` | `heimdall` | an alarm |
 | `review/<id>` | `margin-comments` | a reader comment on a code review |
 
 ### Metrics

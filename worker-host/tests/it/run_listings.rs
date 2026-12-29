@@ -104,12 +104,6 @@ fn a_pass_a_start_an_end_and_a_refresh_list_no_file_of_finished_work() {
     let pidfile = run.join("dwarf-builder-zz-live.pid");
     std::fs::write(&pidfile, std::process::id().to_string()).unwrap();
     std::fs::write(pidfile.with_extension("lease"), "99999999999").unwrap();
-    std::fs::create_dir_all(run.join("dwarf")).unwrap();
-    std::fs::write(
-        run.join("dwarf/zz-live.still"),
-        r#"{"since":1,"command":"c"}"#,
-    )
-    .unwrap();
 
     // The scheduler's pass, through the running program.
     let observed = ask(
@@ -149,9 +143,8 @@ fn a_pass_a_start_an_end_and_a_refresh_list_no_file_of_finished_work() {
 
     bounded("the end");
 
-    // The cockpit's refresh, heimdall's stills and the landing's holder witness.
+    // The cockpit's refresh and the landing's holder witness.
     held_inputs::dwarf_writes(&run, true);
-    assert_eq!(heimdall::pass::stills(&run).len(), 1);
     assert!(bead::claimdesc::dwarf_alive(&pidfile.to_string_lossy()));
     assert!(rebase_stale::holder::witness_with(&run, "zz-live", &|_| {
         rebase_stale::seam::BeadStatus::Unreachable

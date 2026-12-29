@@ -77,7 +77,7 @@ section; an undeclared unit is on the work plane. Stop and start act on whole pl
 selects exactly the planes named. With no flag `stop` halts the work plane only, so detectors keep running
 through a halt and read the halt stamp as idle; `start` with no flag starts work and observability.
 `--hard` is work plus observability, and maintenance moves only when named. A keep list
-(`scheduler::KEEP`: the scheduler's service, the two stores' services and heimdall) is never
+(`scheduler::KEEP`: the scheduler's service, the two stores' services) is never
 stopped whatever plane a unit declares, and `status` prints it.
 
 **Stop.** `stop` first reads `round-vm status` and names a round that is using the VM pool. The one signal
