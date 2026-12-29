@@ -59,6 +59,9 @@ pub const EFFECT_HELD: EventKindTag = "effect.held";
 pub const HALT_STREAM: &str = "scheduler.halt";
 pub const SCHEDULER_HALTED: EventKindTag = "scheduler.halted";
 pub const SCHEDULER_RESUMED: EventKindTag = "scheduler.resumed";
+/// Whether this installation may change anything: an empty body says it may, any other says why
+/// not. It holds Work effects as a halt does, apart from the halt and kept by no restart.
+pub const SCHEDULER_LEASE: EventKindTag = "scheduler.lease";
 
 /// A look: an operator's request that a task (or every task) run once now. Memory-only: a restart must not replay it.
 pub const SCHEDULER_LOOK: EventKindTag = "scheduler.look";
@@ -409,6 +412,7 @@ impl TopicFeed {
 pub fn memory_only_tag(tag: &str) -> bool {
     [
         SCHEDULER_LOOK,
+        SCHEDULER_LEASE,
         STORE_CHANGED,
         FILE_CHANGED,
         MARGIN_CHANGED,

@@ -10,8 +10,8 @@ use std::time::Duration;
 use testkit::TempDir;
 
 use super::s3::{http_date, S3};
-use super::served::{described, is_change};
-use super::{Awake, Backup, Body, Facts, Lease, HOLD_FOR, TAKE_AFTER};
+use super::served::{alarm, described, is_change, release_wait, Gate};
+use super::{Awake, Backup, Body, Facts, Lease, HOLD_FOR, OUTSIDE_RUNS, TAKE_AFTER};
 
 /// Sunday 6 September 2026, noon.
 const EPOCH: u64 = 1_788_696_000;
@@ -549,6 +549,10 @@ fn a_change_to_work_is_told_apart_from_reads_and_a_standbys_own_bookkeeping() {
         &["work", "sp-a", "submit"],
         &["reconcile-asks", "--apply"],
         &["a-verb-added-later"],
+        // `dwarf direct` begins with these: refused, so nothing is slain or started.
+        &["takeover", "sp-a", "me", "owner"],
+        &["holder-dead", "sp-a"],
+        &["hold", "sp-a", "wait", "snooze-until:1"],
     ] {
         assert!(is_change(&argv(change)), "{change:?}");
     }
@@ -563,6 +567,13 @@ fn a_change_to_work_is_told_apart_from_reads_and_a_standbys_own_bookkeeping() {
         &["reconcile-asks"],
         &["lease", "acquire"],
         &["admin-store-gc"],
+        &[
+            "hold",
+            "sp-a",
+            "wait",
+            &spira_store::lc_state::checkpoint_reason(9),
+            "dwarf",
+        ],
     ] {
         assert!(!is_change(&argv(not)), "{not:?}");
     }
@@ -574,6 +585,107 @@ fn a_change_to_work_is_told_apart_from_reads_and_a_standbys_own_bookkeeping() {
         described(&argv(&["event", "bead", "sp-a", "--kind", "Claim"])),
         "event bead sp-a --kind Claim"
     );
+}
+
+/// A gate over `install`'s lease, counting the restores and answering `restored` claims each.
+fn gate(install: &Install, restored: usize) -> (Gate, Arc<AtomicU64>) {
+    let restores = Arc::new(AtomicU64::new(0));
+    let counted = restores.clone();
+    let gate = Gate::new(
+        install.lease.clone(),
+        Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(restored)
+        }),
+    );
+    gate.extend();
+    (gate, restores)
+}
+
+#[test_id(tg4w1cx)]
+#[test]
+fn through_a_cut_no_two_installations_may_change_anything_and_the_claims_come_back_first() {
+    let (s3, a) = held();
+    let b = Install::new(&s3, "lease-b");
+    let (gate, restores) = gate(&a, 1);
+    let claim = argv(&["event", "bead", "sp-a", "--kind", "{\"Claim\":{}}"]);
+    let reclaim = argv(&["event", "bead", "sp-a", "--kind", "HolderDead"]);
+    assert_eq!(gate.refusal(&claim), None);
+    assert_eq!(restores.load(Ordering::SeqCst), 1);
+    a.lease.admit().unwrap();
+
+    s3.set(Mode::Cut);
+    assert!(a.lease.admit().unwrap_err().contains("did not answer"));
+    assert_eq!(
+        gate.refusal(&claim),
+        None,
+        "work goes on until the deadline"
+    );
+    a.pass(HOLD_FOR.as_secs());
+    gate.extend();
+    assert!(gate.refusal(&claim).unwrap().contains("ran out"));
+    assert_eq!(gate.refusal(&argv(&["show", "sp-a"])), None);
+
+    s3.set(Mode::Up);
+    let said = b.lease.acquire(false).unwrap_err();
+    assert!(said.contains("can be taken in 120 seconds"), "{said}");
+    a.pass(15 * 60 - HOLD_FOR.as_secs());
+    gate.extend();
+    assert_eq!(gate.refusal(&claim), None, "the same holder resumes");
+    assert_eq!(restores.load(Ordering::SeqCst), 2);
+    assert!(gate.refusal(&reclaim).unwrap().contains("grace"));
+    a.pass(120);
+    gate.extend();
+    assert_eq!(gate.refusal(&reclaim), None);
+
+    s3.set(Mode::Cut);
+    a.pass(TAKE_AFTER.as_secs());
+    s3.set(Mode::Up);
+    b.lease.acquire(false).unwrap();
+    assert!(
+        gate.refusal(&claim).is_some(),
+        "the old holder claims nothing"
+    );
+    assert!(a.lease.admit().is_err(), "and pushes nothing");
+}
+
+#[test_id(tr2k8vd)]
+#[test]
+fn a_restart_of_a_holder_that_never_lapsed_restores_nothing() {
+    let (_s3, mut a) = held();
+    a.restart();
+    let (gate, restores) = gate(&a, 1);
+    gate.held().unwrap();
+    assert_eq!(restores.load(Ordering::SeqCst), 0);
+
+    a.pass(HOLD_FOR.as_secs());
+    a.restart();
+    let (gate, restores) = self::gate(&a, 1);
+    gate.held().unwrap();
+    assert_eq!(restores.load(Ordering::SeqCst), 1, "it had lapsed");
+}
+
+#[test_id(tq8d3nf)]
+#[test]
+fn a_release_waits_until_no_outside_change_can_still_be_running() {
+    let (_s3, a) = held();
+    a.lease.admit().unwrap();
+    let said = a.lease.release().unwrap_err();
+    let wait = release_wait(&format!("refused: {said}")).unwrap();
+    assert_eq!(wait, OUTSIDE_RUNS.as_secs() + 1);
+    assert!(a.lease.admit().unwrap_err().contains("being released"));
+    a.pass(wait);
+    a.lease.release().unwrap();
+    assert!(a.lease.admit().is_err());
+}
+
+#[test_id(ta5r9mb)]
+#[test]
+fn the_alarm_is_for_a_running_installation_without_the_lease() {
+    let lost = Err("nobody holds it".to_string());
+    assert!(alarm(&lost, false).unwrap().contains("nobody holds it"));
+    assert_eq!(alarm(&lost, true), None);
+    assert_eq!(alarm(&Ok(1), false), None);
 }
 
 #[test_id(tz4k2he)]

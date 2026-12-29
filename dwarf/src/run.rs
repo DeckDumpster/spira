@@ -2223,7 +2223,11 @@ impl<'a> Run<'a> {
                 self.s.bead,
                 self.conf.s("SPIRA_WORLD_STOP_LABEL")
             ));
-            let _ = self.d.exec.exec("world.sh", &s(&["start"]), None, None);
+            // Unattended, so it takes no lease: it starts only an installation that still holds it.
+            let _ = self
+                .d
+                .exec
+                .exec("world.sh", &s(&["start", "--if-held"]), None, None);
         }
     }
 
