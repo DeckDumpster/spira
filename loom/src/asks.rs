@@ -20,7 +20,8 @@ const CSS: &str = "<style>.q{padding:.2rem .8rem;max-width:46rem;overflow-wrap:a
 .cmd{position:relative;margin:.4rem 0}.cmd pre{margin:0;padding:.6rem;background:#0b0e13;border:1px solid #2a323d;border-radius:4px;white-space:pre-wrap;word-break:break-all}\
 .q textarea{box-sizing:border-box;width:100%;min-height:5rem;font:16px system-ui,sans-serif;background:#0b0e13;color:#d8dee9;border:1px solid #2a323d;border-radius:4px;padding:.5rem}\
 .q button{font:15px system-ui,sans-serif;padding:.7rem 1rem;margin:.4rem 0;background:#1f4b73;color:#fff;border:0;border-radius:4px}\
-.cmd button{padding:.3rem .7rem;margin:.2rem 0;font-size:.8rem;background:#2a323d}.err{border:1px solid #ff6b6d;border-radius:4px;padding:.5rem}</style>";
+.cmd button{padding:.3rem .7rem;margin:.2rem 0;font-size:.8rem;background:#2a323d}.err{border:1px solid #ff6b6d;border-radius:4px;padding:.5rem}\
+.back{position:sticky;top:0;z-index:6;padding:.3rem .8rem;background:#10141a;border-bottom:1px solid #2a323d}.back a{display:inline-flex;align-items:center;min-height:44px;padding:0 1rem;background:#1f4b73;color:#fff;border-radius:4px}</style>";
 
 const COPY_JS: &str = "<script>document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(b)navigator.clipboard.writeText(b.previousElementSibling.textContent).then(()=>b.textContent='copied',()=>b.textContent='copy failed')})</script>";
 
@@ -514,7 +515,7 @@ pub fn render_list(rows: &[Waiting], error: Option<&str>) -> String {
         b.push_str(close);
     }
     b.push_str("</main>");
-    shell("", "Waiting on you", 30, &format!("{CSS}{b}"))
+    shell("waiting", "Waiting on you", 30, &format!("{CSS}{b}"))
 }
 
 /// Everything one question's page shows.
@@ -532,6 +533,18 @@ pub struct Question<'a> {
     /// What he typed, kept in its fields.
     pub form: &'a Fields,
     pub outcome: Option<&'a Submitted>,
+    /// Questions still to answer, this one aside; `None` when that cannot be read.
+    pub left: Option<usize>,
+}
+
+fn left_line(left: Option<usize>) -> String {
+    let said = match left {
+        None => "Questions left: ?".to_string(),
+        Some(0) => "No questions left.".to_string(),
+        Some(1) => "1 question left.".to_string(),
+        Some(n) => format!("{n} questions left."),
+    };
+    format!("<p><b>{said}</b></p>")
 }
 
 fn links(ids: &[String]) -> String {
@@ -687,7 +700,7 @@ pub fn render_question(q: &Question) -> String {
     let state = text(&q.ask["state"]);
     let open = state == "OPEN";
     let mut b = format!(
-        "<header><h1><a href=/waiting>← waiting on you</a> <span class=dim>/</span> {}</h1><div>{}</div></header><main class=q>",
+        "<div class=back><a href=/waiting>← All questions</a></div><header><h1>{}</h1><div>{}</div></header><main class=q>",
         esc(q.id),
         esc(spira_store::asks::without_rulings(q.title))
     );
@@ -702,6 +715,13 @@ pub fn render_question(q: &Question) -> String {
     }
     if let Some(sent) = q.sent.filter(|_| open) {
         b.push_str(&sent_section(sent));
+    }
+    let answered = match open {
+        true => q.sent.is_some_and(|s| !s.spent),
+        false => !state.is_empty(),
+    };
+    if answered {
+        b.push_str(&left_line(q.left));
     }
     b.push_str(&prose(q.description));
     b.push_str(&said_section(q));
@@ -728,7 +748,7 @@ pub fn render_question(q: &Question) -> String {
     if asked_back && q.outcome.is_none() {
         b.push_str(AWAIT_JS);
     }
-    shell("", q.id, refresh, &format!("{CSS}{b}{COPY_JS}"))
+    shell("waiting", q.id, refresh, &format!("{CSS}{b}{COPY_JS}"))
 }
 
 #[cfg(test)]
@@ -1082,6 +1102,7 @@ mod tests {
             sent: None,
             form: &typed,
             outcome: Some(&failed),
+            left: None,
         });
         let at = |what: &str| html.find(what).unwrap_or_else(|| panic!("{what}: {html}"));
         assert!(at("earlier comment") < at("my question back"));
@@ -1125,6 +1146,7 @@ mod tests {
             sent: None,
             form,
             outcome,
+            left: None,
         })
     }
 
