@@ -352,7 +352,10 @@ mod tests {
         let (rc, said) = admin_restore(&s(&["--latest", &file, "--out", &out]));
         assert_eq!(rc, 0, "{said}");
         assert!(
-            said.ends_with(&format!("at {rev} and 0 runs replayed through {rev}")),
+            said.lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!("at {rev} and 0 runs replayed through {rev}")),
             "{said}"
         );
 
