@@ -25,6 +25,11 @@ For each one:
 What a linked mockup draws is part of the request, whether or not the words
 mention it.
 
+The pick is sent as the recommendation one tap agrees to, so write it as one
+short sentence starting `I would pick` that names the choice and reads on its
+own: not "I would pick the first". The question's first sentence is its
+subject. With several numbered questions, each gets its own pick.
+
 Add only what the builder would otherwise have to guess. Don't describe how
 to build it. Don't split the request, combine it with another, or create
 new work.

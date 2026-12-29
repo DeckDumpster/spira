@@ -1,6 +1,8 @@
 //! The cover sheet Skuld fills in on a request. The request itself is never changed: a builder
 //! gets it as written, with this on top.
 
+use crate::numbered;
+
 /// The form, as it is shown to Skuld. `parse` reads the same names.
 pub const FORM: &str = "\
 Expected:   where the request says it, or the line you add
@@ -9,7 +11,8 @@ Limits:     where the request says it, the line you add, or none
 Waits for:  item ids or #issue numbers, or none
 Priority:   P0, P1, P2 or P3, then why
 Verdict:    ready, question, question for the operator, or no
-Question:   only with a question: what to ask, then the answer you would pick
+Question:   only with a question: what to ask in one short sentence, more if needed, then
+            `I would pick <the answer>.`; numbered questions each end with their own
 Why:        only with no: why not
 ";
 
@@ -41,8 +44,91 @@ pub struct Sheet {
     pub waits_for: Vec<String>,
     /// The question, or why not; empty when the verdict is ready.
     pub said: String,
+    /// The question as it is sent; only with a question.
+    pub ask: Option<Ask>,
     /// The sheet as written.
     pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// The question's first sentence, whole.
+    pub subject: String,
+    /// What is picked, numbered as the questions are.
+    pub pick: String,
+}
+
+/// What opens the sentence that states a pick.
+const PICK: &str = "I would pick";
+
+/// The longest subject or pick: a longer one is refused, never cut.
+const SHORT: usize = 200;
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The sentence `text` opens with. A stop before a lower-case word or a digit ends nothing.
+fn sentence(text: &str) -> &str {
+    for (i, c) in text.char_indices() {
+        if !matches!(c, '.' | '?' | '!') {
+            continue;
+        }
+        let after = text[i + 1..].trim_start_matches(['"', '\'', '`', ')', '*']);
+        let next = after.trim_start().chars().next();
+        let spaced = after.starts_with(char::is_whitespace);
+        if spaced && !next.is_some_and(|n| n.is_lowercase() || n.is_ascii_digit()) {
+            return &text[..text.len() - after.len()];
+        }
+    }
+    text
+}
+
+fn short(what: &str, said: &str) -> Result<String, String> {
+    match said.chars().count() {
+        n if n > SHORT => Err(format!(
+            "`Question:` {what} is {n} characters; make it one sentence of at most {SHORT}: {said}"
+        )),
+        _ => Ok(said.to_string()),
+    }
+}
+
+/// The last pick `text` states.
+fn picked(text: &str) -> Option<&str> {
+    let said = sentence(&text[text.rfind(PICK)?..]);
+    said[PICK.len()..]
+        .contains(char::is_alphanumeric)
+        .then_some(said)
+}
+
+fn ask(question: &str) -> Result<Ask, String> {
+    let paragraphs: Vec<String> = question.split("\n\n").map(one_line).collect();
+    let parts = numbered::parts(question);
+    let missing =
+        |of: &str| format!("`Question:` holds no pick{of}: add a sentence that starts `{PICK}`");
+    let mut picks = Vec::new();
+    for (n, part) in &parts {
+        let said = picked(part).ok_or_else(|| missing(&format!(" for number {n}")))?;
+        picks.push(format!("{n}. {}", short("a pick", said)?));
+    }
+    if parts.is_empty() {
+        let said = paragraphs.iter().rev().find_map(|p| picked(p));
+        picks.push(short("its pick", said.ok_or_else(|| missing(""))?)?);
+    }
+    let intro = question
+        .lines()
+        .take_while(|l| numbered::marker(l.trim()).is_none_or(|(n, _)| n != 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let opening = match (parts.first(), intro.trim()) {
+        (Some((_, first)), "") => first.clone(),
+        (Some(_), intro) => one_line(intro.split("\n\n").next().unwrap_or(intro)),
+        (None, _) => paragraphs.first().cloned().unwrap_or_default(),
+    };
+    Ok(Ask {
+        subject: short("its first sentence", sentence(&opening))?,
+        pick: picks.join(" "),
+    })
 }
 
 /// The metadata key an item's sheet is kept under.
@@ -90,6 +176,15 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
             ))
         }
     };
+    let said = match verdict {
+        Verdict::Ready => String::new(),
+        Verdict::Question | Verdict::OperatorQuestion => want("Question")?,
+        Verdict::No => want("Why")?,
+    };
+    let ask = match verdict {
+        Verdict::Question | Verdict::OperatorQuestion => Some(ask(&said)?),
+        Verdict::Ready | Verdict::No => None,
+    };
     Ok(Sheet {
         priority: match priority.as_bytes() {
             [b'P', n @ b'0'..=b'3', ..] => n - b'0',
@@ -107,11 +202,8 @@ pub fn parse(text: &str) -> Result<Sheet, String> {
             .filter(|w| w.starts_with('#') || (w.contains('-') && w.starts_with("sp-")))
             .map(str::to_string)
             .collect(),
-        said: match verdict {
-            Verdict::Ready => String::new(),
-            Verdict::Question | Verdict::OperatorQuestion => want("Question")?,
-            Verdict::No => want("Why")?,
-        },
+        said,
+        ask,
         verdict,
         text: text.trim().to_string(),
     })
@@ -147,8 +239,51 @@ mod tests {
             ("question", Verdict::Question),
             ("question for the operator", Verdict::OperatorQuestion),
         ] {
-            let text = READY.replace("Verdict: ready", &format!("Verdict: {said}\nQuestion: q"));
+            let text = READY.replace(
+                "Verdict: ready",
+                &format!("Verdict: {said}\nQuestion: Q? I would pick q."),
+            );
             assert_eq!(parse(&text).unwrap().verdict, verdict);
+        }
+    }
+
+    fn asked(question: &str) -> Result<Ask, String> {
+        let to = format!("Verdict: question\nQuestion: {question}");
+        parse(&READY.replace("Verdict: ready", &to)).map(|s| s.ask.unwrap())
+    }
+
+    #[test_id(t0csh03)]
+    #[test]
+    fn a_question_is_sent_as_its_first_sentence_with_its_picks() {
+        let long = format!(
+            "Does v1.2 of e.g. the card stay blue? {} I would pick blue, as drawn. It is cheap.",
+            "Much context. ".repeat(60)
+        );
+        let a = asked(&long).unwrap();
+        assert_eq!(a.subject, "Does v1.2 of e.g. the card stay blue?");
+        assert_eq!(a.pick, "I would pick blue, as drawn.");
+
+        let two = "Two things about the card\n1. Blue? I would pick blue.\n2. A border?\n   I would pick none";
+        let a = asked(two).unwrap();
+        assert_eq!(a.subject, "Two things about the card");
+        assert_eq!(a.pick, "1. I would pick blue. 2. I would pick none");
+        assert_eq!(
+            asked("1. Blue? I would pick blue.\n2. Big? I would pick no.")
+                .unwrap()
+                .subject,
+            "Blue?"
+        );
+
+        let endless = "word ".repeat(60);
+        for (question, why) in [
+            ("Blue or red?", "holds no pick"),
+            ("Blue? I would pick.", "holds no pick"),
+            ("1. Blue? I would pick blue.\n2. A border?", "number 2"),
+            (&format!("{endless}? I would pick blue."), "first sentence"),
+            (&format!("Blue? I would pick {endless}."), "its pick"),
+        ] {
+            let e = asked(question).unwrap_err();
+            assert!(e.contains(why), "{why}: {e}");
         }
     }
 

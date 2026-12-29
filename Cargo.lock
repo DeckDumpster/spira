@@ -1847,6 +1847,7 @@ name = "loom"
 version = "1.0.0"
 dependencies = [
  "axum",
+ "bead",
  "cockpit-ops",
  "form_urlencoded",
  "mail",

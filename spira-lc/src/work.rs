@@ -2420,7 +2420,9 @@ fn cmd_blocked(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             )
             .or_else(|u| {
                 unfiled_to_concierge(u, |e| {
-                    forwarded_to_concierge(&from, question, &default, bead_id, question, e)
+                    // A whole question can be longer than the title column holds.
+                    let subject: String = question.chars().take(180).collect();
+                    forwarded_to_concierge(&from, &subject, &default, bead_id, question, e)
                 })
             })
         }
@@ -2514,17 +2516,17 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             {
                 return cannot(e);
             }
-            // One line, cut to what the ask's title column holds.
-            let words: Vec<&str> = sheet.said.split_whitespace().collect();
-            let subject: String = words.join(" ").chars().take(500).collect();
+            let Some(::bead::sheet::Ask { subject, pick }) = &sheet.ask else {
+                return cannot("the sheet holds no question".into());
+            };
+            let default = pick.as_str();
             let from = format!("{actor} <{actor}@spira>");
-            let default = "the answer picked in the question";
             let to_operator =
                 issue.is_some() || sheet.verdict == ::bead::sheet::Verdict::OperatorQuestion;
             let sent = if to_operator {
                 let filed = crate::bd::ask_operator_unsent(
                     &from,
-                    &subject,
+                    subject,
                     default,
                     Some("design"),
                     bead_id,
@@ -2537,13 +2539,13 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 );
                 filed.or_else(|u| {
                     unfiled_to_concierge(u, |e| {
-                        forwarded_to_concierge(&from, &subject, default, bead_id, &sheet.said, e)
+                        forwarded_to_concierge(&from, subject, default, bead_id, &sheet.said, e)
                     })
                 })
             } else {
                 crate::bd::ask_concierge(
                     &from,
-                    &subject,
+                    subject,
                     default,
                     bead_id,
                     &question_body(&sheet.said, default),
@@ -2797,10 +2799,7 @@ fn forwarded_to_concierge(
     question: &str,
     why: &str,
 ) -> Result<String, String> {
-    let subject: String = format!("For the operator: {subject}")
-        .chars()
-        .take(200)
-        .collect();
+    let subject = format!("For the operator: {subject}");
     let body = format!(
         "{}\n## Meant for the operator\nThis question was meant for the operator and could not be filed to them: {}\n",
         question_body(question, default),
