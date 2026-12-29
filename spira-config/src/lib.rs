@@ -58,6 +58,7 @@ pub mod claude_signin;
 pub mod claude_usage;
 pub mod cockpit_hooks;
 pub mod compile_clock;
+pub mod concierge_record;
 pub mod config_delta;
 pub mod container_backend;
 pub mod containment;

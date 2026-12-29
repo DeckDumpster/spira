@@ -1,0 +1,38 @@
+[package]
+name = "relocate"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+autotests = false
+description = "spira-move — sends what only this machine holds to the off-box backup, and brings an installation up from that backup on another machine."
+
+[lib]
+name = "relocate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spira-move"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-config/integration", "state-store-sqlite/integration", "cr/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+
+[dependencies]
+cr = { path = "../cr" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = { version = "0.10", features = ["compress"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+state-store-sqlite = { path = "../state-store-sqlite" }
+toml = "0.8"
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

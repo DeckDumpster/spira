@@ -2,19 +2,20 @@
 
 use std::path::PathBuf;
 
+use spira_config::concierge_record;
+
 use crate::{stop, Said, Site};
 
 /// The rows of a transcript a model is looked for in.
 const TAIL: usize = 500;
 
 pub fn file(s: &Site) -> PathBuf {
-    s.run.join("concierge-session")
+    concierge_record::file(&s.run)
 }
 
 pub fn id(s: &Site) -> Option<String> {
     let text = std::fs::read_to_string(file(s)).ok()?;
-    let id = text.lines().next()?;
-    (!id.is_empty()).then(|| id.to_string())
+    concierge_record::read(&text).map(|(id, _)| id.to_string())
 }
 
 /// The recorded id when it can be resumed here; says why when it is not.
@@ -58,18 +59,8 @@ pub fn write(s: &Site, new: &str) -> Said<()> {
     })
 }
 
-/// Found by id in whichever project directory holds it, so the client's rule for naming those
-/// directories is not repeated here.
 pub fn transcript(s: &Site, id: &str) -> Option<PathBuf> {
-    if id.is_empty() || id.contains('/') {
-        return None;
-    }
-    let name = format!("{id}.jsonl");
-    std::fs::read_dir(&s.projects)
-        .ok()?
-        .flatten()
-        .map(|d| d.path().join(&name))
-        .find(|f| f.is_file())
+    concierge_record::transcript(&s.projects, id)
 }
 
 /// The model of the session's last real answer.

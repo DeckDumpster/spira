@@ -33,6 +33,28 @@ fn without_userinfo(tok: &str) -> Option<String> {
     Some(format!("{scheme}://***{}", &after[at..]))
 }
 
+/// Whether a setting's value is itself a credential. A path names the file that holds one and is
+/// no secret.
+pub fn holds_secret(key: &str, value: &str) -> bool {
+    if value.is_empty() || value.starts_with(['/', '~', '$']) {
+        return false;
+    }
+    let key = key.to_ascii_lowercase();
+    crate::is_secret_shaped(&key)
+        || key.ends_with("_key")
+        || key.ends_with("_secret")
+        || redact_line(value) != value
+}
+
+/// Whether a file's bytes carry a key or a token.
+pub fn file_holds_secret(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    text.contains("PRIVATE KEY-----")
+        || text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)))
+            .any(|w| w.len() >= 20 && SECRET_PREFIXES.iter().any(|p| w.starts_with(p)))
+}
+
 /// Blank what looks like a credential. GitHub masks its own secrets in a log; this is for the
 /// ones a suite echoes that GitHub never registered.
 pub fn redact_line(l: &str) -> String {
