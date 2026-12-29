@@ -21,8 +21,12 @@ pub struct CiEntry {
 
 /// The round entry a registered repository declares (`ci_entry`, `image`, `workdir`).
 pub fn ci_entry(tree: &Path) -> Option<CiEntry> {
-    let text = std::fs::read_to_string(tree.join(DECL)).ok()?;
-    let doc: toml::Value = spira_config::parse_foreign(&text).ok()?;
+    parse_ci_entry(&std::fs::read_to_string(tree.join(DECL)).ok()?)
+}
+
+/// [`ci_entry`] of a declaration's text, for a revision that is not checked out.
+pub fn parse_ci_entry(text: &str) -> Option<CiEntry> {
+    let doc: toml::Value = spira_config::parse_foreign(text).ok()?;
     let text_of = |k: &str| {
         doc.get(k)
             .and_then(|v| v.as_str())
@@ -31,7 +35,7 @@ pub fn ci_entry(tree: &Path) -> Option<CiEntry> {
             .map(String::from)
     };
     Some(CiEntry {
-        command: spira_config::gate_source::ci_entry(&text).ok()??,
+        command: spira_config::gate_source::ci_entry(text).ok()??,
         image: text_of("image"),
         workdir: text_of("workdir").unwrap_or_else(|| system_paths::guest::WORK.into()),
     })
