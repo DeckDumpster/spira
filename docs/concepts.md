@@ -300,8 +300,8 @@ it worked. What remains is told to someone through a fixed sink:
 | Condition | A standing record, in the control store or on a `watch/<task>/<subject>` topic. |
 | Mail | One message per episode, to the Concierge or the operator. |
 
-The design aims at acting on a fault once, however many passes see it. Outside all of this stands a
-watchdog, a small program on a timer that restarts the scheduler itself when it is absent or wedged.
+The design aims at acting on a fault once, however many passes see it. Outside all of this the service
+manager restarts the scheduler without limit.
 
 Read more: [detection and repair](components/detection-and-repair.md), [runtime](components/runtime.md).
 

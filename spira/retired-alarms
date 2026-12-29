@@ -34,3 +34,12 @@ incident:queue-throttle-engaged
 incident:queue-throttle-lifted
 incident:unit-drift
 incident:drift-unreadable-units
+round-pause:*
+round-unjudged:*
+repeat-refused:*
+gate-unjudged:*
+land-deploy-fault:*
+land-unverified:*
+basefail:*
+basefail-local:*
+incident:*

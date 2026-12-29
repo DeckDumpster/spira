@@ -8,12 +8,10 @@ extern crate spira_test_id;
 pub mod alarm;
 pub mod data;
 pub mod escalate;
-pub mod finding;
 pub mod testing;
 pub mod time;
 
 pub use data::*;
-pub use finding::Finding;
 
 /// The program that publishes the readings and runs the requests the deciders make of the outside.
 pub const PROGRAM: &str = "source-tower";

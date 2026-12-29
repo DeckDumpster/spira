@@ -11,12 +11,11 @@
 use std::path::Path;
 
 /// Units a world stop never stops, by base name (no instance suffix, no `.service`/`.socket`/
-/// `.timer`): the scheduler, the store, the database, the watchdog and heimdall.
+/// `.timer`): the scheduler, the store, the database and heimdall.
 pub const KEEP: &[&str] = &[
     "spira-runtime",
     "lc-serve",
     "dolt-beads",
-    "spira-watchdog",
     "spira-heimdall-watch",
 ];
 
@@ -26,7 +25,6 @@ pub fn keep_units(sfx: &str) -> Vec<String> {
         format!("spira-runtime{sfx}.service"),
         "lc-serve.service".to_string(),
         "dolt-beads.service".to_string(),
-        format!("spira-watchdog{sfx}.timer"),
         format!("spira-heimdall-watch{sfx}.service"),
     ]
 }
@@ -34,8 +32,7 @@ pub fn keep_units(sfx: &str) -> Vec<String> {
 /// One `status` row for a kept unit, given its `is-active` state and, for a timer, its paired
 /// service's last `Result` (sp-2z9y): a timer that fires faithfully into a service that always
 /// fails reads as healthy, so a result other than `success` (or none recorded) is shown beside
-/// it. The watchdog is the one timer left outside the scheduler (S15), and its failing pass is
-/// exactly the failure this row must not hide.
+/// it. A timer kept outside the scheduler that fires into a failing service is exactly the failure this row must not hide.
 pub fn keep_row(unit: &str, state: &str, svc_result: &str) -> String {
     let state = if state.is_empty() { "inactive" } else { state };
     if !svc_result.is_empty() && svc_result != "success" {
@@ -557,27 +554,27 @@ mod tests {
     #[test]
     fn a_kept_timer_whose_service_failed_shows_the_result() {
         assert_eq!(
-            keep_row("spira-watchdog-prod.timer", "active", "timeout"),
+            keep_row("spira-sentinel-prod.timer", "active", "timeout"),
             format!(
                 "  {:<30} active (svc: timeout)",
-                "spira-watchdog-prod.timer"
+                "spira-sentinel-prod.timer"
             )
         );
         assert_eq!(
-            keep_row("spira-watchdog-prod.timer", "active", "success"),
-            format!("  {:<30} active", "spira-watchdog-prod.timer")
+            keep_row("spira-sentinel-prod.timer", "active", "success"),
+            format!("  {:<30} active", "spira-sentinel-prod.timer")
         );
         assert_eq!(
-            keep_row("spira-watchdog-prod.timer", "active", ""),
-            format!("  {:<30} active", "spira-watchdog-prod.timer")
+            keep_row("spira-sentinel-prod.timer", "active", ""),
+            format!("  {:<30} active", "spira-sentinel-prod.timer")
         );
         assert_eq!(
             keep_row("lc-serve.service", "", ""),
             format!("  {:<30} inactive", "lc-serve.service")
         );
         assert_eq!(
-            timer_service("spira-watchdog-prod.timer").as_deref(),
-            Some("spira-watchdog-prod.service")
+            timer_service("spira-sentinel-prod.timer").as_deref(),
+            Some("spira-sentinel-prod.service")
         );
         assert_eq!(timer_service("lc-serve.service"), None);
     }
@@ -855,14 +852,12 @@ mod tests {
 
     #[test_id(tmsgzb5)]
     #[test]
-    fn the_keep_list_holds_the_scheduler_the_store_dolt_the_watchdog_and_heimdall() {
+    fn the_keep_list_holds_the_scheduler_the_store_dolt_and_heimdall() {
         for u in [
             "spira-runtime-prod.service",
             "spira-runtime.service",
             "lc-serve.service",
             "dolt-beads.service",
-            "spira-watchdog-prod.timer",
-            "spira-watchdog-prod.service",
             "spira-heimdall-watch-prod.service",
         ] {
             assert!(is_kept(u, "-prod"), "{u}");
@@ -881,7 +876,6 @@ mod tests {
                 "spira-runtime-prod.service",
                 "lc-serve.service",
                 "dolt-beads.service",
-                "spira-watchdog-prod.timer",
                 "spira-heimdall-watch-prod.service"
             ]
         );

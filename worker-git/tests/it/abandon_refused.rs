@@ -32,8 +32,6 @@ fn an_abandon_the_queue_refuses_is_a_failed_effect() {
         land: &|_, _, _| Err("no land here".into()),
         rounds: &|_| Ok(vec![]),
         send_ask: &none,
-        raise_alarm: &none,
-        clear_alarm: &none,
     };
     use deciders::batcher_local as bl;
     for bead in ["", bl::NO_DRIVER, bl::ROUND_UNJUDGED, bl::ROUND_FLIP_LIMIT] {
@@ -82,8 +80,6 @@ fn a_land_whose_release_got_no_verdict_answers_the_decider_as_unanswered() {
         },
         rounds: &|_| Ok(vec![]),
         send_ask: &none,
-        raise_alarm: &none,
-        clear_alarm: &none,
     };
     let leg = serde_json::json!({"repo": "fixture", "batch": "B1"});
 

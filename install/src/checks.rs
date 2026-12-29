@@ -443,7 +443,7 @@ mod tests {
         assert!(no_spira_units_installed(&t.path().join("absent")));
         std::fs::write(t.path().join("other.service"), "").unwrap();
         assert!(no_spira_units_installed(t.path()));
-        std::fs::write(t.path().join("spira-watchdog-x.timer"), "").unwrap();
+        std::fs::write(t.path().join("spira-runtime-x.service"), "").unwrap();
         assert!(!no_spira_units_installed(t.path()));
     }
 
@@ -465,7 +465,7 @@ mod tests {
         };
         let rel = release_dir_at(&format!("{unknown}\n{manifest_tail}"));
         let units = testkit::TempDir::new("units");
-        std::fs::write(units.path().join("spira-watchdog-x.timer"), "").unwrap();
+        std::fs::write(units.path().join("spira-runtime-x.service"), "").unwrap();
         let host = HostValues {
             repo: d.path().to_str().unwrap().into(),
             ..Default::default()

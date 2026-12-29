@@ -10,7 +10,7 @@ extern crate spira_test_id;
 
 #[test_id(tgnc8gp)]
 #[test]
-fn a_local_red_and_an_unverified_land_are_held_as_alarms_and_a_green_landing_clears_the_red() {
+fn a_local_red_and_an_unverified_land_file_beads_and_hold_no_alarm() {
     let lane = HeldLane::serving("held-batcher");
     let dir = lane.store.dir();
     let bin = dir.join("stub-bin");
@@ -50,11 +50,7 @@ fn a_local_red_and_an_unverified_land_are_held_as_alarms_and_a_green_landing_cle
         "unattributed",
     )
     .unwrap();
-    assert_eq!(lane.alarms().len(), 2, "{:?}", lane.alarms());
-    assert_eq!(lane.beads().trim(), "[]");
-
-    io::close_superseded_reds(&repo, "round-2", "def456");
-
-    let held: Vec<String> = lane.alarms().into_iter().map(|(t, _)| t).collect();
-    assert_eq!(held, ["alarm/land-unverified:spira:abc123"]);
+    assert!(lane.alarms().is_empty(), "{:?}", lane.alarms());
+    let beads: Vec<serde_json::Value> = serde_json::from_str(&lane.beads()).unwrap();
+    assert_eq!(beads.len(), 2, "{beads:?}");
 }

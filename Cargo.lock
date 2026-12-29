@@ -1529,13 +1529,8 @@ name = "incident-pure"
 version = "0.1.0"
 dependencies = [
  "decider",
- "desired-state-pure",
- "reconciler-pure",
  "round-codes",
  "serde",
- "serde_json",
- "sha2",
- "spira-test-id",
 ]
 
 [[package]]
@@ -1607,7 +1602,6 @@ dependencies = [
  "toml",
  "tsd",
  "unit-run",
- "watchdog",
  "workspace-members",
 ]
 
@@ -2751,7 +2745,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "ureq",
- "watchdog",
  "webpki-roots 0.26.11",
 ]
 
@@ -4641,22 +4634,6 @@ dependencies = [
  "testkit",
  "tsd",
  "watcher-pure",
-]
-
-[[package]]
-name = "watchdog"
-version = "0.1.0"
-dependencies = [
- "runtime",
- "serde",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-test-id",
- "system-paths",
- "testkit",
- "tsd",
 ]
 
 [[package]]
