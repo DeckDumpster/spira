@@ -51,6 +51,8 @@ type LandsDuring = (std::rc::Rc<Cell<bool>>, String, String);
 
 #[derive(Default)]
 struct FGit {
+    /// `merged_tree` by tip; a tip not listed does not merge.
+    merged_trees: RefCell<BTreeMap<String, String>>,
     refs: RefCell<BTreeMap<String, String>>,
     anc: RefCell<BTreeSet<(String, String)>>,
     bases: RefCell<BTreeMap<(String, String), String>>,
@@ -176,6 +178,9 @@ impl Git for FGit {
     }
     fn base_conflict_paths(&self, _: &Path, _: &str, tip: &str) -> Option<Vec<String>> {
         self.conflict_with_base.borrow().get(tip).cloned()
+    }
+    fn merged_tree(&self, _: &Path, _: &str, tip: &str) -> Option<String> {
+        self.merged_trees.borrow().get(tip).cloned()
     }
     fn merge_base(&self, _: &Path, a: &str, b: &str) -> Option<String> {
         let m = self.bases.borrow();
@@ -7691,10 +7696,16 @@ fn local_submit_world(check: Option<ImageCheck>, file: &str) -> T {
 #[test_id(ttijpzn)]
 #[test]
 fn local_submit_of_a_tag_input_mover_whose_image_is_absent_stays_submitted() {
-    let t = local_submit_world(
-        Some(ImageCheck::Absent("tagz".into())),
-        "spira/testenv/Containerfile",
-    );
+    let t = local_submit_world(None, "spira/testenv/Containerfile");
+    // Behind main: the image asked for is the merged tree's, not the tip's.
+    t.git
+        .merged_trees
+        .borrow_mut()
+        .insert("t1".into(), "mt1".into());
+    t.scripts
+        .image_check
+        .borrow_mut()
+        .insert("mt1".into(), ImageCheck::Absent("tagz".into()));
     assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
     assert!(t.lc.has("submit_only sp-a t1") && !t.lc.has("certify"));
     assert!(

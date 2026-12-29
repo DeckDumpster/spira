@@ -1549,6 +1549,21 @@ impl Git for RealGit {
         c.args(["merge-base", a, b]);
         git_out(c).map(|s| s.trim().to_string())
     }
+    fn merged_tree(&self, repo: &Path, base: &str, tip: &str) -> Option<String> {
+        let mut c = git(repo);
+        c.args([
+            "-c",
+            &format!("attr.tree={base}"),
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            base,
+            tip,
+        ]);
+        git_out(c)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
     fn changed_paths(&self, repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
         let mut c = git(repo);
         c.args(["diff", "--name-only", "--no-renames", from, to]);

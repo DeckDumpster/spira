@@ -2219,38 +2219,59 @@ fn tag_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<Stri
         .collect()
 }
 
-/// A member whose tip changes the testenv image tag and whose image this host's store does not
-/// hold: no round builds one. Its skip names the tag and the command that builds it by hand.
-fn image_absent(w: &World, name: &str, repo: &Path, base: &str, m: &Member) -> Option<Skip> {
-    let (tag, executor) = absent_image_tag(
+/// The image `head`, the round as assembled, needs when a member of it changes a tag input and
+/// nothing holds it: every such member is skipped with the tag, `head` to build it from, and
+/// `of`, the unlanded members whose changes make that image up. No round builds one.
+fn image_absent(
+    w: &World,
+    (name, repo): (&str, &Path),
+    head: &str,
+    changers: &[String],
+    of: &[String],
+) -> Vec<Skip> {
+    let all = changers.join(", ");
+    let Some((tag, executor)) = image_at(
         w,
         (name, repo),
-        base,
-        &m.id,
-        &m.tip,
+        &all,
+        head,
         "queue round open",
         "admitted; the pass refuses an absent image",
-    )?;
-    let why = match &executor {
-        Some(ex) => format!(
-            "{}: {} needs testenv image localhost/spira-testenv:{tag}, which round executor {ex} does not hold, and no round builds one — not admitted; it is readmitted once the executor holds the image",
-            m.id, m.tip
-        ),
-        None => format!(
-            "{}: {} needs testenv image localhost/spira-testenv:{tag}, which this host's container store does not hold, and no round builds one — not admitted; build it from a checkout of {} with `{}`",
-            m.id, m.tip, m.tip, spira_config::recipe::HAND_BUILD
-        ),
+    ) else {
+        return Vec::new();
     };
-    Some(Skip {
-        image: Some(tag),
-        executor,
-        ..skip(&m.id, "image-absent", why)
-    })
+    let with = if of.len() > 1 {
+        format!(" for {} together", of.join(", "))
+    } else {
+        String::new()
+    };
+    changers
+        .iter()
+        .map(|id| {
+            let why = match &executor {
+                Some(ex) => format!(
+                    "{id}: the round's head {head} needs testenv image localhost/spira-testenv:{tag}{with}, which round executor {ex} does not hold, and no round builds one — not admitted; it is readmitted once the executor holds the image"
+                ),
+                None => format!(
+                    "{id}: the round's head {head} needs testenv image localhost/spira-testenv:{tag}{with}, which this host's container store does not hold, and no round builds one — not admitted; build it from a checkout of {head}, the merged tree, with `{}`",
+                    spira_config::recipe::HAND_BUILD
+                ),
+            };
+            Skip {
+                image: Some(ImageNeed {
+                    tag: tag.clone(),
+                    rev: head.to_string(),
+                    of: of.to_vec(),
+                }),
+                executor: executor.clone(),
+                ..skip(id, "image-absent", why)
+            }
+        })
+        .collect()
 }
 
-/// The tag of the testenv image `tip` needs when it changes a tag input and the place `name`'s
-/// rounds run lacks that image, and the round executor that lacks it when the repository names
-/// one; an unreadable check is reported under `verb` and answers `None`.
+/// The tag of the testenv image `tip`, merged onto `base`, needs when it changes a tag input and
+/// the place `name`'s rounds run lacks it, as [`image_at`] answers.
 pub(super) fn absent_image_tag(
     w: &World,
     (name, repo): (&str, &Path),
@@ -2263,7 +2284,33 @@ pub(super) fn absent_image_tag(
     if tag_inputs_touched(w, repo, base, tip).is_empty() {
         return None;
     }
-    match w.scripts.image_check(name, repo, tip) {
+    let merged = if w.git.is_ancestor(repo, base, tip) {
+        None
+    } else {
+        w.git.merged_tree(repo, base, tip)
+    };
+    image_at(
+        w,
+        (name, repo),
+        id,
+        merged.as_deref().unwrap_or(tip),
+        verb,
+        unreadable_rule,
+    )
+}
+
+/// The tag of the testenv image `rev` needs when the place `name`'s rounds run lacks it, and the
+/// round executor that lacks it when the repository names one; an unreadable check is reported
+/// under `verb` and answers `None`.
+fn image_at(
+    w: &World,
+    (name, repo): (&str, &Path),
+    id: &str,
+    rev: &str,
+    verb: &str,
+    unreadable_rule: &str,
+) -> Option<(String, Option<String>)> {
+    match w.scripts.image_check(name, repo, rev) {
         ImageCheck::Present => None,
         ImageCheck::Absent(tag) => Some((tag, None)),
         ImageCheck::ExecutorAbsent { tag, executor } => Some((tag, Some(executor))),
@@ -2276,13 +2323,20 @@ pub(super) fn absent_image_tag(
     }
 }
 
+/// The image an `image-absent` skip needs: its tag, the commit to build it from, and the unlanded
+/// members whose changes make it up.
+pub struct ImageNeed {
+    pub tag: String,
+    pub rev: String,
+    pub of: Vec<String>,
+}
+
 /// One named member `round open` did not admit: its id, the kind of refusal (a word a caller
 /// acts on, law-a-matcher-reads-code-not-prose) and the operator's line.
 pub struct Skip {
     pub id: String,
     pub kind: &'static str,
-    /// The testenv tag an `image-absent` skip needs.
-    pub image: Option<String>,
+    pub image: Option<ImageNeed>,
     /// The round executor that lacks the image, when the repository names one.
     pub executor: Option<String>,
     pub why: String,
@@ -2299,12 +2353,12 @@ fn skip(id: &str, kind: &'static str, why: String) -> Skip {
 }
 
 /// The typed record a refused open prints on stdout for each member it did not admit, one per
-/// line: `refused=<id> kind=<kind> [image=<tag>] [executor=<adapter>] why=<line>`. A caller re-cuts without these members.
+/// line: `refused=<id> kind=<kind> [image=<tag> rev=<sha> of=<ids>] [executor=<adapter>] why=<line>`. A caller re-cuts without these members.
 pub fn refused_record(s: &Skip) -> String {
     let image = s
         .image
         .as_ref()
-        .map(|tag| format!(" image={tag}"))
+        .map(|i| format!(" image={} rev={} of={}", i.tag, i.rev, i.of.join(",")))
         .unwrap_or_default();
     let executor = s
         .executor
@@ -2693,11 +2747,6 @@ fn open_with_steps(
             steps.lap(&format!("merge.{}", m.id));
             continue;
         }
-        if let Some(sk) = image_absent(w, &repo_name, &path, &landed_sha, &m) {
-            skips.push(sk);
-            steps.lap(&format!("merge.{}", m.id));
-            continue;
-        }
         let member = m.id.clone();
         if merge_member(w, &c, &wt, &m.id, &m.tip) {
             merged.push(m);
@@ -2765,6 +2814,33 @@ fn open_with_steps(
         );
     }
     steps.lap("collide");
+    let changes_image = |id: &str, tip: &str| {
+        !tag_inputs_touched(w, &path, &landed_sha, tip).is_empty()
+            && !pending.iter().any(|p| p.member.id == id)
+    };
+    let changers: Vec<String> = merged
+        .iter()
+        .filter(|m| changes_image(&m.id, &m.tip))
+        .map(|m| m.id.clone())
+        .collect();
+    if !changers.is_empty() {
+        let mut of: Vec<String> = seen
+            .iter()
+            .rev()
+            .filter_map(|p| {
+                open_now
+                    .iter()
+                    .find(|kv| kv.get("batch_id") == Some(p.as_str()))
+            })
+            .flat_map(|kv| kv.members())
+            .filter(|m| changes_image(&m.id, &m.tip))
+            .map(|m| m.id)
+            .collect();
+        of.extend(changers.iter().cloned());
+        let head = w.git.rev_parse(&wt, "HEAD").unwrap_or_default();
+        skips.extend(image_absent(w, (&repo_name, &path), &head, &changers, &of));
+    }
+    steps.lap("image");
     if !skips.is_empty() {
         w.git.worktree_remove(&path, &wt);
         return refuse_open(w, label, &repo_name, named_count, &skips);

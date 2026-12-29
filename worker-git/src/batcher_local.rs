@@ -1321,6 +1321,16 @@ pub fn opened_refusing(refused: Vec<io::Refused>) -> Opened {
         .iter()
         .filter_map(|r| Some((r.id.clone(), r.image.clone()?)))
         .collect();
+    let built = refused
+        .iter()
+        .filter_map(|r| {
+            let image = bl::ImageOf {
+                rev: r.rev.clone()?,
+                of: r.of.clone(),
+            };
+            Some((r.image.clone()?, image))
+        })
+        .collect();
     let executors = refused
         .iter()
         .filter_map(|r| Some((r.id.clone(), r.executor.clone()?)))
@@ -1328,6 +1338,7 @@ pub fn opened_refusing(refused: Vec<io::Refused>) -> Opened {
     Opened {
         refused: refused.into_iter().map(|r| (r.id, r.kind, r.why)).collect(),
         images,
+        built,
         executors,
         ..Opened::default()
     }

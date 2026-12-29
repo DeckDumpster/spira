@@ -270,7 +270,14 @@ impl<'a> Pass<'a> {
         if !touched {
             return false;
         }
-        match self.tools.image_check(&repo.name, &repo.path, tip) {
+        // The round runs the tip merged with main, whose image is not the tip's own when behind.
+        let merged = if self.git.is_ancestor(&repo.path, base_fq, tip) {
+            None
+        } else {
+            self.git.merged_tree(&repo.path, base_fq, tip)
+        };
+        let rev = merged.as_deref().unwrap_or(tip);
+        match self.tools.image_check(&repo.name, &repo.path, rev) {
             ImageCheck::Present => return false,
             ImageCheck::Absent(tag) => self.log(&format!("CHECK6 {id}: {br} at {tip} needs testenv image {tag}, absent from this host — left SUBMITTED for the round to certify once batcher.local builds it")),
             ImageCheck::ExecutorAbsent { tag, executor } => self.log(&format!("CHECK6 {id}: {br} at {tip} needs testenv image {tag}, absent from round executor {executor} — left SUBMITTED for the round to certify once the executor holds it")),
