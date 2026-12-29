@@ -158,20 +158,50 @@ fn take_into(
     }
 }
 
-/// Swap the staged build in for the round's own. Everything else kept under `target` goes, but
-/// for the release build just made: the adoption aged the sources, and an older output would pass
-/// for fresh.
+/// Swap the staged build in for the round's own. A swap that stops part way leaves neither.
 fn install(root: &Path, work: &Path, stage: &Path) -> Result<(), String> {
+    let swapped = swap(root, work, stage);
+    if swapped.is_err() {
+        let _ = clear(root, work);
+    }
+    swapped
+}
+
+/// The stage is under `root`; the record goes to the checkout, which may be on another disk.
+fn swap(root: &Path, work: &Path, stage: &Path) -> Result<(), String> {
     let named = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let target = work.join("target");
+    clear(root, work)?;
     for d in SHARED {
         let (to, staged) = (root.join(DIR).join(d), stage.join(d));
-        fs::remove_dir_all(&to).map_err(|e| named(&to, e))?;
         if staged.is_dir() {
             fs::rename(&staged, &to).map_err(|e| named(&to, e))?;
-        } else {
-            fs::create_dir(&to).map_err(|e| named(&to, e))?;
         }
+    }
+    for f in warm::RECORD {
+        let (to, staged) = (work.join("target").join(f), stage.join(f));
+        if staged.is_file() {
+            warm::copy_tree(&staged, &to).map_err(|e| named(&to, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Empty the shared directories and remove everything else kept under `target`, but for the
+/// release build just made: the adoption aged the sources, and an older output would pass for
+/// fresh. Every removal is tried; Err is the first that failed.
+fn clear(root: &Path, work: &Path) -> Result<(), String> {
+    let named = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let gone = |p: &Path, removed: std::io::Result<()>| match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(named(p, e)),
+        _ => Ok(()),
+    };
+    let target = work.join("target");
+    let mut all = Ok(());
+    for d in SHARED {
+        let to = root.join(DIR).join(d);
+        all = all
+            .and(gone(&to, fs::remove_dir_all(&to)))
+            .and(fs::create_dir_all(&to).map_err(|e| named(&to, e)));
     }
     for e in fs::read_dir(&target).map_err(|e| named(&target, e))? {
         let e = e.map_err(|e| named(&target, e))?;
@@ -179,18 +209,15 @@ fn install(root: &Path, work: &Path, stage: &Path) -> Result<(), String> {
         let hidden = name.to_string_lossy().starts_with('.');
         if !hidden && name != "release" && !SHARED.iter().any(|d| name == *d) {
             let path = e.path();
-            fs::remove_dir_all(&path)
-                .or_else(|_| fs::remove_file(&path))
-                .map_err(|e| named(&path, e))?;
+            let removed = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
+            all = all.and(gone(&path, removed));
         }
     }
     for f in warm::RECORD {
-        let _ = fs::remove_file(target.join(f));
-        if stage.join(f).is_file() {
-            fs::rename(stage.join(f), target.join(f)).map_err(|e| named(&target, e))?;
-        }
+        let path = target.join(f);
+        all = all.and(gone(&path, fs::remove_file(&path)));
     }
-    Ok(())
+    all
 }
 
 /// Keep what the round in `work` built of `commit` (whose tree is `tree`). The selective clean's
@@ -364,10 +391,29 @@ mod tests {
         assert!(promote(&root, "r", "c", "t1", "1.0 abc").is_err());
     }
 
+    /// A directory on another filesystem than `than`.
+    fn elsewhere(than: &Path, tag: &str) -> testkit::TempDir {
+        let other = testkit::TempDir::new_in(&Path::new(system_paths::DEV).join("shm"), tag);
+        let device = |p: &Path| fs::metadata(p).unwrap().dev();
+        assert_ne!(
+            device(than),
+            device(other.path()),
+            "this test needs two filesystems and {} is on the one {} is on",
+            other.path().display(),
+            than.display()
+        );
+        other
+    }
+
     #[test_id(tw6k1zr)]
     #[test]
-    fn a_round_takes_the_pooled_build_and_links_again_a_copy_whose_bytes_changed() {
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "needs a second filesystem at /dev/shm"
+    )]
+    fn a_round_on_another_disk_takes_the_pooled_build_and_links_again_a_copy_whose_bytes_changed() {
         let t = testkit::TempDir::new("gate-round-take");
+        let disk = elsewhere(t.path(), "gate-round-take-work");
         let git = |dir: &Path, args: &[&str]| {
             let ok = Command::new("git")
                 .arg("-C")
@@ -381,7 +427,7 @@ mod tests {
         };
         let (repo, work, root) = (
             t.path().join("repo"),
-            t.path().join("round-work"),
+            disk.path().join("round-work"),
             t.path().join("root"),
         );
         fs::create_dir_all(repo.join("spira")).unwrap();
@@ -389,7 +435,7 @@ mod tests {
         git(&repo, &["init", "-q"]);
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-qm", "base"]);
-        git(t.path(), &["clone", "-q", "repo", "round-work"]);
+        git(&repo, &["clone", "-q", ".", work.to_str().unwrap()]);
         // The gate's commit is one the round's clone never fetched.
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, &["add", "."]);
@@ -399,6 +445,12 @@ mod tests {
         fs::create_dir_all(folder.join("debug/deps")).unwrap();
         fs::write(folder.join("debug/deps/kept.rlib"), "kept").unwrap();
         fs::write(folder.join("debug/deps/altered.rlib"), "altered").unwrap();
+        let released = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5000);
+        fs::write(folder.join(warm::RECORD[0]), "record").unwrap();
+        fs::File::create(folder.join(warm::RECORD[2]))
+            .unwrap()
+            .set_modified(released)
+            .unwrap();
         let ran = warm::compiled_hashes(&folder).unwrap();
         warm::donate_shared(&root, "r", &folder, &repo, &ran, 1 << 20).unwrap();
         let pooled = |root: &Path| {
@@ -425,7 +477,54 @@ mod tests {
         assert!(pooled(&root).join("debug/deps/kept.rlib").is_file());
         assert!(work.join("target/release").is_dir());
         assert!(!work.join("target/unittest").exists());
+        let record = |f: &str| work.join("target").join(f);
+        assert_eq!(
+            fs::read_to_string(record(warm::RECORD[0])).unwrap(),
+            "record"
+        );
+        let at = fs::metadata(record(warm::RECORD[2])).unwrap().modified();
+        assert_eq!(at.unwrap(), released, "the clean reads the record's age");
         assert!(take(&root, "other", &repo, &work).is_err());
+
+        fs::write(record(".rustc-id"), "1.0 abc ").unwrap();
+        keep(&root, &work, "c-round", "t1").unwrap();
+        promote(&root, "r", "c-land", "t1", "1.0 abc").unwrap();
+        assert_eq!(warm::landed(&root, "r").as_deref(), Some("c-land"));
+    }
+
+    #[test_id(tq3n8hf)]
+    #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "needs a second filesystem at /dev/shm"
+    )]
+    fn a_swap_that_fails_part_way_leaves_the_round_nothing_but_its_release_build() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = testkit::TempDir::new("gate-round-half");
+        let disk = elsewhere(t.path(), "gate-round-half-work");
+        let (root, work) = (t.path().join("root"), disk.path().join("round-work"));
+        link(&root, &work).unwrap();
+        fs::write(work.join("target/debug/own"), "own").unwrap();
+        fs::create_dir_all(work.join("target/release")).unwrap();
+        fs::write(work.join("target").join(warm::RECORD[0]), "own").unwrap();
+        let stage = root.join(DIR).join(TAKE);
+        fs::create_dir_all(stage.join(warm::BUILD_DIR)).unwrap();
+        fs::write(stage.join(warm::BUILD_DIR).join("taken"), "taken").unwrap();
+        fs::write(stage.join(warm::RECORD[0]), "taken").unwrap();
+        fs::write(stage.join(warm::RECORD[1]), "").unwrap();
+        fs::set_permissions(stage.join(warm::RECORD[1]), fs::Permissions::from_mode(0o0)).unwrap();
+
+        let why = install(&root, &work, &stage).unwrap_err();
+
+        assert!(why.contains(warm::RECORD[1]), "{why}");
+        for d in SHARED {
+            let left = fs::read_dir(work.join("target").join(d)).unwrap().count();
+            assert_eq!(left, 0, "{d}");
+        }
+        for f in warm::RECORD {
+            assert!(!work.join("target").join(f).exists(), "{f}");
+        }
+        assert!(work.join("target/release").is_dir());
     }
 
     #[test_id(tiwpy34)]
