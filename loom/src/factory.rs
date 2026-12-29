@@ -1290,7 +1290,8 @@ fn build_over(table: &[StationDef], reads: &Reads, now: i64) -> Result<Value, St
         rs.iter()
             .flat_map(|r| r.events.iter())
             .filter(|e| {
-                e.to == release::machine::ReleaseState::Activated && e.at as i64 >= now - DAY
+                e.to == release::machine::ReleaseState::Activated
+                    && e.at as i64 >= now - release::machine::RECENT_S as i64
             })
             .count() as i64
     });

@@ -310,15 +310,27 @@ pub fn record_path(state: &Path, sha: &str) -> PathBuf {
     dir(state).join(format!("{sha}.json"))
 }
 
+/// Where a record goes once it is too old for [`all`]: beside [`dir`], so no walk of that meets it.
+fn archive_path(state: &Path, sha: &str) -> PathBuf {
+    state.join("machine-archive").join(format!("{sha}.json"))
+}
+
+/// How far behind the newest record one is still kept for [`all`]: the factory page counts a day.
+pub const RECENT_S: u64 = 86_400;
+
 pub fn load(state: &Path, sha: &str) -> Result<Option<Release>, String> {
     if !crate::is_sha(sha) {
         return Err(format!("{sha:?} is not a full commit sha"));
     }
-    match std::fs::read_to_string(record_path(state, sha)) {
-        Ok(t) => Release::from_json(&t).map(Some),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read the record of {sha}: {e}")),
+    // The recent copy wins: a move on an archived record writes there and leaves the old one.
+    for path in [record_path(state, sha), archive_path(state, sha)] {
+        match std::fs::read_to_string(path) {
+            Ok(t) => return Release::from_json(&t).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read the record of {sha}: {e}")),
+        }
     }
+    Ok(None)
 }
 
 pub fn save(state: &Path, r: &Release) -> Result<(), String> {
@@ -328,9 +340,54 @@ pub fn save(state: &Path, r: &Release) -> Result<(), String> {
     std::fs::write(&tmp, format!("{}\n", r.to_json()))
         .map_err(|e| format!("cannot record {}: {e}", r.sha))?;
     std::fs::rename(&tmp, record_path(state, &r.sha))
-        .map_err(|e| format!("cannot record {}: {e}", r.sha))
+        .map_err(|e| format!("cannot record {}: {e}", r.sha))?;
+    // The move is recorded by now, so a failure to tidy is not the caller's failure.
+    if let Err(e) = archive_old(state) {
+        eprintln!("release: WARN: old release records were not archived: {e}");
+    }
+    Ok(())
 }
 
+fn activated_at(r: &Release) -> Option<u64> {
+    r.events
+        .iter()
+        .filter(|e| e.to == ReleaseState::Activated)
+        .map(|e| e.at)
+        .max()
+}
+
+/// Archives all but the newest record, those within [`RECENT_S`] of it, and the newest activated.
+fn archive_old(state: &Path) -> Result<(), String> {
+    let records = all(state)?;
+    let Some((newest, older)) = records.split_first() else {
+        return Ok(());
+    };
+    let since = newest
+        .events
+        .last()
+        .map_or(0, |e| e.at.saturating_sub(RECENT_S));
+    let activated = records.iter().filter_map(activated_at).max();
+    for r in older {
+        let recent = r.events.last().is_some_and(|e| e.at >= since);
+        if recent || (activated.is_some() && activated_at(r) == activated) {
+            continue;
+        }
+        let to = archive_path(state, &r.sha);
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d)
+                .map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+        }
+        match std::fs::rename(record_path(state, &r.sha), &to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("cannot archive {}: {e}", r.sha))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The recent records, newest first; an older one is read by its sha ([`load`], [`all_with`]).
 pub fn all(state: &Path) -> Result<Vec<Release>, String> {
     let rd = match std::fs::read_dir(dir(state)) {
         Ok(rd) => rd,
@@ -348,13 +405,32 @@ pub fn all(state: &Path) -> Result<Vec<Release>, String> {
             out.push(r);
         }
     }
-    out.sort_by(|a, b| {
+    newest_first(&mut out);
+    Ok(out)
+}
+
+fn newest_first(records: &mut [Release]) {
+    records.sort_by(|a, b| {
         b.events
             .last()
             .map(|e| e.at)
             .cmp(&a.events.last().map(|e| e.at))
             .then_with(|| a.sha.cmp(&b.sha))
     });
+}
+
+/// [`all`], and the record of each of `named` that has one, however old.
+pub fn all_with<'a>(
+    state: &Path,
+    named: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<Release>, String> {
+    let mut out = all(state)?;
+    for sha in named.into_iter().filter(|s| crate::is_sha(s)) {
+        if out.iter().all(|r| r.sha != sha) {
+            out.extend(load(state, sha)?);
+        }
+    }
+    newest_first(&mut out);
     Ok(out)
 }
 
@@ -443,12 +519,19 @@ pub fn enter_detailed(
     save(state, &r)
 }
 
-/// `release status --json`: `current` and every recorded release, newest first.
-pub fn status_all_json(state: &Path, current: Option<&str>) -> Result<Value, String> {
+/// `release status --json`: `current`, and the recent releases with `current`'s and each of
+/// `asked`, newest first.
+pub fn status_all_json(
+    state: &Path,
+    current: Option<&str>,
+    asked: &[String],
+) -> Result<Value, String> {
     let now = now_secs();
+    let named = current.into_iter().chain(asked.iter().map(String::as_str));
+    let releases = all_with(state, named)?;
     Ok(json!({
         "current": current,
-        "releases": all(state)?.iter().map(|r| r.status_json(now)).collect::<Vec<_>>(),
+        "releases": releases.iter().map(|r| r.status_json(now)).collect::<Vec<_>>(),
     }))
 }
 
@@ -636,7 +719,7 @@ mod tests {
                 (Some(s.as_str()), Some(why), Some(100), Some(30))
             );
             assert_eq!(j["events"].as_array().unwrap().len(), r.events.len());
-            let all = status_all_json(t.path(), Some(SHA)).unwrap();
+            let all = status_all_json(t.path(), Some(SHA), &[]).unwrap();
             assert_eq!(
                 (
                     all["current"].as_str(),
@@ -689,6 +772,40 @@ mod tests {
             Some(RolledBack)
         );
         enter(t.path(), SHA, Published, "again").unwrap();
+    }
+
+    #[test_id(tq7n4wd)]
+    #[test]
+    fn an_old_record_leaves_the_recent_read_and_is_still_read_by_its_sha() {
+        let t = testkit::TempDir::new("rel-archive");
+        let put = |c: &str, path: &[(ReleaseState, u64)]| {
+            let mut r = Release::new(&c.repeat(40));
+            for (to, at) in path {
+                r.record(*to, "r", *at).unwrap();
+            }
+            save(t.path(), &r).unwrap();
+            r
+        };
+        let live = [(Cut, 1), (Accepted, 2), (Published, 3), (Activated, 4)];
+        let old = put("a", &[(Cut, 1)]);
+        let activated = put("b", &live);
+        let later = 10 * RECENT_S;
+        let edge = put("c", &[(Cut, later - RECENT_S)]);
+        let newest = put("d", &[(Cut, later)]);
+        assert_eq!(all(t.path()).unwrap(), [newest, edge, activated]);
+        assert_eq!(load(t.path(), &old.sha).unwrap().as_ref(), Some(&old));
+
+        let json = status_all_json(t.path(), None, std::slice::from_ref(&old.sha)).unwrap();
+        assert_eq!(json["releases"][3]["sha"], old.sha.as_str());
+        let json = status_all_json(t.path(), Some(&old.sha), &["abc".into()]).unwrap();
+        assert_eq!(json["releases"].as_array().unwrap().len(), 4);
+
+        enter(t.path(), &old.sha, Accepted, "again").unwrap();
+        assert_eq!(all(t.path()).unwrap()[0].sha, old.sha);
+        assert_eq!(load(t.path(), &old.sha).unwrap().unwrap().events.len(), 2);
+
+        std::fs::write(archive_path(t.path(), &"e".repeat(40)), "torn").unwrap();
+        assert!(all_with(t.path(), ["e".repeat(40).as_str()]).is_err());
     }
 
     #[test_id(tzqv77q)]
