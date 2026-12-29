@@ -426,6 +426,7 @@ dependencies = [
  "crossterm",
  "ctx-meter",
  "hel",
+ "inotify",
  "jiff 0.2.46",
  "libc",
  "mail",

@@ -68,6 +68,7 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
+inotify = { version = "0.11", default-features = false }
 spira-config = { path = "../../spira-config" }
 spira-store = { path = "../../spira-store" }
 store-view = { path = "../../store-view" }

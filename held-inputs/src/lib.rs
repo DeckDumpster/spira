@@ -74,7 +74,7 @@ fn stamp_dwarf_files(run: &Path, prefix: &str, traces: bool) -> u64 {
     h.finish()
 }
 
-fn is_dwarf_file(name: &str, prefix: &str, traces: bool) -> bool {
+pub fn is_dwarf_file(name: &str, prefix: &str, traces: bool) -> bool {
     if name.starts_with("dwarf-") && name.ends_with(".lease") {
         return true;
     }
