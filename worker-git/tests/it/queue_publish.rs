@@ -352,11 +352,12 @@ fn a_queue_push_moves_the_remote_land_ref_of_a_repo_whose_name_is_not_its_path()
         ..step(3)
     })
     .unwrap();
-    runtime_host::programs::ask(
-        Some(&hosted(&world, true)),
-        &EffectSpec::keyed(qs::PUSH, "k", &input, 60_000),
-    )
-    .expect("the push answers");
+    let program = hosted(&world, true);
+    let asked = |name: &str, input: &str| {
+        runtime_host::programs::ask(Some(&program), &EffectSpec::keyed(name, "k", input, 60_000))
+            .unwrap_or_else(|why| panic!("{name}: {why}"))
+    };
+    asked(qs::PUSH, &input);
     assert_eq!(
         testkit::git(&remote, &["rev-parse", "refs/heads/main"]),
         head
@@ -365,4 +366,12 @@ fn a_queue_push_moves_the_remote_land_ref_of_a_repo_whose_name_is_not_its_path()
         testkit::git(&checkout, &["for-each-ref", "refs/heads/origin/main"]),
         ""
     );
+
+    // With such a branch present, the base observed is still the remote's.
+    testkit::git(
+        &checkout,
+        &["update-ref", "refs/heads/origin/main", "HEAD~1"],
+    );
+    let seen: qs::Snapshot = serde_json::from_str(&asked(qs::OBSERVE, "{}")).unwrap();
+    assert_eq!(seen.repos["planted"].base_sha, head);
 }
