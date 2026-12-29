@@ -76,6 +76,9 @@ fn set(t: &mut toml::Table, path: &[String], v: toml::Value) {
     at.insert(last.clone(), v);
 }
 
+/// Dotted paths, as their parts, with the value each is to take.
+type Keys = Vec<(Vec<String>, toml::Value)>;
+
 pub struct Merged {
     pub table: toml::Table,
     /// The dotted paths that changed.
@@ -106,7 +109,7 @@ pub fn merge(
     let mut carried = Vec::new();
     leaves(&mut Vec::new(), old, &mut carried);
     // A table this machine lacks is judged whole: its first key alone would be refused.
-    let mut groups: Vec<(Vec<String>, Vec<(Vec<String>, toml::Value)>)> = Vec::new();
+    let mut groups: Vec<(Vec<String>, Keys)> = Vec::new();
     for (path, value) in carried {
         let dotted = path.join(".");
         let answered = matches!(
