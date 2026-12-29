@@ -156,6 +156,13 @@ image the tree needs, and a pass for a foreign repository names its `--round-rep
 image on the host. When any of the three is missing, the pass takes a machine from the pool on the local
 hypervisor instead. Nothing else moves a pass: not a busy host slot, and not the host's load.
 
+A pass placed on the host asks for no setting only a VM uses. A pass bound for a machine is refused, before
+one is leased, when `SPIRA_ROUND_VM_HOST_KEY` is not readable, `SPIRA_ROUND_VM_CACHE_HOME` is unset, or
+`SPIRA_ROUND_VM_SSH_PORT`, `_MAX_RETRIES` or `_RETRY_INTERVAL` is blank. A harness pass on the
+host runs under the cargo home `SPIRA_CARGO_HOME` names, else the cache home, else `.cargo` in the home of
+the user Spira runs as. Wherever it runs, its `sccache` is the one in the `spira-env` it builds from its
+own tree's `flake.lock`.
+
 The host runs one pass at a time, and the host slot (`host-round.lock`) is what holds that. A pass that
 belongs to the host and finds the slot taken waits for it. It tries the lock again at the pool's poll
 interval, writes `waiting for the host round slot held by pid <n>, position <p> in the queue (<waited>s)`

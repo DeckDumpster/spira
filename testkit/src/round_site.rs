@@ -143,6 +143,7 @@ EX=@EX@
 while [ $# -gt 0 ]; do case $1 in -o) link=$2; shift 2 ;; *) shift ;; esac; done
 mkdir -p "$link-store/bin" && ln -sfn "$link-store" "$link"
 printf '#!/bin/sh\necho dolt version stand-in\n' > "$link-store/bin/dolt" && chmod +x "$link-store/bin/dolt"
+printf '#!/bin/sh\nexit 0\n' > "$link-store/bin/sccache" && chmod +x "$link-store/bin/sccache"
 # Before the machine's own rustup, which some have and which would ask the network for a toolchain.
 printf '#!/bin/sh\nprintf "%%s\\n" clippy rustfmt\n' > "$link-store/bin/rustup" && chmod +x "$link-store/bin/rustup"
 exit 0
@@ -216,9 +217,7 @@ impl Site {
             at("cargo/bin/rustc"),
             "#!/bin/sh\ncase $1 in -vV) printf 'rustc 1.0.0\\nrelease: 1.0.0\\ncommit-hash: abc\\nhost: x86_64-unknown-linux-gnu\\n' ;; *) echo \"rustc ${RUSTUP_TOOLCHAIN:-1.0.0} (stand-in)\" ;; esac\n",
         );
-        for name in ["sccache", "bwrap"] {
-            crate::write_exe(at(&format!("cargo/bin/{name}")), "#!/bin/sh\nexit 0\n");
-        }
+        crate::write_exe(at("cargo/bin/bwrap"), "#!/bin/sh\nexit 0\n");
         crate::config_fixture::fixture(&spira_home.join("."), root, host);
         site
     }
