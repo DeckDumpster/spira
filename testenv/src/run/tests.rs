@@ -2650,7 +2650,7 @@ mod admission_wait {
             run.calls[0]
                 .env
                 .iter()
-                .filter(|(k, _)| k == "SPIRA_SCCACHE_ENDPOINT")
+                .filter(|(k, _)| k == "SHARED_SCCACHE_ENDPOINT")
                 .map(|(_, v)| v.clone())
                 .collect::<Vec<_>>()
         };
@@ -2663,7 +2663,7 @@ mod admission_wait {
             told(
                 "testenv-tier-own-cache",
                 "auto:9431",
-                "env = { SPIRA_SCCACHE_ENDPOINT = \"own\" }\n"
+                "env = { SHARED_SCCACHE_ENDPOINT = \"own\" }\n"
             ),
             ["own"]
         );

@@ -388,7 +388,7 @@ holding the cache's intent lock while it waits so that it goes ahead of gates th
 gates never let go the entry is not run and the pass is recorded incomplete.
 
 A foreign repository's entry, and each check of a check policy, is told the shared compile cache's URL as
-`SPIRA_SCCACHE_ENDPOINT` when `SPIRA_SCCACHE_DAV_ADDR` is set, on a VM, an executor or this host:
+`SHARED_SCCACHE_ENDPOINT` when `SPIRA_SCCACHE_DAV_ADDR` is set, on a VM, an executor or this host:
 `http://host.containers.internal:<port>` in a container on this host, and the Spira host's LAN address
 everywhere else (`auto` is resolved on the Spira host), with no fallback between the two. With the setting
 empty the variable is absent. A check's own `env` wins, and an `isolation = "offline"` check still has no

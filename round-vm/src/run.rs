@@ -703,7 +703,7 @@ t0=$(date +%s)
 rc=0
 : > "$res/ci.out"
 shared=()
-[ -z "$sccache_endpoint" ] || shared=(-e "SPIRA_SCCACHE_ENDPOINT=$sccache_endpoint")
+[ -z "$sccache_endpoint" ] || shared=(-e "SHARED_SCCACHE_ENDPOINT=$sccache_endpoint")
 if [ "$image" != "$on_host" ]; then
 rec=$(mktemp "$HOME/"#,
     crate::entry_record!(),
@@ -712,7 +712,7 @@ printf 'SPIRA_CONTAINER_BACKEND=%q\nSPIRA_DOCKER_HOST=%q\n' "$ctr_backend" "$ctr
 timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$rec.cid" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "${shared[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 else
     ( cd ~/round-work || exit
-    [ -z "$sccache_endpoint" ] || export SPIRA_SCCACHE_ENDPOINT="$sccache_endpoint"
+    [ -z "$sccache_endpoint" ] || export SHARED_SCCACHE_ENDPOINT="$sccache_endpoint"
     [ -z "$check_sccache_endpoint" ] || export ROUND_CHECK_SCCACHE_ENDPOINT="$check_sccache_endpoint"
     timeout -k 5 "$9" bash -c ': > "$2/ci.started"; exec bash -c "$1"' round-vm "$entry" "$res" ) 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 fi

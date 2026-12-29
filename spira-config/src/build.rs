@@ -65,7 +65,7 @@ pub enum Wrapper {
 pub const STORE_ADDR_ENV: &str = "SPIRA_SCCACHE_DAV_ADDR";
 
 /// The variable a project's tiers and CI entry are told the shared cache's URL by.
-pub const ENDPOINT_ENV: &str = "SPIRA_SCCACHE_ENDPOINT";
+pub const ENDPOINT_ENV: &str = "SHARED_SCCACHE_ENDPOINT";
 
 /// `addr` ([`STORE_ADDR_ENV`]) as a container on this host reaches the store: by name, never by
 /// the host's LAN address, which rootless networking copies into the container itself.

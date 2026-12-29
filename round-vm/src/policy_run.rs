@@ -199,7 +199,7 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
         ));
     }
     // Before the check's own variables, which win.
-    words.push(r#"${ROUND_CHECK_SCCACHE_ENDPOINT:+-e "SPIRA_SCCACHE_ENDPOINT=$ROUND_CHECK_SCCACHE_ENDPOINT"}"#.to_string());
+    words.push(r#"${ROUND_CHECK_SCCACHE_ENDPOINT:+-e "SHARED_SCCACHE_ENDPOINT=$ROUND_CHECK_SCCACHE_ENDPOINT"}"#.to_string());
     for (k, v) in &c.env {
         words.push(format!("-e {}", shell_quote(&format!("{k}={v}"))));
     }
@@ -542,7 +542,7 @@ mod tests {
             "{e}"
         );
         assert!(e.contains("-e 'K=it'\\''s'"), "{e}");
-        let shared = e.find(r#"-e "SPIRA_SCCACHE_ENDPOINT=$ROUND_CHECK"#);
+        let shared = e.find(r#"-e "SHARED_SCCACHE_ENDPOINT=$ROUND_CHECK"#);
         assert!(
             shared.is_some_and(|at| at < e.find("-e 'K=").unwrap()),
             "{e}"

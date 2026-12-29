@@ -136,7 +136,7 @@ fn a_ci_entry_sees_the_shared_cache_address_it_was_sent_and_none_when_sent_none(
     for image in ["sha256:imageid", "-"] {
         for (sent, want) in [("http://cache:9431", "http://cache:9431"), ("", "absent")] {
             let (state, home) = pass_home("ci-sccache");
-            let entry = "echo \"seen=${SPIRA_SCCACHE_ENDPOINT-absent}\"";
+            let entry = "echo \"seen=${SHARED_SCCACHE_ENDPOINT-absent}\"";
             let segment = entry_segment(entry, 30).replace(
                 "image=sha256:imageid ",
                 &format!("image={image} sccache_endpoint={sent} "),
