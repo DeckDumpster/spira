@@ -1646,7 +1646,7 @@ const NO_ARGS: Shape = Shape {
 };
 
 fn shape_of(cmd: &str) -> Option<Shape> {
-    let planes: &[&str] = &["--work", "--observability", "--maintenance", "--all"];
+    let _planes: &[&str] = &["--work", "--observability", "--maintenance", "--all"];
     Some(match cmd {
         "stop" => Shape {
             flags: &[
