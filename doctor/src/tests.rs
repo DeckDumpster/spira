@@ -1114,17 +1114,22 @@ fn duckdb_missing_fails() {
 
 // ============================================================================ compilation cache
 
+fn sends_back_to_spira_env(detail: &str) {
+    assert!(
+        detail.contains("spira-env carries it: re-run install"),
+        "{detail}"
+    );
+    assert!(!detail.contains("apt "), "{detail}");
+    assert!(!detail.contains("cargo install"), "{detail}");
+}
+
 #[test_id(t4n3x5r)]
 #[test]
-fn sccache_missing_fails_and_names_the_install_command() {
+fn sccache_missing_fails_and_sends_back_to_spira_env() {
     let f = Fake::default();
     let lines = check_sccache(&f);
     assert_eq!(levels(&lines), vec![Level::Fail]);
-    assert!(lines[0]
-        .detail
-        .as_deref()
-        .unwrap_or("")
-        .contains("cargo install sccache --locked --no-default-features --features webdav"));
+    sends_back_to_spira_env(lines[0].detail.as_deref().unwrap());
 }
 
 #[test_id(tfkudgn)]
@@ -1155,11 +1160,7 @@ fn sccache_present_but_built_without_webdav_fails_rather_than_passing_on_presenc
         "{:?}",
         lines[0].msg
     );
-    assert!(lines[0]
-        .detail
-        .as_deref()
-        .unwrap_or("")
-        .contains("--features webdav"));
+    sends_back_to_spira_env(lines[0].detail.as_deref().unwrap());
 }
 
 #[test_id(t5njk0z)]
@@ -2174,9 +2175,11 @@ fn a_retired_mail_client_key_still_set_is_never_checked() {
 fn operator_channel_missing_inotify_fails_when_operated() {
     let f = Fake::default();
     let out = check_operator_channel(&f);
-    assert!(out
+    let line = out
         .iter()
-        .any(|l| l.level == Level::Fail && l.msg.contains("inotifywait")));
+        .find(|l| l.level == Level::Fail && l.msg.contains("inotifywait"))
+        .unwrap();
+    sends_back_to_spira_env(line.detail.as_deref().unwrap());
 }
 
 #[test_id(t6vmao1)]
@@ -2545,6 +2548,10 @@ fn dolt_telemetry_check_names_each_way_the_read_did_not_finish() {
         assert!(fails[0].msg.contains(observed), "{out:?}");
         let detail = fails[0].detail.as_deref().unwrap();
         assert!(detail.contains("dolt stderr: said"), "{detail}");
+        if observed == "program not found" {
+            sends_back_to_spira_env(detail);
+            assert!(detail.contains("SPIRA_DOLT_BIN"), "{detail}");
+        }
         assert!(!detail.contains("--add"), "{detail}");
     }
 }
