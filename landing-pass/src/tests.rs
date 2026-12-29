@@ -7011,7 +7011,7 @@ mod review {
         review_is(&h, rec(State::Running, false));
         *h.tools.review_ends_with.borrow_mut() = Some(rec(State::Ended, true));
         h.run();
-        assert_eq!(*h.tools.review_waits.borrow(), vec![1090]);
+        assert_eq!(*h.tools.review_waits.borrow(), vec![1151]);
         assert!(h.lc.certified.borrow().is_empty());
         let r = reopens(&h);
         assert_eq!(r.len(), 1, "{r:?}");
@@ -7020,13 +7020,15 @@ mod review {
 
     #[test_id(tn0v3rd)]
     #[test]
-    fn a_pass_while_a_review_that_never_answers_runs_returns_the_item_with_no_verdict() {
+    fn a_pass_while_the_last_session_never_answers_runs_returns_the_item_with_no_verdict() {
         let h = armed();
-        review_is(&h, rec(State::Running, false));
+        let mut last = rec(State::Running, false);
+        last.sessions = 3;
+        review_is(&h, last);
         h.run();
         assert_eq!(
             *h.tools.review_ended.borrow(),
-            vec![("sp-a".to_string(), EndedBy::Cut)]
+            vec![("sp-a".to_string(), EndedBy::Died)]
         );
         assert!(h.lc.certified.borrow().is_empty());
         let r = reopens(&h);
@@ -7044,8 +7046,8 @@ mod review {
         h.run();
         assert_eq!(
             *h.tools.review_waits.borrow(),
-            vec![1090],
-            "waits to the cutoff from the review's start"
+            vec![1151],
+            "waits until the ask is dead"
         );
         let r = reopens(&h);
         assert_eq!(r.len(), 1, "{r:?}");
@@ -7059,15 +7061,15 @@ mod review {
 
     #[test_id(tfm2a96)]
     #[test]
-    fn a_fail_while_a_review_that_never_answers_runs_returns_at_the_cutoff_with_the_red_alone() {
+    fn a_fail_while_a_review_that_never_answers_runs_returns_once_it_is_dead_with_the_red_alone() {
         let h = armed();
         review_is(&h, rec(State::Running, false));
         gate_says(&h, 1, RED);
         h.run();
-        assert_eq!(*h.tools.review_waits.borrow(), vec![1090]);
+        assert_eq!(*h.tools.review_waits.borrow(), vec![1151]);
         assert_eq!(
             *h.tools.review_ended.borrow(),
-            vec![("sp-a".to_string(), EndedBy::Cut)]
+            vec![("sp-a".to_string(), EndedBy::Died)]
         );
         let r = reopens(&h);
         assert_eq!(r.len(), 1, "{r:?}");
@@ -7076,20 +7078,40 @@ mod review {
 
     #[test_id(tprp4lp)]
     #[test]
-    fn a_review_still_preparing_is_waited_for_until_it_is_dead_and_is_neither_cut_nor_returned() {
+    fn a_wait_follows_the_review_from_its_preparation_into_its_ask_and_a_death_returns_nothing() {
         let h = armed();
         let mut preparing = rec(State::Running, false);
         preparing.asks.clear();
         preparing.preparations.clear();
+        let mut asking = preparing.clone();
+        asking.begin_ask(1140);
         review_is(&h, preparing);
+        *h.tools.review_ends_with.borrow_mut() = Some(asking);
         h.run();
-        assert_eq!(*h.tools.review_waits.borrow(), vec![1151]);
+        assert_eq!(*h.tools.review_waits.borrow(), vec![1151, 1291]);
         assert_eq!(
             *h.tools.review_ended.borrow(),
             vec![("sp-a".to_string(), EndedBy::Died)]
         );
         assert!(reopens(&h).is_empty(), "{:?}", reopens(&h));
         assert!(h.lc.certified.borrow().is_empty());
+    }
+
+    #[test_id(tprp5fw)]
+    #[test]
+    fn a_fail_filed_while_a_review_is_still_preparing_past_the_cutoff_waits_for_it() {
+        let mut h = H::new(LandMode::Queue);
+        h.s.test_review_armed = true;
+        h.s.gate_worker = true;
+        h.closed("sp-a", "t1");
+        let mut preparing = rec(State::Running, false);
+        preparing.asks.clear();
+        review_is(&h, preparing);
+        h.clock.t.set(1100);
+        file_verdict(&h, "sp-a", "t1", 1, RED);
+        h.run();
+        assert!(reopens(&h).is_empty(), "{:?}", reopens(&h));
+        assert!(h.tools.review_ended.borrow().is_empty());
     }
 
     #[test_id(tq6hs0n)]
@@ -7166,13 +7188,13 @@ mod review {
 
     #[test_id(tx1ap5u)]
     #[test]
-    fn a_fail_filed_by_gate_worker_past_the_review_cutoff_is_applied_and_the_review_cut() {
+    fn a_fail_filed_by_gate_worker_past_a_dead_review_is_applied_and_the_review_ended() {
         let mut h = H::new(LandMode::Queue);
         h.s.test_review_armed = true;
         h.s.gate_worker = true;
         h.closed("sp-a", "t1");
         review_is(&h, rec(State::Running, false));
-        h.clock.t.set(1090);
+        h.clock.t.set(1151);
         file_verdict(&h, "sp-a", "t1", 1, RED);
         h.run();
         let r = reopens(&h);
@@ -7180,7 +7202,7 @@ mod review {
         assert!(!r[0].contains("Send-back"));
         assert_eq!(
             *h.tools.review_ended.borrow(),
-            vec![("sp-a".to_string(), EndedBy::Cut)]
+            vec![("sp-a".to_string(), EndedBy::Died)]
         );
     }
 

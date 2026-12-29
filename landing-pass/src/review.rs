@@ -15,12 +15,7 @@ pub fn start(repo: &str, bead: &str, tip: &str) -> Result<(), String> {
     }
     let gate = spira_config::release_env::tool("gate")?;
     let cutoff = spira_config::process::cfg(CUTOFF_KEY)?;
-    let cutoff: u64 = cutoff
-        .trim()
-        .parse()
-        .map_err(|e| format!("{CUTOFF_KEY} is not a number of seconds: {e}"))?;
-    let bound = record::process_bound_secs(cutoff).to_string();
-    let mut child = bounded_for(&gate, &bound)
+    let mut child = bounded_for(&gate, &process_bound(&cutoff)?)
         .kill_tree()
         .args(["test-review-run", repo, bead, tip])
         .stdin(Stdio::null())
@@ -30,6 +25,15 @@ pub fn start(repo: &str, bead: &str, tip: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot start {gate}: {e}"))?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// The review process's own bound, in `bounded_for`'s grammar, from the configured cutoff.
+fn process_bound(cutoff: &str) -> Result<String, String> {
+    let secs: u64 = cutoff
+        .trim()
+        .parse()
+        .map_err(|e| format!("{CUTOFF_KEY} is not a number of seconds: {e}"))?;
+    Ok(record::process_bound_secs(secs).to_string())
 }
 
 /// Counts `test_review_sendbacks_landed` when `bead` landed with its newest review still standing as a send-back.
@@ -141,7 +145,7 @@ pub fn end(bead: &str, tip: &str, by: EndedBy) {
     };
     let verdict = gate::test_review::verdict::Verdict::None(match by {
         EndedBy::Pass => "the gate passed before the review ended".into(),
-        EndedBy::Died => "preparing it ran past its limit".into(),
+        EndedBy::Died => "its review ran past its limit".into(),
         _ => "the review was cut at its cutoff".into(),
     });
     record::finish(
@@ -246,6 +250,14 @@ mod tests {
         older.started = 30;
         record::write(dir.path(), &older).unwrap();
         assert_eq!(landed_send_backs(dir.path(), "sp-a"), 1);
+    }
+
+    #[test_id(trvw2pb)]
+    #[test]
+    fn the_review_process_outlives_a_slow_preparation_and_both_asks() {
+        let bound: u64 = process_bound("90").unwrap().parse().unwrap();
+        assert!(bound > (90 + record::GRACE_SECS) + 2 * 90, "{bound}");
+        assert!(process_bound("soon").is_err());
     }
 
     #[test_id(trvw1at)]

@@ -682,7 +682,7 @@ fn a_preparation_past_the_grace_is_a_death_each_time_and_the_last_one_says_it_wa
         }
     }
     assert_eq!(deps.sessions.get(), 0, "no reviewer was asked");
-    let said = "preparing was slow; each preparation took: 151s, 160s, 170s";
+    let said = "each preparation took, or had run when found dead: 151s, 160s, 170s";
     let Admission::Return(text) = admission_of(&f, &git, false) else {
         panic!("the third death returns the item")
     };

@@ -1976,7 +1976,7 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// A filed FAIL waits while the tip's review runs, until the cutoff of the step it is in.
+    /// A filed FAIL waits while the tip's review runs, until the step it is in is dead.
     fn fail_waits_for_review(
         &self,
         q: &GateQueue,
@@ -1990,12 +1990,12 @@ impl<'a> Pass<'a> {
                 .is_some_and(|d| d.run.outcome == GateOutcome::Fail)
             && self.tools.review_look(id, tip).is_some_and(|r| {
                 r.state == gate::test_review::record::State::Running
-                    && self.clock.now() < r.wait_until()
+                    && self.clock.now() < r.stale_at()
             })
     }
 
     /// The review of `tip` as the gate's verdict meets it: either verdict waits for a review still
-    /// running, to the cutoff of each of its steps. Some only for an ended review.
+    /// running, until the step it is in is dead. Some only for an ended review.
     fn review_at_verdict(
         &self,
         id: &str,
@@ -2011,20 +2011,15 @@ impl<'a> Pass<'a> {
             if !matches!(outcome, GateOutcome::Pass | GateOutcome::Fail) {
                 return None;
             }
-            while rec.state == State::Running && self.clock.now() < rec.wait_until() {
-                let until = rec.wait_until();
+            while rec.state == State::Running && self.clock.now() < rec.stale_at() {
+                let until = rec.stale_at();
                 rec = self.tools.review_wait(id, tip, until)?;
-                if rec.wait_until() == until {
+                if rec.stale_at() == until {
                     break;
                 }
             }
             if rec.state == State::Running {
-                let by = if rec.preparing() {
-                    EndedBy::Died
-                } else {
-                    EndedBy::Cut
-                };
-                self.tools.review_end(id, tip, by);
+                self.tools.review_end(id, tip, EndedBy::Died);
                 rec = self.tools.review_look(id, tip)?;
             }
         }

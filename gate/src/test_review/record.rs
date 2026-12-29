@@ -122,18 +122,14 @@ impl Record {
         self.asks.last().copied().unwrap_or(self.started) + self.cutoff_secs
     }
 
-    /// When a reader stops waiting for it: an ask at its cutoff, a preparation only once it is dead.
-    pub fn wait_until(&self) -> u64 {
-        if self.preparing() {
-            self.deadline() + GRACE_SECS + 1
-        } else {
-            self.deadline()
-        }
+    /// The first moment it is stale. A live session records its own cut, so no reader cuts it sooner.
+    pub fn stale_at(&self) -> u64 {
+        self.deadline() + GRACE_SECS + 1
     }
 
     /// Running past its deadline and the grace: whatever ran it is gone.
     pub fn is_stale(&self, now: u64) -> bool {
-        self.state == State::Running && now > self.deadline() + GRACE_SECS
+        self.state == State::Running && now >= self.stale_at()
     }
 
     pub fn died(&self) -> bool {
@@ -202,7 +198,7 @@ impl Record {
         if self.preparing() && self.died() && !self.begins_again() {
             let took: Vec<String> = self.preparations.iter().map(|s| format!("{s}s")).collect();
             self.notes.push(format!(
-                "preparing was slow; each preparation took: {}",
+                "preparing was slow; each preparation took, or had run when found dead: {}",
                 took.join(", ")
             ));
         }
