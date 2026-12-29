@@ -1150,8 +1150,6 @@ pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
             match w.placement_of(path) {
             Placement::OnRoot { canonical, source } => match disks.as_deref() {
                 Ok([only]) => ok(format!("{key} is on the root filesystem; this machine mounts one disk ({only}), so there is none to place it on")),
-                // /tmp is judged by its declaration alone.
-                Ok(_) if needs::disk_name(key) == "tmp" => warn(format!("{key} is on the root filesystem"), ""),
                 Ok(_) => fail(
                     format!("{key} resolves onto the root filesystem: {} (on {source})", canonical.display()),
                     format!("the disk model gives Root no heavy writes; point {key} at its SSD per wiki disk-model — a symlink counts as where it lands (configured: {}).", path.display()),

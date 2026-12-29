@@ -697,7 +697,6 @@ impl World for Real {
             }
             Err(_) => Vec::new(),
         };
-        roots.push(("tmp".into(), Some(PathBuf::from(system_paths::TMP))));
         roots.extend(placement_roots_from(
             |k| spira_config::process::cfg(k).ok(),
             spira_config::build_dir::configured_bases(),

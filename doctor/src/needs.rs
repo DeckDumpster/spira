@@ -194,6 +194,9 @@ pub fn check_round_image(w: &dyn World) -> Vec<Line> {
 /// The `[disk]` name of a placement root: `SPIRA_CARGO_HOME` is `cargo_home`, `podman graphroot`
 /// is `podman_graphroot`, and every `SPIRA_DWARF_BUILD_BASE <dir>` is `dwarf_build_base`.
 pub fn disk_name(root: &str) -> String {
+    if root.starts_with('/') {
+        return root.to_string();
+    }
     let end = [" (", " /"]
         .iter()
         .filter_map(|m| root.find(m))
@@ -206,6 +209,7 @@ pub fn disk_name(root: &str) -> String {
         .replace(' ', "_")
 }
 
+/// The harness's own roots, and every directory `[disk]` names by its path.
 /// A declared root that lands elsewhere is a lack; an undeclared one only warns.
 pub fn check_declared_disks(w: &dyn World) -> Vec<Line> {
     let declared = w.disk_declarations();
@@ -213,7 +217,11 @@ pub fn check_declared_disks(w: &dyn World) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut undeclared: Vec<String> = Vec::new();
     let mut known: Vec<String> = Vec::new();
-    for (root, path) in w.placement_roots() {
+    let named_by_path = declared
+        .keys()
+        .filter(|k| k.starts_with('/'))
+        .map(|k| (k.clone(), Some(PathBuf::from(k))));
+    for (root, path) in w.placement_roots().into_iter().chain(named_by_path) {
         let name = disk_name(&root);
         known.push(name.clone());
         let Some(disks) = declared.get(&name) else {
