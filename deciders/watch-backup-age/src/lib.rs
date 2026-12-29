@@ -1,9 +1,10 @@
-//! BACKUP AGE: one mail to the operator when a store's last good backup, or its weekly restore
-//! drill, falls outside its bound, and one when every store is fresh again. The stamps arrive as
+//! BACKUP AGE: a mail to the operator each time a store's last good backup, or its weekly
+//! restore drill, newly falls outside its bound, and one when every store is fresh again. The stamps arrive as
 //! the answer of `watch.backup_age.observe`, which `worker-host` runs.
 
 use decider::{Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Values, Watch};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 pub use watcher_pure::alert::Alert;
 
 pub const NAME: &str = "watch.backup_age";
@@ -41,16 +42,26 @@ pub enum Snapshot {
     NoDatabase,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Carry {
     #[default]
     Ok,
+    /// Journaled by an earlier release, which named no store.
     Red,
+    /// The stores already mailed about.
+    Late(BTreeSet<String>),
 }
 
-/// `Ok` only when every store is measured and `Ok`.
-fn all_ok(snap: &Snapshot) -> bool {
-    matches!(snap, Snapshot::Dbs(dbs) if dbs.iter().all(|(_, d)| matches!(d, Db::Ok { .. })))
+/// Every store not measured and `Ok`; an unconfigured box counts as one.
+fn late(snap: &Snapshot) -> BTreeSet<String> {
+    match snap {
+        Snapshot::Dbs(dbs) => dbs
+            .iter()
+            .filter(|(_, d)| !matches!(d, Db::Ok { .. }))
+            .map(|(name, _)| name.clone())
+            .collect(),
+        Snapshot::NoDestination | Snapshot::NoDatabase => [measured(snap)].into(),
+    }
 }
 
 /// The stores' measures joined by `;`; one unreadable stamp makes the whole measure `unreadable`.
@@ -93,16 +104,25 @@ pub fn due(snap: &Snapshot, now_ms: u64, max_age_s: u64) -> Option<u64> {
         .min()
 }
 
-/// The carry after `snap` and the mail a crossing asks for.
-pub fn judge(carry: Carry, snap: &Snapshot, now_ms: u64, max_age_s: u64) -> (Carry, Option<Request>) {
-    let state = if all_ok(snap) { Carry::Ok } else { Carry::Red };
+/// The carry after `snap`, and a mail when a store newly falls outside its bound or all return.
+pub fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, max_age_s: u64) -> (Carry, Option<Request>) {
+    let late = late(snap);
+    let newly = match carry {
+        Carry::Ok => !late.is_empty(),
+        Carry::Red => false,
+        Carry::Late(told) => !late.is_subset(told),
+    };
+    let drills_only = late.iter().all(|n| n.starts_with("drill:"));
+    let state = if late.is_empty() { Carry::Ok } else { Carry::Late(late) };
     let out = measured(snap);
-    let drill_late = matches!(snap, Snapshot::Dbs(dbs) if dbs.iter().any(|(n, d)| n.starts_with("drill:") && !matches!(d, Db::Ok { .. })));
-    let line = match (state, carry) {
-        (Carry::Red, Carry::Ok) if drill_late => format!("RED: a store's restore drill has not passed within {DRILL_STALE_S}s ({out}) — its backups are unproven to restore"),
-        (Carry::Red, Carry::Ok) => format!("RED: a store has no good backup within {max_age_s}s ({out}) — losing its disk now loses its data and history"),
-        (Carry::Ok, Carry::Red) => format!("CLEAR: every store has a fresh backup again ({out})"),
-        _ => return (state, None),
+    let line = if state == Carry::Ok && *carry != Carry::Ok {
+        format!("CLEAR: every store has a fresh backup again ({out})")
+    } else if !newly {
+        return (state, None);
+    } else if drills_only {
+        format!("RED: a store's restore drill has not passed within {DRILL_STALE_S}s ({out}) — its backups are unproven to restore")
+    } else {
+        format!("RED: a store has no good backup within {max_age_s}s ({out}) — losing its disk now loses its data and history")
     };
     let alert = Alert::of(MAILBOX, FROM, "lc-backup", "alert", &line);
     let mail = Request {
@@ -153,7 +173,7 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let carried = *input.carried;
+        let carried = input.carried.clone();
         let (carry, effects, next_wake_ms) = match input.event {
             Event::Woke => (
                 carried,
@@ -175,7 +195,7 @@ impl Decider for Decide {
                 };
                 match snap {
                     Some(snap) => {
-                        let (carry, mail) = judge(carried, &snap, input.now_ms, input.config.max_age_s);
+                        let (carry, mail) = judge(&carried, &snap, input.now_ms, input.config.max_age_s);
                         let wake = due(&snap, input.now_ms, input.config.max_age_s);
                         (carry, mail.map(Effect::Request).into_iter().collect(), wake)
                     }

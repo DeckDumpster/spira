@@ -672,6 +672,7 @@ fn cmd_start(args: &[String]) -> i32 {
         degraded.push(format!("the scheduler did not take the resume; check: systemctl --user status spira-runtime{}.service", sfx_or_die()));
     }
     say_world(spira_world::stoprec::ACTOR, "world start");
+    degraded.extend(start_timers());
 
     if planes.contains(&Plane::Work) {
         let (lifted, failed) = spira_world::checkpoint::lift_all();
@@ -688,6 +689,31 @@ fn cmd_start(args: &[String]) -> i32 {
     }
     println!("spira: RUNNING");
     0
+}
+
+/// Enables and starts every timer the installer enables, so none waits on the scheduler to notice
+/// it is off; a suspended one is left. Returns what could not be done.
+fn start_timers() -> Vec<String> {
+    let instance = match spira_world::instance() {
+        Ok(i) => i,
+        Err(e) => return vec![format!("the timers were not started: {e}")],
+    };
+    let ctrl = spira_config::process::cfg("SPIRA_CTRL")
+        .and_then(|p| spira_ctrl::read(std::path::Path::new(&p)).map_err(|e| e.to_string()))
+        .unwrap_or_else(|_| spira_ctrl::CtrlData::new());
+    let mut failed = Vec::new();
+    for timer in install::manifest::timers(&instance) {
+        if spira_ctrl::unit_suspended(&ctrl, &timer, &instance) {
+            println!("  left suspended {timer}");
+        } else if sysctl::run_ok(&["enable", "--now", &timer]) {
+            println!("  started {timer}");
+        } else {
+            failed.push(format!(
+                "{timer} was not started; check: systemctl --user status {timer}"
+            ));
+        }
+    }
+    failed
 }
 
 /// The seconds a drain runs under when no flag gives a limit.
