@@ -1641,8 +1641,12 @@ mod tests {
     #[test_id(tm4kq7d)]
     #[test]
     fn the_usage_readers_folder_for_a_folder_sign_in_can_be_mounted() {
-        let entry = spira_config::SignInEntry::parse("agy:/srv/accounts/builder").unwrap();
-        let state = crate::usage_reader::state_dir(Path::new("/srv/run"), &entry);
+        let d = testkit::TempDir::new("box-reader");
+        let entry = spira_config::SignInEntry {
+            tool: "agy".into(),
+            path: d.join("accounts/builder"),
+        };
+        let state = crate::usage_reader::state_dir(&d.join("run"), &entry);
         let mut mounts = Mounts::default();
         mounts.add(&state.join("sock"), SOCKETS, "rw");
         engine_args("usage-x", mounts, &state.join("rootfs")).unwrap();
