@@ -192,18 +192,12 @@ fn landing(p: &dyn Ports, repo: &str) -> Judged {
         return Ok(Outcome::NotMet(why));
     }
     let mode = p.land_mode(repo);
-    if mode == "queue" || mode == "queue.forge" {
+    let forge_queue = mode == "queue" || mode == "queue.forge";
+    if forge_queue || p.publishes_by_pr(repo) {
         let name = p.workflow(repo)?;
-        let files = p.workflow_files(repo)?;
-        let found = files.iter().any(|f| {
-            f.eq_ignore_ascii_case(&name)
-                || f.strip_suffix(".yml")
-                    .or_else(|| f.strip_suffix(".yaml"))
-                    .is_some_and(|stem| stem.eq_ignore_ascii_case(&name))
-        });
-        if !found {
+        if !has_workflow(p, repo, &name)? {
             return Ok(Outcome::NotMet(format!(
-                "the forge workflow {name:?} is not a file under {WORKFLOWS}/ on the landing ref"
+                "{repo} has no workflow named {name:?} under {WORKFLOWS}/ on the landing ref, so its CI would never be read; set {repo}=<workflow name> in spira.forge_workflows"
             )));
         }
         return Ok(Outcome::Met(format!(
@@ -223,6 +217,26 @@ fn landing(p: &dyn Ports, repo: &str) -> Judged {
         "{} registration pieces ok; land mode {mode}",
         pieces.len()
     )))
+}
+
+/// As `gh --workflow` finds one: by its `name:` (its path when it has none), ignoring case, or
+/// by its file name.
+fn has_workflow(p: &dyn Ports, repo: &str, wanted: &str) -> Result<bool, String> {
+    for file in p.workflow_files(repo)? {
+        if !(file.ends_with(".yml") || file.ends_with(".yaml")) {
+            continue;
+        }
+        let path = format!("{WORKFLOWS}/{file}");
+        let text = p.read(repo, None, &path)?.unwrap_or_default();
+        let name = serde_yaml::from_str::<serde_yaml::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("name")?.as_str().map(String::from))
+            .unwrap_or(path);
+        if file == wanted || name.to_lowercase() == wanted.to_lowercase() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn deploy(p: &dyn Ports, repo: &str, tree: Option<&Path>) -> Judged {
@@ -301,6 +315,7 @@ mod tests {
         mode: &'static str,
         workflow: &'static str,
         workflow_files: Vec<String>,
+        by_pr: bool,
         repos: Vec<String>,
         tree_files: Option<BTreeMap<String, String>>,
         policy: Option<&'static str>,
@@ -370,6 +385,9 @@ mod tests {
         fn land_mode(&self, _: &str) -> String {
             self.mode.into()
         }
+        fn publishes_by_pr(&self, _: &str) -> bool {
+            self.by_pr
+        }
         fn workflow(&self, _: &str) -> Result<String, String> {
             Ok(self.workflow.into())
         }
@@ -389,7 +407,7 @@ mod tests {
             shell: Some(vec!["cargo", "bash"]),
             mode: "queue",
             workflow: "Gate",
-            workflow_files: vec!["Gate.yml".into()],
+            workflow_files: vec!["gate.yml".into()],
             ..Fake::default()
         };
         for (k, v) in [
@@ -404,6 +422,7 @@ mod tests {
                 "image = \"img:1\"\ndefault = [\"unit\", \"lint\"]\n",
             ),
             (DEPLOY, "after_landing = \"curl the health url\"\n"),
+            (".github/workflows/gate.yml", "name: Gate\non: push\n"),
         ] {
             f.files.insert(k.into(), v.into());
         }
@@ -581,7 +600,7 @@ mod tests {
         let mut f = green();
         f.workflow_files = vec!["other.yml".into()];
         assert!(line(&f, Clause::Landing)
-            .starts_with("not met landing: the forge workflow \"Gate\" is not a file"));
+            .starts_with("not met landing: r has no workflow named \"Gate\""));
         f.mode = "queue.local";
         assert!(line(&f, Clause::Landing).starts_with("met landing"));
     }
@@ -650,15 +669,21 @@ mod tests {
 
     #[test_id(tk9j71x)]
     #[test]
-    fn landing_matches_the_workflow_name_to_the_file_stem_ignoring_case() {
+    fn landing_matches_the_workflows_own_name_not_its_file_name() {
         let mut f = green();
-        f.workflow = "CI";
-        f.workflow_files = vec!["ci.yml".into()];
+        f.files.insert(
+            ".github/workflows/gate.yml".into(),
+            "name: CI\non: push\n".into(),
+        );
+        for (mode, by_pr) in [("queue", false), ("queue.local", true)] {
+            (f.mode, f.by_pr) = (mode, by_pr);
+            assert!(line(&f, Clause::Landing)
+                .starts_with("not met landing: r has no workflow named \"Gate\""));
+        }
+        f.workflow = "ci";
         assert!(line(&f, Clause::Landing).starts_with("met landing"));
-        f.workflow_files = vec!["ci.yaml".into()];
+        f.workflow = "gate.yml";
         assert!(line(&f, Clause::Landing).starts_with("met landing"));
-        f.workflow_files = vec!["other.yml".into()];
-        assert!(line(&f, Clause::Landing).starts_with("not met landing"));
     }
 
     #[test_id(ts4sf39)]
@@ -735,6 +760,9 @@ mod tests {
             }
             fn land_mode(&self, r: &str) -> String {
                 self.0.land_mode(r)
+            }
+            fn publishes_by_pr(&self, r: &str) -> bool {
+                self.0.publishes_by_pr(r)
             }
             fn workflow(&self, r: &str) -> Result<String, String> {
                 self.0.workflow(r)

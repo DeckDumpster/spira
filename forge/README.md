@@ -61,7 +61,7 @@ Detail lines follow, each with a fixed prefix:
 | Line | When |
 |---|---|
 | `no-run: <workflow>` | the run listing succeeded and was empty |
-| `missing-workflow: <workflow>` | the branch has runs, and the repository has no workflow of that name |
+| `missing-workflow: <workflow>` | the run listing failed because the repository has no workflow of that name |
 | `head-sha: <sha>` | a run was listed; the caller compares it with the head it sealed |
 | `run-url:`, `run-id:` | the run is green or red |
 | `failed-step: <job> / <step>`, `step-log:`, `fail-evidence:` | red: each failed step, the tail of its log and the failing lines found in it |
@@ -170,7 +170,7 @@ artifact falls back to the failing jobs' annotations.
 | `pr-automerge` reports failure after arming | the read-back did not show the merge armed | the caller retries on its next pass |
 | exit 3 from `pr-automerge` | the base requires no status check, or its protection or the pull request's base could not be read | `forge branch-protect <repo-dir> <base> <check>...`, naming the checks its CI reports (`queue protect` does the same with `gate` on a queued repository) |
 | a call ends at the timeout | the forge or the network is slow | raise `GH_TIMEOUT`, or wait |
-| `missing-workflow: <name>` | the commit has runs, but none of the expected workflow | check `SPIRA_FORGE_WORKFLOWS` for the repository |
+| `missing-workflow: <name>` | the repository has no workflow of the expected name | check `SPIRA_FORGE_WORKFLOWS` for the repository |
 | `capacity:` or `provision_fault` | CI could not get a runner | the queue backs off and reruns within its retry limit |
 
 The client's stderr is discarded on most calls, so an authentication failure usually shows as the "unknown"

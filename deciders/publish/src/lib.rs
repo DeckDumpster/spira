@@ -420,6 +420,9 @@ pub struct RepoCarry {
     /// The PR whose unresolved no-run bound was already paged: one note per PR.
     #[serde(default)]
     pub no_run_key_noted: Option<u64>,
+    /// The PR whose unmapped CI workflow was already mailed: one note per PR.
+    #[serde(default)]
+    pub missing_workflow_told: Option<u64>,
     /// The engine time (ms) of the next look a running clock asks for: the spacing between deferrals, or the no-run bound.
     #[serde(default)]
     pub look_at_ms: u64,
@@ -1041,6 +1044,17 @@ impl Machine<'_> {
                         "SPIRA_PUBLISH_NO_RUN_SECS does not resolve; the PR is left waiting."
                             .to_string(),
                     );
+                }
+                if let Pr::Open { ci, fail, .. } = &r.pr {
+                    if ci == "missing_workflow" && self.rc.missing_workflow_told != Some(pr) {
+                        self.rc.missing_workflow_told = Some(pr);
+                        let repo = self.repo;
+                        self.notify(
+                            pr,
+                            format!("publish PR {pr}: {repo} has no workflow {fail}"),
+                            format!("{repo} has no workflow named {fail}, the name spira.forge_workflows resolves for it, so publish PR {pr} is left waiting. Add {repo}=<workflow name> to spira.forge_workflows."),
+                        );
+                    }
                 }
                 // Pending, or red: the verdict pass files a red's fix-forward.
                 self.go(Trigger::SettleWait);

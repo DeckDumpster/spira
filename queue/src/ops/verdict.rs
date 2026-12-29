@@ -575,17 +575,8 @@ fn settle_locked(w: &World, c: &Ctx, path: &Path) -> (i32, String) {
         }
         s => {
             if let Some(&missing) = tagged(&out, "missing-workflow: ").first() {
-                let marker = c.queue_file("publish-missing-workflow");
-                if std::fs::read_to_string(&marker).ok().as_deref() != Some(head.as_str()) {
-                    let _ = std::fs::write(&marker, &head);
-                    w.lib.notify(
-                        &c.s.mailbox,
-                        name,
-                        &format!("publish PR {pr}: no run of workflow {missing}"),
-                        &format!("PR {pr} for {name} has CI runs, but none of the workflow {missing} that spira.forge_workflows resolves for it — a mapping fault, not a pending run. Add {name}=<workflow name> to spira.forge_workflows."),
-                    );
-                }
-                w.out(format!("verdict {name}: publish PR {pr}: workflow {missing} has no run — configuration fault, waiting"));
+                let what = format!("publish PR {pr}");
+                report_missing_workflow(w, c, "publish-missing-workflow", &head, &what, missing);
                 return (OK, out);
             }
             if s == "pending" {
@@ -627,6 +618,31 @@ fn settle_locked(w: &World, c: &Ctx, path: &Path) -> (i32, String) {
         }
     };
     (rc, out)
+}
+
+/// The repository has no workflow of the name its check is read by: said, mailed once per head.
+fn report_missing_workflow(
+    w: &World,
+    c: &Ctx,
+    marker: &str,
+    head: &str,
+    what: &str,
+    missing: &str,
+) {
+    let name = c.r.name.as_str();
+    let marker = c.queue_file(marker);
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(head) {
+        let _ = std::fs::write(&marker, head);
+        w.lib.notify(
+            &c.s.mailbox,
+            name,
+            &format!("{what}: {name} has no workflow {missing}"),
+            &format!("{what}: {name} has no workflow named {missing}, the name spira.forge_workflows resolves for it — a mapping fault, not a pending run. Add {name}=<workflow name> to spira.forge_workflows."),
+        );
+    }
+    w.out(format!(
+        "verdict {name}: {what}: {name} has no workflow {missing} — configuration fault, waiting"
+    ));
 }
 
 /// `Some`: the red's failed-step log is unread and still inside its bound, so it is not judged.
@@ -1438,6 +1454,12 @@ fn process(w: &World, c: &Ctx, path: &Path, rec: &Open) -> i32 {
     }
     let raw = first_line(&out);
     let status = normalize_status(if raw.is_empty() { "pending" } else { raw }).to_string();
+    if let Some(&missing) = tagged(&out, "missing-workflow: ").first() {
+        record_forge_state(w, c, &b, &status, "", "");
+        let what = format!("PR {}", b.pr);
+        report_missing_workflow(w, c, "batch-missing-workflow", &b.head, &what, missing);
+        return OK;
+    }
     if status != "pending" {
         record_forge_state(w, c, &b, &status, "", "");
         // An unread red has not judged anything yet, so it is no certification pass.

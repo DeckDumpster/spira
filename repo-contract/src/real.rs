@@ -40,8 +40,9 @@ pub(crate) fn read_committed(spec: &str, git: &Git) -> Result<Option<String>, St
     said(git, &["show", spec]).map(Some)
 }
 
-fn listed(spec: &str, git: &Git) -> Result<Vec<String>, String> {
-    Ok(said(git, &["ls-tree", "--name-only", spec])?
+/// The files of `dir` at `rev`; none when the tree has no such directory.
+fn listed(rev: &str, dir: &str, git: &Git) -> Result<Vec<String>, String> {
+    Ok(said(git, &["ls-tree", "--name-only", rev, "--", dir])?
         .lines()
         .map(|l| l.rsplit('/').next().unwrap_or(l).to_string())
         .collect())
@@ -189,6 +190,12 @@ impl Ports for Real {
         self.reg.land(repo)
     }
 
+    fn publishes_by_pr(&self, repo: &str) -> bool {
+        self.reg.land(repo) == "queue.local"
+            && !repos::publishes_nowhere(&self.reg, repo, &std::env::vars().collect())
+            && repos::publish_mode(&self.reg, repo) == spira_config::PublishMode::Pr
+    }
+
     fn workflow(&self, repo: &str) -> Result<String, String> {
         let default = spira_config::process::cfg("SPIRA_FORGE_WORKFLOW")?;
         let table = spira_config::process::cfg("SPIRA_FORGE_WORKFLOWS")?;
@@ -196,8 +203,8 @@ impl Ports for Real {
     }
 
     fn workflow_files(&self, repo: &str) -> Result<Vec<String>, String> {
-        let spec = format!("{}:{}/", self.land(repo)?, crate::clause::WORKFLOWS);
-        listed(&spec, &|args| self.git(repo, args))
+        let dir = format!("{}/", crate::clause::WORKFLOWS);
+        listed(&self.land(repo)?, &dir, &|args| self.git(repo, args))
     }
 
     fn product_repos(&self) -> Vec<String> {
@@ -243,12 +250,12 @@ pub(crate) mod tests {
             "git show main:f: was killed at its 5s deadline"
         );
         assert_eq!(
-            listed("main:d/", &|_| Ok(ended(124, ""))).unwrap_err(),
-            "git ls-tree main:d/: was killed at its 5s deadline"
+            listed("main", "d/", &|_| Ok(ended(124, ""))).unwrap_err(),
+            "git ls-tree main -- d/: was killed at its 5s deadline"
         );
         assert_eq!(
-            listed("main:d/", &|_| Ok(ended(128, "fatal: x\n"))).unwrap_err(),
-            "git ls-tree main:d/: fatal: x"
+            listed("main", "d/", &|_| Ok(ended(128, "fatal: x\n"))).unwrap_err(),
+            "git ls-tree main -- d/: fatal: x"
         );
     }
 }

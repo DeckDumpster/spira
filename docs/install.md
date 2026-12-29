@@ -337,7 +337,7 @@ names them as clauses:
 | `environment` | `flake.nix` and `flake.lock` declaring a development shell that enters and provides every program the check rows run. |
 | `submit-checks` | `.spira/checks.toml`: the `[[check]]` rows a dwarf runs before submitting. |
 | `test-tiers` | `.spira/testenv.toml` with a non-empty `default` list of test tiers; a repository with a registered check policy needs none. |
-| `landing` | A registration that `spira-config repo check` passes; for a forge-queued repository, the CI workflow file on the landing ref. |
+| `landing` | A registration that `spira-config repo check` passes; for a forge-queued repository or one that publishes by pull request, a workflow of the configured name on the landing ref. |
 | `deploy` | `.spira/deploy.toml` with an `after_landing` command. |
 
 `repo-contract check <name>` (or `--all`) prints one line per clause and exits 0 when all are met, 1 when
