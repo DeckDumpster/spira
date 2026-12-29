@@ -223,7 +223,9 @@ impl Hook for RealHook {
     }
 
     fn set(&self, body: &Value) -> Result<(), String> {
-        spira_config::outside::within(self.timeout, |t| self.call("PATCH", Some(body), t)).map(drop)
+        let what = "PATCH the GitHub webhook";
+        spira_config::outside::within(what, self.timeout, |t| self.call("PATCH", Some(body), t))
+            .map(drop)
     }
 }
 
