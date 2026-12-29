@@ -26,6 +26,9 @@ impl Config {
     }
 }
 
+/// The name `lc-backup.sh` stamps the test registry's copy under.
+const REGISTRY: &str = "test-registry";
+
 /// The stamp's first field, an epoch, against `now_s`.
 pub fn measure_db(stamp: Option<&str>, now_s: u64, max_age_s: u64) -> Db {
     let Some(text) = stamp else { return Db::Never };
@@ -66,7 +69,7 @@ pub fn observe_at(cfg: &Config, now_s: u64) -> Snapshot {
         return Snapshot::NoDatabase;
     }
     let read = |rel: String| std::fs::read_to_string(std::path::Path::new(&cfg.run).join(rel)).ok();
-    let backups = dbs.iter().map(|db| {
+    let backups = dbs.iter().copied().chain([REGISTRY]).map(|db| {
         (
             db.to_string(),
             measure_db(

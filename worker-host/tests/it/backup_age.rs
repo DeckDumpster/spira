@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use runtime::host::VirtualDriver;
 use runtime::ports::{Clock, VirtualClock};
-use runtime::{Engine, MemJournal};
+use runtime::{Engine, Executor, MemJournal};
 
 use deciders::watch_backup_age as backup_age;
 use runtime_host::programs::Hosted;
@@ -58,20 +58,18 @@ fn epoch_s() -> u64 {
         .as_secs()
 }
 
-/// The two rows through the engine for an hour of virtual time, over a run directory whose one
-/// store's backup stamp is past its limit and whose drill passed now: what each effect answered,
-/// and every mail the watcher sent.
-fn run_hour(up: bool) -> (Said, Vec<Alert>) {
+/// The two rows through the engine for an hour of virtual time, over a run directory no backup
+/// timer touches, whose drill passed now: what each effect answered, and every mail the watcher
+/// sent. `stamp_age` is how old the one store's backup stamp is, none when it has none.
+fn run_hour(up: bool, halted: bool, stamp_age: Option<u64>) -> (Said, Vec<Alert>) {
     let store = LcStore::serving("host-backup-age-engine-path");
     let root = testkit::TempDir::new("host-backup-age");
     let run = root.path().join("run");
     std::fs::create_dir_all(run.join("lc-backup/a")).unwrap();
     let now = epoch_s();
-    std::fs::write(
-        run.join("lc-backup.a.ok"),
-        format!("{}\n", now - MAX_AGE_S - 600),
-    )
-    .unwrap();
+    if let Some(age) = stamp_age {
+        std::fs::write(run.join("lc-backup.a.ok"), format!("{}\n", now - age)).unwrap();
+    }
     std::fs::write(run.join("lc-backup/a/drill.ok"), format!("{now}\n")).unwrap();
     let max_age = MAX_AGE_S.to_string();
     let toml = spira_config::process::fixture_toml(
@@ -141,6 +139,15 @@ fn run_hour(up: bool) -> (Said, Vec<Alert>) {
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev))
         .with_facts(Arc::new(crate::WithQueue::alone()));
+    if halted {
+        engine
+            .submit(
+                "halt",
+                runtime::HALT_STREAM,
+                runtime::EventKind::new(runtime::SCHEDULER_HALTED, "test"),
+            )
+            .expect("the halt is taken");
+    }
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = start + 3_600_000;
@@ -161,7 +168,7 @@ fn run_hour(up: bool) -> (Said, Vec<Alert>) {
 #[test_id(tzcenz1)]
 #[test]
 fn a_stale_backup_stamp_read_by_the_running_program_mails_red_once() {
-    let (said, mailed) = run_hour(true);
+    let (said, mailed) = run_hour(true, false, Some(MAX_AGE_S + 600));
     let observes = said
         .iter()
         .filter(|(n, r)| n == backup_age::OBSERVE && r.is_ok())
@@ -181,11 +188,29 @@ fn a_stale_backup_stamp_read_by_the_running_program_mails_red_once() {
     assert!(red.subject.contains("a: stale"), "{}", red.subject);
 }
 
+#[test_id(tfuggd4)]
+#[test]
+fn with_the_backup_timer_never_started_and_spira_halted_the_report_is_still_mailed() {
+    for (stamp_age, measured) in [(None, "a: never"), (Some(MAX_AGE_S + 600), "a: stale")] {
+        let (_, mailed) = run_hour(true, true, stamp_age);
+        let [red] = &mailed[..] else {
+            panic!("one mail for {stamp_age:?}: {mailed:#?}")
+        };
+        assert!(red.subject.contains("no good backup"), "{}", red.subject);
+        assert!(red.subject.contains(measured), "{}", red.subject);
+        assert!(
+            red.subject.contains("test-registry: never"),
+            "{}",
+            red.subject
+        );
+    }
+}
+
 #[test_id(tiqtooj)]
 #[test]
 fn with_the_program_not_running_the_observe_fails_naming_it_nothing_is_mailed_and_another_row_runs()
 {
-    let (said, mailed) = run_hour(false);
+    let (said, mailed) = run_hour(false, false, Some(MAX_AGE_S + 600));
     let observe = said
         .iter()
         .position(|(n, _)| n == backup_age::OBSERVE)
