@@ -1948,7 +1948,9 @@ mod tests {
             write(path, text);
         }
         let log = tree.path().join("log");
-        let argv = |tree: &std::path::Path| super::image_build_argv("installed".into(), tree, &log);
+        let argv = |tree: &std::path::Path| {
+            crate::batcher_local::image_build_argv("installed".into(), tree, &log)
+        };
         let (same, own) = argv(tree.path());
         assert_eq!((same[0].as_str(), own), ("installed", false));
 
