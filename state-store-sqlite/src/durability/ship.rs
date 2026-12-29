@@ -8,9 +8,10 @@
 //! - `start`, `staged`, `shipped`: the revision shipping began after, the newest staged and the
 //!   newest uploaded, each written durably after the step it records;
 //! - `queue/<kind>/<name>`: staged and not yet uploaded;
-//! - `sent/<kind>/<name>`: the local copy of each object exactly as it was uploaded, which the
-//!   drill restores. `sent/` is laid out as the destination is; `sum/<name>` is the SHA-256 of
-//!   `snapshot/<name>` as it was staged, uploaded ahead of it;
+//! - `sent/<kind>/<name>`: the local copy of each object as it was uploaded, which the drill
+//!   restores; `sum/<name>` is the SHA-256 of `snapshot/<name>` as it was staged, uploaded
+//!   ahead of it;
+//! - `daily`: the UTC day, counted from the epoch, of the newest snapshot set apart;
 //! - `snapshot.partial`, `last-snapshot` and `last-snapshot-rev`: the copy in progress, and
 //!   when and at which revision the last one finished.
 //!
@@ -26,7 +27,10 @@ use sha2::{Digest, Sha256};
 use state_store::Backend;
 
 use super::put::Put;
-use super::revlog::{self, Run, REVLOG, SNAPSHOT, SUM};
+use super::revlog::{
+    self, Run, DAILY, DAILY_CHAIN, HOURLY, HOURLY_CHAIN, LATEST, LATEST_MAGIC, REVLOG, SNAPSHOT,
+    SUM,
+};
 use crate::SqliteBackend;
 
 /// Local snapshots kept in `sent/`; the runs older than the oldest of them are pruned.
@@ -682,34 +686,123 @@ pub fn drain(fs: &dyn Fs, dir: &Path, put: &dyn Put) -> Result<Drained, String> 
     Ok(out)
 }
 
-/// [`drain`] for the one `kind` (`REVLOG` or `SNAPSHOT`) alone. The snapshots' drain uploads
-/// their sums first, so no snapshot is off-box without the sum that checks it.
+/// [`drain`] for the one `kind` (`REVLOG` or `SNAPSHOT`) alone.
 pub fn drain_kind(fs: &dyn Fs, dir: &Path, kind: &str, put: &dyn Put) -> Result<Drained, String> {
-    let queued = |kind: &str| names(fs, &dir.join("queue").join(kind));
-    let objects = queued(kind)?;
-    let mut batch = Vec::new();
-    // Listed after the snapshots: a sum is staged before its snapshot, so this holds each one's.
     if kind == SNAPSHOT {
-        batch.extend(queued(SUM)?.into_iter().map(|n| (SUM, n)));
+        return drain_snapshots(fs, dir, put);
     }
-    batch.extend(objects.into_iter().map(|n| (kind, n)));
     let mut out = Drained::default();
-    for (kind, n) in batch {
-        let (queue, sent) = (dir.join("queue").join(kind), dir.join("sent").join(kind));
-        let (file, object) = (queue.join(&n), format!("{kind}/{n}"));
-        if let Err(e) = put.put(&file, &object) {
+    let queue = dir.join("queue").join(kind);
+    for n in names(fs, &queue)? {
+        let object = format!("{kind}/{n}");
+        if let Err(e) = put.put_kind(HOURLY_CHAIN, &queue.join(&n), &object) {
             out.failed = Some(e);
             return Ok(out);
         }
-        fs.create_dir(&sent).map_err(io(&sent))?;
-        fs.rename(&file, &sent.join(&n)).map_err(io(&sent))?;
-        fs.sync_dir(&sent).map_err(io(&sent))?;
-        if let Some((_, to)) = revlog::parse_run_name(&n).filter(|_| kind == REVLOG) {
+        sent(fs, dir, kind, &n)?;
+        if let Some((_, to)) = revlog::parse_run_name(&n) {
             write_durably(fs, &dir.join("shipped"), to.to_string().as_bytes())?;
         }
         out.uploaded.push(object);
     }
     Ok(out)
+}
+
+fn sent(fs: &dyn Fs, dir: &Path, kind: &str, name: &str) -> Result<(), String> {
+    let to = dir.join("sent").join(kind);
+    fs.create_dir(&to).map_err(io(&to))?;
+    fs.rename(&dir.join("queue").join(kind).join(name), &to.join(name))
+        .map_err(io(&to))?;
+    fs.sync_dir(&to).map_err(io(&to))
+}
+
+const DAY_MS: u64 = 86_400_000;
+
+/// Each snapshot goes up straight after its sum, and neither leaves `queue/` until both have, so
+/// a retry renews the sum's age at the destination too. The first snapshot of a UTC day is also
+/// set apart under `daily` and replaces `latest`.
+fn drain_snapshots(fs: &dyn Fs, dir: &Path, put: &dyn Put) -> Result<Drained, String> {
+    let queue = |kind: &str| dir.join("queue").join(kind);
+    let snapshots = names(fs, &queue(SNAPSHOT))?;
+    // Listed after the snapshots: a sum is staged before its snapshot, so this holds each one's.
+    let sums = names(fs, &queue(SUM))?;
+    let mut all: Vec<&String> = snapshots.iter().chain(&sums).collect();
+    all.sort();
+    all.dedup();
+    let mut out = Drained::default();
+    for n in all {
+        let (has_snapshot, has_sum) = (snapshots.contains(n), sums.contains(n));
+        let snapshot = queue(SNAPSHOT).join(n);
+        let sum = if has_sum {
+            queue(SUM).join(n)
+        } else {
+            dir.join("sent").join(SUM).join(n)
+        };
+        let day = if has_snapshot {
+            let taken = mtime_ms(fs, &snapshot)
+                .ok_or_else(|| format!("{}: no modification time", snapshot.display()))?;
+            let last = read_u64(fs, &dir.join("daily"))?;
+            Some(taken / DAY_MS).filter(|d| last != Some(*d))
+        } else {
+            None
+        };
+        let uploads = || -> Result<(), String> {
+            let sum_name = format!("{SUM}/{n}");
+            put.put_kind(HOURLY_CHAIN, &sum, &sum_name)?;
+            if !has_snapshot {
+                return Ok(());
+            }
+            let name = format!("{SNAPSHOT}/{n}");
+            put.put_kind(HOURLY, &snapshot, &name)?;
+            if day.is_some() {
+                put.put_kind(DAILY_CHAIN, &sum, &sum_name)?;
+                put.put_kind(DAILY, &snapshot, &name)?;
+                put_latest(fs, dir, &snapshot, &sum, put)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = uploads() {
+            out.failed = Some(e);
+            return Ok(out);
+        }
+        if let Some(day) = day {
+            write_durably(fs, &dir.join("daily"), day.to_string().as_bytes())?;
+        }
+        if has_sum {
+            sent(fs, dir, SUM, n)?;
+            out.uploaded.push(format!("{SUM}/{n}"));
+        }
+        if has_snapshot {
+            sent(fs, dir, SNAPSHOT, n)?;
+            out.uploaded.push(format!("{SNAPSHOT}/{n}"));
+        }
+    }
+    Ok(out)
+}
+
+/// The latest snapshot's sum travels inside it: a sum of its own would be a second object
+/// overwritten.
+fn put_latest(
+    fs: &dyn Fs,
+    dir: &Path,
+    snapshot: &Path,
+    sum: &Path,
+    put: &dyn Put,
+) -> Result<(), String> {
+    let framed = dir.join("latest.partial");
+    let sum = fs.read(sum).map_err(io(sum))?;
+    let header = format!("{LATEST_MAGIC}{}\n", String::from_utf8_lossy(&sum).trim());
+    fs.write(&framed, header.as_bytes()).map_err(io(&framed))?;
+    let mut appended = Ok(());
+    fs.read_chunks(snapshot, &mut |chunk| {
+        if appended.is_ok() {
+            appended = fs.append(&framed, chunk);
+        }
+    })
+    .map_err(io(snapshot))?;
+    appended.map_err(io(&framed))?;
+    put.put_kind(LATEST, &framed, SNAPSHOT)?;
+    fs.remove(&framed).map_err(io(&framed))
 }
 
 #[cfg(test)]
@@ -743,5 +836,61 @@ mod tests {
             std::fs::write(dir.join(n), "x").unwrap();
         }
         assert_eq!(names(&RealFs, dir).unwrap(), vec!["7".to_string()]);
+    }
+
+    /// Records each upload, and refuses the first one of `refuse`.
+    #[derive(Default)]
+    struct Recorded {
+        refuse: Mutex<Option<String>>,
+        keys: Mutex<Vec<String>>,
+    }
+
+    impl Put for Recorded {
+        fn put(&self, _: &Path, key: &str) -> Result<(), String> {
+            if held(&self.refuse).as_deref() == Some(key) {
+                *held(&self.refuse) = None;
+                return Err("refused".into());
+            }
+            held(&self.keys).push(key.to_string());
+            Ok(())
+        }
+    }
+
+    #[test_id(tw8c3mz)]
+    #[test]
+    fn a_refused_snapshot_takes_its_sum_up_again_and_only_a_days_first_is_set_apart() {
+        let clock = runtime::ports::VirtualClock::new(DAY_MS);
+        let fs = runtime::ports::SimFs::new(1, Default::default(), Arc::new(clock.clone()));
+        let dir = Path::new("ship");
+        let queue = |name: &str| {
+            for kind in [SUM, SNAPSHOT] {
+                write_durably(fs.as_ref(), &dir.join("queue").join(kind).join(name), b"x").unwrap();
+            }
+        };
+        let put = Recorded::default();
+        let keys = || std::mem::take(&mut *held(&put.keys));
+        queue("1");
+        *held(&put.refuse) = Some("hourly/snapshot/1".into());
+        let first = drain_kind(fs.as_ref(), dir, SNAPSHOT, &put).unwrap();
+        assert_eq!((first.uploaded.len(), first.failed.is_some()), (0, true));
+        assert_eq!(keys(), ["hourly-chain/sum/1"]);
+        drain_kind(fs.as_ref(), dir, SNAPSHOT, &put).unwrap();
+        assert_eq!(
+            keys(),
+            [
+                "hourly-chain/sum/1",
+                "hourly/snapshot/1",
+                "daily-chain/sum/1",
+                "daily/snapshot/1",
+                "latest/snapshot",
+            ]
+        );
+        queue("2");
+        drain_kind(fs.as_ref(), dir, SNAPSHOT, &put).unwrap();
+        assert_eq!(keys(), ["hourly-chain/sum/2", "hourly/snapshot/2"]);
+        clock.advance(DAY_MS);
+        queue("3");
+        drain_kind(fs.as_ref(), dir, SNAPSHOT, &put).unwrap();
+        assert!(keys().contains(&"daily/snapshot/3".to_string()));
     }
 }

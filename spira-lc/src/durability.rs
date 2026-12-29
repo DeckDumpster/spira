@@ -779,7 +779,7 @@ pub(crate) mod tests {
             (code, said.as_str()),
             (0, "admin-ship-drain: 3 object(s) uploaded")
         );
-        assert!(off.join("revlog").is_dir());
+        assert!(off.join("hourly-chain").join(REVLOG).is_dir());
         assert_eq!(
             sh.tick().unwrap().shipped_through,
             1,
