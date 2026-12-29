@@ -351,9 +351,9 @@ The sandbox is used only when the unit tier is the whole selection and the runne
 for it. A test that needs a container backend carries `#[ignore = "needs nested containers"]` and nothing
 else: no other runner counts it as a pass, and no list names it. `#[test_id]` lists it under a
 `needs_nested_containers` module, which is how a run recognises it, and refuses a near-miss reason at compile
-time. A run whose `--tests` names one is run again by the container, whatever the runner setting (the round
-passes `--nested-containers <names>` and starts there), takes every crate that holds the names, and starts the
-container with nested containers. There the tests run one at a time, outside the test sandbox, with
+time. A run whose `--tests` names one, and would otherwise be green, is run again with
+`--nested-containers <names>` (the round passes it and starts there): in a container with nested containers,
+whatever the runner setting. There the tests run one at a time, outside the test sandbox, with
 `SPIRA_VM_CONTAINER_TEST` set, a vfs inner podman and the metrics images pulled; if that setup fails the run
 is `reason=nested-containers`. Every other run leaves them out and names those its selection skipped in a
 `NOT RUN` line and as `not_run=<names>` on the verdict line. In the container

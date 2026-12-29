@@ -403,39 +403,18 @@ pub fn unit_target(owned: Option<PathBuf>, root: &str, volume: &str) -> Option<P
     owned.or_else(|| (!root.is_empty()).then(|| target_dir(Path::new(root), volume)))
 }
 
-/// The named tests that are listed as needing the container; a run naming any of them runs
-/// there. A filter matches a listed name as cargo's filter would: by substring.
-pub fn needing_container<'a>(filters: &'a [String], listed: &[String]) -> Vec<&'a str> {
-    filters
-        .iter()
-        .map(String::as_str)
-        .filter(|f| {
-            listed
-                .iter()
-                .any(|l| l.contains(f) || f.contains(l.as_str()))
-        })
-        .collect()
-}
-
-/// Where one unit run goes. `because` names the listed tests that sent a filtered run to the
-/// container; it is empty when the run is simply not a sandbox run.
+/// Where one unit run goes. `because` names the marked tests that sent the run to the container;
+/// it is empty when the run is simply not a sandbox run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Sandbox,
     Container { because: String },
 }
 
-/// A filtered run that names a listed test goes to a container that can run containers of its
-/// own, whatever the runner setting.
-pub fn route(
-    tests: Option<&[String]>,
-    unit_only: bool,
-    runner: Runner,
-    listed: &[String],
-) -> Route {
-    let because = tests
-        .map(|t| needing_container(t, listed).join(","))
-        .unwrap_or_default();
+/// A run for marked tests goes to a container that can run containers of its own, whatever the
+/// runner setting and whatever the filters that selected them.
+pub fn route(unit_only: bool, runner: Runner, nested: &[String]) -> Route {
+    let because = nested.join(",");
     if !because.is_empty() || !unit_only || runner != Runner::Sandbox {
         return Route::Container { because };
     }
@@ -918,49 +897,32 @@ mod tests {
 
     #[test_id(tmrt8av)]
     #[test]
-    fn an_unfiltered_unit_only_sandbox_run_is_sandboxed() {
-        let listed = names(&["a_run_pushes"]);
-        assert_eq!(route(None, true, Runner::Sandbox, &listed), Route::Sandbox);
+    fn a_unit_only_sandbox_run_with_no_marked_test_is_sandboxed() {
+        assert_eq!(route(true, Runner::Sandbox, &[]), Route::Sandbox);
     }
 
     #[test_id(tnuw5b6)]
     #[test]
-    fn a_filtered_run_naming_a_listed_test_goes_to_the_container() {
-        let t = names(&["a_run_pushes"]);
+    fn a_run_for_marked_tests_goes_to_the_container() {
         assert_eq!(
-            route(Some(&t), true, Runner::Sandbox, &t),
+            route(true, Runner::Sandbox, &names(&["one", "two"])),
             Route::Container {
-                because: "a_run_pushes".into()
+                because: "one,two".into()
             }
-        );
-    }
-
-    #[test_id(tjv88qk)]
-    #[test]
-    fn a_filtered_run_naming_no_listed_test_is_sandboxed() {
-        let t = names(&["other"]);
-        assert_eq!(
-            route(Some(&t), true, Runner::Sandbox, &names(&["a_run_pushes"])),
-            Route::Sandbox
         );
     }
 
     #[test_id(ttk8fjn)]
     #[test]
     fn the_container_runner_and_a_run_of_other_suites_go_to_the_container() {
-        let listed = names(&["a_run_pushes"]);
-        assert_eq!(
-            route(None, true, Runner::Container, &listed),
-            Route::Container {
-                because: String::new()
-            }
-        );
-        assert_eq!(
-            route(None, false, Runner::Sandbox, &listed),
-            Route::Container {
-                because: String::new()
-            }
-        );
+        for (unit_only, runner) in [(true, Runner::Container), (false, Runner::Sandbox)] {
+            assert_eq!(
+                route(unit_only, runner, &[]),
+                Route::Container {
+                    because: String::new()
+                }
+            );
+        }
     }
 
     fn profile() -> Profile {

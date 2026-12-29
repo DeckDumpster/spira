@@ -702,12 +702,19 @@ pub fn pick(
 ) -> Result<Picked, String> {
     let affected = gate::compose::select_crates(diff, meta, tree, transitive)?;
     let crates = match tests {
-        Some(names) => holding(
-            tree,
-            &gate::compose::parse_metadata(meta)?,
-            &affected,
-            names,
-        ),
+        Some(names) => {
+            let members = gate::compose::parse_metadata(meta)?;
+            // A name none of them holds may be another crate's: take every crate that holds one.
+            let elsewhere = !affected.is_empty()
+                && names.iter().any(|n| {
+                    holding(tree, &members, &affected, std::slice::from_ref(n)).is_empty()
+                });
+            let among: Vec<String> = match elsewhere {
+                true => members.iter().map(|m| m.name.clone()).collect(),
+                false => affected.clone(),
+            };
+            holding(tree, &members, &among, names)
+        }
         None => affected.clone(),
     };
     Ok(Picked { affected, crates })
@@ -969,6 +976,37 @@ mod tests {
         let names = |transitive| pick(diff, &meta, tree, None, transitive).unwrap().crates;
         assert_eq!(names(false), vec!["leaf", "mid"]);
         assert_eq!(names(true), vec!["leaf", "mid", "top"]);
+    }
+
+    #[test_id(tq4nm7c)]
+    #[test]
+    fn a_named_test_no_affected_crate_holds_takes_the_crate_that_does() {
+        let pkg = |n: &str| {
+            format!(
+                r#"{{"id":"path+file:///w/{n}#0.1.0","name":"{n}","manifest_path":"/w/{n}/Cargo.toml","dependencies":[],"targets":[]}}"#
+            )
+        };
+        let meta = format!(
+            r#"{{"workspace_root":"/w","workspace_members":["path+file:///w/near#0.1.0","path+file:///w/far#0.1.0"],"packages":[{},{}]}}"#,
+            pkg("near"),
+            pkg("far")
+        );
+        let diff = b":100644 100644 aaa bbb M\0near/src/lib.rs\0";
+        let root = testkit::TempDir::new("unit-pick-elsewhere");
+        for (krate, body) in [("near", "fn here() {}"), ("far", "fn yonder() {}")] {
+            let src = root.join(krate).join("src");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("lib.rs"), body).unwrap();
+        }
+        let crates = |t: &[&str]| {
+            let t: Vec<String> = t.iter().map(|s| s.to_string()).collect();
+            pick(diff, &meta, &root.path().to_path_buf(), Some(&t), true)
+                .unwrap()
+                .crates
+        };
+        assert_eq!(crates(&["here"]), ["near"]);
+        assert_eq!(crates(&["here", "yonder"]), ["far", "near"]);
+        assert!(crates(&["nowhere"]).is_empty());
     }
 
     #[test_id(t7va1xb)]

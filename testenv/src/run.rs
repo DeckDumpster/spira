@@ -1409,7 +1409,7 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
 
 /// The marked tests a first run left out because `--tests` named them: they run again where they can.
 fn left_out_by_name(args: &RunArgs, fin: &Finish) -> Option<Vec<String>> {
-    if args.tests.is_none() || !args.nested_containers.is_empty() {
+    if args.tests.is_none() || !args.nested_containers.is_empty() || fin.rc != 0 {
         return None;
     }
     let named = fin.named.as_deref()?.not_run.as_deref()?;
@@ -1881,10 +1881,7 @@ fn run_recorded(
         };
         // A test needing a container backend runs when named, whatever the diff touches.
         let listed = args.nested_containers.clone();
-        let names_listed = args
-            .tests
-            .as_deref()
-            .is_some_and(|t| !crate::sandbox::needing_container(t, &listed).is_empty());
+        let names_listed = !listed.is_empty();
         let picked = match (&picked, &args.crates, args.tests.as_deref()) {
             (Ok(p), None, Some(tests)) if p.affected.is_empty() || names_listed => {
                 let held = crate::unit::write_holding(&wt.path, tests);
@@ -2035,12 +2032,10 @@ fn run_recorded(
     };
     // sp-7p5la8: decided before the key, which names the runner.
     let unit_only = selected.len() == 1 && crate::unit::selected(&selected);
-    let listed = args.nested_containers.clone();
     let route = crate::sandbox::route(
-        args.tests.as_deref(),
         unit_only,
         args.runner.unwrap_or(s.unit_runner),
-        &listed,
+        &args.nested_containers,
     );
     let (runs_sandboxed, to_container) = match route {
         crate::sandbox::Route::Sandbox => (true, String::new()),
@@ -3236,6 +3231,18 @@ fn run_recorded(
         ));
         return Finish::fault(2, "exec-lost", ran);
     }
+    let not_run = match report_left_out(
+        deps,
+        args,
+        &fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
+            .unwrap_or_default(),
+        rec,
+    ) {
+        Ok(n) => n,
+        Err(fault) => return fault,
+    };
+    // A marked test `--tests` named was left out: nothing is concluded here, nor cached.
+    let run_again = args.tests.is_some() && args.nested_containers.is_empty() && not_run.is_some();
     if let Some(t) = &args.tests {
         let out = fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
             .unwrap_or_default();
@@ -3254,6 +3261,7 @@ fn run_recorded(
             .filter(|f| !crate::unit::denied(&out, f, &denied_tests))
             .collect();
         if !unmatched.is_empty()
+            && !run_again
             && records
                 .get(crate::unit::SCRIPT)
                 .is_some_and(|r| r.status == Status::Ok)
@@ -3265,16 +3273,6 @@ fn run_recorded(
             return Finish::fault(2, "tests-matched-none", ran);
         }
     }
-    let not_run = match report_left_out(
-        deps,
-        args,
-        &fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
-            .unwrap_or_default(),
-        rec,
-    ) {
-        Ok(n) => n,
-        Err(fault) => return fault,
-    };
     let qreds = outcome.quarantined_reds();
     if !qreds.is_empty() {
         deps.log(&format!(
@@ -3354,6 +3352,12 @@ fn run_recorded(
             session: None,
             named: Named::boxed(first_red_case(&results, &reds), not_run.clone()),
             timing: None,
+        };
+    }
+    if run_again {
+        return Finish {
+            named: Named::boxed(None, not_run),
+            ..Finish::green(ran)
         };
     }
     if verdict_ttl > 0 {
@@ -3799,7 +3803,8 @@ fn run_sandboxed(
             .map(String::as_str)
             .filter(|f| !names.iter().any(|n| n.contains(f)))
             .collect();
-        if !unmatched.is_empty() && status == Status::Ok {
+        // A named marked test left out here is run again where it can.
+        if !unmatched.is_empty() && status == Status::Ok && not_run.is_none() {
             deps.log(&format!(
                 "unit-tests: no test matched {} — no verdict",
                 unmatched.join(",")

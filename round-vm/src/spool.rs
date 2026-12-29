@@ -1181,7 +1181,7 @@ mod tests {
             );
             let args = fs::read_to_string(d.path().join("home/testenv.args")).unwrap();
             assert!(
-                args.starts_with("--runner container --suites unit-tests --tests first_one HEAD "),
+                args.starts_with("--runner container --suites unit-tests --nested-containers first_one --tests first_one HEAD "),
                 "{args}"
             );
             assert_eq!(rc, expected, "testenv {testenv_rc}");

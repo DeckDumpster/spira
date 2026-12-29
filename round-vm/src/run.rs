@@ -780,7 +780,7 @@ container_run() {
     shift 2
     rm -rf "$res"
     # No cached verdict: a rerun of this tree runs them again.
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" "$tenv" --runner container --suites unit-tests --tests "$names" "$@" || rc=$?
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" "$tenv" --runner container --suites unit-tests --nested-containers "$names" --tests "$names" "$@" || rc=$?
     cat "$res"/*/unit-tests.sh.out 2>/dev/null
     case "$rc" in 0 | 1) return "$rc" ;; *) return 3 ;; esac
 }
@@ -7073,7 +7073,7 @@ mod tests {
             assert_eq!(code, Some(0), "{said}");
             assert_eq!(
                 asked.trim(),
-                "--runner container --suites unit-tests --tests first_one,second_one round"
+                "--runner container --suites unit-tests --nested-containers first_one,second_one --tests first_one,second_one round"
             );
             assert!(said.contains("rc=0") && !said.contains("RED"), "{said}");
             let (_, said, _) = container_step(only, 1, 0);

@@ -3875,7 +3875,24 @@ fn container_unit_run(
     (rc, output): (i32, &str),
     kept: &Path,
 ) -> Vec<String> {
-    let (kept, output) = (kept.to_path_buf(), output.to_string());
+    let output = output.to_string();
+    let answer = move |_: &str| (rc, output.clone());
+    container_unit_run_answering(suites, flags, keys, deny, shell_only, prepare, answer, kept)
+}
+
+/// [`container_unit_run`] whose unit script answers from the run it was left (`unit-tests.run`).
+#[allow(clippy::too_many_arguments)]
+fn container_unit_run_answering(
+    suites: &str,
+    flags: &[&str],
+    keys: &[(&str, &str)],
+    deny: Option<&str>,
+    shell_only: &str,
+    prepare: &dyn Fn(&Path),
+    answer: impl Fn(&str) -> (i32, String) + Clone + Send + Sync + 'static,
+    kept: &Path,
+) -> Vec<String> {
+    let kept = kept.to_path_buf();
     let setup = move |rt: &crate::fixture::fake::FakeRuntime, root: &Path| {
         prepare(root);
         let calls = kept.join("testenv-calls");
@@ -3888,7 +3905,7 @@ fn container_unit_run(
             writeln!(f, "{}", args.join(" ")).unwrap();
         }));
         rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
-        let (root, kept, output) = (root.to_path_buf(), kept.clone(), output.clone());
+        let (root, kept, answer) = (root.to_path_buf(), kept.clone(), answer.clone());
         rt.on(
             |r| {
                 r.argv
@@ -3906,10 +3923,9 @@ fn container_unit_run(
                         fs::copy(&f, kept.join(f.file_name().unwrap())).unwrap();
                     }
                 }
-                crate::runtime::ExecOutcome {
-                    rc,
-                    output: output.clone(),
-                }
+                let run = fs::read_to_string(kept.join("unit-tests.run")).unwrap_or_default();
+                let (rc, output) = answer(&run);
+                crate::runtime::ExecOutcome { rc, output }
             },
         );
     };
@@ -3961,6 +3977,28 @@ fn fixture_start(kept: &Path) -> String {
         .find(|l| l.starts_with("up "))
         .unwrap()
         .to_string()
+}
+
+#[test_id(tv8kd3r)]
+#[test]
+fn a_sandboxed_filtered_run_that_left_a_named_marked_test_out_runs_it_in_a_container() {
+    let name = "needs_a_backend";
+    let stub = format!(
+        "echo '        SKIP [         ] (───) a::it m::{name}::needs_nested_containers::t000000'"
+    );
+    let held = |_: &Path, root: &Path| {
+        admission_wait::git(
+            &root.join("repo"),
+            &format!("git checkout -q topic && echo '// {name}' > c/src/lib.rs && git commit -qam held && git checkout -q main"),
+        )
+    };
+    let (lines, _) = sandboxed_unit_run_seeded(&["--tests", name], &[], &stub, &held, &|_| {});
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("runner=container with nested containers for this run")),
+        "{lines:#?}"
+    );
 }
 
 #[test_id(tt1f4yc)]
@@ -4654,31 +4692,37 @@ fn a_unit_runs_clean_report_is_pushed_under_mode_unit_tests_and_its_copy_removed
 
 #[test_id(tmn7x2k)]
 #[test]
-fn a_marked_test_a_filtered_run_left_out_is_run_again_where_it_can_run() {
-    let args = |tests: Option<&[&str]>, nested: &[&str]| {
-        let mut a = match crate::cli::parse(&["b".to_string()]).unwrap() {
-            crate::cli::Invocation::Run(a) => *a,
-            other => panic!("{other:?}"),
-        };
-        a.tests = tests.map(|t| t.iter().map(|s| s.to_string()).collect());
-        a.nested_containers = nested.iter().map(|s| s.to_string()).collect();
-        a
-    };
-    let left = Finish {
-        named: Named::boxed(None, Some("one,two".into())),
-        ..Finish::green(1)
-    };
-    assert_eq!(
-        left_out_by_name(&args(Some(&["one"]), &[]), &left),
-        Some(vec!["one".to_string(), "two".to_string()])
+fn a_named_marked_test_is_run_again_in_a_container_that_can_run_it() {
+    let name = "needs_a_backend";
+    let kept = testkit::TempDir::new("testenv-container-again");
+    let id = format!("a::it m::{name}::needs_nested_containers::t000000");
+    let skip = format!("        SKIP [         ] (───) {id}\n     Summary [   0.010s] 0 tests run: 0 passed, 1 skipped\n");
+    let pass = format!("        PASS [   0.010s] (1/1) {id}\n     Summary [   0.010s] 1 test run: 1 passed, 0 skipped\n");
+    let lines = container_unit_run_answering(
+        "unit-tests.sh",
+        &["--tests", name],
+        &[],
+        None,
+        name,
+        &|_| {},
+        move |run| {
+            let nested = run.contains("--run-ignored all");
+            (0, if nested { pass.clone() } else { skip.clone() })
+        },
+        kept.path(),
     );
-    assert_eq!(left_out_by_name(&args(None, &[]), &left), None);
-    assert_eq!(
-        left_out_by_name(&args(Some(&["one"]), &["one"]), &left),
-        None
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(&format!("--tests {name} ran 1 test(s)"))),
+        "{lines:#?}"
     );
-    assert_eq!(
-        left_out_by_name(&args(Some(&["one"]), &[]), &Finish::green(1)),
-        None
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT GREEN"),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("already passed")),
+        "{lines:#?}"
     );
 }
