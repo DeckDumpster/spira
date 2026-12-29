@@ -1,7 +1,7 @@
 //! REFLECT JUDGE: a plan with nothing claimable and nothing working, whose open beads are not
 //! parked, is judged by a model leg once per distinct stuck set.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Request, Values};
 use serde::{Deserialize, Serialize};
@@ -78,8 +78,8 @@ fn clock_change_ms(config: &Config, now_s: i64, facts: &Facts) -> Option<u64> {
     deferred.into_iter().chain(parked).min()
 }
 
-fn ends_stopped<'a>(beads: &HashMap<&'a str, &'a Value>, mut id: &'a str) -> bool {
-    let mut seen = HashSet::new();
+fn ends_stopped<'a>(beads: &BTreeMap<&'a str, &'a Value>, mut id: &'a str) -> bool {
+    let mut seen = BTreeSet::new();
     // A blocker cycle reaches no stop.
     while seen.insert(id) {
         let Some(bead) = beads.get(id) else { break };
@@ -93,10 +93,10 @@ fn ends_stopped<'a>(beads: &HashMap<&'a str, &'a Value>, mut id: &'a str) -> boo
 }
 
 /// The beads the claim view calls `stopped`, and those `blocked` through a chain ending at one.
-fn held_by_a_stop(claimable: &str) -> Result<HashSet<String>, String> {
+fn held_by_a_stop(claimable: &str) -> Result<BTreeSet<String>, String> {
     let view: Value = serde_json::from_str(claimable.trim())
         .map_err(|e| format!("claimable: not JSON: {e}"))?;
-    let beads: HashMap<&str, &Value> = view["beads"]
+    let beads: BTreeMap<&str, &Value> = view["beads"]
         .as_array()
         .into_iter()
         .flatten()
