@@ -117,6 +117,8 @@ Illegal: any leg event whose `round_key` is not the carried round's is refused n
 | `batcher.local.pause` | store | 5 s | repo + lane | — (`pace.rs:248`) |
 | `batcher.local.pause_ask` | store | 15 s | `<repo>:pause:<since>` | open duplicate ask (`mail`) |
 
+An image is built from the commit the refusal names. When the image of more than one member's changes fails, nothing is sent back: the members are cut one at a time in rank order, each until it has landed or gone back.
+
 Metrics (`tsd-write --family batch-round`, `io.rs:2104-2118`) become in-process `spira-otel` pushes, not an effect.
 
 ## Silence

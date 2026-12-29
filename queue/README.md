@@ -187,7 +187,8 @@ A round is opened on a worktree that already holds its members merged, in order,
 `round open` checks each member and prints one `refused=<id> kind=<kind> why=<text>` line for each it will
 not take. The kinds name the reason: the bead has no row, is in the wrong state, is held, sits at a tip that
 was ejected red, is blocked by another bead, moved its tip since it was certified, is already in another
-round, lacks the test image its tip needs, or is `SUBMITTED` and changes a path its gate owns (kind
+round, needs a test image nothing holds (asked of the round's assembled head, so of its members together; the
+line then also carries `image=<tag> rev=<head> of=<ids>`), or is `SUBMITTED` and changes a path its gate owns (kind
 `gate-unjudged`; the exit is its gate passing at that tip, which the landing pass queues). `round stage` prints the same
 line for that kind. A path is owned when it is registered with `spira-config repo own` or named by an `own` line of the
 landing ref's `gate.steps`; a `CERTIFIED` member is admitted as before, and when what is owned or the diff cannot be
