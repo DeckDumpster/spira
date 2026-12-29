@@ -126,7 +126,7 @@ pub fn gate(root: &Path, land: &str, release: &str) -> Result<(), String> {
         .filter(|o| o.status.success());
     let paths = refusal(
         out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()),
-        &DECLARED,
+        DECLARED,
         release,
     );
     let keys = ::gate::fixture::drops_keys(root, land).and_then(|drops| match drops {
