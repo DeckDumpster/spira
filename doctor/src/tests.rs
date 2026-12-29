@@ -1130,7 +1130,7 @@ fn sccache_missing_fails_and_names_the_install_command() {
 #[test_id(tfkudgn)]
 #[test]
 fn sccache_missing_only_warns_off_an_operated_box() {
-    // deps.toml's own waiver: a testenv fixture container sets SPIRA_BUILD_CACHE=off and
+    // A testenv fixture container sets SPIRA_BUILD_CACHE=off and
     // carries no sccache at all, on purpose — SPIRA_OPERATED=0 is how check_operator_channel
     // already tells a fixture from a real box, and this check uses the same gate.
     let f = Fake::default();
@@ -2856,7 +2856,7 @@ fn the_real_world_scans_home_bin_against_the_releases_directory_and_the_env() {
     assert!(crate::real::dangling_in(&home, &releases).is_err());
 }
 
-/// A release tree with no `spira/deps.toml`: the answers come from its manifests, the installed
+/// A release tree with no list of dependencies: the answers come from its manifests, the installed
 /// env's `bin/` and the flake.
 #[test_id(t2ipm8y)]
 #[test]

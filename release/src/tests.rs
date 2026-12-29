@@ -5909,7 +5909,7 @@ fn stub(path: &Path, body: &str) {
     testkit::write_exe(path, body);
 }
 
-/// Verifies release A, carrying `files` and no `spira/deps.toml`, with `nix`, over an installed
+/// Verifies release A, carrying `files` and no list of dependencies, with `nix`, over an installed
 /// env that no flake of it built. Asserts that verify left that env alone, and returns its
 /// `deps:` problems.
 fn verify_a_release_carrying(files: &[&str], nix: FakeNix, pre_activate: bool) -> Vec<String> {
@@ -11197,11 +11197,9 @@ fn activation_replaces_a_programs_value_of_another_type_with_the_new_default() {
 // ---------------------------------------------------------------- import
 
 const TARBALL_TOP: &str = "spira-20260101T000000Z";
-const COMPAT: &str = "[[compat]]\nname = \"tool\"\nalias = \"tool.sh\"\n";
 
-fn compat_git() -> FakeGit {
+fn tool_git() -> FakeGit {
     let extra = [
-        ("spira/deps.toml", COMPAT),
         (
             "Cargo.toml",
             "[workspace]\nmembers = [\"tool\", \"spira-lc\"]\n",
@@ -11240,8 +11238,8 @@ struct Program {
     shipped: Option<Vec<u8>>,
 }
 
-/// A tarball shaped like `spira/build-tarball.sh` output: the files [`compat_git`] archives at
-/// `commit`, `bin/` with its compat links, and a MANIFEST hashing `bin/` only.
+/// A tarball shaped like `spira/build-tarball.sh` output: the files [`tool_git`] archives at
+/// `commit`, `bin/`, and a MANIFEST hashing `bin/` only.
 struct FakeTarball {
     commit: String,
     bins: Vec<Program>,
@@ -11261,7 +11259,7 @@ impl FakeTarball {
                 program("tool", PUBLISHED.to_vec()),
                 program("spira-lc", lc_image()),
             ],
-            source: compat_git,
+            source: tool_git,
         }
     }
 
@@ -11273,9 +11271,6 @@ impl FakeTarball {
         for p in &self.bins {
             let hash = fsutil::sha256_bytes(&p.listed);
             m.push_str(&format!("bin/{} {hash}\n", p.name));
-            if p.name == "tool" {
-                m.push_str(&format!("bin/tool.sh {hash}\n"));
-            }
         }
         m
     }
@@ -11292,8 +11287,6 @@ impl Unpack for FakeTarball {
                 binary(&root.join("bin").join(p.name), body);
             }
         }
-        std::os::unix::fs::symlink("tool", root.join("bin/tool.sh")).unwrap();
-        std::os::unix::fs::symlink("../bin/tool", root.join("spira/tool.sh")).unwrap();
         file(&root.join("MANIFEST"), &self.manifest());
         Ok(())
     }
@@ -11338,7 +11331,7 @@ fn an_imported_tarball_is_a_read_only_cut_release_of_its_commit_and_nothing_else
     assert_eq!(got.sha, A);
     let dir = w.cfg.releases.join(A);
     assert!(fsutil::writable_paths(&dir).unwrap().is_empty());
-    for name in ["tool", "tool.sh"] {
+    for name in ["tool"] {
         assert_eq!(
             fs::read_to_string(dir.join("bin").join(name)).unwrap(),
             "#!/bin/sh\n# published\n"
@@ -11372,7 +11365,7 @@ fn an_imported_tarball_is_a_read_only_cut_release_of_its_commit_and_nothing_else
 #[test_id(tioonxq)]
 #[test]
 fn an_imported_release_has_the_manifest_entries_a_build_of_that_commit_with_those_binaries_has() {
-    let built = World::with_git(compat_git());
+    let built = World::with_git(tool_git());
     let tested = built._sb.p().join("tested");
     binary(&tested.join("tool"), PUBLISHED);
     binary(&tested.join("spira-lc"), &lc_image());
@@ -11385,7 +11378,7 @@ fn an_imported_release_has_the_manifest_entries_a_build_of_that_commit_with_thos
     let i = import_into(&imported.cfg, &FakeTarball::of(A)).unwrap();
 
     let entries = Manifest::load(&b.dir).unwrap().entries;
-    assert!(entries.contains_key("spira/tool.sh"), "{entries:?}");
+    assert!(entries.contains_key("bin/tool"), "{entries:?}");
     assert_eq!(Manifest::load(&i.dir).unwrap().entries, entries);
 }
 
@@ -11448,10 +11441,7 @@ fn an_import_refuses_every_program_that_differs_from_its_manifest_line() {
     let mut t = FakeTarball::of(A);
     t.bins[0].shipped = Some(b"#!/bin/sh\n# tampered\n".to_vec());
     let why = refused(&t);
-    assert!(
-        why.contains("bin/tool: sha256") && why.contains("bin/tool.sh: sha256"),
-        "{why}"
-    );
+    assert!(why.contains("bin/tool: sha256"), "{why}");
     assert!(why.contains("fetch the published tarball again"), "{why}");
 }
 
@@ -12128,9 +12118,9 @@ fn a_build_without_a_baseline_refuses_every_clash_as_the_candidates() {
 
 const GENERATED: &str = "spira/conf.d.keys.generated.sh";
 
-/// The commit `bound_tarball` was packed from: `compat_git` with a registry and its generator.
+/// The commit `bound_tarball` was packed from: `tool_git` with a registry and its generator.
 fn bound_git() -> FakeGit {
-    let mut git = compat_git();
+    let mut git = tool_git();
     for (path, body) in [
         ("spira/conf-gen.sh", "# generates\n"),
         ("spira/conf.d/KEY", "k\n"),
@@ -12337,30 +12327,10 @@ fn a_binding_is_refused_naming_the_path_when_the_commit_differs_from_the_tarball
             "AGENTS.md: symlink target differs",
         ),
         (
-            "a compat link with another target",
-            bound_git(),
-            packed(|r| {
-                fs::remove_file(r.join("spira/tool.sh")).unwrap();
-                std::os::unix::fs::symlink("../bin/other", r.join("spira/tool.sh")).unwrap();
-            }),
-            "spira/tool.sh: not what build-tarball.sh adds",
-        ),
-        (
             "a generated config file with other content",
             bound_git(),
             packed(|r| file(&r.join(GENERATED), "edited\n")),
             "spira/conf.d.keys.generated.sh: not what build-tarball.sh adds",
-        ),
-        (
-            "a commit that tracks the compat path with other content",
-            {
-                let mut g = bound_git();
-                g.extra
-                    .push(("spira/tool.sh".into(), "tracked\n".into(), false));
-                g
-            },
-            packed(|_| {}),
-            "spira/tool.sh: kind differs (tarball symlink, commit file)",
         ),
     ];
     for (what, git, tarball, said) in cases {
@@ -12375,11 +12345,8 @@ fn a_path_the_commit_tracks_is_compared_as_source_and_not_taken_for_an_addition(
     let w = imported();
     let mut git = bound_git();
     git.extra
-        .push(("spira/tool.sh".into(), "tracked\n".into(), false));
-    let tarball = packed(|r| {
-        fs::remove_file(r.join("spira/tool.sh")).unwrap();
-        file(&r.join("spira/tool.sh"), "tracked\n");
-    });
+        .push((GENERATED.into(), "tracked\n".into(), false));
+    let tarball = packed(|r| file(&r.join(GENERATED), "tracked\n"));
 
     bind_with(&w, crate::bind::create, &git, &tarball, A, A).unwrap();
 }

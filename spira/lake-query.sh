@@ -9,7 +9,7 @@
 #   lake-query.sh sql <query>                                                 any query over the tables
 #
 # Runs on the Spira machine with the reader's stored key, never in a builder session.
-# covers: spira/conf.sh spira/deps.toml
+# covers: spira/conf.sh
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$HERE/conf.sh"

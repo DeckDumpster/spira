@@ -29,7 +29,7 @@ must be installed first. `doctor` warns when a program in the environment's `bin
 else.
 
 **Programs the host supplies.** Only what `nix` cannot, besides Linux, its systemd user manager and `nix`.
-`spira-config deps provided host` prints the programs `deps.toml` marks this way.
+`flake.nix` names the tools; these are the ones it leaves to the host, and why.
 
 - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.
 - `claude`, the agent client: its vendor installs and updates it.
@@ -40,6 +40,7 @@ else.
   `podman`: the stack's units run it, and `doctor` fails without it. With `docker`, they run the Docker client
   instead (below).
 - For development, `bwrap` and `podman`.
+- To run `round-vm`'s real-daemon tests, a static `busybox`: the container they run is made of the host's own.
 
 Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
 `/nix/store` copy of `bwrap` or `podman` has no profile.
@@ -64,20 +65,6 @@ fails, naming it.
 
 **Programs only test fixtures use.** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a
 CGO build of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
-
-**How much each is needed.** `spira/deps.toml` lists every external program the harness invokes, each with
-a tier, a purpose and a version probe. The tier does not say who supplies it.
-
-| Tier | Meaning | Examples |
-|---|---|---|
-| `runtime` | The loop cannot run without it. `release verify` refuses a release when one does not resolve. | `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip`, `python3` |
-| `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude`, `podman` |
-| `operator` | Needed by the person at the cockpit. | `inotifywait`, `sccache` |
-| `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `bwrap`, `clang` |
-| `release` | The harness's own programs, expected in `<release>/bin`. | `spira-lc`, `queue`, `work` |
-
-`spira-config deps list [tier]` prints the list, and `spira-config deps absent <bin>` says whether one
-program is missing.
 
 `doctor` is the check that all of this is in order. It takes no arguments, prints one line per check tagged
 `ok`, `warn` or `FAIL`, and exits 0 when nothing is fatal, 1 on a fatal finding and 3 when it could not

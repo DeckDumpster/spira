@@ -49,14 +49,6 @@
 //!                                       this installation has loaded, or '?' when neither
 //!                                       the instance-qualified nor the plain form is known
 //!                                       to systemd; reads SPIRA_INSTANCE, SPIRA_SYSTEMCTL
-//!   spira-config deps list [tier]        `spira_deps_list` (wave 4.10, sp-wqj3o): deps.toml's
-//!                                       declared program names, optionally filtered
-//!   spira-config deps tier|purpose|absent <bin>
-//!                                       `spira_bin_tier`/`_purpose`/`_absent`: one declared
-//!                                       field, or its fallback for an undeclared name
-//!   spira-config deps require <bin>...  `spira_require`: exit 1 naming each bin not on PATH
-//!                                       and the PATH; the other `deps` verbs read
-//!                                       SPIRA_HOME/deps.toml, this one reads no list
 //!
 //! `validate`, `get` and `export` read `spira.toml` from: the file argument if given (`-` for
 //! stdin, named on purpose), else the search `locate::locate` makes — `$SPIRA_TOML` (exclusive:
@@ -620,96 +612,6 @@ fn cmd_unit(args: &[String]) -> ExitCode {
         spira_config::unit::resolve_unit(base, kind, &instance, &systemctl)
     );
     ExitCode::SUCCESS
-}
-
-/// `deps.toml`, resolved the same per-copy way every other `cmd_*` function here reads
-/// `SPIRA_HOME`: the caller's own fact, passed explicitly rather than assumed ambient.
-fn deps_path() -> PathBuf {
-    PathBuf::from(env::var("SPIRA_HOME").unwrap_or_default()).join("deps.toml")
-}
-
-fn cmd_require(bins: &[String]) -> ExitCode {
-    let bins: Vec<&str> = bins.iter().map(String::as_str).collect();
-    let path = env::var("PATH").unwrap_or_default();
-    let conf_file = env::var("SPIRA_TOML_FILE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "$SPIRA_TOML".to_string());
-    match spira_config::deps::require(&bins, &path, &conf_file) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(msg) => {
-            eprint!("{msg}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// `deps list|tier|purpose|absent|require ...` (sp-wqj3o, "wave 4.10") — `conf.sh`'s own
-/// `spira_deps_list`/`spira_bin_tier`/`spira_bin_purpose`/`spira_bin_absent`/`spira_require`,
-/// now reading `deps.toml` in-process ([`spira_config::deps`]) instead of a `python3
-/// tomllib` subshell `conf.sh` ran unconditionally at every source of itself.
-fn cmd_deps(args: &[String]) -> ExitCode {
-    // `require` reads no list.
-    if let Some(("require", bins @ [_, ..])) =
-        args.split_first().map(|(verb, rest)| (verb.as_str(), rest))
-    {
-        return cmd_require(bins);
-    }
-    let deps = spira_config::deps::load(&deps_path());
-    match args.first().map(String::as_str) {
-        Some("list") => {
-            for name in spira_config::deps::list(&deps, args.get(1).map(String::as_str)) {
-                println!("{name}");
-            }
-            ExitCode::SUCCESS
-        }
-        Some("tier") => match args.get(1) {
-            Some(bin) => {
-                println!("{}", spira_config::deps::tier_of(&deps, bin));
-                ExitCode::SUCCESS
-            }
-            None => {
-                eprintln!("usage: spira-config deps tier <bin>");
-                ExitCode::FAILURE
-            }
-        },
-        Some("purpose") => match args.get(1) {
-            Some(bin) => {
-                println!("{}", spira_config::deps::purpose_of(&deps, bin));
-                ExitCode::SUCCESS
-            }
-            None => {
-                eprintln!("usage: spira-config deps purpose <bin>");
-                ExitCode::FAILURE
-            }
-        },
-        Some("provided") => match args.get(1) {
-            Some(provider) => {
-                for name in spira_config::deps::provided_by(&deps, provider) {
-                    println!("{name}");
-                }
-                ExitCode::SUCCESS
-            }
-            None => {
-                eprintln!("usage: spira-config deps provided <provider>");
-                ExitCode::FAILURE
-            }
-        },
-        Some("absent") => match args.get(1) {
-            Some(bin) => {
-                println!("{}", spira_config::deps::absent_of(&deps, bin));
-                ExitCode::SUCCESS
-            }
-            None => {
-                eprintln!("usage: spira-config deps absent <bin>");
-                ExitCode::FAILURE
-            }
-        },
-        _ => {
-            eprintln!("usage: spira-config deps <list [tier]|tier <bin>|purpose <bin>|absent <bin>|require <bin>...>");
-            ExitCode::FAILURE
-        }
-    }
 }
 
 /// The repo registry in force for THIS process (sp-37rmg, "wave 4.11"; `Registry::from_env`
@@ -2231,7 +2133,6 @@ const VERBS: &[(&str, Verb)] = &[
     ("schema", |_| cmd_schema()),
     ("rune", |args| cmd_rune(&args[1..])),
     ("unit", |args| cmd_unit(&args[1..])),
-    ("deps", |args| cmd_deps(&args[1..])),
     ("local-pass", |args| cmd_local_pass(&args[1..])),
 ];
 
@@ -2270,7 +2171,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         None => {
             eprintln!(
                 "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
-                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|deps|repo|outside> ...\n\
+                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|repo|outside> ...\n\
                  \n\
                  \x20 init [--out F] [--answers F] [--<key> VALUE]...\n\
                  \x20 validate [file]\n\
@@ -2289,7 +2190,6 @@ fn dispatch(args: &[String]) -> ExitCode {
                  \x20 schema\n\
                  \x20 rune <names|get|roster|task|lane|partitions|taking|for-labels|model> ...\n\
                  \x20 unit <base> [service|timer]\n\
-                 \x20 deps <list [tier]|tier <bin>|purpose <bin>|absent <bin>|require <bin>...>\n\
                  \x20 repo <field|names|all|home-repo|root|land|land-queued|gate|format|base|\n\
                  \x20      name-at|same|containment-check> ..."
             );

@@ -46,8 +46,6 @@ activation, the readiness check and the watchtower call them; so does an operato
 dwarf is stopped and the bead is consistent, 1 when a step could not be done, 2 on a usage error or an
 unknown bead.
 
-Releases also install each program under the alias `world.sh`, `dwarves.sh` and `slay.sh`.
-
 **Config keys:** `SPIRA_RUNTIME_SOCKET`, `SPIRA_RUN`, `SPIRA_MAIL`, `SPIRA_PROD`,
 `SPIRA_SCOPED_STOP_REVIEW_SECS`, `SPIRA_SUBMITTED_LABEL`, `SPIRA_DB`, the two dwarf limits, and
 `SPIRA_DRAIN_TTL` (the `world drain` timeout in seconds when no flag gives a usable one).

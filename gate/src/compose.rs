@@ -1758,7 +1758,7 @@ mod tests {
                 Fences,
             ),
             (
-                &["systemd/spira-gate.service", "spira/deps.toml"],
+                &["systemd/spira-gate.service", "spira/doors.toml"],
                 Unit {
                     read_check: false,
                     touched: vec!["release".into()],
@@ -1911,7 +1911,7 @@ mod tests {
         assert_eq!(
             classify(
                 &Changed {
-                    path: "spira/deps.toml".into(),
+                    path: "spira/doors.toml".into(),
                     exec: false
                 },
                 &w

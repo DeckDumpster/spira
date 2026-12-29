@@ -397,48 +397,19 @@ export COCKPIT_CLIENT_IDLE_SECS \
 # NAME WHAT IS MISSING. A harness that dies with `bd: command not found` from a timer has
 # told the operator nothing: not which program, not what it is for, not where to get it.
 #
-# `spira_require` is cheap enough to call at the top of anything — it is a `command -v` —
-# and it is the only reason a fresh box gets a sentence instead of a shell error.
-#
-# WAVE 4.10 (sp-wqj3o): one-line shim onto `spira-config deps require`, which does the
-# `command -v` search and prints the same diagnostic itself, in-process. SPIRA_TOML_FILE is
-# passed on THIS ONE CALL'S OWN ENVIRONMENT, not by exporting it first
-# — same reasoning as every other `spira-config` call this file already makes.
+# `spira_require` is cheap enough to call at the top of anything.
 # --------------------------------------------------------------------------------------
 spira_require() {        # spira_require <bin> [<bin>...] -> 0, or 1 having named each one
-    SPIRA_TOML_FILE="$SPIRA_TOML_FILE" spira-config deps require "$@"
-}
-
-# --------------------------------------------------------------------------------------
-# THE DEPENDENCY MANIFEST — four functions, now one-line shims onto `spira-config deps`
-# (wave4-decomposition.md row C7; bead sp-wqj3o, "wave 4.10: small conf.sh families").
-#
-#   spira_bin_purpose <bin>   what it is for
-#   spira_bin_tier    <bin>   runtime | optional | dev | operator
-#   spira_bin_absent  <bin>   what actually happens on a box without it
-#   spira_deps_list [tier]    emit all known program names, optionally filtered
-#
-# RETIRED RATHER THAN PORTED: the `python3 -c 'import tomllib'` subshell that used to parse
-# deps.toml into `_spira_dep_*` shell variables at EVERY source of this file, guarded by
-# `command -v python3` — a box without python3 silently lost this whole family. `spira-
-# config deps` (`spira-config/src/deps.rs`) parses deps.toml itself (the `toml` crate,
-# already a dependency of this binary) and reads it lazily, only when one of these four is
-# actually called, so nothing here depends on python3 at all now.
-# --------------------------------------------------------------------------------------
-spira_deps_list() {      # spira_deps_list [tier] -> every declared program, optionally filtered
-    SPIRA_HOME="$SPIRA_HOME" spira-config deps list "$@"
-}
-
-spira_bin_tier() {        # spira_bin_tier <bin> -> its deps.toml tier, or 'optional'
-    SPIRA_HOME="$SPIRA_HOME" spira-config deps tier "$1"
-}
-
-spira_bin_purpose() {     # spira_bin_purpose <bin> -> its deps.toml purpose, or the fallback sentence
-    SPIRA_HOME="$SPIRA_HOME" spira-config deps purpose "$1"
-}
-
-spira_bin_absent() {      # spira_bin_absent <bin> -> what happens on a box without it, or empty
-    SPIRA_HOME="$SPIRA_HOME" spira-config deps absent "$1"
+    local _bin _missing=0
+    for _bin in "$@"; do
+        command -v "$_bin" >/dev/null 2>&1 && continue
+        printf 'spira: required program not found on PATH: %s\n' "$_bin" >&2
+        _missing=1
+    done
+    [ "$_missing" = 0 ] && return 0
+    printf 'spira: PATH is %s\n' "$PATH" >&2
+    printf 'spira: if it is installed elsewhere, set SPIRA_PATH in %s\n' "${SPIRA_TOML_FILE:-\$SPIRA_TOML}" >&2
+    return 1
 }
 
 # spira_unit <base> [service|timer] -> the unit name for this installation.

@@ -39,7 +39,6 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `schema` | Prints a JSON Schema of the document. |
 | `rune names\|get\|roster\|task\|reactive\|partitions\|taking\|for-labels\|model` | Questions about personas (`[persona.*]`) and their runes. |
 | `unit <base> [service\|timer]` | Prints the installed unit name systemd actually has loaded, or `?`. |
-| `deps list [tier]\|tier\|purpose\|provided\|absent\|require <bin>...` | Reads `<home>/deps.toml`, the list of external programs; `require` reads no list and only searches `PATH`. |
 | `repo <sub>` | The repository registry; see the table below. |
 | `retire <spira.key> --bead <id> [--tree <repo>]` | Applies the source changes that retiring a key requires. |
 | `link-model-bin <release>` | Create the short directory of programs a dwarf's model may call. |
@@ -412,7 +411,7 @@ builds through whatever backend its own `sccache` configuration names.
 
 These are not configuration, but live here: `admission` (host-wide pools and slot leases), `bounded` (run a
 subprocess under a deadline), `build_dir` (owned build directories), `runes` and `rune_file` (the roster and
-rune files), `scheduler_link` (the control socket client), `deps` (the external program list),
+rune files), `scheduler_link` (the control socket client), `deps` (finding a program on a `PATH`),
 `containment`, `eval` (the evaluator for default expressions), and a set of small record formats shared by
 the round and landing crates.
 

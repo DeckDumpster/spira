@@ -39,9 +39,8 @@
 //! them a home anyway, since conf.sh no longer carries ANY hand-written config value once
 //! this lands.
 //!
-//! WHAT IS STILL DELIBERATELY NOT HERE: `spira_unit` and the deps.toml
-//! family (also bead sp-wqj3o, but living in [`crate::unit`]/[`crate::deps`] instead) —
-//! both do their own I/O (a `systemctl` query, a second file read), which is exactly why
+//! WHAT IS STILL DELIBERATELY NOT HERE: `spira_unit` (living in [`crate::unit`] instead),
+//! which does its own I/O (a `systemctl` query), which is exactly why
 //! [`crate::env_bootstrap`] is already a separate module rather than part of this pure
 //! function. Config WRITES (`spira_config_set`/`unset`, bead sp-ksrss) are a separate
 //! family for the same reason.

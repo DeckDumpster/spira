@@ -243,19 +243,6 @@ fn strip_packer_additions(packer: &dyn Packer, top: &Path, want: &Path) -> Resul
             return Err(format!("{GENERATED}: {NOT_PACKED}"));
         }
     }
-    for (name, alias) in crate::compat::read(want) {
-        let link = format!("spira/{alias}");
-        if !top.join(BIN).join(&name).is_file() || tracked(&link) {
-            continue;
-        }
-        let at = top.join(&link);
-        let target = format!("../{BIN}/{name}");
-        if fs::read_link(&at).is_ok_and(|t| t == Path::new(&target)) {
-            fs::remove_file(&at).map_err(|e| format!("cannot take off {link}: {e}"))?;
-        } else {
-            return Err(format!("{link}: {NOT_PACKED} (a symlink to {target})"));
-        }
-    }
     // A tarball packed on a Mac carries these too.
     for (link, target) in launchd_units::systemd_links() {
         let at = top.join(&link);

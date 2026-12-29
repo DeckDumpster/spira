@@ -180,8 +180,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [spira-sub](../spira-sub/README.md)
 - **Deny list**: the tests switched off at an instant, fixed when a gate or pass starts: disabled tests do
   not run, quarantined ones cannot fail a run. [test-registry](../test-registry/README.md)
-- **Dependency tier**: the class of an external program in `spira/deps.toml` (`runtime`, `optional`,
-  `operator`, `dev`, `release`). [doctor](../doctor/README.md)
 - **Direct mode**: `spira-lc` or its client running in-process, one program per call, when no socket is
   configured; for fixtures. [spira-store](../spira-store/README.md)
 - **Directed claim**: a claim on one named bead that ignores holds, blockers and pool caps.

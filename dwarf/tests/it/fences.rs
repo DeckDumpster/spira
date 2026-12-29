@@ -384,6 +384,64 @@ fn a_dwarf_may_not_set_or_lift_the_incoming_hold() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+// covers: UC-safety-fences-01
+#[test_id(ttkncby)]
+#[test]
+fn a_dwarf_may_not_slay_or_change_the_world_but_may_read_it_and_say_the_words() {
+    let f = Fence::new();
+    let mut rows = Vec::new();
+    // not a path: shell commands the fence reads
+    for by in ["", "/opt/spira/bin/"] {
+        rows.push(refused(format!("{by}slay --bead sp-a")));
+        for verb in [
+            "stop",
+            "start",
+            "drain",
+            "resume",
+            "pause --repo r --reason w --until c",
+            "unpause --repo r",
+            "cutover-mode --rev r --reason w",
+            "thaw-store",
+            "store-maintenance --owner o --why w -- true",
+            "scheduler-look --all --reason w",
+        ] {
+            rows.push(refused(format!("{by}world {verb}")));
+        }
+        for read in [
+            "",
+            " status",
+            " --help",
+            " -h",
+            " 2>&1 | head -5",
+            " > w.txt",
+            " status; true",
+        ] {
+            rows.push(allowed(format!("{by}world{read}")));
+        }
+    }
+    rows.extend([
+        refused("true && slay --bead sp-a"),
+        refused("# restart it\nworld stop"),
+        refused("world status\nworld stop"),
+        refused("timeout 25 world stop"),
+        refused("bash -c 'world drain'"),
+        refused("bash <<'EOF'\nslay --bead sp-a\nEOF"),
+        refused("echo sp-a | xargs slay --bead"),
+        allowed("grep \"stop|slay\" FILE"),
+        allowed("grep -E 'a;world stop' FILE"),
+        allowed(
+            "git commit -m \"sp-a: the fence\n\nslay and world are refused;\nworld stop | slay\"",
+        ),
+        allowed("git commit -F- <<'EOF'\nslay is refused\nworld stop too\nEOF"),
+        allowed("git commit -m \"$(cat <<'EOF'\nit's done\nslay\nEOF\n)\""),
+        allowed("git log --grep slay -- spira-world"),
+    ]);
+    let wrong = wrong_rows_naming(&f, &rows, &[DWARF], "law-dwarves-never-operate-the-queue");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let (rc, out) = f.bash("world stop", &[DWARF, OVERRIDE]);
+    assert!(rc == 0 && !blocked(&out), "rc={rc} out={out}");
+}
+
 // covers: UC-safety-fences-02
 #[test_id(tuu0unk)]
 #[test]

@@ -98,18 +98,15 @@ fn names_an_operator(label: &str) -> bool {
     )
 }
 
-fn conf_values(harness: &Path, home: &Path, keys: &[&str]) -> Vec<String> {
+/// Sources `harness`'s conf.sh in an empty environment, then runs `then`.
+fn conf_run(harness: &Path, home: &Path, then: &str) -> std::process::Output {
     let root = root();
     let config_bin = testkit::bin_exe("spira-config");
     let script = format!(
-        ". '{}' 2>/dev/null; {}",
+        ". '{}' 2>/dev/null; {then}",
         harness.join("spira/conf.sh").display(),
-        keys.iter()
-            .map(|k| format!("printf '%s\\n' \"${{{k}:-}}\""))
-            .collect::<Vec<_>>()
-            .join("; ")
     );
-    let out = Command::new("bash")
+    Command::new("bash")
         .args(["-c", &script])
         .env_clear()
         .env(
@@ -129,12 +126,44 @@ fn conf_values(harness: &Path, home: &Path, keys: &[&str]) -> Vec<String> {
             ),
         )
         .output()
-        .unwrap();
-    String::from_utf8(out.stdout)
+        .unwrap()
+}
+
+fn conf_values(harness: &Path, home: &Path, keys: &[&str]) -> Vec<String> {
+    let print = keys
+        .iter()
+        .map(|k| format!("printf '%s\\n' \"${{{k}:-}}\""))
+        .collect::<Vec<_>>()
+        .join("; ");
+    String::from_utf8(conf_run(harness, home, &print).stdout)
         .unwrap()
         .lines()
         .map(String::from)
         .collect()
+}
+
+#[test_id(tfs74oy)]
+#[test]
+fn spira_require_names_each_missing_program_and_the_path_searched() {
+    let tmp = testkit::TempDir::new("conf-require");
+    let found = conf_run(&root(), tmp.path(), "spira_require bash");
+    assert!(found.status.success(), "{found:?}");
+
+    let out = conf_run(
+        &root(),
+        tmp.path(),
+        "spira_require spira-no-such-a bash spira-no-such-b",
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    for b in ["spira-no-such-a", "spira-no-such-b"] {
+        assert!(
+            said.contains(&format!("not found on PATH: {b}\n")),
+            "{said}"
+        );
+    }
+    assert!(said.contains("spira: PATH is /"), "{said}");
+    assert!(said.contains("set SPIRA_PATH in "), "{said}");
 }
 
 // covers: UC-config-store-preflight-06
