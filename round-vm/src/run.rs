@@ -5802,7 +5802,9 @@ fn stream_pull(
         copy_present(
             scratch,
             results_dir,
-            PROGRESS_FILES.into_iter().chain([CI_STARTED_FILE]),
+            PROGRESS_FILES
+                .into_iter()
+                .chain([CI_STARTED_FILE, PHASE_TIMES]),
         );
     }
     tally.elapsed += t0.elapsed();
@@ -7748,6 +7750,7 @@ mod tests {
             vec![
                 ("unit-progress", "3 9\n"),
                 ("integration-progress", "0 4\n"),
+                (PHASE_TIMES, "build 1 - -\n"),
             ],
         );
         let mut tally = PullTally::default();
@@ -7760,10 +7763,14 @@ mod tests {
             std::fs::read_to_string(results.join("integration-progress")).unwrap(),
             "0 4\n"
         );
-        assert_eq!((tally.pulls, tally.bytes), (1, 8));
+        assert!(
+            results.join(PHASE_TIMES).is_file(),
+            "the build's steps are read while it runs"
+        );
+        assert_eq!((tally.pulls, tally.bytes), (1, 20));
         assert_eq!(
             tally.line(),
-            "round-vm: PROGRESS-PULL pulls=1 bytes=8 secs=0"
+            "round-vm: PROGRESS-PULL pulls=1 bytes=20 secs=0"
         );
         let pulled = d.path().join("pulled");
         std::fs::create_dir_all(&pulled).unwrap();

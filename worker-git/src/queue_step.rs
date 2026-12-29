@@ -47,7 +47,7 @@ fn pending_with_a_listing(status: &str) -> bool {
 }
 
 /// The branch's run, and what the forge reports of its age; none when no run is listed.
-fn run_of(forge: ForgeRead, branch: &str) -> Option<RunRead> {
+pub(crate) fn run_of(forge: ForgeRead, branch: &str) -> Option<RunRead> {
     let id = forge("run-id", &[branch])
         .ok()
         .map(|o| o.trim().to_string())
