@@ -176,14 +176,9 @@ flowchart TD
 Who supplies a program and how much the harness needs it are separate questions. Every program has one
 supplier:
 
-- **`spira-env`** supplies these. `flake.nix` defines it, pinned to a single nixpkgs revision, and every
-  unit and dwarf session puts it on `PATH`: `git`, `python3`, `tmux`, `flock` and `ionice` (util-linux),
-  `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt`, `duckdb`, `mosquitto`,
-  `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`,
-  `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `dash`, `actionlint`, `mold`, `eu-stack`, `clang`,
-  `readelf`, `terraform` and the `docker` client.
-  Tailscale is opt-in: where `spira.tailscale` is true, install links `spira-env-tailscale`, which adds the
-  pinned `tailscale`.
+- **`spira-env`** supplies the programs that [`flake.nix`](flake.nix) names. It is pinned to a single nixpkgs
+  revision, and every unit and dwarf session puts it on `PATH`. Tailscale is opt-in: where `spira.tailscale` is
+  true, install links `spira-env-tailscale`, which adds the pinned `tailscale`.
 - **The host** supplies only what `nix` cannot, besides Linux, its systemd user manager and `nix` above.
   `flake.nix` names the tools; these are the ones it leaves to the host, and why.
   - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.

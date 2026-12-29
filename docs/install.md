@@ -17,15 +17,11 @@ under [On a Mac](#on-a-mac). Everything else falls into three groups.
 **The harness's own programs.** These come with a release: `<release>/bin` holds the compiled programs and
 `<release>/spira` the scripts. Nothing is installed into system directories.
 
-**Pinned external programs, supplied by `spira-env`.** `flake.nix` at the root of the tree defines one
-package, `spira-env`, pinned to a single nixpkgs revision. It supplies `git`, `python3`, `tmux`, `flock` and
-`ionice` (util-linux), `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt` (the SQL
-server), `duckdb` (the query engine), `mosquitto` (the message broker), `gh`, `jq`, `zstd`, `sccache`,
-`cargo-nextest`, `aws`, `inotifywait`, `node`,
-`openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `eu-stack` (elfutils), `clang` and `terraform`. Tailscale is opt-in through `spira.tailscale`: where it is true the installer
-builds `spira-env-tailscale`, which adds the pinned `tailscale`. The
-installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`, so `nix`
-must be installed first. `doctor` warns when a program in the environment's `bin/` resolves from anywhere
+**Pinned external programs, supplied by `spira-env`.** [`flake.nix`](../flake.nix) at the root of the tree defines
+one package, `spira-env`, pinned to a single nixpkgs revision, and names the programs it supplies. Tailscale is
+opt-in through `spira.tailscale`: where it is true the installer builds `spira-env-tailscale`, which adds the pinned
+`tailscale`. The installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`,
+so `nix` must be installed first. `doctor` warns when a program in the environment's `bin/` resolves from anywhere
 else.
 
 **Programs the host supplies.** Only what `nix` cannot, besides Linux, its systemd user manager and `nix`, which builds the environment.
