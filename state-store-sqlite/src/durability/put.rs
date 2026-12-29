@@ -11,6 +11,11 @@ use sha2::{Digest, Sha256};
 /// Uploads the file at `file` as `name` (`revlog/<from>-<to>`, `snapshot/<rev>`).
 pub trait Put: Send + Sync {
     fn put(&self, file: &Path, name: &str) -> Result<(), String>;
+
+    /// `name` under `kind`, which a bucket holds ahead of its prefix: `<kind>/<prefix><name>`.
+    fn put_kind(&self, kind: &str, file: &Path, name: &str) -> Result<(), String> {
+        self.put(file, &format!("{kind}/{name}"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -673,6 +678,15 @@ impl Put for Uploader {
             }
         }
     }
+
+    fn put_kind(&self, kind: &str, file: &Path, name: &str) -> Result<(), String> {
+        match &self.dest {
+            Dest::File(dir) => Self::copy(&dir.join(kind), file, name),
+            Dest::S3 { bucket, prefix } => {
+                self.signed_put(bucket, &format!("{kind}/{prefix}{name}"), file)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -849,6 +863,17 @@ mod tests {
         assert!(
             matches!(refused, Err(PutNew::Failed(m)) if m.starts_with("PUT p/archive/k: HTTP 403: <Error/>"))
         );
+    }
+
+    #[test_id(tk4v9qa)]
+    #[test]
+    fn a_kind_goes_ahead_of_the_destinations_prefix_in_the_key() {
+        let dir = testkit::TempDir::new("put-kind-s3");
+        let f = dir.path().join("f");
+        std::fs::write(&f, b"x").unwrap();
+        let ok = answering(200);
+        ok.uploader().put_kind("daily", &f, "snapshot/1").unwrap();
+        assert_eq!(ok.requests()[0].target, "/b/daily/p/snapshot/1"); // not a path: an HTTP request target
     }
 
     #[test_id(t2hezsj)]

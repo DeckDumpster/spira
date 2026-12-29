@@ -52,9 +52,9 @@ Beside the main file `<store>` the backend is the only writer of:
 | `<store>.outbox/<first main>.seg` | The change log for the shipper: checksummed records, one per commit, in segments of about 4 MiB. |
 
 The shipper owns its directory (`ShipConfig::dir`): the marks `start`, `staged`, `shipped`; `queue/revlog/` and
-`queue/snapshot/` for staged objects; `sent/revlog/` and `sent/snapshot/` for local copies of what was uploaded,
-laid out as the destination is; `queue/sum/` and `sent/sum/` for each snapshot's SHA-256, under the snapshot's
-name; `snapshot.partial`, `last-snapshot` and `last-snapshot-rev`.
+`queue/snapshot/` for staged objects; `sent/revlog/` and `sent/snapshot/` for local copies of what was uploaded;
+`queue/sum/` and `sent/sum/` for each snapshot's SHA-256, under the snapshot's name; `daily`, the UTC day of the
+newest snapshot set apart; `snapshot.partial`, `last-snapshot` and `last-snapshot-rev`.
 
 ## How it works
 
@@ -105,12 +105,15 @@ local copies to the two newest snapshots and the runs after the older. A run is 
 on its own thread. When the outbox no longer reaches back to the last staged revision, the shipper takes a
 snapshot at once and resumes runs after it. `drain` opens no store, so a second process may do the uploading
 for a shipper opened with `open_staging`. Uploads are single signed `PUT` requests (multipart above 5 GiB)
-under fixed names; nothing lists, reads or deletes the destination.
+under fixed names; nothing lists, reads or deletes the destination. Each key puts its kind ahead of the
+destination's prefix (`hourly`, `daily`, `latest` and the `-chain` kinds for sums and runs), and the first
+snapshot of a UTC day is also uploaded as that day's and as the latest one.
 
 **Restore and drill.** `restore` copies a snapshot, opens it offline, checks that the runs after its revision
 leave no gap, and replays each transaction as the backend commit of its own revision, re-recording jumps. It
-never overwrites its output and leaves it whole or absent. `restore_from` reads a directory laid out as the
-destination is: it takes the newest snapshot, refuses one whose sum is missing or differs, and restores it with
+never overwrites its output and leaves it whole or absent. `restore_latest` restores the latest snapshot's one
+object, checked against the SHA-256 in its first line. `restore_from` reads a directory holding `snapshot/`,
+`sum/` and `revlog/`: it takes the newest snapshot, refuses one whose sum is missing or differs, and restores it with
 the runs there. `drill` runs `restore_from` over `sent/`, then folds the audited writes of those runs onto a
 second copy of the snapshot and requires the restored store to hold exactly the fold. Keys under `telemetry/`
 and expired keys are excluded by name and counted.
