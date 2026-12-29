@@ -2874,6 +2874,7 @@ impl<'a> Run<'a> {
                 branch: &self.s.branch,
                 landing_ref: &self.s.base,
                 deadline: &deadline,
+                filed_by: row["metadata"][bead::FILED_BY_KEY].as_str().unwrap_or(""),
                 sheet: row["metadata"][bead::sheet::KEY].as_str().unwrap_or(""),
                 description: &field("description"),
                 notes: &notes,

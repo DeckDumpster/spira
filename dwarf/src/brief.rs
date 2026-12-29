@@ -432,6 +432,8 @@ pub struct TaskFacts<'a> {
     pub branch: &'a str,
     pub landing_ref: &'a str,
     pub deadline: &'a str,
+    /// Who filed the item; empty when it does not say.
+    pub filed_by: &'a str,
     /// The cover sheet, as written; empty when the item has none.
     pub sheet: &'a str,
     pub description: &'a str,
@@ -442,7 +444,7 @@ pub struct TaskFacts<'a> {
 
 pub fn static_task(f: &TaskFacts) -> String {
     let mut s = format!(
-        "# {}: {}\n\nRepository {}, worktree {}, branch {}, landing ref {}.\n{}\n{}\n",
+        "# {}: {}\n\nRepository {}, worktree {}, branch {}, landing ref {}.\n{}{}\n{}\n",
         f.id,
         f.title,
         f.repo,
@@ -452,6 +454,10 @@ pub fn static_task(f: &TaskFacts) -> String {
         match f.deadline {
             "" => String::new(),
             at => format!("Deadline {at}\n"),
+        },
+        match f.filed_by {
+            "" => String::new(),
+            who => format!("Filed by: {who}\n"),
         },
         match f.sheet {
             "" => f.description.trim_end_matches('\n').to_string(),
@@ -1013,6 +1019,7 @@ mod tests {
             branch: "spira/sp-a",
             landing_ref: "local/main",
             deadline: "",
+            filed_by: "",
             sheet: "",
             description: "## Outcome\n\nIt works.\n",
             notes,
@@ -1088,6 +1095,11 @@ mod tests {
             "`spira/sp-a` carries 1 commit(s):\n\n```\n  abc1234 sp-a: x\n```",
         ));
         assert_eq!(t, BUILDER_TASK_GOLDEN);
+        let filed = static_task(&TaskFacts {
+            filed_by: "concierge",
+            ..facts("", "")
+        });
+        assert!(filed.contains("\nFiled by: concierge\n"), "{filed}");
     }
 
     #[test_id(trys5jt)]

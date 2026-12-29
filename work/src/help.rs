@@ -242,7 +242,7 @@ pub static ENTRIES: &[Entry] = &[
         does: "Hand in the cover sheet. The request then goes to a builder, back with your question, or is closed.",
         when: "Once, when the sheet is filled in.",
         args: &["-   (the sheet on stdin)", "--body-file <file>"],
-        checks: &["every field is there", "the verdict is ready, question or no", "no is never given to the operator's own issue"],
+        checks: &["every field is there", "the verdict is ready, question, question for the operator, or no", "no is never given to the operator's own issue"],
         refusals: &[],
     },
     lane("ask", "Ask a question, with the answer you'd pick.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator; a source-check pass defaults to concierge and is refused operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)"]),

@@ -2396,7 +2396,7 @@ fn mail_said(said: &str) -> String {
 }
 
 /// `work sheet -`: Skuld's one answer. Ready hands this same item to the builders, with the
-/// sheet kept on it; a question holds it for whoever filed it; no ends it.
+/// sheet kept on it; a question holds it for whoever it is put to; no ends it.
 fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     let cannot = |e: String| (CANNOT_TELL, format!("cannot tell: work sheet: {e}"));
     let refused = |e: String| (REFUSED, format!("refused: work sheet: {e}"));
@@ -2454,15 +2454,7 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
                 format!("{bead_id} goes to the builders when this session ends"),
             )
         }
-        ::bead::sheet::Verdict::Question => {
-            let home = match crate::repo_config::home_repo() {
-                Ok(h) => h,
-                Err(e) => return cannot(e),
-            };
-            let repo = match crate::bd::repo_label(bead_id) {
-                Ok(r) => r.unwrap_or_default(),
-                Err(e) => return cannot(e),
-            };
+        ::bead::sheet::Verdict::Question | ::bead::sheet::Verdict::OperatorQuestion => {
             if let Err(e) =
                 crate::bd::content_write(host, &["update", bead_id, "--set-metadata", &set], "")
             {
@@ -2473,8 +2465,9 @@ fn cmd_sheet(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             let subject: String = words.join(" ").chars().take(500).collect();
             let from = format!("{actor} <{actor}@spira>");
             let default = "the answer picked in the question";
-            // Whoever filed it answers: the operator for an issue, and for anything in Spira itself.
-            let sent = if issue.is_some() || repo == home {
+            let to_operator =
+                issue.is_some() || sheet.verdict == ::bead::sheet::Verdict::OperatorQuestion;
+            let sent = if to_operator {
                 let filed = crate::bd::ask_operator_unsent(
                     &from,
                     &subject,
