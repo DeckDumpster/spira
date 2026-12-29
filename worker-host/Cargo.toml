@@ -26,6 +26,12 @@ required-features = ["integration"]
 
 # one-test-program: it sets the process environment
 [[test]]
+name = "observe_scaling"
+path = "tests/observe_scaling.rs"
+required-features = ["integration"]
+
+# one-test-program: it sets the process environment
+[[test]]
 name = "observed"
 path = "tests/observed.rs"
 required-features = ["integration"]

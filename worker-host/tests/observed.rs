@@ -19,7 +19,8 @@ use spira_config::{admission::RealProcs, build_dir, holds, session, start_refusa
 use testkit::lc_store::LcStore;
 use worker_host::{sentinel_call, Env};
 
-const CLAIMS: &str = r#"{"rev":4,"beads":[]}"#;
+/// One claimable item with a worktree: only a named item's worktree can decide a call.
+const CLAIMS: &str = r#"{"rev":4,"beads":[{"bead_id":"sp-tree0","verdict":"claimable","runes":["builder"],"row":{"bead_id":"sp-tree0","state":"READY","holds":[],"tip":null}}]}"#;
 const TREES: usize = 40;
 const FOLDERS: usize = 20;
 const REPOS: [&str; 3] = ["one", "two", "three"];
@@ -393,6 +394,9 @@ fn a_hold_a_pause_and_every_other_record_a_call_turns_on_are_heard() {
     heard(&w, "keep marker", &env, || {
         put(run.join("worktree/sp-tree0/.spira-keep"), "");
     });
+    heard(&w, "keep marker removed", &env, || {
+        std::fs::remove_file(run.join("worktree/sp-tree0/.spira-keep")).unwrap();
+    });
     heard(&w, "rune file", &env, || {
         put(
             w.root.path().join("runes/builder.rune"),
@@ -440,7 +444,7 @@ fn a_session_or_holder_that_starts_and_one_that_dies_leaving_its_files_are_heard
     });
     let mut holder = sleeper();
     heard(&w, "holder start", &env, || {
-        put(w.run.join("hold-sp-tree1.pid"), &holder.id().to_string());
+        put(w.run.join("hold-sp-tree0.pid"), &holder.id().to_string());
     });
     heard(&w, "holder end", &env, || {
         holder.kill().unwrap();
@@ -450,7 +454,7 @@ fn a_session_or_holder_that_starts_and_one_that_dies_leaving_its_files_are_heard
     std::fs::create_dir_all(&cgroup).unwrap();
     heard(&w, "unit holder", &env, || {
         put(
-            w.run.join("hold-sp-tree2.unit"),
+            w.run.join("hold-sp-tree0.unit"),
             &format!("holder.scope\n{}\n", cgroup.display()),
         );
     });

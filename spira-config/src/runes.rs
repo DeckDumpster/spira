@@ -88,18 +88,14 @@ fn rune_label_overlay(home: &Path) -> BTreeMap<String, String> {
     })
 }
 
-type GotMap = std::sync::Mutex<
-    std::collections::HashMap<
-        (
-            PathBuf,
-            Option<std::time::SystemTime>,
-            String,
-            String,
-            BTreeMap<String, String>,
-        ),
-        String,
-    >,
->;
+type GotKey = (
+    PathBuf,
+    Option<std::time::SystemTime>,
+    BTreeMap<String, String>,
+);
+/// `None` for a file that does not parse.
+type Vars = Option<std::sync::Arc<std::collections::HashMap<String, String>>>;
+type GotMap = std::sync::Mutex<std::collections::HashMap<GotKey, Vars>>;
 type MemoMap<V> =
     std::sync::Mutex<std::collections::HashMap<(PathBuf, BTreeMap<String, String>), V>>;
 static OVERLAY: std::sync::OnceLock<MemoMap<BTreeMap<String, String>>> = std::sync::OnceLock::new();
@@ -184,47 +180,40 @@ pub fn rune_names(home: &Path) -> Vec<String> {
 /// refused on stderr, naming file and line, and also returns `default`.
 pub fn rune_get(home: &Path, rune: &str, var: &str, default: &str) -> String {
     let f = runes_dir(home).join(format!("{rune}.rune"));
-    if !f.is_file() {
+    let Some(meta) = std::fs::metadata(&f).ok().filter(|m| m.is_file()) else {
         return default.to_string();
-    }
-    // ONE read per (file as it stands, var, default, overlay) per process: a call asked the
-    // same few fields of the same six runes ~200 times. The file's mtime is in the key, so an
-    // edited rune is read again.
+    };
+    // One read per (file as it stands, overlay) per process; the mtime in the key has an
+    // edited rune read again.
     static GOT: std::sync::OnceLock<GotMap> = std::sync::OnceLock::new();
     let overlay = rune_label_overlay(home);
-    let mtime = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
-    let key = (
-        f.clone(),
-        mtime,
-        var.to_string(),
-        default.to_string(),
-        overlay.clone(),
-    );
+    let key = (f.clone(), meta.modified().ok(), overlay.clone());
     let got = GOT.get_or_init(Default::default);
-    if let Some(v) = got.lock().ok().and_then(|g| g.get(&key).cloned()) {
-        return v;
-    }
+    let kept = got.lock().ok().and_then(|g| g.get(&key).cloned());
     let ambient = process_env();
     let lookup = |n: &str| overlay.get(n).or_else(|| ambient.get(n)).cloned();
-    let v = match std::fs::read_to_string(&f)
-        .map_err(|e| e.to_string())
-        .and_then(|t| crate::rune_file::parse(&f.to_string_lossy(), &t, &lookup))
-    {
-        Ok(vars) => vars
-            .get(var)
+    let vars = match kept {
+        Some(vars) => vars,
+        None => {
+            let vars = std::fs::read_to_string(&f)
+                .map_err(|e| e.to_string())
+                .and_then(|t| crate::rune_file::parse(&f.to_string_lossy(), &t, &lookup))
+                .inspect_err(|e| eprintln!("rune_get: refusing {e}"))
+                .ok()
+                .map(std::sync::Arc::new);
+            if let Ok(mut g) = got.lock() {
+                g.insert(key, vars.clone());
+            }
+            vars
+        }
+    };
+    vars.and_then(|vars| {
+        vars.get(var)
             .cloned()
             .or_else(|| lookup(var))
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| default.to_string()),
-        Err(e) => {
-            eprintln!("rune_get: refusing {e}");
-            default.to_string()
-        }
-    };
-    if let Ok(mut g) = got.lock() {
-        g.insert(key, v.clone());
-    }
-    v
+    })
+    .unwrap_or_else(|| default.to_string())
 }
 
 /// Declared by a rune whose session is not shown its item's notes; the value names what does
