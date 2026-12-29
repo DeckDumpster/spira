@@ -175,6 +175,13 @@ _lcb_run_db_locked() {
 
 _LCB_REGISTRY=test-registry
 
+# What only this machine holds, for a move to another: settings, projects, reviews, mail, conversation.
+_lcb_run_carried() {
+    local out
+    out="$(spira-move ship 2>&1)" || { echo "lc-backup: carried: upload failed: $out" >&2; return 1; }
+    echo "lc-backup: uploaded carried: ${out#spira-move: }"
+}
+
 # A consistent copy of the test registry, put once under archive/; the stamp names the uploaded key.
 _lcb_run_registry() {
     local dir stamp file key out f newest
@@ -244,6 +251,7 @@ _lcb_run_stores() {
     _lcb_import_drill_stamps
     for db in $(_lcb_dbs); do _lcb_run_db "$db" 8>&- || rc=1; done
     _lcb_run_registry 8>&- || rc=1
+    _lcb_run_carried 8>&- || rc=1
     return "$rc"
 }
 

@@ -32,6 +32,11 @@ pub struct Carried {
     pub damaged: Vec<String>,
 }
 
+/// Written by the first `world start` of the work plane, and never removed.
+pub fn started_path(run: &Path) -> PathBuf {
+    run.join("world.started")
+}
+
 /// Present while a restore could not read what was stopped; only a person removes it.
 pub fn refusal_path(run: &Path) -> PathBuf {
     run.join("restore-stops.refused")

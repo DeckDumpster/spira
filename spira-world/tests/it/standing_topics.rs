@@ -115,6 +115,8 @@ fn world_start_looks_up_restored_items_before_it_resumes_the_scheduler() {
     };
     assert!(at("looked up: admin-restore check --apply") < at("scheduler resume not journaled"));
     assert!(said.contains("were not all looked up"), "{said}");
+    // A move to another machine never replaces the stores of an installation that has this.
+    assert!(r.run().join("world.started").is_file(), "{said}");
 }
 
 #[test_id(t98aonc)]

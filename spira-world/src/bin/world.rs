@@ -714,6 +714,13 @@ fn cmd_start(args: &[String]) -> i32 {
             "world start",
         );
     }
+    if planes.contains(&Plane::Work) {
+        let stamp = spira_config::carried_stops::started_path(&run_or_die());
+        if let Err(e) = std::fs::write(&stamp, now_iso()) {
+            eprintln!("spira: REFUSING to start — {}: {e}", stamp.display());
+            return 1;
+        }
+    }
     // Before the scheduler claims: after a restore, items whose commits are missing start again.
     if planes.contains(&Plane::Work) {
         look_up_restored();

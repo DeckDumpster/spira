@@ -267,7 +267,7 @@ fails when such a top-level directory is in no group document's member list, so 
 | Group | Directories |
 |---|---|
 | [Foundations](docs/components/foundations.md) | `ports`, `system-paths`, `spira-provider-sdk`, `spira-test-support`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts`, `unify` |
-| [Configuration and releases](docs/components/configuration-and-releases.md) | `spira-config`, `install`, `release`, `skew`, `doctor`, `repo-contract` |
+| [Configuration and releases](docs/components/configuration-and-releases.md) | `spira-config`, `install`, `release`, `skew`, `doctor`, `repo-contract`, `relocate` |
 | [Stores](docs/components/stores.md) | `state-store`, `state-store-sqlite`, `spira-store`, `store-view`, `store-persist`, `loom`, `edda` |
 | [Lifecycle](docs/components/lifecycle.md) | `lifecycle`, `spira-lc`, `lifecycle-guard`, `nonwork-pure` |
 | [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `spira-ctrl`, `spira-world`, `decider`, `deciders`, `task-declaration`, `task-kernel`, `task-names`, `runtime-host`, `runtime-watchers`, `conditions`, `held-inputs`, `unit-model`, `pressure-topic`, `worker-host`, `worker-housekeeping`, `source-disk` |

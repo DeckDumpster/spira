@@ -4,14 +4,13 @@ How to move a running installation to another machine through its off-box backup
 a new machine when the old one is lost. Both machines run the same steps; either may be a Mac or a
 Linux host. Only one of the two may work items at a time: both would claim the same ones. With
 [the active-installation lease](../operating.md#the-active-installation-lease) set on both, the lease sees
-to that: step 1 releases it and step 6 takes it. Without one, the halt is all that does.
+to that: step 1 releases it and step 4 takes it. Without one, the halt is all that does.
 
-What proves it: the sequence was run from a Linux host's stores onto a Mac, and the restore commands
-on both. *Not rehearsed:* steps 3 to 6 on a Linux host.
+What proves it: `spira-move`'s tests move between two directories with a `file://` backup and real git
+repositories. *Not rehearsed:* a run between two machines.
 
-Set these before you copy a command: `RUN` (`spira.run`), `DATA` (`spira.dolt_data`), `DB` (the planning
-database's name in the backup), `STORE` (`spira.lc_store_path`), `CONFIG` (`$SPIRA_TOML`), `OLD_URL` (the
-`spira.lc_backup_url` that was in use), `NEW_URL` (a prefix nothing has ever been uploaded to).
+Set these before you copy a command: `OLD_URL` (the `spira.lc_backup_url` that was in use), `NEW_URL` (a prefix
+nothing has ever been uploaded to).
 
 ## 1. Stop the machine that has it
 
@@ -27,107 +26,57 @@ spira-lc ship-status
 spira-lc lease release    # only with `lease_url` set; after the two uploads
 ```
 
-The two uploads need the upload credential in the environment.
+The two uploads need the upload credential in the environment. `lc-backup.sh run` also sends the settings,
+project list, review records, mail and the Concierge's conversation
+([what travels](../operating.md#what-travels-with-a-move)).
 
 `admin-restore check` changes nothing. It names the items whose commits their repository does not hold, which will
 start again on the new machine, and the repositories it cannot read.
 
-**Success:** `oldest_unshipped` is null. Record `head`: step 2 must reach it.
+**Success:** `oldest_unshipped` is null. Record `head`: step 3 must reach it.
 Then stop the installation's units.
 **If it fails:** an upload that cannot finish loses only what was written after the last good one. Go on
 only if you accept that, and write down the head.
 
-## 2. Download and restore, beside the installation
+## 2. Unpack a release and answer for this machine
 
-Under your own identity, into empty directories on the new machine:
+Follow the [reinstall runbook](../reinstall-runbook.md), steps 3, 4 and 5a: fetch the tarball, write the answers
+file, and `release install-tarball --skip-restart`. Do not run `spira-install`; step 3 does.
 
-```sh
-aws s3 sync "$OLD_URL" offbox --exclude 'claude-sessions/*' --only-show-errors
-REST=${OLD_URL#s3://}; BUCKET=${REST%%/*}; PREFIX=${REST#"$BUCKET"}; PREFIX=${PREFIX#/}
-aws s3 sync "s3://$BUCKET/hourly/$PREFIX" offbox --only-show-errors
-aws s3 sync "s3://$BUCKET/hourly-chain/$PREFIX" offbox --only-show-errors
-spira-lc admin-restore --from offbox --out restored/control.db
-lc-backup.sh restore --from offbox --db "$DB" --into restored/dolt
-```
+What you answer stays on this machine; everything you leave out comes from the old one, except the agent, which
+always comes from the old one. So answer only what is this machine's: paths, ports, the container backend.
+Leave `home_repo_land` and `home_repo_base` out unless this machine is to differ.
 
-The control store's snapshots are kept apart from `OLD_URL`
-([where, and for how long](../operating.md#restoring-the-control-store-from-its-off-box-backup)). A machine
-lost more than 7 days ago has no hourly ones left: take a daily or the latest one, as described there.
+## 3. Bring it over
 
-**Success:** the first restore replays through the head recorded in step 1, and the second names the
-commit of the newest manifest.
-**If it fails:** each refusal names the object that is missing or differs. See
-[backups and restore](../operating.md#backups-and-restore).
-
-## 3. Install
-
-Follow the [reinstall runbook](../reinstall-runbook.md), steps 3 to 6. Do not file its proof bead: the
-stores are replaced next. Then halt it: `world stop --all --why "failover: loading the stores"`, and stop
-its units. `dolt-beads.service` refuses a manual stop; the comment in the unit says how to allow one.
-
-## 4. Put the stores in place
-
-With every unit stopped. The fresh installation's own files move aside; nothing is deleted.
+Under your own identity, which is not stored (`AWS_PROFILE`, with the `aws` CLI on `PATH`):
 
 ```sh
-ASIDE="$RUN/../before-failover"; mkdir "$ASIDE"
-for f in "$STORE" "$STORE-wal" "$STORE-shm" "$STORE.outbox" "${STORE%.db}".events-*.db* "${STORE%.db}".receipts-*.db* \
-         "$RUN/lc-ship" "$RUN/lc-backup" "$RUN/statutes" "$RUN/memories-cache.json"; do
-  if [ -e "$f" ]; then mv "$f" "$ASIDE"/; fi
-done
-mv restored/control.db "$STORE"
-mv "restored/dolt/$DB" "$DATA/$DB"
-spira-config set spira.lc_backup_url "$NEW_URL" "$CONFIG"
-spira-config set spira.lc_backup_sync_dir "$RUN/backup-sync" "$CONFIG"
+spira-move arrive --from "$OLD_URL" --to "$NEW_URL"
 ```
 
-- `statutes` and `memories-cache.json` are copies of the store that every reader asks first. Left in place,
-  sessions run on the statutes the release ships, and the Concierge does not start.
-- The prefix must be new: the restored store's revisions repeat ones already uploaded.
-- `lc_backup_sync_dir` is empty on a fresh installation, and the planning backup does not run without it.
-- When `DB` is not the name the installation was made with, set `dolt_database` in
-  `<spira.db>/.beads/metadata.json` to it.
+It downloads the newest snapshot of the control store and the runs after it, the newest planning store manifest
+and the files it names, the test registry and the five things; clones each registered project that is absent;
+merges the settings; runs `spira-install` and halts; puts the restored stores in place (the fresh install's own
+files move to `<run>/move/before`, nothing is deleted); places the review records, mail and conversation; and
+builds the landing-test images. It never starts Spira.
 
-## 5. Start the stores and check them, still halted
+**Success:** it ends `Ready to start, and halted.` Read what it lists first: what to look at, what a person has to
+supply, the items that will start again, what is reserved and stopped, and what this machine lacks. Compare the
+revision the restore replayed through with the `head` of step 1.
+**If it fails:** it names the step. Fix what it says and run the same command again: finished steps are not
+repeated. Nothing has been claimed, so the old machine can still take over: stop here.
 
-Start `dolt-beads`, then give the accounts their grants on the loaded database, then start `lc-serve`:
+A second run after it finished changes nothing and prints the list again. It refuses to replace the stores of an
+installation that has been started.
 
-```sh
-systemctl --user start dolt-beads.service
-spira-lc admin-provision-reader
-spira-lc admin-provision-writer
-systemctl --user start lc-serve.service
-spira-lc skew-check
-rule list | wc -l
-lc-backup.sh run && spira-lc admin-ship-drain
-```
+On a Mac it stops and starts units with `unitctl`. A projects' remote, or a path, that the old machine had and
+this one has not is named, not guessed: paths under the old home directory are read as under this one.
 
-On a Mac, `unitctl start <unit>` takes the place of `systemctl --user start <unit>`.
+## 4. Hand over
 
-Starting `lc-serve` on the restored store puts back every reservation, repository stop, halt and drain the
-backup carries, before it answers anyone. A halt or stop this machine already has stands.
-
-```sh
-grep 'restore:' "$RUN/spira-lc.log"
-world status
-```
-
-`not recorded` means the old machine had no owner or end condition on record. What was reserved or stopped
-after the last upload is not there: set it again with `world pause`.
-
-**Success:** `world status` names what the old machine had reserved and stopped, `skew-check` says the planes agree, the statutes number what the old machine had, and both
-uploads reach the new prefix.
-**If it fails:** nothing has been claimed, so the old machine can still take it back: stop here.
-If `world status` says `NOT STARTABLE`, see
-[when the stops cannot be read](../operating.md#when-the-stops-cannot-be-read).
-
-## 6. Hand over
-
-Put the upload credential, the agent's sign-in and the forge's credential in place: no backup holds them.
-
-```sh
-spira-lc admin-restore check
-```
+Put in place what step 3 listed: the upload credential, the agent's sign-in, the forge's credential and any key
+file a setting names. No backup holds them. Run `spira-move arrive` again to see the list shrink.
 
 Branches are not copied between machines. A live item whose recorded commit its repository does not hold starts
 again from `READY`, with every item built on it; holds and reservations stay. Nothing of a repository the check

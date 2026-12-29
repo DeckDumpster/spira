@@ -101,7 +101,7 @@ impl Backup {
             assert!(set.status.success(), "{}", text(&set.stderr));
         }
         let bin = w.dir.join("release/bin");
-        for name in ["spira-lc", "spira-config"] {
+        for name in ["spira-lc", "spira-config", "spira-move"] {
             std::os::unix::fs::symlink(testkit::bin_exe(name), bin.join(name)).unwrap();
         }
         testkit::write_exe(

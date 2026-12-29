@@ -683,6 +683,20 @@ To restore from there, stop every writer of the registry, copy the newest object
 
 No destination, an unreadable stamp and an age past the limit are all reported as failures, never skipped.
 
+### What travels with a move
+
+`lc-backup.sh run` ends with `spira-move ship`, which uploads five things when they change: the settings, the
+project list (each repository's row, remotes without any password, and the commit its landing ref was at), the
+review records (`<run>/cr`), the mail (`spira.mail`) and the Concierge's current conversation. A file is stored
+once as `carried/files/<sha256>` and each change adds a `carried/manifests/<time>-<digest>`, so nothing is
+overwritten and no expiry rule covers them.
+
+Left out, and named for a person to supply: a setting whose value is a credential, the files that settings ending
+`_file` or `_key` name, and a review record that holds a key or a token. Mail and the conversation go as they are.
+Items' branches, the wiki and sign-ins do not travel.
+
+`spira-move arrive` brings these to another machine: see the [failover runbook](runbooks/failover.md).
+
 ## The active-installation lease
 
 With `spira.lease_url` set, one object in S3 says which installation is active. `lc-serve` extends it every
