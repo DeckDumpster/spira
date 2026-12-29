@@ -131,8 +131,8 @@ RUN printf '#!/bin/sh\n# testenv stub: satisfies command -v claude and spira_req
 
 # ── doctor-check: image is verified, not asserted ─────────────────────────
 COPY testenv/doctor-check.sh /usr/local/share/doctor-check.sh
-# On the bare system PATH, which is what the fixtures run with.
-RUN env -i PATH=/usr/local/bin:/usr/bin:/bin bash /usr/local/share/doctor-check.sh \
+# On the bare system PATH, which is what the fixtures run with; sbin holds PAM's runuser.
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin bash /usr/local/share/doctor-check.sh \
         /nix/var/nix/gcroots/spira-env/bin /nix/var/nix/gcroots/spira-dev-env/bin
 
 # conf.sh, for the SPIRA_RELEASES step below, resolves through `spira-config`, which testenv
