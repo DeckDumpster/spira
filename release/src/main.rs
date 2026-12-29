@@ -842,7 +842,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 let state = cfg.state_dir().map_err(fail)?;
                 println!(
                     "{}",
-                    machine::status_all_json(&state, activate::current(&cfg).as_deref(), &rest)
+                    machine::status_all_json(&state, activate::current(&cfg).as_deref(), rest)
                         .map_err(fail)?
                 );
             } else {
