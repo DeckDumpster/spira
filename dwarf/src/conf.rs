@@ -369,20 +369,7 @@ pub fn merge_capacity_env(snap: &mut crate::seam::Snapshot, env: &BTreeMap<Strin
     }
 }
 
-/// `persona.<name>.model`, from the one source of config: the spec `$SPIRA_TOML` names, layers
-/// and all (per Ryan 2026-10-05). Undeclared is a refusal naming the key — never a built-in
-/// model, which once launched every persona on `claude-opus-5` whatever its config said.
-pub fn persona_model(name: &str, spec: &str) -> Result<String, String> {
-    if spec.is_empty() {
-        return Err("SPIRA_TOML is not set — it names the one source of config".into());
-    }
-    let doc = spira_config::load(Path::new(&spec))?;
-    doc.persona
-        .get(name)
-        .map(|p| p.model.clone())
-        .filter(|m| !m.is_empty())
-        .ok_or_else(|| format!("persona.{name}.model is not declared in {spec}"))
-}
+pub use spira_config::models::persona_model;
 
 /// `persona.<name>.escalation_model`: the model a twice-rejected bead's claim runs on; `None`
 /// when the persona declares none (its claims then keep the persona's own model).
@@ -610,7 +597,7 @@ mod tests {
 
     #[test_id(t95r3w0)]
     #[test]
-    fn persona_model_reads_the_declared_model_and_refuses_an_undeclared_one() {
+    fn persona_model_reads_the_declared_model_and_else_the_releases() {
         let dir = testkit::TempDir::new("dwarf-conf");
         let base = dir.join("base.toml");
         let over = dir.join("over.toml");
@@ -622,7 +609,10 @@ mod tests {
             Ok("claude-y".to_string()),
             "the layered spec, later layer wins"
         );
-        let e = persona_model("mender", &spec).unwrap_err();
-        assert!(e.contains("persona.mender.model is not declared"), "{e}");
+        let shipped = spira_config::registry::for_process().unwrap();
+        assert_eq!(
+            persona_model("mender", &spec),
+            Ok(shipped.models.others.clone())
+        );
     }
 }

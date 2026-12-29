@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 pub const UNIT_FILE: &str = "unit-progress";
 pub const INTEGRATION_FILE: &str = "integration-progress";
 pub const UNIT_BUILD_FILE: &str = "unit-build";
+/// The bytes the unit build's logs hold, rewritten while it compiles.
+pub const BUILD_LOG_FILE: &str = "unit-build-log-bytes";
 
 /// Says one written progress body for the round `batch`.
 pub type Say = Arc<dyn Fn(&str, &Value) + Send + Sync>;
@@ -246,7 +248,7 @@ impl Progress {
         clock: Box<dyn Fn() -> u64 + Send>,
     ) -> Progress {
         let t0 = clock();
-        for leftover in [UNIT_FILE, INTEGRATION_FILE] {
+        for leftover in [UNIT_FILE, INTEGRATION_FILE, BUILD_LOG_FILE] {
             let _ = fs::remove_file(results_dir.join(leftover));
         }
         let marks = Marks::default();
@@ -476,6 +478,9 @@ impl Progress {
             "pass": self.pass,
             "phase": phase,
             "step": step_of(results_dir),
+            "build_log": fs::read_to_string(results_dir.join(BUILD_LOG_FILE))
+                .ok()
+                .and_then(|t| t.trim().parse::<u64>().ok()),
             "phase_started": self.phase_started,
             "detail": detail,
             "phases": self.phases.iter().map(|(p, t)| json!({"phase": p, "started": t})).collect::<Vec<_>>(),

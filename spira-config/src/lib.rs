@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod amendment;
 pub mod batcher_condition;
+pub mod models;
 mod retired_keys;
 pub use retired_keys::RETIRED_SPIRA_KEYS;
 pub mod admission;
@@ -50,6 +51,7 @@ pub mod broker;
 pub mod build;
 pub mod build_dir;
 pub mod cargo_layout;
+pub mod carried_stops;
 pub mod check_policy;
 pub mod cite;
 pub mod claude_channel;
@@ -57,6 +59,7 @@ pub mod claude_signin;
 pub mod claude_usage;
 pub mod cockpit_hooks;
 pub mod compile_clock;
+pub mod concierge_record;
 pub mod config_delta;
 pub mod container_backend;
 pub mod containment;
@@ -319,15 +322,13 @@ pub fn load_strict(path: &Path) -> Result<(SpiraToml, Vec<String>), String> {
 }
 
 /// Every strict refusal of a loaded config, one per rule: [`require_id_prefix`] and the persona
-/// roster rules, the latter judged on the layers merged, so a model in one layer satisfies a
-/// roster in another.
+/// roster rules, the latter judged on the layers merged.
 pub fn file_strict_refusals(path: &Path, doc: &SpiraToml) -> Vec<String> {
     let mut refusals: Vec<String> = require_id_prefix(doc).err().into_iter().collect();
     match merge_layers(&path.to_string_lossy()) {
         Ok(root) => {
             let root = toml::Value::Table(root);
             refusals.extend(require_roster_covers_partitions(&root).err());
-            refusals.extend(require_roster_declares_models(&root).err());
             refusals.extend(require_listed_tools_read_usage(&root).err());
         }
         Err(e) => refusals.push(e),
@@ -1076,7 +1077,8 @@ pub struct Lease {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PersonaSection {
-    #[serde(default)]
+    /// Empty: the release's ([`models`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(default)]
     pub tools: Vec<String>,
@@ -1341,13 +1343,10 @@ pub fn validate_strict(text: &str) -> Result<(SpiraToml, Vec<String>), String> {
     require_id_prefix(&doc)?;
     let root: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     require_roster_covers_partitions(&root)?;
-    require_roster_declares_models(&root)?;
     require_listed_tools_read_usage(&root)?;
     Ok((doc, warnings))
 }
 
-/// A rostered persona with no `persona.<name>.model` is called and dies before its session
-/// starts: refused here, naming the key, rather than at every call.
 /// A tool on a persona's `sign_ins` with no `usage_command` gets no builder, since its usage is
 /// never read: refused here, naming the tool and the command that sets it.
 fn require_listed_tools_read_usage(root: &toml::Value) -> Result<(), String> {
@@ -1373,30 +1372,6 @@ fn require_listed_tools_read_usage(root: &toml::Value) -> Result<(), String> {
                     tool = entry.tool
                 ));
             }
-        }
-    }
-    Ok(())
-}
-
-fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
-    let Some(spira) = root.get("spira").and_then(|v| v.as_table()) else {
-        return Ok(());
-    };
-    let roster: Vec<&str> = match spira.get("runes") {
-        Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
-        Some(toml::Value::String(s)) => s.split_whitespace().collect(),
-        _ => return Ok(()),
-    };
-    for p in roster {
-        let model = root
-            .get("persona")
-            .and_then(|v| v.get(p))
-            .and_then(|v| v.get("model"))
-            .and_then(|v| v.as_str());
-        if model.is_none_or(str::is_empty) {
-            return Err(format!(
-                "spira.runes rosters {p:?} but persona.{p}.model is not declared — every call of it would die before its session starts; run `spira-config set persona.{p}.model <model>`"
-            ));
         }
     }
     Ok(())
@@ -2434,7 +2409,7 @@ pub fn set_path_with(
 }
 
 /// Removes one dotted path's value from `doc`, for `spira-config unset` — the writer side of
-/// retiring a key (`dwarves.sh unset`'s fleet ceiling) without leaving an empty string behind.
+/// retiring a key (`dwarves unset`'s fleet ceiling) without leaving an empty string behind.
 /// A JSON null deserializes to `None` for every `Option<T>` field this schema has, and `toml`
 /// omits a `None` field entirely on serialization, so the key simply stops appearing in the
 /// document — never a leftover `key = ""` a reader would have to know means "unset".

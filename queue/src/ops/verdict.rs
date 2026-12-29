@@ -8,9 +8,9 @@ use spira_config::unit_tier::{nextest_red_in, quoted};
 use super::forge_batch::{self, Open};
 use super::helpers::report_refused_filing;
 use super::{
-    claim_binds, idents, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK,
-    USAGE,
+    claim_binds, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK, USAGE,
 };
+use crate::ident::{self, suite_name};
 use crate::lock::{self, Acquire, Guard};
 use crate::model::{LandMode, Member};
 use crate::ports::{ref_branch, NotFiled, Rerun};
@@ -28,13 +28,32 @@ pub fn verdict(w: &World, repo: &str) -> i32 {
     let Ok(c) = resolve(w, "verdict", Some(repo)) else {
         return FAIL;
     };
-    if idents(w, "verdict", &[("repo", &c.r.name)]).is_err() {
+    if verdict_idents(w, &c, &[("repo", &c.r.name)]).is_err() {
         return FAIL;
     }
     if require_lc(w, "verdict").is_err() {
         return FAIL;
     }
     pass(w, &c)
+}
+
+/// The file under `queue/<repo>/` naming what the last pass refused, for the mail that reports it.
+const REFUSED_NAME: &str = "refused-name";
+
+/// [`super::idents`] for a verdict pass: a refusal is also left for the mail about the pass.
+pub(super) fn verdict_idents(w: &World, c: &Ctx, pairs: &[(&str, &str)]) -> Result<(), i32> {
+    for (kind, value) in pairs {
+        if let Err(e) = ident::check(kind, value) {
+            w.err(format!("queue verdict: {e} — refused"));
+            if let Err(why) = write_atomic(&c.queue_file(REFUSED_NAME), &format!("{e}\n")) {
+                w.err(format!(
+                    "queue verdict: the refusal was not recorded: {why}"
+                ));
+            }
+            return Err(FAIL);
+        }
+    }
+    Ok(())
 }
 
 /// One verdict pass for a resolved repository — `queue step` calls this in process.
@@ -46,6 +65,7 @@ pub fn pass(w: &World, c: &Ctx) -> i32 {
         ));
         return FAIL;
     };
+    let _ = std::fs::remove_file(c.queue_file(REFUSED_NAME));
     match c.r.mode {
         LandMode::QueueLocal => {
             let rc = settle_forge_leftovers(w, c, &path);
@@ -239,9 +259,9 @@ fn ends_unread_wait(out: &str) -> bool {
 
 /// The red suites of a check-status answer, de-duplicated, as a CSV.
 pub fn red_suites_csv(out: &str) -> String {
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     for l in tagged(out, "red-suite: ") {
-        for s in l.split_whitespace() {
+        for s in l.split_whitespace().map(suite_name) {
             if !seen.contains(&s) {
                 seen.push(s);
             }
@@ -343,7 +363,13 @@ fn test_red_csv(out: &str) -> String {
             seen.push("tests".into());
         }
     }
-    seen.join(",")
+    let mut names: Vec<String> = Vec::new();
+    for name in seen.iter().map(|s| suite_name(s)) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(",")
 }
 
 /// The failed test a step-log line names: a pytest `FAILED <id>::<test>` or a nextest red.
@@ -575,17 +601,8 @@ fn settle_locked(w: &World, c: &Ctx, path: &Path) -> (i32, String) {
         }
         s => {
             if let Some(&missing) = tagged(&out, "missing-workflow: ").first() {
-                let marker = c.queue_file("publish-missing-workflow");
-                if std::fs::read_to_string(&marker).ok().as_deref() != Some(head.as_str()) {
-                    let _ = std::fs::write(&marker, &head);
-                    w.lib.notify(
-                        &c.s.mailbox,
-                        name,
-                        &format!("publish PR {pr}: no run of workflow {missing}"),
-                        &format!("PR {pr} for {name} has CI runs, but none of the workflow {missing} that spira.forge_workflows resolves for it — a mapping fault, not a pending run. Add {name}=<workflow name> to spira.forge_workflows."),
-                    );
-                }
-                w.out(format!("verdict {name}: publish PR {pr}: workflow {missing} has no run — configuration fault, waiting"));
+                let what = format!("publish PR {pr}");
+                report_missing_workflow(w, c, "publish-missing-workflow", &head, &what, missing);
                 return (OK, out);
             }
             if s == "pending" {
@@ -627,6 +644,31 @@ fn settle_locked(w: &World, c: &Ctx, path: &Path) -> (i32, String) {
         }
     };
     (rc, out)
+}
+
+/// The repository has no workflow of the name its check is read by: said, mailed once per head.
+fn report_missing_workflow(
+    w: &World,
+    c: &Ctx,
+    marker: &str,
+    head: &str,
+    what: &str,
+    missing: &str,
+) {
+    let name = c.r.name.as_str();
+    let marker = c.queue_file(marker);
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(head) {
+        let _ = std::fs::write(&marker, head);
+        w.lib.notify(
+            &c.s.mailbox,
+            name,
+            &format!("{what}: {name} has no workflow {missing}"),
+            &format!("{what}: {name} has no workflow named {missing}, the name spira.forge_workflows resolves for it — a mapping fault, not a pending run. Add {name}=<workflow name> to spira.forge_workflows."),
+        );
+    }
+    w.out(format!(
+        "verdict {name}: {what}: {name} has no workflow {missing} — configuration fault, waiting"
+    ));
 }
 
 /// `Some`: the red's failed-step log is unread and still inside its bound, so it is not judged.
@@ -1438,6 +1480,12 @@ fn process(w: &World, c: &Ctx, path: &Path, rec: &Open) -> i32 {
     }
     let raw = first_line(&out);
     let status = normalize_status(if raw.is_empty() { "pending" } else { raw }).to_string();
+    if let Some(&missing) = tagged(&out, "missing-workflow: ").first() {
+        record_forge_state(w, c, &b, &status, "", "");
+        let what = format!("PR {}", b.pr);
+        report_missing_workflow(w, c, "batch-missing-workflow", &b.head, &what, missing);
+        return OK;
+    }
     if status != "pending" {
         record_forge_state(w, c, &b, &status, "", "");
         // An unread red has not judged anything yet, so it is no certification pass.
@@ -1925,7 +1973,7 @@ fn green(w: &World, c: &Ctx, b: &Batch, base: &str, out: &str) -> i32 {
     }
     let remote = c.r.ref_remote(base).unwrap_or_default();
     let base_branch = ref_branch(base).to_string();
-    let current = w.git.rev_parse(b.path, base);
+    let current = w.git.rev_parse(b.path, &c.r.read_ref(base));
     if current.as_deref() == Some(b.base_sha.as_str()) {
         return fast_forward(w, c, b, base, &remote, &base_branch);
     }
@@ -1988,7 +2036,7 @@ fn reap_stale_queue_refs(w: &World, c: &Ctx, path: &Path, base: &str) {
         if br.is_empty() || Some(&br) == open_br.as_ref() {
             continue;
         }
-        if w.git.is_ancestor(path, &br, base)
+        if w.git.is_ancestor(path, &br, &c.r.read_ref(base))
             && super::deleting(w, name, &br, || w.git.branch_delete_sanctioned(path, &br))
         {
             w.out(format!("verdict {name}: reaped stale queue ref {br}"));
@@ -2289,7 +2337,7 @@ fn call_forge_mender(w: &World, c: &Ctx, b: &Batch, faulty: &[(Member, Vec<Strin
     let suite = if suite.is_empty() {
         "forge-step".to_string()
     } else {
-        suite
+        suite_name(&suite)
     };
     if super::round::forge_failed(w, batch_id, &b.head, &suite).is_err() {
         return;

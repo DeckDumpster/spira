@@ -5,7 +5,7 @@
 
 use std::env;
 
-/// `$SPIRA_SYSTEMCTL`, defaulting to `systemctl` — the same seam name world.sh and
+/// `$SPIRA_SYSTEMCTL`, defaulting to `systemctl` — the same seam name world and
 /// sentinel.sh both carry, so one stub covers every caller in a test.
 // FORK-EDGE (every runner below): needs Units list-by-glob, unit-file existence, cat, is-enabled,
 // show Result/MainPID and starting an installed unit, plus a config-selected test double — seven
@@ -15,7 +15,7 @@ pub fn systemctl_bin() -> String {
 }
 
 /// Run `$SPIRA_SYSTEMCTL --user <args>`, returning trimmed stdout (empty on any failure —
-/// world.sh's own calls are all `2>/dev/null` and tolerate a missing systemctl).
+/// world's own calls are all `2>/dev/null` and tolerate a missing systemctl).
 pub fn run(args: &[&str]) -> String {
     let mut a = vec!["--user"];
     a.extend_from_slice(args);
@@ -90,7 +90,7 @@ pub fn parse_dwarf_units(lines: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// dwarves.sh's "live now": the live dwarves among `list-units` lines over [`dwarf_globs`].
+/// dwarves's "live now": the live dwarves among `list-units` lines over [`dwarf_globs`].
 pub fn count_live_dwarves(lines: &[String]) -> usize {
     parse_dwarf_units(lines).len()
 }

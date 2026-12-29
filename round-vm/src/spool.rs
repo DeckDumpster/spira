@@ -127,7 +127,7 @@ for needs_round in artifacts dev unit integration; do
 done
 if [ -n "$toolchain" ]; then export RUSTUP_TOOLCHAIN="$toolchain"; fi
 reason="attribution re-run $job of the round's red"
-export SPIRA_BATCH_MAXPAR=1 SPIRA_BATCH_RESULTS="$HOME/attr-results/$job"
+export SPIRA_BATCH_MAXPAR=1 TESTENV_SUITES_AT_ONCE=1 SPIRA_BATCH_RESULTS="$HOME/attr-results/$job"
 rm -rf "$SPIRA_BATCH_RESULTS"; mkdir -p "$SPIRA_BATCH_RESULTS"
 tenv="$HOME/round-work/target/release/testenv"
 set +e
@@ -1023,7 +1023,7 @@ mod tests {
             let d = TempDir::new();
             let tenv = d.path().join("home/round-work/target/release");
             fs::create_dir_all(&tenv).unwrap();
-            testkit::write_exe(tenv.join("testenv"), "#!/bin/bash\necho \"$*\" > \"$HOME/testenv.args\"; echo \"$SPIRA_REPO\" > \"$HOME/testenv.repo\"\n");
+            testkit::write_exe(tenv.join("testenv"), "#!/bin/bash\necho \"$*\" > \"$HOME/testenv.args\"; echo \"$SPIRA_REPO\" > \"$HOME/testenv.repo\"; echo \"$TESTENV_SUITES_AT_ONCE\" > \"$HOME/testenv.tests\"\n");
             let launcher = format!("export SPIRA_REPO={}/elsewhere\n", d.path().display());
             attr_job_env(&d, build, "s.sh", 0, "none", Some(&launcher));
             let args = fs::read_to_string(d.path().join("home/testenv.args")).unwrap();
@@ -1039,6 +1039,8 @@ mod tests {
                     .contains("elsewhere"),
                 "{build}: the launcher's repo is what the bare call would have tested"
             );
+            let at_once = fs::read_to_string(d.path().join("home/testenv.tests")).unwrap();
+            assert_eq!(at_once.trim(), "1", "{build}");
         }
     }
 

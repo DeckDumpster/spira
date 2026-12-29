@@ -14,8 +14,7 @@
 #   host_reason   on a "host" row, why nix cannot supply it
 #   absent        what actually happens when the program is missing, if more
 #                 than one named feature going off — doctor.sh prints this
-#   os            "linux" or "macos": the row is for that system alone. A [[compat]] row takes
-#                 it too
+#   os            "linux" or "macos": the row is for that system alone
 #
 # Tiers:
 #   runtime   the loop cannot run at all without this
@@ -779,16 +778,8 @@ purpose = "health's terminal-size probe for its own pane (falls back to $LINES/$
 version_min = ""
 version_probe = "stty --version"
 
-# COMPAT NAMES (sp-6onps-compat, the P0 this closes). The operator surface — runes
-# briefs, skills, every test suite not yet repointed — still spells several retired bash
-# scripts by their old `.sh` name. Both release-building paths (spira/build-tarball.sh,
-# and release/src/build.rs's `release build`, the path `queue land-local`
-# actually takes) read this one table and symlink `bin/<alias>` -> `<name>` and
-# `spira/<alias>` -> `../bin/<name>`, so a release built by EITHER path carries every
-# compat name — the bug this closes was that only build-tarball.sh knew this list, and
-# `release build` (what every real deploy goes through) never did, so c26c3a7d8 shipped
-# with none of them in bin/ or spira/. Shrink-only in spirit: an entry comes off once
-# every caller of that old name is gone, never grows for a newly retired script by habit.
+# COMPAT NAMES. The old `.sh` names, for callers outside this repository. Both release-building
+# paths link `bin/<alias>` -> `<name>` and `spira/<alias>` -> `../bin/<name>`. Shrink-only.
 [[compat]]
 name = "world"
 alias = "world.sh"
@@ -804,21 +795,6 @@ alias = "slay.sh"
 [[compat]]
 name = "mail"
 alias = "mail.sh"
-
-[[compat]]
-name = "unitctl"
-alias = "systemctl"
-os = "macos"
-
-[[compat]]
-name = "unitctl"
-alias = "systemd-notify"
-os = "macos"
-
-[[compat]]
-name = "unitctl"
-alias = "systemd-run"
-os = "macos"
 
 [[dep]]
 name = "systemd-analyze"

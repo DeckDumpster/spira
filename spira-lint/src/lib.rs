@@ -65,6 +65,7 @@ pub struct Tree {
     registry_waived: bool,
     gate_bead: Vec<String>,
     upgrade_item: bool,
+    upgrade_members: Vec<String>,
     reader: Option<GitReader>,
     run: Option<GitRun>,
     fault: std::sync::Mutex<Option<String>>,
@@ -142,6 +143,7 @@ impl Tree {
             registry_waived: false,
             gate_bead: Vec::new(),
             upgrade_item: false,
+            upgrade_members: Vec::new(),
             reader: None,
             run: None,
             fault: Default::default(),
@@ -188,6 +190,20 @@ impl Tree {
 
     pub fn is_upgrade_item(&self) -> bool {
         self.upgrade_item
+    }
+
+    /// The same tree, a round's merge whose `ids` are upgrade items (`--upgrade-member`).
+    pub fn with_upgrade_members(mut self, ids: impl IntoIterator<Item = String>) -> Tree {
+        self.upgrade_members = ids.into_iter().collect();
+        self
+    }
+
+    pub fn has_upgrade_members(&self) -> bool {
+        !self.upgrade_members.is_empty()
+    }
+
+    pub fn is_upgrade_member(&self, id: &str) -> bool {
+        self.upgrade_members.iter().any(|m| m == id)
     }
 
     pub fn is_gate_bead(&self, id: &str) -> bool {

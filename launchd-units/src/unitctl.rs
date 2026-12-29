@@ -5,9 +5,21 @@
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args();
     let name = args.next().unwrap_or_default();
-    let args = args.collect();
+    let args: Vec<String> = args.collect();
     // Released under each of these names, for the programs that call them.
     let name = name.rsplit('/').next().unwrap_or_default();
+    // `spira/build-tarball.sh` asks the program it has just staged to add them.
+    if let ("unitctl", [verb, release]) = (name, args.as_slice()) {
+        if verb == "link-systemd-names" {
+            return match launchd_units::make_systemd_links(release.as_ref()) {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("unitctl: {e}");
+                    std::process::ExitCode::FAILURE
+                }
+            };
+        }
+    }
     let to = spira_config::process::metrics_endpoint();
     spira_otel::metrics::process::begin(to.as_deref(), "unitctl", name);
     let code = match name {

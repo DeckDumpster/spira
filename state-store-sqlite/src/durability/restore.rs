@@ -1,15 +1,16 @@
 //! A restore: the snapshot, then every run after it replayed through the backend, each txn at
 //! its own revision. It reads local files only; fetching them from the bucket is the
-//! operator's, under their own identity. [`restore_from`] reads a directory laid out as the
-//! bucket is: `snapshot/`, `sum/` and `revlog/`.
+//! operator's, under their own identity. [`restore_from`] reads a directory holding
+//! `snapshot/`, `sum/` and `revlog/`; [`restore_latest`] reads the latest snapshot's one object.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use state_store::{Backend, Write};
 
 use super::drill;
-use super::revlog::{self, Run, REVLOG, SUM};
+use super::revlog::{self, Run, LATEST_MAGIC, REVLOG, SUM};
 use super::ship::{names, sha256_file};
 use crate::{Options, SqliteBackend};
 use runtime::ports::RealFs;
@@ -151,10 +152,58 @@ fn check_sum(dir: &Path, snapshot: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Restores the latest snapshot's object, refused when its bytes are not the ones its first line
+/// sums. No run is replayed.
+pub fn restore_latest(
+    latest: &Path,
+    out: &Path,
+    options: &dyn Fn() -> Options,
+) -> Result<Restored, String> {
+    let at = |p: &Path| {
+        let p = p.display().to_string();
+        move |e: std::io::Error| format!("{p}: {e}")
+    };
+    let body = PathBuf::from(format!("{}.unframed", out.display()));
+    let unframe = || -> Result<(), String> {
+        let mut from = BufReader::new(fs::File::open(latest).map_err(at(latest))?);
+        let mut header = Vec::new();
+        from.read_until(b'\n', &mut header).map_err(at(latest))?;
+        let header = String::from_utf8_lossy(&header);
+        let staged = header
+            .trim_end()
+            .strip_prefix(LATEST_MAGIC)
+            .ok_or_else(|| format!("{}: not a latest snapshot", latest.display()))?;
+        let mut to = fs::File::create(&body).map_err(at(&body))?;
+        std::io::copy(&mut from, &mut to).map_err(at(&body))?;
+        let now = sha256_file(&RealFs, &body)?;
+        if now != staged {
+            return Err(format!(
+                "the latest snapshot changed since it was staged: sha256 {now}, staged {staged}"
+            ));
+        }
+        Ok(())
+    };
+    let res = unframe().and_then(|()| build(&body, None, out, options));
+    let _ = fs::remove_file(&body);
+    res.map(|r| Restored {
+        snapshot: latest.to_path_buf(),
+        ..r
+    })
+}
+
 /// [`restore`] with the options the copy is opened under.
 pub fn restore_with(
     snapshot: &Path,
     revlog_dir: &Path,
+    out: &Path,
+    options: &dyn Fn() -> Options,
+) -> Result<Restored, String> {
+    build(snapshot, Some(revlog_dir), out, options)
+}
+
+fn build(
+    snapshot: &Path,
+    revlog_dir: Option<&Path>,
     out: &Path,
     options: &dyn Fn() -> Options,
 ) -> Result<Restored, String> {
@@ -169,7 +218,8 @@ pub fn restore_with(
         let b = SqliteBackend::open(out, options()).map_err(|e| e.to_string())?;
         let snapshot_rev = b.head().map_err(|e| e.to_string())?;
         let mut runs = Vec::new();
-        for p in plan(revlog_dir, snapshot_rev)? {
+        let planned = revlog_dir.map(|d| plan(d, snapshot_rev)).transpose()?;
+        for p in planned.unwrap_or_default() {
             let bytes = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             runs.push(revlog::decode(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);
         }

@@ -162,23 +162,9 @@ spira_reactive_runes() {
     _spira_config_rune reactive
 }
 
-# persona_model <rune> [default] -> the model this persona launches under.
-#
-# THE ONE RESOLVER (sp-z134z, sp-zs04v.4): every launch path calls this rather than each
-# reading a model out of its own copy of the rune. Reads persona.<rune>.model out of
-# spira.toml through spira-config — the operator's override surface, changeable without a
-# change to main — falling back to a built-in default. NOT a fallback to the rune's own
-# RUNE_MODEL: that was the file-scraping this resolver replaces, so a persona with no
-# [persona.<name>] table launches under the bare built-in default, not its rune's
-# declaration (conf.sh's spira_toml_resolve seeds that table from the rune on first read,
-# so the declared value is not lost — see its own comment for the production-safety case).
-#
-# CALLS spira_toml_resolve() FRESH, not $SPIRA_TOML_FILE cached at conf.sh-sourcing time —
-# the same staleness fix repo_field/repo_names carry (sp-zs04v.3): a long-lived process
-# (cockpit, a sweep) must see a rune edited after it started, and spira_toml_resolve's own
-# mtime check keeps a call that finds nothing stale cheap.
+# persona_model <rune> -> persona.<rune>.model, else the release's (spira/conf.toml.d/models.toml).
 persona_model() {
-    _spira_config_rune model "$1" "${2:-}"
+    _spira_config_rune model "$1"
 }
 
 rune_get() {            # rune_get <rune> <VAR> [default] -> one field of a rune
@@ -1421,7 +1407,7 @@ repo_field() {           # repo_field <name> <path|land|base|format|gate|lanes> 
     _spira_config_repo field "$1" "$2"
 }
 
-# scoped_stop_active <repo> <lane> — 0 when `world.sh pause --repo` stopped that lane on
+# scoped_stop_active <repo> <lane> — 0 when `world pause --repo` stopped that lane on
 # purpose. Reads the record spira_config::scoped_stop writes (pretty JSON, one lane a line).
 scoped_stop_active() {
     local f="$SPIRA_RUN/scoped-stops/repo-$1.json"

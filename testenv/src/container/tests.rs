@@ -372,10 +372,8 @@ fn harness(f: &Fake, root: &str) {
         &format!("{root}/spira/testenv/Containerfile"),
         "FROM ubuntu:24.04\n",
     );
-    f.file(
-        &format!("{root}/spira/deps.toml"),
-        "[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n",
-    );
+    f.file(&format!("{root}/flake.nix"), "{ }\n");
+    f.file(&format!("{root}/flake.lock"), "{\"rev\": 1}\n");
     // sp-xjnzl: every ordinary build_image call needs a spira-config to stage for
     // doctor-check; tests of that staging itself (a_cold_build_*) set it up by hand instead.
     f.with_spira_config_buildable(root);
@@ -399,26 +397,6 @@ fn tag_with_containerfile(text: &str) -> Option<String> {
     harness(&f, "h");
     f.file("h/spira/testenv/Containerfile", text);
     tag_of(&f, &conf("h"))
-}
-
-#[test_id(teual34)]
-#[test]
-fn a_row_for_a_mac_never_names_the_linux_image_and_one_for_linux_does_on_every_host() {
-    let with = |os: &str| {
-        let f = Fake::new();
-        harness(&f, "h");
-        f.file(
-            "h/spira/deps.toml",
-            &format!("[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n[[dep]]\nname = \"own\"\ntier = \"runtime\"\n{os}"),
-        );
-        tag_of(&f, &conf("h")).unwrap()
-    };
-    let f = Fake::new();
-    harness(&f, "h");
-    let base = tag_of(&f, &conf("h")).unwrap();
-    assert_eq!(with("os = \"macos\"\n"), base);
-    assert_eq!(with("os = \"linux\"\n"), with(""));
-    assert_ne!(with(""), base);
 }
 
 #[test_id(tq74yo7)]
@@ -453,15 +431,12 @@ fn the_tag_is_the_scripts_hash_of_the_closure_by_content() {
     let f = Fake::new();
     harness(&f, "h");
     let c = conf("h");
-    // The Containerfile hashes in full; deps.toml hashes only the (name, tier)
-    // rows doctor-check.sh's FATAL/WARN case arms actually consult — here just "bd
-    // runtime" (sp-ehj2t: the raw file used to hash whole, so every release-tier addition
-    // cold-built a new image).
     let line = |b: &str| format!("{}  -\n", crate::verdict::sha256_hex(b.as_bytes()));
     let closure = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         line("FROM ubuntu:24.04\n"),
-        line("bd runtime\n"),
+        line("{ }\n"),
+        line("{\"rev\": 1}\n"),
         line("7.6.5")
     );
     let want = crate::verdict::sha256_hex(closure.as_bytes())[..12].to_string();
@@ -478,15 +453,15 @@ fn every_closure_input_moves_the_tag_and_nothing_else_does() {
     assert_eq!(base.len(), 12);
     f.file("h/spira/unrelated.sh", "echo hi");
     assert_eq!(tag_of(&f, &c).unwrap(), base, "a file outside the closure");
-    f.file(
-        "h/spira/deps.toml",
-        "[[dep]]\nname = \"bd\"\ntier = \"optional\"\n",
-    );
-    let deps = tag_of(&f, &c).unwrap();
-    assert_ne!(deps, base, "a checked-tier deps.toml change");
+    f.file("h/flake.nix", "{ x = 1; }\n");
+    let nix = tag_of(&f, &c).unwrap();
+    assert_ne!(nix, base, "flake.nix");
+    f.file("h/flake.lock", "{\"rev\": 2}\n");
+    let lock = tag_of(&f, &c).unwrap();
+    assert_ne!(lock, nix, "a tool upgrade in flake.lock");
     f.file("h/spira/testenv/Containerfile", "FROM ubuntu:26.04\n");
     let cf = tag_of(&f, &c).unwrap();
-    assert_ne!(cf, deps, "the Containerfile");
+    assert_ne!(cf, lock, "the Containerfile");
     f.file(
         "h/rust-toolchain.toml",
         "[toolchain]\nchannel = \"7.6.6\"\n",
@@ -496,112 +471,6 @@ fn every_closure_input_moves_the_tag_and_nothing_else_does() {
         cf,
         "the rust-toolchain.toml channel"
     );
-}
-
-// ---- tag: deps.toml only counts what doctor-check.sh's build-time check reads
-// (sp-ehj2t) ---------------------------------------------------------------------------
-
-#[test_id(tzur80x)]
-#[test]
-fn adding_a_release_tier_entry_leaves_the_tag_unchanged() {
-    // Every rewrite branch adds its own new binary to deps.toml as tier "release"
-    // (testenv stages Spira's own binaries per run; none of them are installed into the
-    // image). doctor-check.sh's case statement has no arm for "release", so it can never
-    // change whether the image build passes — the tag must not move either.
-    let f = Fake::new();
-    harness(&f, "h");
-    let c = conf("h");
-    let base = tag_of(&f, &c).unwrap();
-    f.file(
-        "h/spira/deps.toml",
-        "[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n\n[[dep]]\nname = \"dwarf\"\ntier = \"release\"\n",
-    );
-    assert_eq!(tag_of(&f, &c).unwrap(), base, "a release-tier addition");
-}
-
-#[test_id(tqalevq)]
-#[test]
-fn two_manifests_differing_only_in_release_entries_share_one_tag() {
-    let f = Fake::new();
-    harness(&f, "a");
-    f.file(
-        "a/spira/deps.toml",
-        "[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n\n[[dep]]\nname = \"dwarf\"\ntier = \"release\"\n",
-    );
-    harness(&f, "b");
-    f.file(
-        "b/spira/deps.toml",
-        "[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n\n[[dep]]\nname = \"batcher\"\ntier = \"release\"\n\n[[dep]]\nname = \"gate\"\ntier = \"release\"\n",
-    );
-    assert_eq!(
-        tag_of(&f, &conf("a")),
-        tag_of(&f, &conf("b")),
-        "two branches differing only in which release-tier binaries they declare"
-    );
-}
-
-#[test_id(t0voozq)]
-#[test]
-fn changing_a_runtime_tier_entry_changes_the_tag() {
-    let f = Fake::new();
-    harness(&f, "h");
-    let c = conf("h");
-    let base = tag_of(&f, &c).unwrap();
-    f.file(
-        "h/spira/deps.toml",
-        "[[dep]]\nname = \"bd\"\ntier = \"optional\"\n",
-    );
-    assert_ne!(
-        tag_of(&f, &c).unwrap(),
-        base,
-        "a runtime-tier entry's tier changed"
-    );
-}
-
-#[test_id(tyldnpc)]
-#[test]
-fn an_operator_tier_entry_moves_the_tag_like_optional_does() {
-    // doctor-check.sh buckets "optional" and "operator" into the same WARN arm
-    // (present-or-waived); only "dev" and "release" hit no arm. An operator-tier
-    // addition can change whether the build needs a waiver, so it must move the tag —
-    // unlike a release-tier addition, which never can.
-    let f = Fake::new();
-    harness(&f, "h");
-    let c = conf("h");
-    let base = tag_of(&f, &c).unwrap();
-    f.file(
-        "h/spira/deps.toml",
-        "[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n\n[[dep]]\nname = \"go\"\ntier = \"operator\"\n",
-    );
-    assert_ne!(tag_of(&f, &c).unwrap(), base, "an operator-tier addition");
-}
-
-#[test_id(twdte8f)]
-#[test]
-fn a_dev_tier_entry_never_moves_the_tag() {
-    // dev-tier programs (podman, bd-embedded, rustup) are what tests need to exist, not
-    // what the image build verifies; doctor-check.sh's own "dev" arm is a deliberate
-    // no-op, so the tag must not move either.
-    let f = Fake::new();
-    harness(&f, "h");
-    let c = conf("h");
-    let base = tag_of(&f, &c).unwrap();
-    f.file(
-        "h/spira/deps.toml",
-        "[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n\n[[dep]]\nname = \"podman\"\ntier = \"dev\"\n",
-    );
-    assert_eq!(tag_of(&f, &c).unwrap(), base, "a dev-tier addition");
-}
-
-#[test_id(tssrm5p)]
-#[test]
-fn an_unparseable_manifest_refuses_instead_of_naming_an_image() {
-    let f = Fake::new();
-    f.file("h/spira/testenv/Containerfile", "FROM ubuntu:24.04\n");
-    f.file("h/spira/deps.toml", "not valid toml === [[[");
-    let c = conf("h");
-    assert_eq!(tag_of(&f, &c), None, "an unparseable deps.toml");
-    assert!(f.errs().contains("deps.toml"));
 }
 
 #[test_id(t8y7zyf)]
@@ -617,16 +486,20 @@ fn two_checkouts_of_one_commit_compute_one_tag() {
 #[test]
 fn an_unreadable_closure_refuses_instead_of_naming_an_image() {
     let f = Fake::new();
-    f.file("h/spira/deps.toml", "x");
+    f.file("h/flake.nix", "x");
+    f.file("h/flake.lock", "x");
     let c = conf("h");
     let d = Driver { host: &f, conf: &c };
     assert_eq!(d.cmd_tag(), 1);
     assert!(f.out.borrow().is_empty());
     assert!(f.errs().contains("Containerfile"));
-    let f = Fake::new();
-    f.file("h/spira/testenv/Containerfile", "x");
-    assert_eq!(tag_of(&f, &c), None);
-    assert!(f.errs().contains("deps.toml"));
+    for (kept, missing) in [("flake.lock", "flake.nix"), ("flake.nix", "flake.lock")] {
+        let f = Fake::new();
+        f.file("h/spira/testenv/Containerfile", "x");
+        f.file(&format!("h/{kept}"), "x");
+        assert_eq!(tag_of(&f, &c), None);
+        assert!(f.errs().contains(missing), "{}", f.errs());
+    }
     let none = Conf {
         harness: None,
         ..conf("h")
@@ -1048,6 +921,14 @@ fn a_cold_build_stages_its_sibling_spira_config_and_removes_it_either_way() {
                 PathBuf::from("h/spira/testlib/complete.toml"),
                 PathBuf::from("s/image-build-500-0/context/testenv/.doctor-check.toml")
             ),
+            (
+                PathBuf::from("h/flake.nix"),
+                PathBuf::from("s/image-build-500-0/context/testenv/.flake/flake.nix")
+            ),
+            (
+                PathBuf::from("h/flake.lock"),
+                PathBuf::from("s/image-build-500-0/context/testenv/.flake/flake.lock")
+            ),
         ]
     );
     assert!(
@@ -1063,7 +944,7 @@ fn a_cold_build_stages_its_sibling_spira_config_and_removes_it_either_way() {
     f.with_spira_config_sibling("build/target/release/testenv");
     f.build_rc.set(1);
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1);
-    assert_eq!(f.copies.borrow().len(), 2);
+    assert_eq!(f.copies.borrow().len(), 4);
     assert!(
         !f.is_file(&dest),
         "left behind in the checkout after a red build"
@@ -1090,7 +971,7 @@ fn a_cold_build_with_no_sibling_builds_spira_config_on_demand() {
     );
     assert_eq!(
         f.copies.borrow().len(),
-        2,
+        4,
         "the on-demand build still gets staged into the build context"
     );
     assert!(
@@ -2586,95 +2467,14 @@ fn shipped_containerfile() -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-/// The logical `RUN` line (continuations joined) of `stage` containing `needle`.
-fn run_block(text: &str, stage_from: &str, needle: &str) -> String {
-    let mut in_stage = false;
-    let mut cur = String::new();
-    for line in text.lines() {
-        if line.starts_with("FROM ") {
-            in_stage = line.contains(stage_from);
-        }
-        if !in_stage || line.trim_start().starts_with('#') {
-            continue;
-        }
-        cur.push_str(line.trim_end_matches('\\'));
-        cur.push(' ');
-        if !line.ends_with('\\') {
-            if cur.contains(needle) {
-                return cur;
-            }
-            cur.clear();
-        }
-    }
-    panic!("no block with {needle:?} in stage {stage_from:?}");
-}
-
 #[test_id(tue3udg)]
 #[test]
-fn the_image_takes_cargo_nextest_from_the_nixpkgs_rev_the_flake_locks() {
-    let lock = testkit::manifest_dir().join("../flake.lock");
-    let lock: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&lock).unwrap_or_else(|e| panic!("{e}")))
-            .unwrap();
-    let rev = lock["nodes"]["nixpkgs"]["locked"]["rev"]
-        .as_str()
-        .expect("flake.lock locks nixpkgs at a rev");
+fn the_image_builds_both_environments_from_the_flake_testenv_stages() {
     let text = shipped_containerfile();
-    assert!(
-        text.lines().any(|l| l == format!("ARG NIXPKGS_REV={rev}")),
-        "the Containerfile's NIXPKGS_REV is not flake.lock's {rev}"
-    );
-    let nix = run_block(&text, "AS nix-tools", "nix --extra-experimental-features");
-    assert!(
-        nix.contains("\"github:NixOS/nixpkgs/${NIXPKGS_REV}#cargo-nextest\""),
-        "{nix}"
-    );
-}
-
-#[test_id(t3yvppt)]
-#[test]
-fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
-    let text = shipped_containerfile();
-    let nix = run_block(&text, "AS nix-tools", "nix --extra-experimental-features");
-    for pkg in ["git", "python3", "tmux", "util-linux", "gnutar", "gzip"] {
-        assert!(
-            nix.contains(&format!("#{pkg}\"")),
-            "nix build list lacks {pkg}"
-        );
-    }
-    let apt = run_block(&text, "ubuntu:24.04", "bubblewrap");
-    for pkg in ["git", "tmux", "python3"] {
-        assert!(
-            !apt.split_whitespace().any(|w| w == pkg),
-            "stage 3 apt list still installs {pkg}"
-        );
-    }
-    assert!(
-        nix.contains("*-util-linux-*) [ \"$n\" = flock ] || continue;;")
-            && nix.contains("\"$p\"/bin/*"),
-        "util-linux must link only flock, every other package its whole bin/"
-    );
-    let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("no {needle:?}"));
-    assert!(
-        at("COPY --from=nix-tools /out/bin/") < at("RUN git config --system"),
-        "the nix tools must be copied before the first RUN that calls git"
-    );
-    let duckdb = run_block(&text, "ubuntu:24.04", "duckdb-cli==");
-    let purged: Vec<&str> = duckdb
-        .split("apt-get purge")
-        .nth(1)
-        .and_then(|t| t.split("&&").next())
-        .map(|t| {
-            t.split_whitespace()
-                .filter(|w| !w.starts_with('-'))
-                .collect()
-        })
-        .unwrap_or_default();
-    assert_eq!(
-        purged,
-        ["python3-pip"],
-        "the duckdb step purges only pip: aerc depends on Debian python3, and purging it removes aerc"
-    );
+    assert!(text.lines().any(|l| l == "COPY testenv/.flake/ /flake/"));
+    assert!(text.contains("for env in spira-env spira-dev-env;"));
+    assert!(text.contains("\"path:/flake#$env\""));
+    assert!(!text.contains("github:NixOS/nixpkgs"), "a second pin");
 }
 
 // ---- the fixture container on the docker backend (sp-qu98zw) ---------------------------

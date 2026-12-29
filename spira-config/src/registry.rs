@@ -137,6 +137,7 @@ fn extract_braced(s: &str, start: usize) -> Option<&str> {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Registry {
     pub keys: BTreeMap<String, RegistryKey>,
+    pub models: crate::models::Models,
 }
 
 impl Registry {
@@ -153,10 +154,12 @@ impl Registry {
 
     /// Reads both directories of `home`; a directory that cannot be read is a named refusal.
     pub fn from_dirs(home: &Path) -> Result<Registry, String> {
-        Registry::from_keys(
+        let mut reg = Registry::from_keys(
             load(&home.join(SOURCE_DIRS[0]))?,
             load(&home.join(SOURCE_DIRS[1]))?,
-        )
+        )?;
+        reg.models = crate::models::Models::load(home)?;
+        Ok(reg)
     }
 
     fn from_keys(
@@ -178,7 +181,10 @@ impl Registry {
                 ));
             }
         }
-        Ok(Registry { keys })
+        Ok(Registry {
+            keys,
+            ..Registry::default()
+        })
     }
 
     fn from_index(home: &Path, index: &Path) -> Result<Registry, String> {
@@ -197,7 +203,9 @@ impl Registry {
                 home.display()
             ));
         }
-        Registry::from_sources(parsed.sources.into_iter())
+        let mut reg = Registry::from_sources(parsed.sources.into_iter())?;
+        reg.models = crate::models::Models::load(home)?;
+        Ok(reg)
     }
 
     fn from_sources<'a>(
@@ -409,7 +417,7 @@ pub fn write_index(home: &Path) -> Result<PathBuf, String> {
             format!("{}: {e}", index.display())
         })?;
     match Registry::load(home) {
-        Ok(r) if r == from_dirs => Ok(index),
+        Ok(r) if r.keys == from_dirs.keys => Ok(index),
         other => {
             let _ = fs::remove_file(&index);
             let why = other

@@ -12,7 +12,8 @@ words=()
 while IFS= read -r c; do [ -n "$c" ] && words+=(-p "$c"); done < "$LIST"
 [ "${#words[@]}" -gt 0 ] || { echo "unit-tests: the diff touches no crate — nothing to run"; exit 0; }
 # sp-mgmjhy: a build and its tests share the host with other builders, so neither claims every core.
-jobs="${CARGO_BUILD_JOBS:-6}"
+jobs="${CARGO_BUILD_JOBS:-}"
+[ -n "$jobs" ] || { echo "unit-tests: CARGO_BUILD_JOBS was not handed over — run through testenv --suites unit-tests" >&2; exit 2; }
 threads="${RUST_TEST_THREADS:-4}"
 # Test temp files go to the container's tmpfs /tmp, never the checkout's disk. A Mac's sandbox
 # has no /tmp of its own and names the directory it made.

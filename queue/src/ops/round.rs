@@ -1034,8 +1034,9 @@ fn repo_config_refusal(output: &str) -> Option<&'static str> {
 /// every call also retires the menders of any other batch the lifecycle already holds terminal.
 fn mender_marker(dir: &Path, batch: &str, pass: impl std::fmt::Display, suite: &str) -> PathBuf {
     dir.join(format!(
-        "{}.mender-{pass}-{suite}",
-        batch.replace('/', "%2F")
+        "{}.mender-{pass}-{}",
+        batch.replace('/', "%2F"),
+        suite.replace('/', "%2F")
     ))
 }
 
@@ -1046,8 +1047,9 @@ pub(super) fn spec_file(
     suite: &str,
 ) -> PathBuf {
     dir.join(format!(
-        "{}.spec-{pass}-{suite}.json",
-        batch.replace('/', "%2F")
+        "{}.spec-{pass}-{}.json",
+        batch.replace('/', "%2F"),
+        suite.replace('/', "%2F")
     ))
 }
 
@@ -1202,7 +1204,11 @@ fn with_kept_evidence(
         .env
         .config("SPIRA_SENDBACK_KEEP_DAYS")
         .and_then(|d| d.trim().parse::<u32>().map_err(|e| e.to_string()))
-        .and_then(|days| spira_config::sendback::keep(&c.s.run, "eject", &outs, days, now))
+        .and_then(|days| {
+            spira_config::sendback::keep(&c.s.run, "eject", &outs, days, now, &|| {
+                spira_config::sendback::held_by_open_items(&spira_config::ejection::cli)
+            })
+        })
         .map(|id| {
             let file = spira_config::sendback::root(&c.s.run)
                 .join(&id)
@@ -1442,7 +1448,7 @@ pub(super) fn raise_forge_reds(w: &World, c: &Ctx, kv: &Kv, suites_csv: &str) ->
     };
     let mut beads = Vec::new();
     for suite in suites_csv.split(',').filter(|s| !s.is_empty()) {
-        if idents(w, "verdict", &[("suite", suite)]).is_err() {
+        if super::verdict::verdict_idents(w, c, &[("suite", suite)]).is_err() {
             return Vec::new();
         }
         let marker = || {

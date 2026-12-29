@@ -20,6 +20,8 @@ const STEP_LINE_MAX: usize = 500;
 const LINE_MAX: usize = 200;
 const FILES_MAX: usize = 40;
 const DIGEST_MAX: usize = 5500;
+/// The file of a gate's send-back entry that holds its whole output.
+pub const TRIAL_OUT: &str = "trial.out";
 /// How far back a digest still says something about the base: older ones are another era's red.
 pub const LOOKBACK_SECS: i64 = 7 * 24 * 3600;
 /// How many other beads a test must have failed on, on unrelated diffs, before it is a flip.
@@ -27,6 +29,7 @@ pub const FLIP_MIN_BEADS: usize = 2;
 const MORE_PREFIX: &str = "... and ";
 const MORE_SUFFIX: &str = " more failing tests";
 const CUT_SUFFIX: &str = " more lines cut";
+const UNRECOGNISED: &str = "no recognisable failure";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -344,7 +347,7 @@ pub fn step_failure(unit: &str, text: &str) -> Vec<String> {
     if !out.is_empty() {
         return out;
     }
-    let lines = without_warnings(&lines);
+    let lines = without_noise(&lines);
     if unit == "gate" || unit.starts_with("phase:") {
         let body: Vec<&str> = lines
             .iter()
@@ -352,20 +355,10 @@ pub fn step_failure(unit: &str, text: &str) -> Vec<String> {
             .filter(|l| !l.trim().is_empty())
             .collect();
         out.push(format!(
-            "no recognisable failure in {} lines; the last follow:",
+            "{UNRECOGNISED} in {} lines; the last follow:",
             body.len()
         ));
-        let mut budget = DIGEST_MAX * 3 / 4;
-        let mut tail: Vec<String> = Vec::new();
-        for l in body.iter().rev() {
-            let l = clip_to(l, STEP_LINE_MAX);
-            if l.len() + 3 > budget {
-                break;
-            }
-            budget -= l.len() + 3;
-            tail.push(l);
-        }
-        out.extend(tail.into_iter().rev());
+        out.extend(body.iter().map(|l| clip_to(l, STEP_LINE_MAX)));
         return out;
     }
     for l in lines {
@@ -381,8 +374,41 @@ pub fn step_failure(unit: &str, text: &str) -> Vec<String> {
     out
 }
 
-/// `lines` without each cargo warning block: a `warning` line and the indented lines after it.
-fn without_warnings<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+/// Cargo's status form: a capitalised word right-aligned to column 12, then its object.
+fn is_progress(l: &str) -> bool {
+    let rest = l.trim_start_matches(' ');
+    let indent = l.len() - rest.len();
+    let Some((word, object)) = rest.split_once(' ') else {
+        return false;
+    };
+    let mut c = word.chars();
+    indent > 0
+        && indent + word.len() == 12
+        && c.next().is_some_and(|c| c.is_ascii_uppercase())
+        && c.all(|c| c.is_ascii_lowercase() || c == '-')
+        && !object.starts_with('[')
+}
+
+/// Whether a line reports an error or a finding, which a cut digest must keep.
+fn is_report(l: &str) -> bool {
+    let l = l.trim_start();
+    let first_is_location = l.split(' ').next().is_some_and(|w| {
+        let mut parts = w.trim_end_matches(':').split(':');
+        let path = parts.next().is_some_and(|p| p.contains(['/', '.']));
+        let no = parts.next().is_some_and(|n| n.parse::<u32>().is_ok());
+        w.ends_with(':') && path && no
+    });
+    l.starts_with("error:")
+        || l.starts_with("error[")
+        || l.starts_with("--> ")
+        || l.contains(" panicked at ")
+        || first_is_location
+        || is_finding_start(l)
+}
+
+/// `lines` without cargo's progress, and without each warning block: a `warning` line and the
+/// indented lines after it.
+fn without_noise<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     let mut kept = Vec::new();
     let mut in_warning = false;
     for l in lines {
@@ -390,25 +416,31 @@ fn without_warnings<'a>(lines: &[&'a str]) -> Vec<&'a str> {
             in_warning = true;
         } else if !(in_warning && l.starts_with(char::is_whitespace)) {
             in_warning = false;
-            kept.push(*l);
+            if !is_progress(l) {
+                kept.push(*l);
+            }
         }
     }
     kept
 }
 
-/// The digest: the tip judged, the files its diff changes, the attribution lines, then for each
-/// red step its failure lines. Over the size limit the first lines are kept and the cut counted.
+/// The digest: the tip judged, the files its diff changes, where the full output is kept, the
+/// attribution lines, then for each red step its failure lines. Over the size limit the structure
+/// is kept first, then error and finding lines, then the end of the output, and the cut counted.
 pub fn digest_steps(
     tip: &str,
     files: &[String],
     why: &[String],
     steps: &[(String, String)],
+    full: Option<&str>,
 ) -> String {
     let mut lines = vec![format!("{TIP_PREFIX}{tip}")];
+    lines.extend(full.map(|id| format!("full output: work logs {id} {TRIAL_OUT}")));
     lines.extend(
         why.iter()
             .map(|w| format!("{WHY_PREFIX}{}", clip_to(w, STEP_LINE_MAX))),
     );
+    let head = lines.len();
     for (unit, text) in steps {
         lines.push(format!("{STEP_PREFIX}{unit}"));
         for l in step_failure(unit, text) {
@@ -419,28 +451,61 @@ pub fn digest_steps(
             });
         }
     }
-    let total = lines.len();
-    let mut d = String::new();
-    let mut kept = 0;
-    for l in &lines {
-        let more = total - kept - 1;
-        let marker = format!("... {more}{CUT_SUFFIX}\n");
-        if d.chars().count() + l.chars().count() + 1 + if more > 0 { marker.len() } else { 0 }
-            > DIGEST_MAX
-        {
-            break;
-        }
-        d += l;
-        d.push('\n');
-        kept += 1;
-    }
-    if kept < total {
-        d += &format!("... {}{CUT_SUFFIX}\n", total - kept);
+    let keep = within(&lines, head);
+    let kept = keep.iter().filter(|k| **k).count();
+    let mut d: String = lines
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(l, _)| format!("{l}\n"))
+        .collect();
+    if kept < lines.len() {
+        d += &format!("... {}{CUT_SUFFIX}\n", lines.len() - kept);
     }
     let room = DIGEST_MAX.saturating_sub(d.chars().count());
     let at = d.find('\n').map_or(d.len(), |i| i + 1);
     d.insert_str(at, &files_lines(files, room));
     d
+}
+
+/// Which of `lines` fit the digest; the first `head` are its header.
+fn within(lines: &[String], head: usize) -> Vec<bool> {
+    let size = |l: &String| l.chars().count() + 1;
+    if lines.iter().map(size).sum::<usize>() <= DIGEST_MAX {
+        return vec![true; lines.len()];
+    }
+    let mut room = DIGEST_MAX - format!("... {}{CUT_SUFFIX}\n", lines.len()).len();
+    let mut keep = vec![false; lines.len()];
+    let mut take = |i: usize| {
+        let fits = size(&lines[i]) <= room;
+        if fits && !keep[i] {
+            room -= size(&lines[i]);
+            keep[i] = true;
+        }
+        fits
+    };
+    let structure = |l: &str| {
+        l.starts_with(STEP_PREFIX)
+            || l.starts_with(FAIL_PREFIX)
+            || l.starts_with(MORE_PREFIX)
+            || l.trim_start().starts_with(UNRECOGNISED)
+    };
+    for (i, l) in lines.iter().enumerate() {
+        if i < head || structure(l) {
+            take(i);
+        }
+    }
+    for (i, l) in lines.iter().enumerate() {
+        if is_report(l) {
+            take(i);
+        }
+    }
+    for i in (0..lines.len()).rev() {
+        if !take(i) {
+            break;
+        }
+    }
+    keep
 }
 
 /// The `files` line with as many leading paths as fit in `room` characters, then a `files-cut` line
@@ -461,7 +526,7 @@ fn files_lines(files: &[String], room: usize) -> String {
 }
 
 pub fn digest(tip: &str, files: &[String], output: &str) -> String {
-    digest_steps(tip, files, &[], &red_steps(output))
+    digest_steps(tip, files, &[], &red_steps(output), None)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -573,6 +638,7 @@ pub fn with_shared(this: &str, shared: &[(String, Vec<String>)]) -> String {
 
 /// Records the red `steps`' failure as the bead's `eject-failure` fact. `lc` runs `spira-lc <args>`
 /// and answers its stdout.
+#[allow(clippy::too_many_arguments)]
 pub fn record(
     lc: &dyn Fn(&[String]) -> Result<String, String>,
     bead: &str,
@@ -581,8 +647,9 @@ pub fn record(
     why: &[String],
     steps: &[(String, String)],
     actor: &str,
+    full: Option<&str>,
 ) -> Result<(), String> {
-    let d = digest_steps(tip, files, why, steps);
+    let d = digest_steps(tip, files, why, steps, full);
     let prior = prior(lc, now() - LOOKBACK_SECS).unwrap_or_default();
     let d = with_shared(&d, &shared_reds(bead, &d, &prior));
     lc(&[
@@ -609,7 +676,9 @@ pub fn keep_and_reference(
     files: &[(String, Vec<u8>)],
     keep_days: u32,
 ) -> Result<String, String> {
-    let id = crate::sendback::keep(run, actor, files, keep_days, now())?;
+    let id = crate::sendback::keep(run, actor, files, keep_days, now(), &|| {
+        crate::sendback::held_by_open_items(lc)
+    })?;
     reference(lc, beads, actor, &id)?;
     Ok(id)
 }
@@ -797,7 +866,7 @@ mod tests {
             .map(|i| format!("warning: profile package spec `p{i}` did not match any packages\n"))
             .collect();
         let out = format!("{warnings}{}        PASS [   0.1s] (1/2) bin/x a::ok\n{SUMMARY}        FAIL [   0.300s] (3533/6077) bin/x t::boom\nerror: test run failed\n", nextest_fail("t::boom", "    thread 't::boom' panicked at src/x.rs:12:9:\n    left != right\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"));
-        let d = digest_steps("t1", &[], &[], &[("phase:test".to_string(), out)]);
+        let d = digest_steps("t1", &[], &[], &[("phase:test".to_string(), out)], None);
         let l: Vec<&str> = d.lines().collect();
         let at = l.iter().position(|l| *l == "STEP phase:test").unwrap();
         assert_eq!(l[at + 1], "FAIL t::boom at src/x.rs:12", "{d}");
@@ -867,6 +936,50 @@ mod tests {
         assert!(d.chars().count() <= DIGEST_MAX, "{}", d.chars().count());
     }
 
+    #[test_id(tn3k8wd)]
+    #[test]
+    fn a_red_after_compiler_progress_keeps_its_finding_and_names_the_full_output() {
+        let noise: String = (0..80)
+            .map(|i| format!("bdq-read: considered a/b{i}.rs:{i}: {}\n", "x".repeat(60)))
+            .collect();
+        let progress: String = (0..80)
+            .map(|i| format!("    Checking crate-number-{i} v1.0.0 (/w/crate-number-{i})\n   Compiling c{i} v1\n"))
+            .collect();
+        let finding =
+            "spira-config/src/stack_conflict.rs:78: a program started here is not counted";
+        let out = format!("{noise}{progress}    Finished `dev` profile in 44.00s\ngate-compile spawn-tally secs=44 units={}\n{finding}\ngate-step RED rc=1 :: spawn-tally\n", "c,".repeat(900));
+        let d = digest_steps("t1", &[], &[], &red_steps(&out), Some("gate-1-0"));
+        assert!(d.contains(finding), "{d}");
+        assert!(
+            d.contains("full output: work logs gate-1-0 trial.out"),
+            "{d}"
+        );
+        for gone in ["Checking", "Compiling", "Finished"] {
+            assert!(!d.contains(gone), "{d}");
+        }
+        assert!(d.trim_end().ends_with(CUT_SUFFIX), "{d}");
+        assert!(d.chars().count() <= DIGEST_MAX);
+    }
+
+    #[test_id(tq7r2hs)]
+    #[test]
+    fn a_cut_digest_keeps_an_error_in_the_middle_and_the_end_of_the_output() {
+        let filler = |n: usize| -> String {
+            (0..n)
+                .map(|i| format!("step said {i} {}\n", "x".repeat(60)))
+                .collect()
+        };
+        let out = format!(
+            "{}error: it broke here\n{}the last word\n",
+            filler(100),
+            filler(100)
+        );
+        let d = digest("t1", &[], &out);
+        assert!(d.contains("error: it broke here"), "{d}");
+        assert!(d.contains("the last word"), "{d}");
+        assert!(!d.contains("step said 0 "), "{d}");
+    }
+
     #[test_id(trk3owz)]
     #[test]
     fn other_units_keep_the_head_of_unrecognised_output() {
@@ -878,6 +991,7 @@ mod tests {
                 "spira-lint".to_string(),
                 "first\nwarning: w\n  indented\nlast\n".to_string(),
             )],
+            None,
         );
         assert!(
             d.contains("  first")
@@ -1056,6 +1170,7 @@ mod tests {
                     ),
                     ("spira-lint".to_string(), lint.clone()),
                 ],
+                None,
             )
         };
         let mine = make("t3", "m.rs");
@@ -1088,6 +1203,7 @@ mod tests {
             &[],
             &red_steps(OUT),
             "gate",
+            None,
         )
         .unwrap();
         assert!(calls.borrow().iter().any(|c| c == "fact add"));
@@ -1115,6 +1231,7 @@ mod tests {
             &[],
             &red_steps(OUT),
             "gate",
+            None,
         )
         .unwrap();
         let calls = calls.borrow();
@@ -1209,6 +1326,7 @@ mod tests {
             &[],
             &red_steps(&fence_and_phase_red_out()),
             "gate",
+            None,
         )
         .unwrap();
         let calls = calls.borrow();
@@ -1233,7 +1351,7 @@ mod tests {
                 .to_string(),
         )];
         let why = vec!["why kept".to_string()];
-        let d = digest_steps("abc", &files, &why, &steps);
+        let d = digest_steps("abc", &files, &why, &steps, None);
         assert!(
             d.lines().position(|l| l == "why why kept")
                 > d.lines().position(|l| l.starts_with("files-cut ")),
@@ -1296,7 +1414,7 @@ mod tests {
     fn a_round_red_and_a_gate_red_on_the_same_lint_output_record_the_same_lines() {
         let round = format!("member=the base itself (no member's diff touches spira-lint/config-key-registered-allow or its rule config-key-registered) {FINDING}\n{HINT}\n");
         let f = vec!["a.rs".to_string()];
-        let r = digest_steps("t", &f, &[], &[("spira-lint".to_string(), round)]);
+        let r = digest_steps("t", &f, &[], &[("spira-lint".to_string(), round)], None);
         let g = digest("t", &f, &lint_gate_out());
         let body = |d: &str| d.lines().skip(2).map(String::from).collect::<Vec<_>>();
         assert_eq!(body(&r), body(&g), "{r}\n---\n{g}");
@@ -1306,7 +1424,7 @@ mod tests {
     #[test]
     fn a_commit_culprit_prefix_is_stripped_to_the_finding() {
         let round = format!("member=commit abc123def456 fix: tidy the thing {FINDING}\n");
-        let d = digest_steps("t", &[], &[], &[("spira-lint".to_string(), round)]);
+        let d = digest_steps("t", &[], &[], &[("spira-lint".to_string(), round)], None);
         assert!(d.contains(&format!("  {FINDING}")), "{d}");
     }
 
@@ -1410,6 +1528,7 @@ mod tests {
             &["spira-lint: red".into()],
             &steps,
             "batcher",
+            None,
         )
         .unwrap();
         let calls = calls.borrow();

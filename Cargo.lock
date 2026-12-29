@@ -2518,6 +2518,7 @@ name = "release"
 version = "0.1.0"
 dependencies = [
  "file-watch",
+ "launchd-units",
  "libc",
  "runtime",
  "rustc-demangle",
@@ -2537,12 +2538,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "relocate"
+version = "0.1.0"
+dependencies = [
+ "cr",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spira-config",
+ "spira-otel",
+ "spira-test-id",
+ "state-store-sqlite",
+ "testkit",
+ "toml",
+]
+
+[[package]]
 name = "repo-contract"
 version = "1.0.0"
 dependencies = [
  "forge",
  "habits",
  "serde_json",
+ "serde_yaml",
  "spira-config",
  "spira-otel",
  "spira-test-id",

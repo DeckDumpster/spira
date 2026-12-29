@@ -1082,7 +1082,10 @@ impl<'w, W: World> Trial<'w, W> {
             // cargo take no compile or test slot of their own (no hold-and-wait, no deadlock).
             e(spira_config::admission::INHERIT_ENV, "gate"),
             // The caller's jobs, for build-fence. Not as CARGO_*: sccache hashes those into keys.
-            e("GATE_STEP_JOBS", ctx.var(spira_config::shares::JOBS_ENV)),
+            e(
+                spira_config::shares::STEP_JOBS_ENV,
+                ctx.var(spira_config::shares::JOBS_ENV),
+            ),
             e("HOME", ctx.var("HOME")),
             e("TMPDIR", &tmpdir.to_string_lossy()),
             e("TERM", "dumb"),
@@ -3527,9 +3530,9 @@ impl<'w, W: World> Trial<'w, W> {
                 NOVERDICT | BASEFAIL => ("infra", vd.reason.clone()),
                 _ => ("red", vd.reason.clone()),
             };
-            w.keep_logs(
+            let full = w.keep_logs(
                 &[self.s.bead.as_str()],
-                &[("trial.out".to_string(), vd.msg.clone().into_bytes())],
+                &[(ejection::TRIAL_OUT.to_string(), vd.msg.clone().into_bytes())],
             );
             if o == "red" {
                 w.lc_failure(
@@ -3538,6 +3541,7 @@ impl<'w, W: World> Trial<'w, W> {
                     &self.changed_paths(),
                     &vd.msg,
                     &vd.inherited,
+                    full.as_deref(),
                 );
             }
             let (step, message) = if o == "red" {

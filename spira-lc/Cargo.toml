@@ -51,7 +51,7 @@ test = false
 
 [package.metadata.spira]
 # plan_conformance files through the real bead.
-test-bins = ["bead", "mail", "spira-config", "spira-lc", "spira-pub", "testenv", "work"]
+test-bins = ["bead", "mail", "spira-config", "relocate", "spira-lc", "spira-pub", "testenv", "work"]
 
 [dev-dependencies]
 deciders = { path = "../deciders" }

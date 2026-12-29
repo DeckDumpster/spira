@@ -1,6 +1,6 @@
-//! Round-VM awareness for `world.sh stop`/`status` (sp-2bkpn).
+//! Round-VM awareness for `world stop`/`status` (sp-2bkpn).
 //!
-//! On 2026-09-30 a `world.sh stop` interrupted a Concierge round mid-corpus on the round
+//! On 2026-09-30 a `world stop` interrupted a Concierge round mid-corpus on the round
 //! VM after its suites had started: the halt had no idea a round existed, so it neither
 //! reported one nor offered to wait. `round-vm status` already answers the question this
 //! needs — two lines: `provisioning: pid <pid>|none`,

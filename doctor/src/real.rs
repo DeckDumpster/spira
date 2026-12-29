@@ -224,12 +224,12 @@ impl World for Real {
             .collect()
     }
 
-    fn deps_list_release(&self) -> Vec<String> {
-        self.seam("spira_deps_list release", &[])
-            .lines()
-            .map(str::to_string)
-            .filter(|l| !l.is_empty())
-            .collect()
+    fn spira_programs(&self) -> Result<Vec<String>, String> {
+        spira_config::reach::expected_bins(
+            self.home
+                .parent()
+                .ok_or("no release root above SPIRA_HOME")?,
+        )
     }
 
     fn release_status(&self) -> String {
@@ -780,12 +780,19 @@ impl World for Real {
         (o.status.success() && !v.is_empty()).then_some(v)
     }
 
-    fn deps_provided_by_spira_env(&self) -> Vec<String> {
-        self.seam("spira-config deps provided spira-env", &[])
-            .lines()
-            .map(str::to_string)
-            .filter(|l| !l.is_empty())
-            .collect()
+    fn spira_env_programs(&self) -> Result<Vec<String>, String> {
+        let home = self.env("HOME").ok_or("HOME is not set")?;
+        let bin = PathBuf::from(spira_config::spira_env_bin(&home));
+        let cannot = |e| format!("cannot list {}: {e}", bin.display());
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&bin).map_err(cannot)? {
+            let entry = entry.map_err(cannot)?;
+            if is_exec(&entry.path()) {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
     }
 
     fn spira_env_installed(&self) -> Option<String> {
@@ -821,13 +828,6 @@ impl World for Real {
             .filter(|r| !r.is_empty())
             .ok_or("SPIRA_RELEASES is not set")?;
         dangling_in(Path::new(&home), Path::new(&releases))
-    }
-
-    fn env_file_exists(&self, name: &str) -> bool {
-        let home = self.env("HOME").unwrap_or_default();
-        Path::new(&spira_config::spira_env_bin(&home))
-            .join(name)
-            .exists()
     }
 
     fn tool_version_line(&self, path: &Path) -> Option<String> {

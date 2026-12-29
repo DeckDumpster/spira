@@ -75,7 +75,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, Strin
 fn phase(n: &str) {
     println!("\n[{n}]");
 }
-/// The pinned duckdb, the same version spira/testenv/Containerfile installs (DUCKDB_VERSION).
+/// The pinned duckdb.
 const DUCKDB_VERSION: &str = "1.5.5";
 
 /// The pinned mozilla/sccache release (sp-x6v17). Same version doctor/src/real.rs's test

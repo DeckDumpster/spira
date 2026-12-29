@@ -61,7 +61,7 @@ pub(crate) const COMPONENTS: &[Component] = &[
         effects: &[
             "extends the lease object at lease_url",
             "writes what it refuses to lease.log in the run directory",
-            "publishes alarm/lease while a running installation does not hold the lease",
+            "pushes spira_lease_lacking to the metrics endpoint",
         ],
     },
     Component {
@@ -305,6 +305,17 @@ pub(crate) fn compose(
             Err(e) => eprintln!("spira-lc serve: the unpublished records stay: {e}"),
         }
     }
+    // Before the socket is bound: nothing can claim from a restored store until its stops are back.
+    if let Some(store) = &control {
+        let now = u64::try_from(host.now()).unwrap_or(0);
+        crate::restored_stops::apply_pending(
+            store.contract(),
+            edges.run_dir.as_deref().map_err(Clone::clone),
+            now,
+            &mut |line| eprintln!("spira-lc serve: {line}"),
+        )
+        .map_err(|e| format!("a restored store's stops are not back: {e}"))?;
+    }
     mark("control-store");
 
     // lc-serve is the store's only opener, so it is the one process that can ship it off-box.
@@ -335,12 +346,12 @@ pub(crate) fn compose(
     mark("shipper");
     if let Some(edge) = &edges.lease {
         // Serving without it would let every change through.
-        let alarm = edges.publisher("lc-lease");
+        let metrics = edges.metrics(Duration::from_millis(250));
         edges
             .run_dir
             .clone()
             .and_then(|run| {
-                crate::lease::served::install(edge, &run, host, edges.pace.clone(), alarm)
+                crate::lease::served::install(edge, &run, host, edges.pace.clone(), metrics)
             })
             .map_err(|e| format!("the lease is not enforced, so nothing is served: {e}"))?;
     }
@@ -421,11 +432,18 @@ fn start_threads(
         });
         let metrics = edges.metrics(Duration::from_millis(250));
         let pace = edges.pace.clone();
+        let (stops, run) = (control.clone(), edges.run_dir.clone());
         std::thread::spawn(move || {
             let _holder =
                 state_store::phases::holder_scoped("durability", crate::slow::SERVER_CALLER);
+            let mut mirror = crate::restored_stops::Mirror::default();
             loop {
                 pace.wait("durability", every);
+                if let (Some(store), Ok(run)) = (&stops, &run) {
+                    if let Err(e) = mirror.tick(store.contract(), run) {
+                        eprintln!("spira-lc serve: the backup's copy of the stops is behind: {e}");
+                    }
+                }
                 crate::durability::tick(
                     &mut shipping.lock().unwrap_or_else(|p| p.into_inner()),
                     &metrics,

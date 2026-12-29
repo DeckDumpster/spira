@@ -25,8 +25,8 @@ server), `duckdb` (the query engine), `mosquitto` (the message broker), `gh`, `j
 `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `eu-stack` (elfutils), `clang` and `terraform`. Tailscale is opt-in through `spira.tailscale`: where it is true the installer
 builds `spira-env-tailscale`, which adds the pinned `tailscale`. The
 installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`, so `nix`
-must be installed first. `doctor` warns when a program `deps.toml` marks `provider = "spira-env"` resolves
-from anywhere else.
+must be installed first. `doctor` warns when a program in the environment's `bin/` resolves from anywhere
+else.
 
 **Programs the host supplies.** Only what `nix` cannot, besides Linux, its systemd user manager and `nix`.
 `spira-config deps provided host` prints the programs `deps.toml` marks this way.
@@ -95,7 +95,7 @@ A new `spira.toml` leaves some required settings empty, such as `spira.reaplog` 
 ### On a Mac
 
 `unitctl`, released under the names `systemctl`, `systemd-run` and `systemd-notify`, reads the same unit files
-and has launchd run them. Units run while the account is signed in to the desktop. What differs:
+and has launchd run them. A release built or packed on a Mac links those names to it. Units run while the account is signed in to the desktop. What differs:
 
 - The runtime directory is `~/.local/run`.
 - launchd holds no cgroup, so `CPUQuota`, `MemoryMax` and their like are not enforced. `unitctl` names the ones it
@@ -234,9 +234,10 @@ when omitted). Any other registered `[spira]` key may be given as an answer and 
 `metrics_alarm_addr`, is where Grafana posts its alerts: `auto:9433` (the default) is this host's routed
 address. A container cannot reach loopback, so Grafana does not start on a loopback or wildcard value.
 
-A persona's table, `[persona.<name>]`, carries `model` (required: a persona with no model is refused),
+A persona's table, `[persona.<name>]`, carries `model` (unset, the release's model from
+`spira/conf.toml.d/models.toml`; a new `spira.toml` leaves it unset),
 `tools`, `labels`, `reactive`, `uses`, `single_flight`, `system_prompt`, `escalation_model`, `agent` and a `lease`
-sub-table. The model a running dwarf uses is the one in this table, not the one in the rune file. `agent` names the
+sub-table. A model set in this table wins over the release's. `agent` names the
 program that persona's sessions run (an absolute path, or a bare name found on `PATH`); unset, the persona runs
 `SPIRA_AGENT`. It is called with Claude Code's arguments, and writes either Claude Code's JSON event lines, which
 the [adapter](../saga-claude/README.md) reads into the session's saga, or a [saga](../saga/README.md) of this
@@ -337,7 +338,7 @@ names them as clauses:
 | `environment` | `flake.nix` and `flake.lock` declaring a development shell that enters and provides every program the check rows run. |
 | `submit-checks` | `.spira/checks.toml`: the `[[check]]` rows a dwarf runs before submitting. |
 | `test-tiers` | `.spira/testenv.toml` with a non-empty `default` list of test tiers; a repository with a registered check policy needs none. |
-| `landing` | A registration that `spira-config repo check` passes; for a forge-queued repository, the CI workflow file on the landing ref. |
+| `landing` | A registration that `spira-config repo check` passes; for a forge-queued repository or one that publishes by pull request, a workflow of the configured name on the landing ref. |
 | `deploy` | `.spira/deploy.toml` with an `after_landing` command. |
 
 `repo-contract check <name>` (or `--all`) prints one line per clause and exits 0 when all are met, 1 when

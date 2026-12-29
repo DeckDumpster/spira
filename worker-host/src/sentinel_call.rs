@@ -242,7 +242,7 @@ impl Fleet {
 /// The live dwarves the unit manager lists, by rune: the units this task started (their key
 /// names the rune) and the `spira-dwarf-*` units started by name (`rune_name` gives each rune's
 /// `RUNE_NAME`, the name their units carry). The set and the liveness rule are
-/// `runtime::units::{dwarf_globs, is_live_dwarf}`, the ones dwarves.sh counts by (sp-bpnmzg:
+/// `runtime::units::{dwarf_globs, is_live_dwarf}`, the ones dwarves counts by (sp-bpnmzg:
 /// listing `spira-run-sentinel-call-*` unescaped matched none of this task's own units, so
 /// the ceiling never bound on them).
 pub fn fleet(

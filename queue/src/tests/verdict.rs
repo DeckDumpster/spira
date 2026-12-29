@@ -380,7 +380,7 @@ fn publish_with_a_missing_workflow_mapping_mails_once_per_head() {
     }
     assert!(
         t.out()
-            .contains("workflow Gate has no run — configuration fault"),
+            .contains("spira has no workflow Gate — configuration fault"),
         "{}",
         t.out()
     );
@@ -389,7 +389,34 @@ fn publish_with_a_missing_workflow_mapping_mails_once_per_head() {
         .calls
         .borrow()
         .iter()
-        .filter(|c| c.starts_with("notify spira publish PR 77: no run of workflow Gate"))
+        .filter(|c| c.starts_with("notify spira publish PR 77: spira has no workflow Gate"))
+        .count();
+    assert_eq!(mails, 1);
+}
+
+#[test_id(tzpp34w)]
+#[test]
+fn a_batch_with_a_missing_workflow_mapping_is_reported_and_left_open() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    for _ in 0..3 {
+        t.forge
+            .status
+            .borrow_mut()
+            .push(Some("harness_fault\nmissing-workflow: Gate\n".into()));
+        assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    }
+    assert_eq!(count(&t.forge.calls, "workflow-rerun"), 0);
+    assert!(!has_call(&t.forge.calls, "pr-close"));
+    assert!(t.qfile("open").exists());
+    assert!(!record(&t).contains("retries="), "{}", record(&t));
+    let mails = t
+        .lib
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("notify spira PR 12: spira has no workflow Gate"))
         .count();
     assert_eq!(mails, 1);
 }
@@ -1030,7 +1057,7 @@ fn tests_red_on_both_runs_are_owed_no_flip_bead_even_if_the_pr_then_merges() {
 fn a_rebuild_on_a_moved_base_gives_the_new_head_its_own_flip_rerun() {
     let t = flip_world();
     assert_eq!(pass_on(&t, NEXTEST_RED), 0, "{}", t.err());
-    t.git.set("origin/main", "b1");
+    t.git.set("refs/remotes/origin/main", "b1");
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 0, "{}", t.err());
     assert!(t.out().contains("rebuilt on moved base"), "{}", t.out());
     assert!(!record(&t).contains("flip_"), "{}", record(&t));
@@ -1040,7 +1067,7 @@ fn a_rebuild_on_a_moved_base_gives_the_new_head_its_own_flip_rerun() {
 
 fn rebuild_world() -> T {
     let t = flip_world();
-    t.git.set("origin/main", "b1");
+    t.git.set("refs/remotes/origin/main", "b1");
     reads_the_list_at(
         &t,
         "merged-tb",
@@ -1094,7 +1121,7 @@ fn a_rebuild_whose_variable_write_fails_pushes_nothing_and_keeps_the_batch_open(
 
 fn batch(t: &T) {
     t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta sp-b:tb\nopened=500\nbranch=spira/queue/x\nowner=batcher\n");
-    t.git.set("origin/main", "b0");
+    t.git.set("refs/remotes/origin/main", "b0");
 }
 
 /// `batch`, with the lifecycle batch row spira-lc cut for it.
@@ -1575,7 +1602,7 @@ fn green_on_an_unmoved_master_based_repo_fast_forwards_master_and_never_main() {
     t.submitted(&["sp-a", "sp-b"]);
     batch(&t);
     t.lib.r.borrow_mut().landref = Some("origin/master".into());
-    t.git.set("origin/master", "b0");
+    t.git.set("refs/remotes/origin/master", "b0");
     t.forge
         .status
         .borrow_mut()
@@ -1595,7 +1622,7 @@ fn green_on_an_unmoved_master_based_repo_fast_forwards_master_and_never_main() {
 fn green_with_lifecycle_on_walks_the_batch_to_landed_on_spira_lc() {
     let t = T::new(LandMode::Queue);
     t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nbranch=\nbatch_id=B1\nversion=3\n");
-    t.git.set("origin/main", "b0");
+    t.git.set("refs/remotes/origin/main", "b0");
     t.lc.batch_states
         .borrow_mut()
         .insert("B1".into(), ("OPEN".into(), "3".into()));
@@ -1622,7 +1649,7 @@ fn green_with_lifecycle_on_walks_the_batch_to_landed_on_spira_lc() {
 fn green_on_a_batch_a_red_already_started_records_green_with_no_gap_and_no_second_ci_started() {
     let t = T::new(LandMode::Queue);
     t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nbranch=\nbatch_id=B1\nversion=3\n");
-    t.git.set("origin/main", "b0");
+    t.git.set("refs/remotes/origin/main", "b0");
     t.lc.batch_states
         .borrow_mut()
         .insert("B1".into(), ("CI_RUNNING".into(), "4".into()));
@@ -1640,13 +1667,35 @@ fn green_on_a_batch_a_red_already_started_records_green_with_no_gap_and_no_secon
     assert!(lc.contains(&"land B1 5 h1".to_string()), "{lc:?}");
 }
 
+#[test_id(tr4pa6z)]
+#[test]
+fn a_local_branch_named_like_the_remote_land_ref_is_not_read_as_the_base() {
+    let t = T::new(LandMode::Queue);
+    t.submitted(&["sp-a"]);
+    lc_batch(&t);
+    t.git.set("refs/remotes/origin/main", "b0");
+    t.git.set("refs/heads/origin/main", "h1");
+    t.git.ancestor("ta", "h1");
+    t.forge
+        .status
+        .borrow_mut()
+        .push(Some("green\nhead-sha: h1\n".into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(
+        t.out()
+            .contains("verdict spira: PR 12 landed by fast-forward (h1)"),
+        "{}",
+        t.out()
+    );
+}
+
 #[test_id(ti62ugo)]
 #[test]
 fn a_moved_base_already_carrying_a_member_closes_and_lands_that_member() {
     let t = T::new(LandMode::Queue);
     t.submitted(&["sp-a"]);
     lc_batch(&t);
-    t.git.set("origin/main", "b1");
+    t.git.set("refs/remotes/origin/main", "b1");
     t.git.ancestor("ta", "b1");
     t.forge
         .status
@@ -1778,7 +1827,7 @@ fn red_forge_run(t: &T) {
 fn a_one_member_red_forge_batch_files_a_mend_and_returns_no_member_without_its_verdict() {
     let t = T::new(LandMode::Queue);
     t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n");
-    t.git.set("origin/main", "b0");
+    t.git.set("refs/remotes/origin/main", "b0");
     red_forge_run(&t);
     assert_eq!(red_forge_creates(&t).len(), 1, "{}", t.out());
     assert!(!t.lc.has("return"), "{:?}", t.lc.calls.borrow());
@@ -2189,6 +2238,47 @@ fn a_pytest_failure_with_no_annotations_is_a_test_red_not_a_setup_red() {
     assert!(t.out().contains("called mender (sp-fix1)"), "{}", t.out());
 }
 
+#[test_id(tz1tto1)]
+#[test]
+fn a_red_step_of_any_name_goes_to_one_mender_in_one_pass() {
+    let long = "x".repeat(300);
+    for step in [
+        "cargo test (status 101)",
+        "lint, then test",
+        "build/test",
+        "-x",
+        "✗ ✗",
+        &long,
+    ] {
+        let t = T::new(LandMode::Queue);
+        lc_batch(&t);
+        let red = format!("red\nstep-log: !! CI FAILED during step: {step}\n");
+        assert_eq!(pass_on(&t, &red), 0, "{step}: {}", t.err());
+        assert_eq!(red_forge_creates(&t).len(), 1, "{step}: {}", t.err());
+        assert!(
+            t.out().contains("called mender (sp-fix1)"),
+            "{step}: {}",
+            t.out()
+        );
+    }
+}
+
+#[test_id(tm8s5yg)]
+#[test]
+fn a_name_the_pass_refuses_is_left_for_its_mail_until_the_next_pass() {
+    let t = T::new(LandMode::Queue);
+    t.open_record("pr=1 2\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\n");
+    assert_eq!(t.run(&["verdict", "spira"]), 1);
+    let refused = t.qfile("refused-name");
+    assert_eq!(
+        fs::read_to_string(&refused).unwrap(),
+        "pr '1 2' contains ' '\n"
+    );
+    lc_batch(&t);
+    assert_eq!(pass_on(&t, "pending\n"), 0, "{}", t.err());
+    assert!(!refused.exists());
+}
+
 const MCP_FAILED: &str = "FAILED tests/test_mcp_tools.py::test_x - AttributeError: module 'tests.mcp_world' has no attribute 'FIXTURE'";
 
 /// `lc_batch` with sp-a's diff holding the red test's file.
@@ -2393,7 +2483,7 @@ fn a_nextest_failure_with_no_annotations_is_a_test_red_not_a_setup_red() {
     for status in ["FAIL", "TIMEOUT"] {
         let t = T::new(LandMode::Queue);
         t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n");
-        t.git.set("origin/main", "b0");
+        t.git.set("refs/remotes/origin/main", "b0");
         *t.forge.rerun_decided.borrow_mut() = Some("no input changed".into());
         *t.forge.run.borrow_mut() = Some("77".into());
         let red = format!("step-log:         {status} [   0.412s] (957/957) dumpstar-cli::rust_cache a_lost_server_under_on_is_said_once_and_the_run_goes_on_cold\n");
@@ -2480,7 +2570,7 @@ fn a_failing_lines_section_over_the_comment_cap_says_it_was_cut() {
 fn a_single_member_setup_red_whose_rerun_the_forge_refuses_is_ejected_in_that_pass() {
     let t = T::new(LandMode::Queue);
     t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n");
-    t.git.set("origin/main", "b0");
+    t.git.set("refs/remotes/origin/main", "b0");
     refused_setup_red(&t);
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(
@@ -2533,7 +2623,7 @@ fn a_single_member_setup_red_whose_rerun_the_forge_refuses_is_ejected_in_that_pa
 fn a_forge_red_member_is_ejected_before_its_mender_opens_the_pass() {
     let t = T::new(LandMode::Queue);
     t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n");
-    t.git.set("origin/main", "b0");
+    t.git.set("refs/remotes/origin/main", "b0");
     refused_setup_red(&t);
     t.lc.eject_refused_while_running.set(true);
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
@@ -2999,7 +3089,8 @@ fn green_on_an_unmoved_base_fast_forwards_lands_every_member_and_cleans_up() {
     t.open_record(&format!("{unarmed}forge.phase=open\n"));
     t.git.set("refs/heads/spira/queue/x", "h1");
     t.git.set("refs/heads/spira/queue/old", "o1");
-    t.git.ancestor("spira/queue/old", "origin/main");
+    t.git
+        .ancestor("spira/queue/old", "refs/remotes/origin/main");
     *t.git.branches.borrow_mut() = vec![
         ("spira/queue/old".into(), "o1".into()),
         ("spira/queue/new".into(), "n1".into()),
@@ -3167,7 +3258,7 @@ fn a_merged_pr_whose_batch_was_abandoned_lands_its_members_from_the_merge() {
     lc_batch(&t);
     *t.forge.pr_state.borrow_mut() = Some("merged".into());
     *t.forge.merge_commit.borrow_mut() = Some("m1".into());
-    t.git.ancestor("h1", "origin/main");
+    t.git.ancestor("h1", "refs/remotes/origin/main");
     t.lc.batch_states
         .borrow_mut()
         .insert("spira-1".into(), ("ABANDONED".into(), "6".into()));
@@ -3211,7 +3302,7 @@ fn a_merged_pr_falls_back_to_the_sealed_head_when_it_is_on_the_base() {
     let t = T::new(LandMode::Queue);
     lc_batch(&t);
     *t.forge.pr_state.borrow_mut() = Some("merged".into());
-    t.git.ancestor("h1", "origin/main");
+    t.git.ancestor("h1", "refs/remotes/origin/main");
     t.lc.batch_states
         .borrow_mut()
         .insert("spira-1".into(), ("GREEN".into(), "5".into()));
@@ -4077,7 +4168,7 @@ pub(in crate::tests) mod on_spira_lcs_rules {
         .expect("CI started");
         *t.lc.rules.borrow_mut() = Some(lc);
         t.open_record(&format!("pr=12\nhead=h1\nbase=b0\nmembers={}\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n", listed.collect::<Vec<_>>().join(" ")));
-        t.git.set("origin/main", "b0");
+        t.git.set("refs/remotes/origin/main", "b0");
         t.git.stat("b0", TIP_A, &[("app/a.py", 3, 1)]);
         t.git.stat("b0", TIP_B, &[("app/other.py", 1, 0)]);
         t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
@@ -4252,7 +4343,7 @@ pub(in crate::tests) mod on_spira_lcs_rules {
         };
         t.lc.rules_door.set(door).ok().expect("one door");
         *t.lc.rules.borrow_mut() = Some(lc);
-        t.git.set("origin/main", "b0");
+        t.git.set("refs/remotes/origin/main", "b0");
         for (id, _, head) in of {
             t.git.set(&format!("refs/heads/spira/{id}"), head);
         }
@@ -4449,7 +4540,7 @@ fn mended_batch(t: &T, members: &str, mender_state: &str) {
     t.open_record(&format!(
         "pr=12\nhead=h1\nbase=b0\nmembers={members}\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\nmender=sp-j1\n"
     ));
-    t.git.set("origin/main", "b0");
+    t.git.set("refs/remotes/origin/main", "b0");
     t.lc_row("sp-j1", mender_state, "-", 1);
     for m in members.split_whitespace() {
         let (id, tip) = m.split_once(':').unwrap();

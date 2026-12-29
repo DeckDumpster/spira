@@ -15,6 +15,7 @@ test = false
 integration = ["forge/integration", "habits/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
 toml = "0.8"
 habits = { path = "../habits" }
 forge = { path = "../forge" }

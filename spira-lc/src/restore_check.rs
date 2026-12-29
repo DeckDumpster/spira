@@ -570,7 +570,7 @@ mod tests {
         let out = dir.join("restored.db");
         let (rc, msg) = crate::restore::admin_restore(&s(&[
             "--from",
-            &dir.join("off").display().to_string(),
+            &dir.join("lc-ship/sent").display().to_string(),
             "--out",
             &out.display().to_string(),
         ]));

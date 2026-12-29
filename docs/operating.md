@@ -506,16 +506,79 @@ The scheduler uploads what the control store's server stages, and a halt holds t
 installation, `spira-lc admin-ship-drain` uploads what is staged; run it and `lc-backup.sh run`, with
 the upload credential in the environment, before another machine takes over.
 
+### Reservations, stops and halts
+
+`lc-serve` copies what is reserved or stopped under `<run>` into the control store, so it leaves the machine
+with it: reservations, repository stops (`world pause`, and a `hold:` round pause), halt stamps and a drain.
+The marker of a planned reboot and round pauses that lift themselves stay behind.
+
+`admin-restore` prints what the restored store carries. The first `lc-serve` to open that store puts it back
+under its own `<run>` before it answers anyone, and logs each one as `restore:`. It never lifts or overwrites
+what is already set there, and a drill, which restores into scratch space, puts nothing back. A halt is lifted
+by `world start`; reservations and stops stay until `world unpause` or `batcher pause-lift`.
+
+#### When the stops cannot be read
+
+A damaged record, or a backup made before backups carried them, halts the work plane. `world status` says
+`NOT STARTABLE` and why, and `world start` and `cutover-mode` refuse. Whatever could be read is in place. Set
+the rest by hand with `world pause`, from the old machine or your own notes, then:
+
+```
+world start --without-restored-stops "<why>"
+```
+
+Your reason is recorded in `landing.log`.
+
 The upload credential can only add objects. Nothing in the harness reads, lists or deletes the
 destination, so you download a backup under your own identity, then restore the local copy. A `file://`
 destination needs only a copy.
 
 ### Restoring the control store from its off-box backup
 
-The destination holds `snapshot/<rev>` (a whole store), `sum/<rev>` (that snapshot's SHA-256) and
-`revlog/<from>-<to>` (the commits between).
+In a `spira.lc_backup_url` of `s3://<bucket>/<prefix>/`, the control store's objects put their kind ahead of
+the prefix. In a `file://<dir>/` destination they are `<dir>/<kind>/...`.
 
-1. Download them into an empty directory:
+| Object | What it is | Expires after |
+|---|---|---|
+| `hourly/<prefix>/snapshot/<rev>` | every snapshot (a whole store) | 7 days |
+| `hourly-chain/<prefix>/sum/<rev>` | that snapshot's SHA-256 | 8 days |
+| `hourly-chain/<prefix>/revlog/<from>-<to>` | the commits between snapshots | 8 days |
+| `daily/<prefix>/snapshot/<rev>` | the first snapshot of each UTC day | 90 days |
+| `daily-chain/<prefix>/sum/<rev>` | its SHA-256 | 91 days |
+| `latest/<prefix>/snapshot` | a copy of the newest daily one, its SHA-256 in its first line | never |
+
+The bucket's lifecycle rule does the expiring (`tools/backup-retention/`, applied by the bucket's owner);
+nothing in the harness deletes. A version that expired or was replaced is kept 7 more days. `latest` is the
+one object ever overwritten, once a day, so it can be up to a day older than the newest hourly snapshot,
+and it stays when uploads stop. A store that commits nothing takes no new snapshot, so a quiet day has no
+daily one. A snapshot uploaded before the kinds came first in the key, under `<prefix>/snapshot/`, expires
+after 90 days, and its sum and runs after 91. `<db>/files/`, `<db>/manifests/`, `archive/` and the lease
+never expire.
+
+1. Download into an empty directory. Take one of these.
+
+The newest state, or any hourly snapshot of the last 7 days:
+
+```
+aws s3 sync s3://<bucket>/hourly/<prefix>/ offbox/ --profile <your profile>
+aws s3 sync s3://<bucket>/hourly-chain/<prefix>/ offbox/ --profile <your profile>
+```
+
+One day's snapshot, up to 90 days back. Take it and its sum alone: the runs between it and newer ones have
+expired, so a restore refuses them as a gap. `aws s3 ls s3://<bucket>/daily/<prefix>/snapshot/` dates each.
+
+```
+aws s3 cp s3://<bucket>/daily/<prefix>/snapshot/<rev> offbox/snapshot/<rev> --profile <your profile>
+aws s3 cp s3://<bucket>/daily-chain/<prefix>/sum/<rev> offbox/sum/<rev> --profile <your profile>
+```
+
+The latest snapshot, when the others have expired:
+
+```
+aws s3 cp s3://<bucket>/latest/<prefix>/snapshot offbox/latest --profile <your profile>
+```
+
+A backup made before the kinds came first in the key:
 
 ```
 aws s3 sync s3://<bucket>/<prefix>/ offbox/ --profile <your profile> \
@@ -526,13 +589,15 @@ aws s3 sync s3://<bucket>/<prefix>/ offbox/ --profile <your profile> \
 
 ```
 spira-lc admin-restore --from offbox --out <path>
+spira-lc admin-restore --latest offbox/latest --out <path>     # for the latest snapshot
 ```
 
-It takes the newest snapshot, checks it against its sum, replays every run after it and prints the
-snapshot file it chose. It refuses, naming what is wrong, a snapshot whose sum is missing or differs, a
-gap between runs, and an `--out` that exists; a refusal leaves no `--out`. It never falls back to an older
-snapshot. A run missing after the newest one downloaded cannot be detected, so compare the revision it
-says it replayed through with what you expect.
+`--from` takes the newest snapshot downloaded, checks it against its sum, replays every run after it and
+prints the snapshot file it chose. `--latest` checks the object against its first line and replays nothing.
+Both refuse, naming what is wrong, a snapshot whose sum is missing or differs and an `--out` that exists,
+and `--from` a gap between runs; a refusal leaves no `--out`. Neither falls back to an older snapshot. A run
+missing after the newest one downloaded cannot be detected, so compare the revision it says it replayed
+through with what you expect.
 
 A restored store is marked: nothing of a repository with a live item is claimed, put in a round or published
 until `spira-lc admin-restore check --apply` (`world start` runs it) has looked up its items' commits. An item
@@ -604,8 +669,7 @@ The restored planning store is as old as the manifest's stamp, while the control
 
 Retention at the destination must never expire `<db>/files/` or `archive/`: a table file is uploaded once
 and every later manifest may still name it, and the newest `archive/test-registry-*` object is the only
-off-box copy of the test registry. Revision-log runs and snapshot sums must not expire sooner than
-snapshots.
+off-box copy of the test registry.
 
 When the data directory is RAM-backed (`spira.dolt_durable` is set), `store-persist` also keeps a copy on
 local disk: `store-persist age` prints how old the newest finished pass is and exits 1 past its bound, and
@@ -618,6 +682,20 @@ To restore from there, stop every writer of the registry, copy the newest object
 `spira.test_registry_path` names, remove any `-wal` and `-shm` files beside it, and start the writers.
 
 No destination, an unreadable stamp and an age past the limit are all reported as failures, never skipped.
+
+### What travels with a move
+
+`lc-backup.sh run` ends with `spira-move ship`, which uploads five things when they change: the settings, the
+project list (each repository's row, remotes without any password, and the commit its landing ref was at), the
+review records (`<run>/cr`), the mail (`spira.mail`) and the Concierge's current conversation. A file is stored
+once as `carried/files/<sha256>` and each change adds a `carried/manifests/<time>-<digest>`, so nothing is
+overwritten and no expiry rule covers them.
+
+Left out, and named for a person to supply: a setting whose value is a credential, the files that settings ending
+`_file` or `_key` name, and a review record that holds a key or a token. Mail and the conversation go as they are.
+Items' branches, the wiki and sign-ins do not travel.
+
+`spira-move arrive` brings these to another machine: see the [failover runbook](runbooks/failover.md).
 
 ## The active-installation lease
 
@@ -636,7 +714,8 @@ An installation that does not hold the lease changes no work and nothing outside
   running and cannot submit.
 
 When the lease returns, every claim in progress gets its full length again and nothing is reclaimed for 2
-minutes. While an installation that is not halted lacks the lease, `alarm/lease` says why. Refusals are in
+minutes. While an installation that is not halted lacks the lease, the Grafana alarm `spira-lease-lacking`
+says why. Refusals are in
 `lease.log` in the run directory. `world start` takes the lease before it lifts any halt, counting down while
 another installation's is still live; Ctrl-C leaves the world as it was. Nothing takes over by itself, and
 after a reboot the lease is not held until `world start` or `lease acquire`.

@@ -168,15 +168,16 @@ fn check_status_failed_listing_is_pending_without_no_run() {
         1,
         "",
     );
+    gh.answers.borrow_mut().last_mut().unwrap().3 = b"HTTP 403: API rate limit exceeded\n".to_vec();
     let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
     assert_eq!(out.lines, vec!["pending"]);
 }
 
 #[test_id(tk2rp5u)]
 #[test]
-fn check_status_runs_of_another_workflow_only_is_a_fault_naming_the_missing_one() {
+fn check_status_of_a_workflow_the_repo_does_not_have_is_a_fault_naming_it() {
     let gh = FakeGh::default();
-    gh.on(
+    gh.on_err(
         &[
             "run",
             "list",
@@ -189,77 +190,12 @@ fn check_status_runs_of_another_workflow_only_is_a_fault_naming_the_missing_one(
             "--limit",
             "1",
         ],
-        0,
-        "[]",
-    );
-    gh.on(
-        &[
-            "run",
-            "list",
-            "--branch",
-            "spira/sp-x",
-            "--json",
-            "workflowName",
-            "--limit",
-            "1",
-        ],
-        0,
-        r#"[{"workflowName":"CI"}]"#,
-    );
-    gh.on(
-        &[
-            "workflow", "list", "--all", "--json", "name", "--limit", "200",
-        ],
-        0,
-        r#"[{"name":"CI"}]"#,
+        1,
+        "",
+        "could not find any workflows named Gate\n",
     );
     let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
     assert_eq!(out.lines, vec!["harness_fault", "missing-workflow: Gate"]);
-}
-
-#[test_id(tzjpto5)]
-#[test]
-fn check_status_other_workflow_ran_but_mapped_one_exists_is_pending() {
-    let gh = FakeGh::default();
-    gh.on(
-        &[
-            "run",
-            "list",
-            "--branch",
-            "spira/sp-x",
-            "--workflow",
-            "Gate",
-            "--json",
-            "databaseId,attempt,status,conclusion,headSha,url",
-            "--limit",
-            "1",
-        ],
-        0,
-        "[]",
-    );
-    gh.on(
-        &[
-            "run",
-            "list",
-            "--branch",
-            "spira/sp-x",
-            "--json",
-            "workflowName",
-            "--limit",
-            "1",
-        ],
-        0,
-        r#"[{"workflowName":"Test image"}]"#,
-    );
-    gh.on(
-        &[
-            "workflow", "list", "--all", "--json", "name", "--limit", "200",
-        ],
-        0,
-        r#"[{"name":"Gate"},{"name":"Test image"}]"#,
-    );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
-    assert_eq!(out.lines, vec!["pending", "no-run: Gate"]);
 }
 
 #[test_id(tuyrqdz)]

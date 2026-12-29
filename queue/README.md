@@ -396,6 +396,7 @@ an empty answer is `pending`, and `provision_fault` is treated as `harness_fault
 |---|---|
 | `pending` | waits while the run is younger than `SPIRA_QUEUE_CI_MAXSEC`, or older but active within `SPIRA_QUEUE_CI_IDLE_SEC`; a run past both is cancelled and retried on the next pass; a run whose age cannot be read is waited on |
 | `harness_fault` with a `capacity:` line | closes the batch, requeues the members and holds the repository for a growing wait between `SPIRA_QUEUE_CAPACITY_BACKOFF_MIN` and `_MAX` |
+| `harness_fault` with a `missing-workflow:` line | mails the repository and workflow name once per head and leaves the batch open: no rerun, close or requeue |
 | `harness_fault` otherwise | reruns the workflow and adds one to the record's `retries` while it is below `SPIRA_QUEUE_INFRA_RETRIES`; then closes the pull request, requeues the members and mails the operator |
 | `green` with no `head-sha:` line, or one that is not the sealed head | treated as a harness fault: the result cannot be tied to the batch, so the pull request is closed and the members requeued |
 | `green`, base unmoved | fast-forwards the base branch to the head, records each member landed and closes it, removes the record and the batch branch, and removes stale `spira/queue/*` refs already on the base |

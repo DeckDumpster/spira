@@ -295,14 +295,6 @@ fn sha256sum_line(bytes: &[u8]) -> Vec<u8> {
     format!("{}  -\n", crate::verdict::sha256_hex(bytes)).into_bytes()
 }
 
-/// The tiers doctor-check.sh's build-time check actually branches on (its case
-/// statement): FATAL on "runtime", WARN (present-or-waived) on "optional"/"operator".
-/// "dev" is an explicit no-op arm (what tests need to exist, not what the image build
-/// verifies) and "release" hits no arm at all — it is Spira's own binaries, which testenv
-/// stages into the container per run rather than the image installing them (sp-ehj2t).
-/// Neither tier can change whether the build passes, so neither may change the tag.
-const DEPS_TIERS_DOCTOR_CHECK_READS: &[&str] = &["runtime", "optional", "operator"];
-
 /// Where [`Driver::stage_spira_config`] copies the binary, relative to the harness root
 /// (the podman build context) — `testenv/Containerfile` `COPY`s it from exactly here.
 /// Named so a missing one is a loud `COPY` failure, not a silent absence.
@@ -314,31 +306,9 @@ pub const DOCTOR_CHECK_SPIRA_CONFIG: &str = "testenv/.doctor-check-spira-config"
 pub const DOCTOR_CHECK_TOML: &str = "testenv/.doctor-check.toml";
 const DOCTOR_CHECK_FIXTURE: &str = "spira/testlib/complete.toml";
 
-/// The build closure's share of deps.toml: `<name> <tier>\n` for every entry whose tier
-/// doctor-check.sh checks, sorted by name so the text is independent of the manifest's own
-/// ordering. Unset tier defaults to "optional" (conf.sh's `spira_bin_tier` does the same).
-/// None when the manifest does not parse — the closure cannot be summarized, so the tag
-/// refuses rather than naming an image from an unreadable one.
-fn deps_closure(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    // The image is Linux wherever its name is computed.
-    let manifest = spira_config::deps::parse_for(text, "linux").ok()?;
-    let mut rows: Vec<(String, String)> = manifest
-        .deps
-        .into_iter()
-        .map(|d| (d.name, d.tier))
-        .filter(|(_, tier)| DEPS_TIERS_DOCTOR_CHECK_READS.contains(&tier.as_str()))
-        .collect();
-    rows.sort();
-    let mut out = String::new();
-    for (name, tier) in rows {
-        out.push_str(&name);
-        out.push(' ');
-        out.push_str(&tier);
-        out.push('\n');
-    }
-    Some(out)
-}
+/// The repository's flake, which sits above the harness, and where the build context holds it.
+const FLAKE_FILES: [&str; 2] = ["flake.nix", "flake.lock"];
+const FLAKE_CONTEXT: &str = "testenv/.flake";
 
 impl Driver<'_> {
     fn err(&self, l: &str) {
@@ -357,10 +327,6 @@ impl Driver<'_> {
         }
     }
 
-    /// The build-closure hash: Containerfile (by content) and the slice of
-    /// deps.toml the image build actually consumes — never by path, so every checkout of
-    /// one commit computes one tag. None when the closure cannot be read or deps.toml
-    /// cannot be summarized (D18a).
     /// The channel the workspace's `rust-toolchain.toml` pins, the image's only Rust version.
     fn rust_channel(&self, dir: &Path) -> Option<String> {
         let file = dir.parent()?.join("rust-toolchain.toml");
@@ -379,28 +345,16 @@ impl Driver<'_> {
         channel
     }
 
+    /// The build-closure hash: Containerfile, flake.nix, flake.lock and the Rust channel, by
+    /// content and never by path, so every checkout of one commit computes one tag. None when
+    /// any of them cannot be read (D18a).
     pub fn image_tag(&self) -> Option<String> {
         let dir = self.need_harness("tag")?;
         let cf = dir.join("testenv/Containerfile");
-        let deps = dir.join("deps.toml");
         let Some(cf_bytes) = self.host.read(&cf) else {
             self.err(&format!(
                 "testenv tag: cannot read {} — refusing to name an image nothing can build",
                 cf.display()
-            ));
-            return None;
-        };
-        let Some(deps_bytes) = self.host.read(&deps) else {
-            self.err(&format!(
-                "testenv tag: cannot read {} — refusing to name an image from part of its closure",
-                deps.display()
-            ));
-            return None;
-        };
-        let Some(deps_text) = deps_closure(&deps_bytes) else {
-            self.err(&format!(
-                "testenv tag: {} does not parse as the dependency manifest — refusing to name an image from an unreadable closure",
-                deps.display()
             ));
             return None;
         };
@@ -410,7 +364,17 @@ impl Driver<'_> {
             Err(_) => cf_bytes.clone(),
         };
         let mut closure = sha256sum_line(&cf_text);
-        closure.extend(sha256sum_line(deps_text.as_bytes()));
+        for name in FLAKE_FILES {
+            let file = dir.parent()?.join(name);
+            let Some(bytes) = self.host.read(&file) else {
+                self.err(&format!(
+                    "testenv tag: cannot read {} — refusing to name an image from part of its closure",
+                    file.display()
+                ));
+                return None;
+            };
+            closure.extend(sha256sum_line(&bytes));
+        }
         closure.extend(sha256sum_line(self.rust_channel(&dir)?.as_bytes()));
         Some(crate::verdict::sha256_hex(&closure)[..12].to_string())
     }
@@ -587,18 +551,9 @@ impl Driver<'_> {
         }
     }
 
-    /// Stages a copy of THIS process's own sibling `spira-config` binary into `context` (a
-    /// temp copy of the harness tree — the harness itself may be a read-only release) at [`DOCTOR_CHECK_SPIRA_CONFIG`], so `testenv/Containerfile`'s doctor-check
-    /// step can `COPY` it onto the image's PATH. sp-xjnzl: conf.sh now resolves
-    /// configuration through a `spira-config` subprocess call even for a plain `deps.toml`
-    /// read (`spira_deps_list`) — a cold image build never staged one, so every doctor-check
-    /// step failed closed with "deps.toml did not load" the first time this tree tried a
-    /// fresh build since that change landed. The build context is `spira/` (this module's
-    /// own doc comment), which does not contain `spira-config`'s source — building it
-    /// in-container is not an option — so the already-built sibling binary from THIS
-    /// process's own `cargo build --workspace` is copied in instead. `None` (and a loud
-    /// `self.err`) when no sibling exists: the Containerfile's `COPY` then fails the build
-    /// loudly rather than running doctor-check against a silently-absent manifest reader.
+    /// Stages this process's sibling `spira-config` into `context` at
+    /// [`DOCTOR_CHECK_SPIRA_CONFIG`], for the image step that sources `conf.sh`. The context is
+    /// `spira/`, without its source, so it cannot be built in the image.
     fn stage_spira_config(&self, dir: &Path, context: &Path) -> Option<PathBuf> {
         let sibling = self
             .host
@@ -611,11 +566,10 @@ impl Driver<'_> {
             // `-p testenv` (the gate's own host-side container step does; round-vm's
             // REMOTE_SCRIPT and TEMPLATE_SCRIPT build both explicitly, so this path is for
             // every OTHER caller). Build it ourselves rather than depend on every caller
-            // remembering to: a doctor-check that needs a prerequisite the caller forgot is
-            // the same silent-absence failure mode this whole fix exists to close.
+            // remembering to.
             None => {
                 let Some(repo_root) = dir.parent() else {
-                    self.err("testenv: cannot find the repository root above the harness — skipping the spira-config stage for doctor-check");
+                    self.err("testenv: cannot find the repository root above the harness — skipping the spira-config stage");
                     return None;
                 };
                 self.err("testenv: no spira-config next to this binary — building it now (cargo build --release -p spira-config)");
@@ -623,7 +577,7 @@ impl Driver<'_> {
                     Some(p) => p,
                     None => {
                         self.err(&format!(
-                            "testenv: could not build spira-config in {} — the Containerfile's doctor-check step needs it on PATH",
+                            "testenv: could not build spira-config in {} — the Containerfile needs it on PATH",
                             repo_root.display()
                         ));
                         return None;
@@ -645,7 +599,9 @@ impl Driver<'_> {
 
     fn stage_doctor_check_toml(&self, dir: &Path, context: &Path) -> bool {
         let Some(root) = dir.parent() else {
-            self.err("testenv: cannot find the repository root above the harness — no config to stage for doctor-check");
+            self.err(
+                "testenv: cannot find the repository root above the harness — no config to stage",
+            );
             return false;
         };
         match self.host.copy_file(
@@ -662,16 +618,33 @@ impl Driver<'_> {
         }
     }
 
+    fn stage_flake(&self, dir: &Path, context: &Path) -> bool {
+        let Some(root) = dir.parent() else {
+            self.err("testenv: cannot find the repository root above the harness — no flake to build the tools from");
+            return false;
+        };
+        for name in FLAKE_FILES {
+            let dest = context.join(FLAKE_CONTEXT).join(name);
+            if let Err(why) = self.host.copy_file(&root.join(name), &dest) {
+                self.err(&format!(
+                    "testenv: could not stage {name} into the build context: {why}"
+                ));
+                return false;
+            }
+        }
+        true
+    }
+
     fn build_image(&self, img: &str) -> bool {
         let Some(dir) = self.need_harness("image") else {
             return false;
         };
         let hb = self.conf.heartbeat;
         self.err(&format!(
-            "testenv: COLD build of {img} — the tag is a hash of testenv/Containerfile"
+            "testenv: COLD build of {img} — the tag is a hash of testenv/Containerfile, flake.nix"
         ));
-        self.err("testenv: and deps.toml, so this VM has nothing to pull and must build it. Cold");
-        self.err("testenv: builds compile a Go and a Rust toolchain from source and have taken");
+        self.err("testenv: and flake.lock, so this VM has nothing to pull and must build it. Cold");
+        self.err("testenv: builds fetch the flake's tools and a Rust toolchain and have taken");
         self.err(&format!(
             "testenv: close to twenty minutes; a heartbeat line follows at least every {hb}s —"
         ));
@@ -702,12 +675,17 @@ impl Driver<'_> {
             // fallback) failed: refuse now, with the reason already on stderr, rather than
             // run a podman build the Containerfile's own COPY step would only fail deep
             // inside, confusingly.
-            self.err("testenv: refusing the image build — no spira-config to stage for doctor-check (see above)");
+            self.err("testenv: refusing the image build — no spira-config to stage (see above)");
             return false;
         };
         if !self.stage_doctor_check_toml(&dir, &context) {
             self.host.remove_tree(&stage);
-            self.err("testenv: refusing the image build — no config to stage for doctor-check (see above)");
+            self.err("testenv: refusing the image build — no config to stage (see above)");
+            return false;
+        }
+        if !self.stage_flake(&dir, &context) {
+            self.host.remove_tree(&stage);
+            self.err("testenv: refusing the image build — no flake to stage (see above)");
             return false;
         }
         let Some(channel) = self.rust_channel(&dir) else {
@@ -1824,7 +1802,7 @@ pub fn executable_from_cargo_json(stdout: &str, name: &str) -> Option<PathBuf> {
 
 /// `git archive` of the files the image tag hashes, at `rev` of the repository at `repo`, into `into`.
 fn extract_closure(repo: &str, rev: &str, into: &Path) -> Result<(), String> {
-    // batch-job: archives three files of a local repository, bounded by git itself
+    // batch-job: archives four files of a local repository, bounded by git itself
     let mut archive = std::process::Command::new("git")
         .args([
             "-C",
@@ -1833,7 +1811,8 @@ fn extract_closure(repo: &str, rev: &str, into: &Path) -> Result<(), String> {
             "--format=tar",
             rev,
             "spira/testenv/Containerfile",
-            "spira/deps.toml",
+            "flake.nix",
+            "flake.lock",
             "rust-toolchain.toml",
         ])
         .stdout(std::process::Stdio::piped())

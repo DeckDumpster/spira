@@ -489,19 +489,11 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], logs: &mut dwarflog:
             },
         );
 
-        let seed = std::fs::read_to_string(home.join("runes").join(format!("{fay}.rune")))
+        let shipped = spira_config::models::Models::load(&home)
             .ok()
-            .and_then(|c| {
-                c.lines().find_map(|l| {
-                    l.strip_prefix("RUNE_MODEL=")
-                        .map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())
-                })
-            });
+            .and_then(|m| m.for_role(fay).map(str::to_string));
         let rune_model = st.rune_model.clone();
-        let overridden = seed
-            .as_deref()
-            .is_some_and(|s| !s.is_empty() && s != rune_model)
-            && rune_model != "?";
+        let overridden = shipped.as_deref().is_some_and(|s| s != rune_model) && rune_model != "?";
         push(
             &mut out,
             &format!("SP_DWARF{i}_MODEL_OVERRIDE"),

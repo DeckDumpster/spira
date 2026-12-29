@@ -440,9 +440,10 @@ executable as a child.
 | `publish` | Push the image to `SPIRA_TESTENV_REGISTRY` under its tag. |
 | `prune [--current REF]` | Remove superseded and dangling images and sweep the unit target volumes to their cap. |
 
-The tag is the first 12 hex digits of a hash over the Containerfile, the dependency manifest
-`spira/deps.toml` and the pinned Rust channel, so a pulled image is exactly as good as a built one and
-nothing floating is ever pushed. `tag` refuses, printing nothing, when any of the three cannot be read.
+The image's third-party tools are `flake.nix`'s `spira-env` and `spira-dev-env`; Rust and the system's
+own packages are the image's. The tag is the first 12 hex digits of a hash over the Containerfile,
+`flake.nix`, `flake.lock` and the pinned Rust channel, so a pulled image is exactly as good as a built one and
+nothing floating is ever pushed. `tag` refuses, printing nothing, when any of them cannot be read.
 Acquisition tries the local store, then a pull from the registry, then a build. At most
 `SPIRA_TESTENV_MAX_CONCURRENT` containers carrying the label run at once (zero or less disables the limit);
 `up` polls every `SPIRA_TESTENV_QUEUE_POLL` seconds and gives up after `SPIRA_TESTENV_QUEUE_TIMEOUT`. When
@@ -569,7 +570,7 @@ next run boots cold.
 | `VERDICT FAULT rc=2 reason=usage` | Bad flags, or flags that exclude each other. | Fix the command line. |
 | `reason=harness-missing` | The harness directory with `spira/testenv/Containerfile` cannot be found above the binary. | Set `SPIRA_TESTENV_HARNESS` or run from a release. |
 | `reason=settings-refused` | A registered config key is missing or invalid, for example an unset or relative scratch root. | Fix the key. |
-| `reason=no-tests-at-once`, `no-jobs` | The caller handed a `TESTENV_SUITES_AT_ONCE` or `CARGO_BUILD_JOBS` that is not a positive number. An absent one is, for now, `SPIRA_BATCH_MAXPAR` (else 2) or 6. | State it; a builder gets it from the scheduler. |
+| `reason=no-tests-at-once`, `no-jobs` | The caller handed a `TESTENV_SUITES_AT_ONCE` or `CARGO_BUILD_JOBS` that is not a positive number, or a repository's declared tiers were handed no jobs (`CARGO_BUILD_JOBS`, or a gate trial's `GATE_STEP_JOBS`). An absent `TESTENV_SUITES_AT_ONCE` is, for now, `SPIRA_BATCH_MAXPAR` (else 2), and `unit-tests` handed no jobs gets, for now, 6. | State it; a builder gets it from the scheduler. |
 | `reason=repo`, `base-ref`, `revision` | The repository name is not in the repo map, its landing ref cannot be resolved, or the branch does not resolve. | Fix the name or the repo map. |
 | `reason=merge-conflict`, `base-merge` | The branch does not merge onto its landing ref. Nothing was tested. | Rebase the branch. |
 | `reason=worktree` | No worktree could be prepared. | Read the message; check the scratch root. |

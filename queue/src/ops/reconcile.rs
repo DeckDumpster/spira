@@ -46,7 +46,7 @@ pub fn ended(w: &World, c: &Ctx, path: &Path, file: &Open, kv: &Kv) -> Option<i3
     {
         return None;
     }
-    if idents(w, "verdict", &[("pr", &pr)]).is_err() {
+    if super::verdict::verdict_idents(w, c, &[("pr", &pr)]).is_err() {
         return Some(FAIL);
     }
     Some(
@@ -104,7 +104,7 @@ fn land(
 ) -> i32 {
     let name = c.r.name.as_str();
     let head = kv.get("head").unwrap_or("").to_string();
-    let base = c.r.landref.clone().unwrap_or_default();
+    let base = c.r.read_ref(c.r.landref.as_deref().unwrap_or_default());
     let sha = w
         .forge
         .pr_merge_commit(&c.s.forge, path, pr)

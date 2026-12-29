@@ -12,7 +12,7 @@
 //!     field (dwarves.sh's own `reactive_caps`), and a rune file may compute that field from
 //!     other shell variables (builder.rune's `RUNE_LABELS` does exactly this for a
 //!     different field) — a hand-written Rust parser would silently disagree on the one
-//!     rune that does, which is the exact failure `dwarves.sh` exists to prevent
+//!     rune that does, which is the exact failure `dwarves` exists to prevent
 //!     (law-bake-rules-into-tools: a program that refuses to be misread).
 
 use std::path::Path;
@@ -85,7 +85,7 @@ pub fn run_for(
     }
 }
 
-/// `dwarves.sh status`'s reactive report: every reactive rune's name and whether it is
+/// `dwarves status`'s reactive report: every reactive rune's name and whether it is
 /// `RUNE_SINGLE_FLIGHT`, NUL-separated `name\tsingle-flight|` records.
 pub const REACTIVE_CAPS: &str = r#"
 for f in $(spira_reactive_runes); do

@@ -296,11 +296,11 @@ impl Files {
             next.count
         );
         self.stop_rounds(&why, now)?;
-        Ok(Some(format!("ROUNDS STOPPED {repo}: {why} — look before lifting: world.sh unpause --repo {repo} --lanes rounds")))
+        Ok(Some(format!("ROUNDS STOPPED {repo}: {why} — look before lifting: world unpause --repo {repo} --lanes rounds")))
     }
     pub fn stop_rounds(&self, why: &str, now: u64) -> Result<(), String> {
         let until = format!(
-            "the fault is fixed; then world.sh unpause --repo {} --lanes rounds",
+            "the fault is fixed; then world unpause --repo {} --lanes rounds",
             self.repo
         );
         let stopped = scoped_stop::pause_repo(

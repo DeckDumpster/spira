@@ -107,10 +107,8 @@ fn kill_a_build(kill: Kill) {
     let (bin, fix, scratch) = (dir.mkdir("bin"), dir.mkdir("fix"), dir.mkdir("scratch"));
     for (file, body) in [
         ("h/spira/testenv/Containerfile", "FROM ubuntu:24.04\n"),
-        (
-            "h/spira/deps.toml",
-            "[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n",
-        ),
+        ("h/flake.nix", "{ }\n"),
+        ("h/flake.lock", "{}\n"),
         ("h/spira/testlib/complete.toml", "[spira]\n"),
         (
             "h/rust-toolchain.toml",

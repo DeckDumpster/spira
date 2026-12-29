@@ -183,7 +183,6 @@ set_key workspaces "$CONFIGURE_RUN"
 set_key prod "$CONFIGURE_PROD"
 set_key runes_dir "$CONFIGURE_PROD/runes"
 set_key ctrl "$CONFIGURE_RUN/control"
-set_key bd "$(command -v bd)"
 set_key run "$CONFIGURE_RUN"
 set_key max_dwarves "$CONFIGURE_MAX_DWARVES"
 set_key max_live_dwarves "$CONFIGURE_MAX_LIVE_DWARVES"
@@ -416,6 +415,8 @@ pub struct Session<'a> {
     pub testdb_cache: Option<PathBuf>,
     /// The container may run containers of its own.
     pub nested_containers: bool,
+    /// The cargo jobs the unit script is handed.
+    pub unit_jobs: Option<u32>,
     /// The record of this container under an ordinary pass's home ([`spira_config::pass_fixtures`]).
     pub pass_record: Option<PathBuf>,
 }
@@ -440,6 +441,7 @@ impl<'a> Session<'a> {
             cargo_target_volume: None,
             testdb_cache: None,
             nested_containers: false,
+            unit_jobs: None,
             pass_record: None,
         }
     }
@@ -1080,6 +1082,9 @@ impl<'a> Session<'a> {
             "SPIRA_BD_TIMING_LOG",
             format!("{}/{suite}.log", self.bd_timing_dir()),
         ));
+        if let Some(jobs) = self.unit_jobs.filter(|_| suite == crate::unit::SCRIPT) {
+            env.push(kv(spira_config::shares::JOBS_ENV, jobs.to_string()));
+        }
         let path = format!("{WORKSPACE}/spira/{suite}");
         self.as_user(&["bash", &path], env)
     }

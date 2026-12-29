@@ -1,5 +1,5 @@
 //! Scoped stops and bead reservations: typed records under `<run>/scoped-stops/`, written by
-//! `world.sh pause` and read by the rounds scheduler, the claim ranker, the publisher and the
+//! `world pause` and read by the rounds scheduler, the claim ranker, the publisher and the
 //! watchers. A stop is deliberate state with an owner, a reason and a release condition;
 //! nothing that reads one may report it as a fault.
 
@@ -41,7 +41,7 @@ pub fn dir(run: &Path) -> PathBuf {
     run.join("scoped-stops")
 }
 
-fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -395,7 +395,7 @@ pub fn age(since: u64, now: u64) -> String {
     }
 }
 
-/// The line `world.sh status` prints for a stop; the same text any watcher quotes.
+/// The line `world status` prints for a stop; the same text any watcher quotes.
 pub fn describe_stop(s: &RepoStop, now: u64, review_secs: u64) -> String {
     format!(
         "scoped stop {} [{}] owner={} age={} until: {} — {}{}",

@@ -94,6 +94,7 @@ fn real_main() -> ExitCode {
         registry_waived,
         gate_bead,
         upgrade_item,
+        upgrade_member,
     } = parsed;
     if let Some(file) = scan {
         if only.as_deref() != Some("inventory") {
@@ -150,7 +151,8 @@ fn real_main() -> ExitCode {
             .with_deny_list(deny_list)
             .with_registry_waived(registry_waived)
             .with_gate_bead(gate_bead)
-            .with_upgrade_item(upgrade_item),
+            .with_upgrade_item(upgrade_item)
+            .with_upgrade_members(upgrade_member),
         Err(e) => return refuse(&e, 4),
     };
     if emit_allow {

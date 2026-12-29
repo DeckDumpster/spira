@@ -256,6 +256,18 @@ fn strip_packer_additions(packer: &dyn Packer, top: &Path, want: &Path) -> Resul
             return Err(format!("{link}: {NOT_PACKED} (a symlink to {target})"));
         }
     }
+    // A tarball packed on a Mac carries these too.
+    for (link, target) in launchd_units::systemd_links() {
+        let at = top.join(&link);
+        if !link.starts_with("spira/") || tracked(&link) || at.symlink_metadata().is_err() {
+            continue;
+        }
+        if fs::read_link(&at).is_ok_and(|t| t == Path::new(&target)) {
+            fs::remove_file(&at).map_err(|e| format!("cannot take off {link}: {e}"))?;
+        } else {
+            return Err(format!("{link}: {NOT_PACKED} (a symlink to {target})"));
+        }
+    }
     for gone in [BIN, MODEL_BIN] {
         fsutil::remove_tree(&top.join(gone))?;
     }

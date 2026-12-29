@@ -3,7 +3,7 @@
 # cockpit.sh — make the cockpit exist. Run it from anywhere, in any state, as often as you like.
 #
 #   cockpit.sh              build or repair the cockpit, then PUT YOU IN IT; safe to repeat
-#   cockpit.sh resume       after a planned reboot (world.sh drain --reboot): lift the drain, then as above
+#   cockpit.sh resume       after a planned reboot (world drain --reboot): lift the drain, then as above
 #   cockpit.sh status       say what is there and change nothing
 #   cockpit.sh --force      also clear a wedged tmux server that still holds live panes
 #   cockpit.sh --no-attach  repair only (timers, scripts; implied when stdin is not a tty)
@@ -78,12 +78,12 @@ if [ "$MODE" = probe ]; then
     exit "$_ck_probe_rc"
 fi
 
-# `resume` lifts only a drain that `world.sh drain --reboot` marked; any other world state is left as found.
+# `resume` lifts only a drain that `world drain --reboot` marked; any other world state is left as found.
 if [ "$RESUME" = 1 ]; then
-    command -v world.sh >/dev/null 2>&1 || { echo "cockpit: no 'world.sh' on PATH" >&2; exit 1; }
-    if world.sh status 2>/dev/null | grep -q 'REBOOT-DRAIN'; then
+    command -v world >/dev/null 2>&1 || { echo "cockpit: no 'world' on PATH" >&2; exit 1; }
+    if world status 2>/dev/null | grep -q 'REBOOT-DRAIN'; then
         echo "cockpit: world drained for a planned reboot — resuming"
-        world.sh resume 2>&1 | sed 's/^/  /'
+        world resume 2>&1 | sed 's/^/  /'
     fi
 fi
 

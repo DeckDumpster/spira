@@ -126,7 +126,7 @@ fn the_directory_alone_declares_the_stream_the_pools_of_the_filing_and_the_close
     assert_eq!(declared.pools.get(FILE), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(CLOSE), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.len(), 2, "the observe and the clear run in the host pool, which is the default");
-    assert_eq!(declared.wakes, ["lifecycle/", "batches/", "deliveries/", "planning/"]);
+    assert_eq!(declared.wakes, ["lifecycle/", "batches/", "deliveries/", "planning/", "mendings/"]);
     assert_eq!(declared.reads, ["locks/lifecycle/", "readiness/", "incidents/", "history/"]);
     for effect in [OBSERVE, FILE, CLEAR, CLOSE, WATCH_PUBLISH] {
         assert!(declared.effects.iter().any(|e| e == effect), "{effect}");

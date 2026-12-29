@@ -527,9 +527,7 @@ pub fn lib_call(home: &Path, func: &str, args: &[&str]) -> Option<String> {
     match func {
         "spira_runes" => roster().map(|r| spira_config::runes::spira_runes(home, Some(&r))),
         "rune_get" => roster().map(|_| spira_config::runes::rune_get(home, arg(0), arg(1), arg(2))),
-        "persona_model" => {
-            roster().map(|_| spira_config::runes::persona_model(arg(0), Some(arg(1))))
-        }
+        "persona_model" => roster().and_then(|_| spira_config::runes::persona_model(arg(0)).ok()),
         "dwarf_named" => Some(dwarf::naming::dwarf_named(Path::new(arg(0)))),
         "dwarves_live_total" => {
             let cfg = strand::config::Config::resolve(&strand::config::Live::load()).ok()?;

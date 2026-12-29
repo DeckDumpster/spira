@@ -81,13 +81,7 @@ impl Fixture {
         let tree = at("tree");
         std::fs::create_dir_all(&tree).unwrap();
         testkit::git(&tree, &["init", "-q", "-b", "main"]);
-        for rel in [
-            "testenv/src/container.rs",
-            "spira-config/src/recipe.rs",
-            "spira/testenv/Containerfile",
-            "spira/deps.toml",
-            "rust-toolchain.toml",
-        ] {
+        for rel in spira_config::recipe::TAG_INPUTS {
             let to = tree.join(rel);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::copy(root.join(rel), to).unwrap();

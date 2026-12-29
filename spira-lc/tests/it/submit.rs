@@ -529,6 +529,24 @@ impl Fixture {
         sha
     }
 
+    /// The work branch holds `base.txt` as it was before any landing, on top of main.
+    fn put_back_base(&self) {
+        let start = testkit::git(&self.repo, &["rev-list", "--max-parents=0", "main"]);
+        testkit::git(&self.repo, &["checkout", "-q", "-B", "work", "main"]);
+        testkit::git(&self.repo, &["checkout", "-q", &start, "--", "base.txt"]);
+        testkit::git(&self.repo, &["commit", "-q", "-m", "sp-a: undo"]);
+    }
+
+    fn refused(&self, extra: &[&str]) -> String {
+        let (code, out) = self.prepared(extra);
+        assert_eq!(
+            (code, out["outcome"].as_str()),
+            (3, Some("rejected")),
+            "{out}"
+        );
+        out["message"].as_str().unwrap().to_string()
+    }
+
     fn squash_onto_main(&self, subject: &str) {
         testkit::git(&self.repo, &["reset", "-q", "--soft", "main"]);
         testkit::git(&self.repo, &["commit", "-q", "-m", subject]);
@@ -596,9 +614,52 @@ fn a_put_back_tip_is_accepted_naming_the_landing_it_reverts_and_not_by_a_revert_
         out["message"]
             .as_str()
             .unwrap()
-            .contains("names none of those"),
+            .contains("does not name all of those"),
         "{out}"
     );
+}
+
+#[test_id(t7ppcna)]
+#[test]
+fn naming_a_landing_merge_covers_the_commit_it_brought_in_and_the_refusal_gives_that_command() {
+    let f = Fixture::new();
+    testkit::git(&f.repo, &["checkout", "-q", "-b", "item", "main"]);
+    let own = f.commit("sp-x: change base", "base.txt", "first\n");
+    testkit::git(&f.repo, &["checkout", "-q", "main"]);
+    testkit::git(&f.repo, &["merge", "-q", "--no-ff", "--no-commit", "item"]);
+    let landing = f.commit("land sp-x", "base.txt", "amended\n");
+    f.put_back_base();
+
+    let msg = f.refused(&[]);
+    let command = format!("`work submit --reverts {}`", &landing[..10]);
+    assert!(msg.contains(&command), "{msg}");
+    let msg = f.refused(&["--reverts", &own]);
+    assert!(msg.contains(&command), "{msg}");
+    let (code, out) = f.prepared(&["--reverts", &landing[..10]]);
+    assert_eq!((code, out["outcome"].as_str()), (0, Some("ready")), "{out}");
+}
+
+#[test_id(t0gush9)]
+#[test]
+fn two_separate_landings_are_undone_only_when_both_are_named() {
+    let f = Fixture::new();
+    let first = f.land_over_base("sp-x: change base", "one\n");
+    let second = f.land_over_base("sp-y: change base again", "two\n");
+    f.put_back_base();
+
+    let msg = f.refused(&[]);
+    let command = format!(
+        "`work submit --reverts {} --reverts {}`",
+        &second[..10],
+        &first[..10]
+    );
+    assert!(msg.contains(&command), "{msg}");
+    for one in [&first, &second] {
+        let msg = f.refused(&["--reverts", one]);
+        assert!(msg.contains(&command), "{msg}");
+    }
+    let (code, out) = f.prepared(&["--reverts", &first, "--reverts", &second]);
+    assert_eq!((code, out["outcome"].as_str()), (0, Some("ready")), "{out}");
 }
 
 #[test_id(tj6w3ye)]

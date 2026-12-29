@@ -15,9 +15,6 @@ RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL"
 RUNE_MEMORY_PREFIXES="law-"
 RUNE_STATUTE_CORE="law-escalate-decisions-not-problems,law-absence-needs-a-positive-control,law-a-regression-test-must-be-seen-to-fail"
 
-# SEED ONLY: the live value is persona.pilgrim.model, resolved by lib.sh's persona_model. Opus: the pilgrim judges what counts as a defect.
-RUNE_MODEL=claude-opus-5-5
-
 # One at a time: it walks one identity and its tenants.
 RUNE_SINGLE_FLIGHT=1
 

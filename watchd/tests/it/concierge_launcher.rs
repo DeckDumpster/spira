@@ -7,10 +7,10 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `rune model <rune> <default>` and `rune get <rune> <VAR> <default>`.
+/// `rune model <rune>` and `rune get <rune> <VAR> <default>`.
 const CONFIG_STUB: &str = r#"#!/bin/sh
 case "$2" in
-model) printf '%s' "$STUB_PERSONA_MODEL" ;;
+model) m=${STUB_PERSONA_MODEL-claude-stub}; [ -n "$m" ] && printf '%s' "$m" || exit 1 ;;
 get) eval "v=\${STUB_$4}"; printf '%s' "${v:-$5}" ;;
 esac
 "#;
@@ -945,6 +945,18 @@ fn a_fresh_start_with_a_model_launches_and_reports_that_model_over_the_personas(
 fn a_fresh_start_without_a_model_launches_the_personas() {
     let l = Fx::new().launched(None, &[], PERSONA);
     assert_eq!(l.flag("--model"), Some("claude-opus-5-5"), "{:?}", l.argv);
+}
+
+#[test_id(tqm4v7c)]
+#[test]
+fn a_fresh_start_with_no_model_anywhere_is_refused_naming_the_persona() {
+    let o = Fx::new().concierge(&["start"], &[("STUB_PERSONA_MODEL", "")]);
+    assert_eq!(o.code, Some(1), "{}", o.err);
+    assert!(
+        o.err.contains("no model for persona concierge"),
+        "{}",
+        o.err
+    );
 }
 
 #[test_id(t0x622o)]

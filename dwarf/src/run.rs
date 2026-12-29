@@ -1267,7 +1267,7 @@ impl<'a> Run<'a> {
         }
         if self.run_dir().join("world.halted").is_file() {
             self.log(&format!(
-                "{}: halted — claiming nothing (world.sh start to lift)",
+                "{}: halted — claiming nothing (world start to lift)",
                 self.f()
             ));
             self.ledger.awake(self.now(), self.f(), "halted");
@@ -1285,7 +1285,7 @@ impl<'a> Run<'a> {
         }
         if self.run_dir().join("world.draining").is_file() {
             self.log(&format!(
-                "{}: draining — claiming nothing (world.sh resume to lift)",
+                "{}: draining — claiming nothing (world resume to lift)",
                 self.f()
             ));
             self.ledger.awake(self.now(), self.f(), "draining");
@@ -2014,7 +2014,7 @@ impl<'a> Run<'a> {
                     .d
                     .exec
                     .exec(
-                        "world.sh",
+                        "world",
                         &s(&["stop", "--why", &format!("{label} bead {}", c.id)]),
                         None,
                         None,
@@ -2022,7 +2022,7 @@ impl<'a> Run<'a> {
                     .success()
                 {
                     self.log(&format!(
-                        "{who}: {} world.sh stop returned non-zero — proceeding",
+                        "{who}: {} world stop returned non-zero — proceeding",
                         c.id
                     ));
                 }
@@ -2365,7 +2365,7 @@ impl<'a> Run<'a> {
             let _ = self
                 .d
                 .exec
-                .exec("world.sh", &s(&["start", "--if-held"]), None, None);
+                .exec("world", &s(&["start", "--if-held"]), None, None);
         }
     }
 

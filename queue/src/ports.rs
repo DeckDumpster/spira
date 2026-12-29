@@ -147,6 +147,15 @@ impl RepoCtx {
             .any(|x| x == prefix)
             .then(|| prefix.to_string())
     }
+
+    /// The name to read `r` by: a remote-tracking ref in full, since a local branch of the
+    /// same name shadows the short one.
+    pub fn read_ref(&self, r: &str) -> String {
+        match self.ref_remote(r) {
+            Some(remote) => format!("refs/remotes/{remote}/{}", ref_branch(r)),
+            None => r.to_string(),
+        }
+    }
 }
 
 /// `ref_branch`: everything after the first `/`.

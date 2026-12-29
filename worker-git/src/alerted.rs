@@ -48,6 +48,22 @@ fn read_within<D: Send + 'static>(
     out
 }
 
+/// The batches whose pass waits for the host round slot: its results say so, and the process
+/// that wrote it lives.
+fn slot_waiting(run: &Path) -> BTreeSet<String> {
+    fs::read_dir(run.join("rounds"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let batch = name.strip_suffix(".results")?;
+            let pid = fs::read_to_string(e.path().join(round_vm::host::SLOT_WAIT_FILE)).ok()?;
+            spira_config::proc_table::exists_named(pid.trim()).then(|| batch.to_string())
+        })
+        .collect()
+}
+
 /// A store maintenance as the throughput decider reads it, with whether its owner lives.
 pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -> wtp::Maintenance {
     wtp::Maintenance {
@@ -172,13 +188,18 @@ impl Alerted {
     /// landed on its landing ref by hour, the round record files, and the hold releases asked for.
     pub fn throughput_snapshot(&self, input: &str) -> Result<String, String> {
         let bounded = self.within((self.time.now(), THROUGHPUT_STORE_BOUND));
-        bounded.throughput_observed(input, || spira_config::process::cfg("SPIRA_ID_PREFIX"))
+        bounded.throughput_observed(
+            input,
+            || spira_config::process::cfg("SPIRA_ID_PREFIX"),
+            || bounded.lc_named(&["mending", "list", "--live"]),
+        )
     }
 
     fn throughput_observed(
         &self,
         input: &str,
         id_prefix: impl FnOnce() -> Result<String, String>,
+        live_mendings: impl FnOnce() -> Result<String, String>,
     ) -> Result<String, String> {
         let p: ThroughputParams =
             serde_json::from_str(input).map_err(|e| format!("throughput params unparsed: {e}"))?;
@@ -242,6 +263,12 @@ impl Alerted {
             Ok(r) => r,
             Err(e) => return to_json(&store_down(format!("hold releases: {e}"))),
         };
+        let mendings = match live_mendings()
+            .and_then(|printed| serde_json::from_str(&printed).map_err(|e| e.to_string()))
+        {
+            Ok(m) => m,
+            Err(e) => return to_json(&store_down(format!("mending rows: {e}"))),
+        };
         let parts = self.round_record_partition();
         let records = Records {
             clear: parts
@@ -256,6 +283,8 @@ impl Alerted {
             reserved: scoped_stop::reserved_ids(&self.run_dir),
             stopped: landing_stopped(&self.run_dir),
             runs: self.forge_activity(&p.runs),
+            slot_waiting: slot_waiting(&self.run_dir),
+            mendings,
             landings,
             records,
             halt,
@@ -578,13 +607,15 @@ mod tests {
             ..Default::default()
         };
         let asked = r#"{"now":100,"runs":[{"batch":"bt","repo":"nowhere","branch":"queue/b"}]}"#;
+        let row = r#"[{"batch_id":"bt","pass":1,"suite":"unit-tests","state":"Waiting","picked_at":null,"deadline":null,"triage_ended_at":null,"diagnosis":null,"version":1}]"#;
         let said = Alerted::new(world)
-            .throughput_observed(asked, || Ok("sp".into()))
+            .throughput_observed(asked, || Ok("sp".into()), || Ok(row.into()))
             .unwrap();
         let snap: ThroughputSnapshot = serde_json::from_str(&said).unwrap();
         assert!(snap.readable, "{}", snap.why);
         assert!(snap.reserved.contains("sp-held"));
         assert!(snap.stopped.contains("a"));
         assert_eq!(snap.runs, BTreeMap::from([("bt".to_string(), None)]));
+        assert_eq!(snap.mendings[0].suite, "unit-tests");
     }
 }

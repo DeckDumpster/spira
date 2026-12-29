@@ -12,7 +12,7 @@
 //! `spira_config::process::cfg`, the one door to `$SPIRA_TOML` (per Ryan 2026-10-05: one
 //! source of config); this binary reads no environment override and carries no fallback of
 //! its own. `$SPIRA_SYSTEMCTL` is the systemctl seam `divergence` shells to — not a
-//! registered config key, so it stays a plain env var, same name world.sh carries, so one
+//! registered config key, so it stays a plain env var, same name world carries, so one
 //! stub covers both in a test.
 
 use std::env;

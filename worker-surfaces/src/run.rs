@@ -412,6 +412,32 @@ pub(crate) mod tests {
         assert!(concierge[0].contains("row stuck"), "{}", concierge[0]);
     }
 
+    #[test_id(tnfu8s2)]
+    #[test]
+    fn a_note_about_a_verdict_pass_names_what_the_pass_refused() {
+        let root = testkit::TempDir::new("surfaces-refused");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(queue.join("spira")).unwrap();
+        std::fs::write(queue.join("spira/refused-name"), "pr '1 2' contains ' '\n").unwrap();
+        let dir = queue.display().to_string();
+        let mut env = env(
+            root.path(),
+            &Arc::default(),
+            &[
+                ("SPIRA_QUEUE_DIR", &dir),
+                ("SPIRA_MAIL_SESSION_MAILBOX", "session"),
+            ],
+        );
+        env.mails = mails(root.path());
+        let note = r#"{"repo":"spira","subject":"judgement for b failed","body":"the pass failed","about_verdict":true}"#;
+        run(&env, deciders::queue_step::NOTIFY, note).unwrap();
+        let sent = delivered(root.path(), "session");
+        assert!(
+            sent[0].contains("The pass refused a name: pr '1 2' contains ' '"),
+            "{sent:?}"
+        );
+    }
+
     #[test_id(tk6e3ub)]
     #[test]
     fn an_overdue_duty_is_mailed_to_the_operator_naming_its_owner_item_and_deadline() {

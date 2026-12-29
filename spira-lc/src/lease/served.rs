@@ -3,10 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use serde_json::json;
-use spira_pub::{topics, Class, Ended, Publisher};
+use spira_otel::metrics::{MetricsSink, Series};
 
 use super::s3::S3;
 use super::{Backup, Facts, Kernel, Lease, EXTEND_EVERY};
@@ -16,8 +15,10 @@ use crate::serve::compose::Pace;
 use crate::{CANNOT_TELL, REFUSED};
 
 pub(crate) const LOG: &str = "lease.log";
-/// Retained while a running installation does not hold the lease.
-const ALARM: &str = "alarm/lease";
+/// The series the `spira-lease-lacking` rule reads.
+const LACKING_GAUGE: &str = "spira_lease_lacking";
+/// Under the metrics store's limit on a label, past which it keeps no series.
+const WHY_CHARS: usize = 1_500;
 /// How long a request waits for a restarted holder's first extension.
 const FIRST_EXTENSION: Duration = Duration::from_secs(2);
 /// After claims are restored, how long nothing reclaims them.
@@ -170,28 +171,18 @@ fn say(log: &Path, at: i64, text: &str) {
     crate::disk::log_line(log, format!("t={at} {text}\n"));
 }
 
-/// The alarm's text: a running installation is one the operator has not halted.
-pub(crate) fn alarm(status: &Result<u64, String>, halted: bool) -> Option<String> {
-    let why = status.as_ref().err().filter(|_| !halted)?;
-    Some(format!(
-        "this installation is running without the active-installation lease, so it changes nothing: {why}"
-    ))
-}
-
-/// Publishes in-process: it must not depend on filing an item, which needs the lease.
-fn announce(publisher: Option<&Publisher>, text: Option<&str>, since: i64) {
-    let Some(p) = publisher else { return };
-    let queued = match text {
-        Some(text) => p.publish(
-            Class::State,
-            ALARM,
-            &json!({ "text": text, "since": since, "at": since }),
-        ),
-        None => p.clear(ALARM),
-    };
-    let _ = p.connect();
-    if let Err(e) = queued {
-        eprintln!("spira-lc serve: {ALARM} not published: {e}");
+/// 1 under the reason while an installation the operator has not halted lacks the lease, else 0.
+/// The rule reads only the newest sample, so a 0 or a new reason ends the one before.
+pub(crate) fn lacking(status: &Result<u64, String>, halted: bool, at: SystemTime) -> Series {
+    let why = status.as_ref().err().filter(|_| !halted);
+    Series {
+        name: LACKING_GAUGE.into(),
+        value: f64::from(u8::from(why.is_some())),
+        labels: why
+            .map(|why| ("why".to_string(), why.chars().take(WHY_CHARS).collect()))
+            .into_iter()
+            .collect(),
+        at,
     }
 }
 
@@ -201,7 +192,7 @@ pub(crate) fn install(
     run: &Path,
     host: &Host,
     pace: Arc<dyn Pace>,
-    publisher: Result<Publisher, String>,
+    metrics: MetricsSink,
 ) -> Result<(), String> {
     let lease = S3::new(&edge.url, &edge.key_file).and_then(|bucket| {
         let boot = spira_provider_sdk::process::boot_id().ok_or("the boot id cannot be read")?;
@@ -239,16 +230,8 @@ pub(crate) fn install(
         .map_err(|_| "the lease is already set".to_string())?;
     let halted = run.join("world.halted");
     let host = host.clone();
-    let publisher = publisher
-        .inspect_err(|e| eprintln!("spira-lc serve: {ALARM} is not published: {e}"))
-        .ok();
-    if let Some(p) = &publisher {
-        p.resident();
-        p.ended_values(Ended::Clears, &[topics::ALARMS]);
-    }
     std::thread::spawn(move || {
         let mut held = false;
-        let mut since = None;
         loop {
             let now = match &gate {
                 Ok(gate) => {
@@ -267,13 +250,11 @@ pub(crate) fn install(
                 _ => {}
             }
             held = now.is_ok();
-            let text = alarm(&now, halted.exists());
-            since = text.as_ref().map(|_| since.unwrap_or_else(|| host.now()));
-            announce(
-                publisher.as_ref(),
-                text.as_deref(),
-                since.unwrap_or_default(),
-            );
+            // Pushed from here: it must not depend on filing an item, which needs the lease.
+            let sample = lacking(&now, halted.exists(), SystemTime::now());
+            if let Err(e) = metrics.try_push_series(&[sample]) {
+                eprintln!("spira-lc serve: {LACKING_GAUGE} not pushed: {e}");
+            }
             pace.wait("lease", EXTEND_EVERY);
         }
     });

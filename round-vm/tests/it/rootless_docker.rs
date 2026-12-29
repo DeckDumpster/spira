@@ -343,6 +343,10 @@ fn a_daemon_that_accepts_and_never_answers_faults_at_the_probe_deadline() {
     let client = Client::at(&backend, docker.to_str().unwrap()).fit_within("0.2");
     let line = client.fit(dir.path()).unwrap_err();
     assert!(line.contains("does not answer"), "{line}");
+    let client = Client::at(&backend, docker.to_str().unwrap())
+        .within(std::time::Duration::from_millis(200));
+    let line = client.holds(dir.path(), "image").unwrap_err();
+    assert!(line.contains("does not answer"), "{line}");
 }
 
 /// A daemon on a socket that accepts every connection and answers none.
@@ -531,11 +535,7 @@ mod fixture_up {
     /// A checkout whose image tag no other run shares, so importing it replaces nothing.
     pub(super) fn checkout(tree: &Path, run: &str) {
         let root = testkit::manifest_dir().join("..");
-        for rel in [
-            "spira/testenv/Containerfile",
-            "spira/deps.toml",
-            "rust-toolchain.toml",
-        ] {
+        for rel in spira_config::recipe::TAG_INPUTS {
             let to = tree.join(rel);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::copy(root.join(rel), to).unwrap();
@@ -1738,11 +1738,7 @@ mod fixture_network {
     /// A checkout whose image tag no other run shares, so importing it replaces nothing.
     fn checkout(tree: &Path, run: &str) {
         let root = testkit::manifest_dir().join("..");
-        for rel in [
-            "spira/testenv/Containerfile",
-            "spira/deps.toml",
-            "rust-toolchain.toml",
-        ] {
+        for rel in spira_config::recipe::TAG_INPUTS {
             let to = tree.join(rel);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::copy(root.join(rel), to).unwrap();
@@ -1874,7 +1870,7 @@ mod fixture_network {
             only: String::new(),
             round_batch: String::new(),
             members: Vec::new(),
-            upgrade: false,
+            upgrade_members: Vec::new(),
             container: Backend::parse("docker", &daemon.endpoint).unwrap(),
             cancel: Default::default(),
         };

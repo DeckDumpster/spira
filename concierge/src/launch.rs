@@ -392,11 +392,14 @@ pub fn start(s: &Site, asked: &Asked) -> Said<()> {
     let brief = std::fs::read_to_string(&written)
         .map_err(|e| stop(1, format!("{}: {e}", written.display())))?;
     // A resumed conversation goes on under the model it had.
-    let model = asked
+    let model = match asked
         .model
         .clone()
         .or_else(|| record::model(s, resume.as_deref()?))
-        .or_else(|| brief::persona_model(s));
+    {
+        Some(m) => Some(m),
+        None => Some(brief::persona_model(s)?),
+    };
     println!(
         "concierge: {} statutes in full, {} bytes{}",
         brief.lines().filter(|l| l.starts_with("## law-")).count(),

@@ -76,22 +76,6 @@ RUNE_MEMORY_PREFIXES="law-"
 # install would refuse to start on these the way builder's did on sp-6ka75.
 RUNE_STATUTE_CORE="law-escalate-decisions-not-problems,law-escalations-carry-their-evidence,law-answers-need-a-delivery-path,law-decompose-by-deliverable,law-file-it-and-let-the-loop-fix-it,law-closed-is-not-landed,law-the-harness-checkout-is-production,law-production-is-not-a-working-tree,law-commit-only-paths-you-changed,law-absence-needs-a-positive-control,law-alerts-must-be-actionable,law-detection-outranks-rejection,law-guard-binds-the-caller,law-harness-ships-mechanism-not-inventory"
 
-# OPUS, AND THE REMIT IS WHY. "Its remit is unbounded" (per the operator, 2026-08-30): this
-# is the session that works a design out, reads across seven repositories, decides what to
-# escalate and what to decompose, and answers a question typed with one thumb. That is the
-# judgement end of the work, not the procedure end — the opposite of running a procedure, where a
-# cheap model matching a runbook off a shelf is exactly right.
-#
-# IT IS ALSO THE EXPENSIVE CHOICE, AND KNOWINGLY. The account's five-hour window is Spira's
-# real throughput ceiling and the concierge shares it with the operator's keyboard session,
-# so a heavy concierge pass takes capacity from the builders. The brief tells the session to
-# spend accordingly; the model is not where that economy is made, because a cheaper session
-# that reaches the wrong conclusion about what to escalate costs far more than the tokens.
-# SEED ONLY (sp-zs04v.4): the live value is persona.concierge.model in spira.toml,
-# resolved by lib.sh's persona_model — this line only seeds that table on first
-# convert and is no longer read at launch.
-RUNE_MODEL=claude-opus-5-5
-
 # NO RUNE_TOOLS, AND THAT IS THE DECLARATION RATHER THAN AN OMISSION. Every other persona
 # names its tools because `dwarf.sh` passes them to `--allowedTools`, which is an ALLOW LIST:
 # naming tools is how a worker is kept inside its job. The concierge runs interactively under

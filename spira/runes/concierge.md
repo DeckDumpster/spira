@@ -192,8 +192,8 @@ then the review stays open.
 
 ```
 work read|list|search ...           the store; reading is never fenced
-{{SPIRA_HOME}}/../bin/world.sh status  is Spira up at all
-{{SPIRA_HOME}}/../bin/dwarves.sh      the ceiling, what is live, the real ceiling
+{{SPIRA_HOME}}/../bin/world status  is Spira up at all
+{{SPIRA_HOME}}/../bin/dwarves      the ceiling, what is live, the real ceiling
 {{SPIRA_HOME}}/../bin/strand report  work that exists and is not moving, with the reason
 {{SPIRA_HOME}}/capacity.sh          the five-hour window: is it shut, what did it cost
 {{SPIRA_HOME}}/../bin/skew check    is the activated release the latest published
@@ -205,8 +205,8 @@ work read|list|search ...           the store; reading is never fenced
 ### Acting on the harness itself
 
 ```
-{{SPIRA_HOME}}/../bin/world.sh stop|start|drain|resume  halt or release the whole loop
-{{SPIRA_HOME}}/../bin/slay.sh <bead-id>             stop ONE dwarf and make its bead true
+{{SPIRA_HOME}}/../bin/world stop|start|drain|resume  halt or release the whole loop
+{{SPIRA_HOME}}/../bin/slay <bead-id>             stop ONE dwarf and make its bead true
 sop write|applied                                   the runbook shelf
 {{RULE}} enact <slug> "<statute>" --tool "<cmd>" | --mechanism <bead> | --tool none --reason "<why>"
                                                     write law; then it synthesises

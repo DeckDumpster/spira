@@ -1,4 +1,4 @@
-//! world.sh — stop and start Spira as a whole. Replaces spira/world.sh (bash).
+//! world — stop and start Spira as a whole. Replaces spira/world.sh (bash).
 //!
 //! THE LOOP IS THE SCHEDULER. Every loop unit is a task inside `spira-runtime serve`, so
 //! `stop` is `scheduler halt <reason>` (every task's effects held, observation
@@ -9,25 +9,25 @@
 //! never stopped. `resume` never lifts a stopped world; `start` does. A `start` of the work
 //! plane is refused while `doctor --needs` fails.
 //!
-//!   world.sh stop [--why "..."] [--work] [--observability] [--maintenance] [--all]
+//!   world stop [--why "..."] [--work] [--observability] [--maintenance] [--all]
 //!                 [--hard] [--round-drain] [--round-drain-timeout SECS]
-//!   world.sh start [--work] [--observability] [--maintenance] [--all] [--if-held]
-//!   world.sh drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT]
+//!   world start [--work] [--observability] [--maintenance] [--all] [--if-held] [--without-restored-stops WHY]
+//!   world drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT]
 //!                  [--timeout SECS | --for SECS | --deadline SECS]
-//!   world.sh drain-check
-//!   world.sh resume
-//!   world.sh pause --repo R [--lanes claims,rounds,publish] --reason WHY --until CONDITION [--owner O]
-//!   world.sh pause --reserve BEAD[,BEAD...] --reason WHY [--until CONDITION] [--owner O]
-//!   world.sh unpause --repo R [--lanes ...] | --reserve BEAD[,BEAD...]
-//!   world.sh hold-incoming --why TEXT [--review-by ISO] [--owner O]   (every item born or promoted is held)
-//!   world.sh release-incoming   (turns it off and lifts the holds it placed)
-//!   world.sh cutover-mode --rev REV --reason WHY [--owner O]
-//!   world.sh status
-//!   world.sh scheduler-status [--json]   (exit 0 running, 1 not answering, 2 halted)
-//!   world.sh scheduler-firings [--since SECS] [--json]   (runs per task by what began them; exit 0 answered, 1 not answering)
-//!   world.sh scheduler-look (--task NAME | --all) --reason WHY   (runs the task, or every task, once now; exit 0 taken, 1 refused or not answering, 64 bad arguments)
-//!   world.sh scheduler-state TASK   (the task's carried state body; exit codes as scheduler-status)
-//!   world.sh cockpit-age  (seconds the cockpit's writer is overdue for a wake it is owed; 1 when unknown)
+//!   world drain-check
+//!   world resume
+//!   world pause --repo R [--lanes claims,rounds,publish] --reason WHY --until CONDITION [--owner O]
+//!   world pause --reserve BEAD[,BEAD...] --reason WHY [--until CONDITION] [--owner O]
+//!   world unpause --repo R [--lanes ...] | --reserve BEAD[,BEAD...]
+//!   world hold-incoming --why TEXT [--review-by ISO] [--owner O]   (every item born or promoted is held)
+//!   world release-incoming   (turns it off and lifts the holds it placed)
+//!   world cutover-mode --rev REV --reason WHY [--owner O]
+//!   world status
+//!   world scheduler-status [--json]   (exit 0 running, 1 not answering, 2 halted)
+//!   world scheduler-firings [--since SECS] [--json]   (runs per task by what began them; exit 0 answered, 1 not answering)
+//!   world scheduler-look (--task NAME | --all) --reason WHY   (runs the task, or every task, once now; exit 0 taken, 1 refused or not answering, 64 bad arguments)
+//!   world scheduler-state TASK   (the task's carried state body; exit codes as scheduler-status)
+//!   world cockpit-age  (seconds the cockpit's writer is overdue for a wake it is owed; 1 when unknown)
 //!
 //! CUTOVER MODE holds a stopped world with scoped stops instead of the halt stamp
 //! (`spira_world::cutover`): every lane but `rounds` stopped on every registered repo, the
@@ -62,9 +62,9 @@
 //! DWARVES ARE STOPPED THROUGH slay, never killed directly — a bare kill leaves the bead
 //! held until its lease expires and charges the attempt anyway, which is how a halt for an
 //! unrelated reason walks a bead toward poison. Spawned by its real binary name, `slay`,
-//! not the `slay.sh` compat alias — this is harness-to-harness, not an operator typing a
+//! not the `slay` compat alias — this is harness-to-harness, not an operator typing a
 //! remembered name, and it must not depend on a release having built the compat symlink
-//! table correctly (sp-6onps-compat: production's bin/ had neither for a cycle). `slay.sh`
+//! table correctly (sp-6onps-compat: production's bin/ had neither for a cycle). `slay`
 //! is invoked as an external process, exactly as bash `world.sh` always called it — the
 //! two tools share no Rust code at that boundary, only the binary's name on PATH.
 
@@ -85,7 +85,7 @@ use spira_world::sysctl::{self, Plane, PLANES};
 /// sp-ivfu3: `spira.run`/`spira.instance` are resolved in-process through `spira_config`
 /// (`spira_world::spira_run`/`instance`/`instance_suffix`/`halt_stamp`/`drain_stamp`), which
 /// REFUSE with a named error rather than fall back to a literal when they cannot resolve.
-/// This prints that refusal and exits — world.sh has no sensible "guess and keep going"
+/// This prints that refusal and exits — world has no sensible "guess and keep going"
 /// here, the same reason `supervise`/`broker` already exit rather than default a missing
 /// `SPIRA_RUN`.
 fn die(msg: &str) -> ! {
@@ -354,7 +354,7 @@ fn notify_dwarves(
     });
 }
 
-const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] [--if-held] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
+const USAGE: &str = "usage: world {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] [--if-held] [--without-restored-stops WHY] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
 
 fn cmd_stop(args: &[String]) -> i32 {
     let cause = cause_or_die(args, tsd::stop::Reason::Operator);
@@ -550,7 +550,7 @@ fn cmd_stop(args: &[String]) -> i32 {
                 });
             if !ok {
                 println!(
-                    "    slay.sh could not stop {bead} — left running, say so rather than pretend"
+                    "    slay could not stop {bead} — left running, say so rather than pretend"
                 );
             }
             n += 1;
@@ -559,7 +559,7 @@ fn cmd_stop(args: &[String]) -> i32 {
         let mut stray = 0u32;
         for pf in live_dwarf_pidfiles() {
             let bead = bead_of_pidfile(&pf);
-            println!("  WARNING: {bead} — its identity lease is still running; slay did not stop it; run: slay.sh --bead {bead}");
+            println!("  WARNING: {bead} — its identity lease is still running; slay did not stop it; run: slay --bead {bead}");
             stray += 1;
         }
         let units = sysctl::live_dwarf_units();
@@ -581,7 +581,7 @@ fn cmd_stop(args: &[String]) -> i32 {
         return 1;
     }
     if halt_failed {
-        eprintln!("spira: stop INCOMPLETE — the scheduler did not take the halt (see the warning above); the stamp is written, rerun: world.sh stop");
+        eprintln!("spira: stop INCOMPLETE — the scheduler did not take the halt (see the warning above); the stamp is written, rerun: world stop");
         return 1;
     }
     let left: Vec<&str> = PLANES
@@ -590,7 +590,7 @@ fn cmd_stop(args: &[String]) -> i32 {
         .map(|p| p.name())
         .collect();
     println!(
-        "spira: STOPPED ({}). Dolt and the cockpit are untouched.{} Restart with: world.sh start",
+        "spira: STOPPED ({}). Dolt and the cockpit are untouched.{} Restart with: world start",
         plane_names(&planes),
         if left.is_empty() {
             String::new()
@@ -688,6 +688,10 @@ fn cmd_start(args: &[String]) -> i32 {
             eprintln!("spira: REFUSING to start — {e}");
             return 1;
         }
+        if let Err(why) = pass_restore_refusal(&run_or_die(), flag(args, WITHOUT_STOPS)) {
+            eprintln!("spira: REFUSING to start — {why}");
+            return 1;
+        }
         if let Err(why) = take_lease(args.iter().any(|a| a == "--if-held")) {
             eprintln!("spira: REFUSING to start — the active-installation lease: {why}");
             return 1;
@@ -709,6 +713,13 @@ fn cmd_start(args: &[String]) -> i32 {
             None,
             "world start",
         );
+    }
+    if planes.contains(&Plane::Work) {
+        let stamp = spira_config::carried_stops::started_path(&run_or_die());
+        if let Err(e) = std::fs::write(&stamp, now_iso()) {
+            eprintln!("spira: REFUSING to start — {}: {e}", stamp.display());
+            return 1;
+        }
     }
     // Before the scheduler claims: after a restore, items whose commits are missing start again.
     if planes.contains(&Plane::Work) {
@@ -770,6 +781,48 @@ fn start_timers() -> Vec<String> {
         }
     }
     failed
+}
+
+const WITHOUT_STOPS: &str = "--without-restored-stops";
+
+/// A restore that could not read what was stopped holds the work plane until a person says why
+/// it may start without that, which is recorded.
+fn pass_restore_refusal(run: &std::path::Path, accepted: Option<&str>) -> Result<(), String> {
+    use spira_config::carried_stops as carried;
+    let Some(why) = carried::refusal(run)? else {
+        return Ok(());
+    };
+    let Some(accepted) = accepted.filter(|a| !a.trim().is_empty()) else {
+        return Err(format!(
+            "{why}. Set by hand what was reserved or stopped (world pause), then: world start {WITHOUT_STOPS} WHY"
+        ));
+    };
+    let detail = format!("world start without the restored stops: {accepted} ({why})");
+    let actor = spira_config::holds::actor().unwrap_or_else(|_| spira_world::stoprec::ACTOR.into());
+    let log = run.join("landing.log");
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .and_then(|mut f| {
+            use std::io::Write;
+            writeln!(
+                f,
+                "WORLD RESTORE-ACCEPTED {} by={actor} {detail}",
+                now_iso()
+            )
+        })
+        .map_err(|e| format!("cannot record that you went on: {}: {e}", log.display()))?;
+    record_stop(
+        tsd::stop::Kind::Release,
+        tsd::stop::Reason::Operator,
+        &actor,
+        None,
+        None,
+        &detail,
+    );
+    let path = carried::refusal_path(run);
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// How long `start` waits for the services it asked for; a first start may still be pulling.
@@ -938,7 +991,9 @@ fn drain(parsed: DrainArgs) -> i32 {
 
     let run = run_or_die();
     let _ = std::fs::create_dir_all(&run);
-    let exe = env::args().next().unwrap_or_else(|| "world.sh".to_string());
+    let exe = env::args()
+        .next()
+        .unwrap_or_else(|| env!("CARGO_BIN_NAME").to_string());
     let exe_name = exe.clone();
     let drain = spira_world::drain::Drain {
         owner,
@@ -1064,7 +1119,7 @@ fn drain(parsed: DrainArgs) -> i32 {
                                 .is_ok_and(|o| o.status.success())
                         });
                     if !ok {
-                        eprintln!("    slay.sh could not stop {bead} — left running");
+                        eprintln!("    slay could not stop {bead} — left running");
                     }
                 }
                 println!("spira: DRAINED — dwarves slain at deadline. Calls remain gated.");
@@ -1152,7 +1207,7 @@ fn cmd_resume() -> i32 {
     if lifted.is_none() {
         say_world(spira_world::stoprec::ACTOR, "world resume: still stopped");
         println!(
-            "spira: {} — the world is stopped; the scheduler stays halted until: world.sh start",
+            "spira: {} — the world is stopped; the scheduler stays halted until: world start",
             if was_draining {
                 "drain lifted"
             } else {
@@ -1240,7 +1295,7 @@ fn cmd_pause(args: &[String]) -> i32 {
             standing::repo_stop(&publisher(), &run, repo);
             match paused {
                 Ok(s) => {
-                    println!("spira: paused {} lane(s) of {repo}: now stopped [{}]; lift with: world.sh unpause --repo {repo}", lanes.join(","), s.lanes.join(","));
+                    println!("spira: paused {} lane(s) of {repo}: now stopped [{}]; lift with: world unpause --repo {repo}", lanes.join(","), s.lanes.join(","));
                     0
                 }
                 Err(e) => {
@@ -1263,7 +1318,7 @@ fn cmd_pause(args: &[String]) -> i32 {
                     return 64;
                 }
                 standing::reservation(&publisher(), &run, id);
-                println!("spira: reserved {id}: no dwarf will claim it; lift with: world.sh unpause --reserve {id}");
+                println!("spira: reserved {id}: no dwarf will claim it; lift with: world unpause --reserve {id}");
             }
             0
         }
@@ -1325,6 +1380,13 @@ fn cmd_unpause(args: &[String]) -> i32 {
 
 fn cmd_cutover_mode(args: &[String]) -> i32 {
     let run = run_or_die();
+    match spira_config::carried_stops::refusal(&run) {
+        Ok(None) => {}
+        Ok(Some(why)) | Err(why) => {
+            eprintln!("spira: cutover-mode refused: {why}");
+            return 1;
+        }
+    }
     let stamp = halt_stamp_or_die();
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_else(|e| die(&e));
     let repos = spira_config::repos::Registry::from_env(env::vars().collect(), &home).all();
@@ -1457,6 +1519,11 @@ fn cmd_status() -> i32 {
         Err(e) => println!("spira: CUTOVER MODE record unreadable: {e}"),
     }
     print_scoped_stops();
+    match spira_config::carried_stops::refusal(&run_or_die()) {
+        Ok(Some(why)) => println!("spira: NOT STARTABLE — {why}"),
+        Ok(None) => {}
+        Err(e) => println!("spira: restore refusal UNKNOWN — {e}"),
+    }
     match store_client() {
         Ok(c) => {
             for line in spira_world::incoming::status_lines(&c) {
@@ -1497,7 +1564,7 @@ fn cmd_status() -> i32 {
             println!("{l2}");
         }
     } else {
-        println!("spira: not halted by world.sh");
+        println!("spira: not halted by world");
     }
     for plane in PLANES {
         let state = if plane_stamp(plane).is_file() {
@@ -1737,12 +1804,12 @@ fn cmd_store_maintenance(rest: &[String]) -> i32 {
 
 fn store_args_refusal(name: &str, rest: &[String]) -> Option<String> {
     rest.first()
-        .map(|a| format!("usage: world.sh {name}   (takes no arguments; refusing {a:?})"))
+        .map(|a| format!("usage: world {name}   (takes no arguments; refusing {a:?})"))
 }
 
 fn cmd_thaw_store(rest: &[String]) -> i32 {
     if rest.iter().any(|a| is_help(a)) {
-        println!("usage: world.sh thaw-store");
+        println!("usage: world thaw-store");
         return 0;
     }
     if let Some(usage) = store_args_refusal("thaw-store", rest) {
@@ -1809,6 +1876,7 @@ fn shape_of(cmd: &str) -> Option<Shape> {
                 "--all",
                 "--if-held",
             ],
+            valued: &[WITHOUT_STOPS],
             ..NO_ARGS
         },
         "resume" | "drain-check" | "release-incoming" | "status" | "cockpit-age" => NO_ARGS,
@@ -2074,7 +2142,7 @@ mod tests {
         }
         let rest = ["--bogus".to_string()];
         let usage = store_args_refusal("thaw-store", &rest).expect("an argument must be refused");
-        assert!(usage.starts_with("usage: world.sh thaw-store"), "{usage}");
+        assert!(usage.starts_with("usage: world thaw-store"), "{usage}");
         assert_eq!(cmd_thaw_store(&rest), 2);
         assert!(
             store_args_refusal("thaw-store", &[]).is_none(),

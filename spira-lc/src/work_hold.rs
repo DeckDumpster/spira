@@ -82,7 +82,7 @@ pub fn refusal(verb: &str, hold: &Hold) -> String {
                 ),
                 since_ms.map_or_else(|| "a time not on record".into(), local_time),
             ),
-            "the operator lifts it with `world.sh start`",
+            "the operator lifts it with `world start`",
         ),
         Hold::ObserveMode => (
             format!("{EXEC_TASK} is in observe mode"),
@@ -215,7 +215,7 @@ mod tests {
         }
         assert!(refusal("submit", &holds[0]).contains("the world is halted"));
         assert!(refusal("submit", &holds[0]).contains("drain"));
-        assert!(refusal("submit", &holds[0]).contains("world.sh start"));
+        assert!(refusal("submit", &holds[0]).contains("world start"));
         assert!(refusal("submit", &holds[3]).contains("not answering on x.sock"));
     }
 

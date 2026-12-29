@@ -44,6 +44,9 @@ pub fn publish_rec(kv: &BTreeMap<String, String>) -> Option<PublishRec> {
 
 /// The probe's word for a `check-status` answer.
 pub fn ci_label(status: &str) -> &'static str {
+    if missing_workflow(status).is_some() {
+        return "missing_workflow";
+    }
     match queue::ops::verdict::normalize_status(status.lines().next().unwrap_or("").trim()) {
         "harness_fault" => "untested",
         "green" => "green",
@@ -51,6 +54,12 @@ pub fn ci_label(status: &str) -> &'static str {
         _ if status.lines().any(|l| l.starts_with("no-run: ")) => "no_run",
         _ => "pending",
     }
+}
+
+fn missing_workflow(status: &str) -> Option<&str> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("missing-workflow: "))
 }
 
 /// Whether the decision can use the forge's open publish PRs: only a publishing,
@@ -184,10 +193,11 @@ fn read(
                         ci: ci.into(),
                         behind: rec.head != head_sha,
                         tries: u32::from(rec.rerun) + u32::from(rec.alarmed),
-                        fail: if ci == "red" {
-                            queue::ops::verdict::red_suites_csv(&status)
-                        } else {
-                            String::new()
+                        fail: match ci {
+                            "red" => queue::ops::verdict::red_suites_csv(&status),
+                            // The name the decider's mail carries.
+                            "missing_workflow" => missing_workflow(&status).unwrap_or("").into(),
+                            _ => String::new(),
                         },
                     }
                 }
@@ -1124,6 +1134,10 @@ mod tests {
         assert_eq!(ci_label("provision_fault"), "untested");
         assert_eq!(ci_label("pending\nno-run: none yet"), "no_run");
         assert_eq!(ci_label("pending"), "pending");
+        assert_eq!(
+            ci_label("harness_fault\nmissing-workflow: Gate"),
+            "missing_workflow"
+        );
     }
 
     #[test_id(twug7vf)]

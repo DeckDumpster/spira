@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::units;
 
-/// The series `watch.dwarf_usage` pushes and `dwarves.sh usage bead` reads back, one name each.
+/// The series `watch.dwarf_usage` pushes and `dwarves usage bead` reads back, one name each.
 pub mod metric {
     pub const CPU_SECONDS: &str = "spira_dwarf_cpu_seconds";
     pub const IO_READ_BYTES: &str = "spira_dwarf_io_read_bytes";

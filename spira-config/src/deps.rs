@@ -203,10 +203,9 @@ pub fn which(path: &str, name: &str) -> Option<std::path::PathBuf> {
         .find(|p| is_executable_file(p))
 }
 
-/// `spira_require <bin> [<bin>...]` -> `Ok(())`, or `Err` holding the exact diagnostic text
-/// `conf.sh`'s own version printed to stderr: one line per missing program naming its
-/// purpose, then the PATH that was searched, then where to fix it.
-pub fn require(deps: &[Dep], bins: &[&str], path: &str, conf_file: &str) -> Result<(), String> {
+/// `spira_require <bin> [<bin>...]` -> `Ok(())`, or `Err` holding the diagnostic: each missing
+/// program, the PATH that was searched, then where to fix it.
+pub fn require(bins: &[&str], path: &str, conf_file: &str) -> Result<(), String> {
     let missing: Vec<&str> = bins
         .iter()
         .copied()
@@ -217,10 +216,7 @@ pub fn require(deps: &[Dep], bins: &[&str], path: &str, conf_file: &str) -> Resu
     }
     let mut msg = String::new();
     for b in &missing {
-        msg.push_str(&format!(
-            "spira: required program not found on PATH: {b} — {}\n",
-            purpose_of(deps, b)
-        ));
+        msg.push_str(&format!("spira: required program not found on PATH: {b}\n"));
     }
     msg.push_str(&format!("spira: PATH is {path}\n"));
     msg.push_str(&format!(
@@ -326,29 +322,17 @@ version_probe = ""
 
     #[test_id(tsxl6fy)]
     #[test]
-    fn require_names_each_missing_program_and_its_purpose() {
+    fn require_names_each_missing_program_and_the_path_searched() {
         let dir = testkit::TempDir::new("spira-config-deps-require-missing");
-        let deps = load(&write_sample(dir.path()));
         let path = dir.path().to_string_lossy().into_owned();
-        let err = require(&deps, &["bd", "duckdb"], &path, "etc/spira/spira.toml").unwrap_err();
-        assert!(err.contains("bd — the beads issue tracker"), "{err}");
-        assert!(err.contains("duckdb — tsd queries"), "{err}");
+        let bins = ["spira-no-such-a", "spira-no-such-b"];
+        let err = require(&bins, &path, "etc/spira/spira.toml").unwrap_err();
+        for b in bins {
+            assert!(err.contains(&format!("not found on PATH: {b}\n")), "{err}");
+        }
         assert!(err.contains(&format!("PATH is {path}")), "{err}");
         assert!(
             err.contains("set SPIRA_PATH in etc/spira/spira.toml"),
-            "{err}"
-        );
-    }
-
-    #[test_id(tva6qbf)]
-    #[test]
-    fn require_names_an_undeclared_missing_program_with_the_fallback_purpose() {
-        let dir = testkit::TempDir::new("spira-config-deps-require-undeclared");
-        let deps = load(&write_sample(dir.path()));
-        let path = dir.path().to_string_lossy().into_owned();
-        let err = require(&deps, &["spira-no-such-program"], &path, "spira.toml").unwrap_err();
-        assert!(
-            err.contains(&format!("spira-no-such-program — {DEFAULT_PURPOSE}")),
             "{err}"
         );
     }

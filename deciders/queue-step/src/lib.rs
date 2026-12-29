@@ -243,6 +243,13 @@ pub enum PrState {
     Merged,
 }
 
+fn missing_workflow_of(status: Option<&str>) -> Option<String> {
+    status?
+        .lines()
+        .find_map(|l| l.strip_prefix("missing-workflow: "))
+        .map(str::to_string)
+}
+
 /// What a pending check's answer and its run say of whether CI has started.
 pub fn pending_of(status: Option<&str>, run: Option<RunRead>) -> Pending {
     let no_run = status.is_some_and(|s| s.lines().any(|l| l.starts_with("no-run: ")));
@@ -319,6 +326,9 @@ pub struct Repo {
     /// What a pending check leaves of its run: none listed, the listing failed, or the run.
     #[serde(default)]
     pub pending: Pending,
+    /// The workflow the batch's check is read by, when the repository has none of that name.
+    #[serde(default)]
+    pub missing_workflow: Option<String>,
     pub base_sha: String,
     /// The base the batch was sealed on; differing from `base_sha` is a moved base.
     pub sealed_base: Option<String>,
@@ -470,6 +480,9 @@ pub struct RepoCarry {
     /// The batch that last leg was for, as `id:version`; kept after the leg ends to space the next.
     #[serde(default)]
     pub leg_batch: Option<String>,
+    /// The sealed head whose unmapped CI workflow was already mailed.
+    #[serde(default)]
+    pub missing_workflow_told: Option<String>,
     /// The batch whose harness fault was last acted on, and when.
     #[serde(default)]
     pub fault_batch: Option<String>,
@@ -623,6 +636,9 @@ pub struct Step {
     pub body: String,
     #[serde(default)]
     pub unit: String,
+    /// NOTIFY: the mail is about a verdict pass, so it names what that pass refused.
+    #[serde(default)]
+    pub about_verdict: bool,
     /// The act is the queue settling a green batch the forge was asked to merge: it sends no mail.
     #[serde(default)]
     pub armed: bool,
@@ -779,16 +795,18 @@ impl Machine<'_> {
     }
 
     fn notify(&mut self, subject: String, body: String, head: &str) {
-        self.acts.push(
-            Step {
-                key: format!("{}/{subject}/{head}", self.repo),
-                subject,
-                body,
-                head: head.into(),
-                ..self.step_of()
-            }
-            .act(NOTIFY),
-        );
+        let step = self.note(subject, body, head);
+        self.acts.push(step.act(NOTIFY));
+    }
+
+    fn note(&self, subject: String, body: String, head: &str) -> Step {
+        Step {
+            key: format!("{}/{subject}/{head}", self.repo),
+            subject,
+            body,
+            head: head.into(),
+            ..self.step_of()
+        }
     }
 
     /// The batch is done with: it is not acted on again.
@@ -848,11 +866,11 @@ impl Machine<'_> {
         };
         // The engine refuses a repeated key only while the first is in flight.
         if self.rc.failed_said.as_deref() != Some(said.as_str()) {
-            self.notify(
-                format!("judgement for {} failed", b.batch),
-                why,
-                &b.batch,
-            );
+            let step = Step {
+                about_verdict: true,
+                ..self.note(format!("judgement for {} failed", b.batch), why, &b.batch)
+            };
+            self.acts.push(step.act(NOTIFY));
             self.rc.failed_said = Some(said);
         }
         // Never settled: a still-red batch must be driven again.
@@ -1149,6 +1167,20 @@ impl Machine<'_> {
             // A hand-opened batch's push, judgement, sweep and rerun stay with whoever opened it.
             _ if !b.batcher_owned => {
                 self.wait = Some(self.owners_wait(repo, b));
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+            }
+            Check::HarnessFault if repo.missing_workflow.is_some() => {
+                let workflow = repo.missing_workflow.as_deref().unwrap_or_default();
+                if self.rc.missing_workflow_told.as_ref() != Some(&b.sealed_head) {
+                    self.rc.missing_workflow_told = Some(b.sealed_head.clone());
+                    let name = self.repo;
+                    self.notify(
+                        format!("batch {}: {name} has no workflow {workflow}", b.id),
+                        format!("{name} has no workflow named {workflow}, the name spira.forge_workflows resolves for it, so the batch is left open. Add {name}=<workflow name> to spira.forge_workflows."),
+                        &b.sealed_head,
+                    );
+                }
                 self.rc.batch = None;
                 self.go(Trigger::Nothing);
             }
@@ -2203,6 +2235,7 @@ impl Decide {
                         said.status.as_deref(),
                     );
                     repo.pending = pending_of(said.status.as_deref(), said.run);
+                    repo.missing_workflow = missing_workflow_of(said.status.as_deref());
                 }
                 _ => {}
             }

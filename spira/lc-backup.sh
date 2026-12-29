@@ -42,11 +42,10 @@
 # <url>/archive/test-registry-<stamp>.sqlite by `spira-lc admin-archive-put`; its stamp and age
 # are read like a database's. A restore is one file copied back (docs/operating.md).
 #
-# The control store is not shipped here: lc-serve stages it and lc.ship uploads it to revlog/,
-# snapshot/ and sum/ under the same URL, and the drill restores its local copies with `spira-lc
-# admin-drill`. Retention is the bucket's lifecycle rule, which must expire revision runs and
-# snapshot sums no sooner than snapshots, and must never expire <db>/files/: a file is uploaded
-# once and every later manifest may name it.
+# The control store is not shipped here: lc-serve stages it and lc.ship uploads it to the same
+# bucket, its kind ahead of the URL's prefix, and the drill restores its local copies with
+# `spira-lc admin-drill`. Retention is the bucket's lifecycle rule (tools/backup-retention/),
+# which must never reach <db>/files/: a file is uploaded once and every later manifest may name it.
 #
 # The stamp's third field is bd's planning watermark when it was synced (`-` when unstamped).
 
@@ -176,6 +175,13 @@ _lcb_run_db_locked() {
 
 _LCB_REGISTRY=test-registry
 
+# What only this machine holds, for a move to another: settings, projects, reviews, mail, conversation.
+_lcb_run_carried() {
+    local out
+    out="$(spira-move ship 2>&1)" || { echo "lc-backup: carried: upload failed: $out" >&2; return 1; }
+    echo "lc-backup: uploaded carried: ${out#spira-move: }"
+}
+
 # A consistent copy of the test registry, put once under archive/; the stamp names the uploaded key.
 _lcb_run_registry() {
     local dir stamp file key out f newest
@@ -245,6 +251,7 @@ _lcb_run_stores() {
     _lcb_import_drill_stamps
     for db in $(_lcb_dbs); do _lcb_run_db "$db" 8>&- || rc=1; done
     _lcb_run_registry 8>&- || rc=1
+    _lcb_run_carried 8>&- || rc=1
     return "$rc"
 }
 

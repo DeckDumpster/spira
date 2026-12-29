@@ -643,7 +643,7 @@ mod tests {
             ["door:builder"]
         );
         assert!(d("systemctl --user status dwarf-sp-1.service").is_empty());
-        assert!(d("slay.sh --bead sp-1 --keep-work").is_empty());
+        assert!(d("slay --bead sp-1 --keep-work").is_empty());
         assert_eq!(d("git branch -D spira/sp-1"), ["door:bead-branch"]);
         assert_eq!(d("git push origin :spira/sp-1"), ["door:bead-branch"]);
         assert!(d("git log spira/sp-1").is_empty());

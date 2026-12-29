@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 pub const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
 pub const TESTS_ENV: &str = "TESTENV_SUITES_AT_ONCE";
+/// [`JOBS_ENV`]'s number as a gate hands it to a trial, outside the `CARGO_*` sccache keys on.
+pub const STEP_JOBS_ENV: &str = "GATE_STEP_JOBS";
 /// Under the first build base.
 pub const FILE: &str = ".shares.json";
 

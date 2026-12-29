@@ -294,7 +294,6 @@ fn verifying_then_activating_a_release_that_adds_a_key_counts_no_resolve_failure
     )
     .unwrap();
     std::fs::copy(testkit::bin_exe("spira-lc"), rel.join("bin/spira-lc")).unwrap();
-    std::fs::write(rel.join("spira/deps.toml"), "").unwrap();
     testkit::write_exe(rel.join("spira/pre-activate.sh"), "#!/bin/sh\nexit 0\n");
     install.seal();
     release::fsutil::set_readonly(&rel).unwrap();

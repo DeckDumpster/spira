@@ -471,7 +471,7 @@ mod tests {
                 "base",
                 "sp-a",
                 false,
-                &[],
+                &[("CARGO_BUILD_JOBS".to_string(), "1".to_string())],
             )
             .unwrap()
         };

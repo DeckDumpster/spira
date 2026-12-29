@@ -448,6 +448,7 @@ fn a_red_batch_judged_less_than_a_cadence_ago_is_not_judged_again() {
     let (d, leg) = judging(1_000);
     let failed = red().ran(NAME, &leg, Exit::Code(1), &d.carry, 2_000);
     assert_eq!(names(&failed), [NOTIFY]);
+    assert!(step_in(only(&failed, NOTIFY)).about_verdict);
     let soon = red().look(&failed.carry, 1_000 + CADENCE_MS - 1);
     assert!(names(&soon).is_empty(), "{:?}", soon.effects);
     let due = red().look(&failed.carry, 1_000 + CADENCE_MS);
@@ -468,6 +469,19 @@ fn a_harness_fault_is_rerun_until_the_pinned_retries_are_spent_then_a_hand_is_to
     assert!(step_in(only(&spent, NOTIFY))
         .subject
         .contains("retries spent"));
+}
+
+#[test_id(tnv9igu)]
+#[test]
+fn a_batch_whose_workflow_the_repo_does_not_have_is_mailed_once_and_never_rerun() {
+    let w = World::new("queue.local").said("OPEN", Some("harness_fault\nmissing-workflow: Gate"));
+    let first = w.look(&Carry::default(), 1_000);
+    assert_eq!(names(&first), [NOTIFY]);
+    assert!(step_in(only(&first, NOTIFY))
+        .subject
+        .contains("r has no workflow Gate"));
+    let again = w.look(&first.carry, 1_000 + CADENCE_MS);
+    assert!(names(&again).is_empty(), "{:?}", again.effects);
 }
 
 #[test_id(tf3xrtp)]

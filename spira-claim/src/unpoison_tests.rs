@@ -291,7 +291,7 @@ fn refuse_when_held_names_the_exit() {
     );
     assert!(out.contains("let that dwarf finish"), "{out}");
     assert!(
-        out.contains("slay.sh --bead pz3"),
+        out.contains("slay --bead pz3"),
         "the refusal names the exit: {out}"
     );
     assert_eq!(f.writes(), 0, "{:?}", f.trail);

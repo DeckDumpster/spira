@@ -43,7 +43,7 @@ impl Rig {
         testkit::git(&repo, &["add", "."]);
         testkit::git(&repo, &["commit", "-q", "-m", "base"]);
         testkit::git(&repo, &["checkout", "-q", "-b", "work"]);
-        std::fs::write(repo.join("spira/deps.toml"), "changed\n").unwrap();
+        std::fs::write(repo.join("flake.lock"), "changed\n").unwrap();
         testkit::git(&repo, &["add", "."]);
         testkit::git(&repo, &["commit", "-q", "-m", "tip"]);
         Rig { dir }

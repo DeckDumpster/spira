@@ -668,7 +668,7 @@ fn roster_new_personas(original: &[Table], rel: &Path, active: &Path, d: &mut De
 }
 
 /// Personas no release ships any more. A box keeps one on its explicit roster until it is taken
-/// off, and a rostered name with no model table is refused, so it goes with its table.
+/// off, and nothing ships its rune, so it goes with its table.
 const RETIRED_PERSONAS: &[&str] = &["ops"];
 
 fn unroster_retired_personas(original: &[Table], rel: &Path, d: &mut Delta) {

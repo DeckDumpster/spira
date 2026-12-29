@@ -635,7 +635,7 @@ mod tests {
 
     #[test_id(tpm4k2x)]
     #[test]
-    fn the_model_is_the_personas_resolved_model_and_absent_when_none_resolves() {
+    fn the_model_is_the_personas_resolved_model_and_absent_without_a_config() {
         let dir = testkit::TempDir::new("inflight-model");
         let spec = dir.path().join("config.toml");
         std::fs::write(
@@ -645,8 +645,11 @@ mod tests {
         .unwrap();
         let spec = spec.to_str();
         assert_eq!(persona_model(spec, "builder").as_deref(), Some("claude-z"));
-        assert_eq!(persona_model(spec, "mender"), None);
-        assert_eq!(persona_model(spec, "ops"), None);
+        let shipped = spira_config::registry::for_process().unwrap();
+        assert_eq!(
+            persona_model(spec, "mender").as_ref(),
+            Some(&shipped.models.others)
+        );
         assert_eq!(persona_model(None, "builder"), None);
     }
 

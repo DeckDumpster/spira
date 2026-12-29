@@ -39,7 +39,7 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `schema` | Prints a JSON Schema of the document. |
 | `rune names\|get\|roster\|task\|reactive\|partitions\|taking\|for-labels\|model` | Questions about personas (`[persona.*]`) and their runes. |
 | `unit <base> [service\|timer]` | Prints the installed unit name systemd actually has loaded, or `?`. |
-| `deps list [tier]\|tier\|purpose\|provided\|absent\|require <bin>...` | Reads `<home>/deps.toml`, the list of external programs. |
+| `deps list [tier]\|tier\|purpose\|provided\|absent\|require <bin>...` | Reads `<home>/deps.toml`, the list of external programs; `require` reads no list and only searches `PATH`. |
 | `repo <sub>` | The repository registry; see the table below. |
 | `retire <spira.key> --bead <id> [--tree <repo>]` | Applies the source changes that retiring a key requires. |
 | `link-model-bin <release>` | Create the short directory of programs a dwarf's model may call. |
@@ -202,8 +202,8 @@ different release still loads:
 - A field no registry file declares is ignored with "not known to this release".
 - An enum value this release does not know is set aside; the reader that needs it refuses later.
 
-Three strict rules: `id_prefix` is set whenever `[spira]` sets anything; the roster of personas covers the
-labels each partitioning persona needs; and every rostered persona declares a model. `validate_strict`
+Two strict rules: `id_prefix` is set whenever `[spira]` sets anything; and the roster of personas covers the
+labels each partitioning persona needs. `validate_strict`
 applies them to a document on standard input; `load_strict` and the `validate` verb on a file, or on the
 config `SPIRA_TOML` names, apply them to the layers merged (`require_file_strict`).
 
@@ -216,6 +216,11 @@ A `[repo.<name>]` table carries `path`, `mode` (how work lands: `push`, `pr`, `h
 (required), `tools`, `labels`, `reactive`, `uses`, `single_flight`, `lease` (`minutes`,
 `heartbeat_seconds`), `system_prompt` (`append` or `replace`), `escalation_model`, `agent` (the program its sessions run; unset, `SPIRA_AGENT`) and `launch_policy` (profile name to weight, over `[launch_profile.<name>]` tables of `executor`, `agent` and `model`). A `[publish.<name>]`
 table names a remote, branch and mode; the remote `none` means the repository publishes nowhere.
+
+A role with no `persona.<name>.model` of its own runs the release's model, and so do
+`gate_judge_model`, `reflect_model` and `test_review_model` when unset. The release states two, in
+`spira/conf.toml.d/models.toml`: `builder` for the builder and `others` for everything else. Where neither
+file gives one, the reader refuses, naming the key.
 
 Outside `[spira]`, a table has a fixed set of fields. `validate` reports a field it does not know as a
 warning (`persona.<name>.<field> is not known to this release ... and ignored`), exits 0 and ignores the

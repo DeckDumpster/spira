@@ -115,6 +115,8 @@ fn world_start_looks_up_restored_items_before_it_resumes_the_scheduler() {
     };
     assert!(at("looked up: admin-restore check --apply") < at("scheduler resume not journaled"));
     assert!(said.contains("were not all looked up"), "{said}");
+    // A move to another machine never replaces the stores of an installation that has this.
+    assert!(r.run().join("world.started").is_file(), "{said}");
 }
 
 #[test_id(t98aonc)]
@@ -286,4 +288,41 @@ fn world_start_enables_and_starts_every_timer_the_installer_enables() {
         "{out}"
     );
     assert!(!out.contains("spira-metrics-logs-prod.service is"), "{out}");
+}
+
+#[test_id(t8pu579)]
+#[test]
+fn a_restore_that_could_not_read_the_stops_holds_start_until_a_person_says_why() {
+    let r = Rig::new("world-restore-refused");
+    r.call(
+        "world",
+        &["pause", "--reserve", "sp-held", "--reason", "mine"],
+    );
+    spira_config::carried_stops::refuse(&r.run(), "restore: no record", "t").unwrap();
+    let held = spira_config::carried_stops::refusal_path(&r.run());
+
+    let said = r.call("world", &["start"]);
+    assert!(said.contains("REFUSING to start"), "{said}");
+    assert!(
+        held.is_file() && r.run().join("world.halted").is_file(),
+        "{said}"
+    );
+    let said = r.call(
+        "world",
+        &["cutover-mode", "--rev", "1", "--reason", "cutover"],
+    );
+    assert!(said.contains("cutover-mode refused: restore"), "{said}");
+
+    let said = r.call(
+        "world",
+        &["start", "--without-restored-stops", "set them by hand"],
+    );
+    assert!(!said.contains("REFUSING"), "{said}");
+    assert!(
+        !held.exists() && !r.run().join("world.halted").exists(),
+        "{said}"
+    );
+    let log = std::fs::read_to_string(r.run().join("landing.log")).unwrap();
+    assert!(log.contains("set them by hand"), "{log}");
+    assert!(spira_config::scoped_stop::reserved_ids(&r.run()).contains("sp-held"));
 }

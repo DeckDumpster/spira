@@ -1,0 +1,7 @@
+# Empty: the release's model (conf.toml.d/models.toml). A value already in a config stays.
+[spira]
+gate_judge_model = ""
+test_review_model = ""
+
+[persona.root-cause]
+model = ""

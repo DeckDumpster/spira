@@ -1159,6 +1159,24 @@ fn a_no_run_bound_that_does_not_parse_is_unresolved_and_one_that_does_is_judged_
     assert_eq!(names(&d), [START_CI, NOTIFY, RECORD]);
 }
 
+#[test_id(t0ss53k)]
+#[test]
+fn a_pr_whose_workflow_the_repo_does_not_have_is_mailed_once_and_never_rerun() {
+    let missing = || {
+        let mut r = with_pr("missing_workflow", false, 0);
+        if let Pr::Open { fail, .. } = &mut r.pr {
+            *fail = "Gate".into();
+        }
+        r
+    };
+    let d = turn(observed(missing()), &Kept::default(), &quiet());
+    assert_eq!(names(&d), [NOTIFY]);
+    let mail = asked(&d, NOTIFY);
+    assert!(mail.subject.contains(&format!("{R} has no workflow Gate")));
+    let again = turn(observed(missing()), &d.carry, &quiet());
+    assert!(names(&again).is_empty(), "{:?}", names(&again));
+}
+
 #[test_id(tf5bh18)]
 #[test]
 fn a_pr_with_no_ci_run_past_its_bound_has_ci_started_and_a_hand_paged_once_and_arms_no_wake() {

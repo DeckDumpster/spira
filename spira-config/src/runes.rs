@@ -35,7 +35,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::{discover, load, SpiraToml};
+use crate::{discover, load};
 
 /// The pure half of [`rune_label_overlay`]: every key an
 /// already-[`crate::resolve::resolve_for_process`]d [`crate::resolve::Resolved`] carries,
@@ -46,8 +46,7 @@ use crate::{discover, load, SpiraToml};
 /// `SPIRA_PLAN_LABEL`, `SPIRA_SCOPE_LABEL`, `SPIRA_ASK_LABEL` or `SPIRA_CI_LABEL` — every
 /// other real rune's own label variable, and both of `RUNE_EXCLUDE_LABELS`'s. Split out
 /// so it is unit-testable without a `discover()` call touching this process's real
-/// environment — the same reason `persona_model_from_doc` exists alongside `persona_model`
-/// below, and the same hazard: a test that called the `discover`-touching half directly
+/// environment — the same hazard: a test hazard: a test that called the `discover`-touching half directly
 /// would need `testkit::env` (the workspace-wide env serialization
 /// against another test's `std::env::set_var`), and holding that lock here while a caller
 /// above is ALSO holding it to drive its own env mutation would deadlock (`std::sync::Mutex`
@@ -575,30 +574,15 @@ pub fn runes_for_labels(home: &Path, want: &str) -> Vec<String> {
         .collect()
 }
 
-/// `persona_model <rune> [default]` — the model this persona launches under:
-/// `persona.<rune>.model` from the spira.toml this process's own [`discover`]/[`load`]
-/// resolve, falling back to `default` (or `claude-opus-5`, lib.sh's own built-in) when no
-/// document resolves, the document has no `[persona.<rune>]` table, or its `model` is
-/// empty. ALWAYS LOCATES FRESH, never a cached path — a long-lived process (cockpit, a
-/// sweep) must see a rune edited after it started, the same requirement lib.sh's own
-/// comment carries. Mirrors the dwarf crate's own `conf::persona_model` (sp-z134z,
-/// sp-zs04v.4), which reads an already-resolved toml path instead of locating one itself.
-pub fn persona_model(rune: &str, default: Option<&str>) -> String {
-    const BUILTIN_DEFAULT: &str = "claude-opus-5";
-    let def = default.filter(|d| !d.is_empty()).unwrap_or(BUILTIN_DEFAULT);
-    let doc = discover(None).and_then(|p| load(&p).ok());
-    persona_model_from_doc(doc.as_ref(), rune, def)
-}
-
-/// The pure lookup [`persona_model`] runs once it has a document (or none) in hand —
-/// split out so it can be unit-tested without touching the process environment, which
-/// [`discover`] reads and which every test in this crate's binary shares (see
-/// `testkit::env` for why that hazard is real).
-fn persona_model_from_doc(doc: Option<&SpiraToml>, rune: &str, default: &str) -> String {
-    doc.and_then(|d| d.persona.get(rune))
-        .map(|p| p.model.clone())
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| default.to_string())
+/// `persona_model <rune>` — the model this persona launches under: `persona.<rune>.model` from
+/// the spira.toml this process's own [`discover`]/[`load`] resolve, else the release's. A
+/// config that does not load is an error, never the release's model in place of the person's.
+/// ALWAYS LOCATES FRESH: a long-lived process must see a rune edited after it started.
+pub fn persona_model(rune: &str) -> Result<String, String> {
+    let doc = discover(None).map(|p| load(&p)).transpose()?;
+    crate::registry::for_process()?
+        .models
+        .of(doc.as_ref(), rune)
 }
 
 /// One rune's claim partition: the labels a bead must carry and those it must not.
@@ -952,87 +936,14 @@ mod tests {
         );
     }
 
-    #[test_id(tgv7u3e)]
-    #[test]
-    fn persona_model_from_doc_falls_back_with_no_document() {
-        assert_eq!(
-            persona_model_from_doc(None, "builder", "claude-opus-5"),
-            "claude-opus-5"
-        );
-        assert_eq!(
-            persona_model_from_doc(None, "builder", "claude-x"),
-            "claude-x"
-        );
-    }
-
-    #[test_id(ty8np9u)]
-    #[test]
-    fn persona_model_from_doc_falls_back_with_no_persona_table_or_empty_model() {
-        let mut doc = SpiraToml::default();
-        doc.persona.insert(
-            "builder".to_string(),
-            crate::PersonaSection {
-                model: "".to_string(),
-                tools: vec![],
-                labels: vec![],
-                reactive: false,
-                uses: vec![],
-                single_flight: false,
-                lease: None,
-                system_prompt: None,
-                escalation_model: None,
-                sign_ins: None,
-                executor: None,
-                launch_policy: Default::default(),
-                agent: None,
-            },
-        );
-        assert_eq!(
-            persona_model_from_doc(Some(&doc), "builder", "claude-opus-5"),
-            "claude-opus-5"
-        );
-        assert_eq!(
-            persona_model_from_doc(Some(&doc), "sentry", "claude-opus-5"),
-            "claude-opus-5"
-        );
-    }
-
-    #[test_id(tbk8ktt)]
-    #[test]
-    fn persona_model_from_doc_reads_the_configured_model() {
-        let mut doc = SpiraToml::default();
-        doc.persona.insert(
-            "builder".to_string(),
-            crate::PersonaSection {
-                model: "claude-sonnet-5".to_string(),
-                tools: vec![],
-                labels: vec![],
-                reactive: false,
-                uses: vec![],
-                single_flight: false,
-                lease: None,
-                system_prompt: None,
-                escalation_model: None,
-                sign_ins: None,
-                executor: None,
-                launch_policy: Default::default(),
-                agent: None,
-            },
-        );
-        assert_eq!(
-            persona_model_from_doc(Some(&doc), "builder", "claude-opus-5"),
-            "claude-sonnet-5"
-        );
-    }
-
     /// Wave 4.9 (sp-k80sa): `extract_label_overlay` must pick every one of
     /// `RUNE_LABEL_KEYS` out of a `Resolved` that carries it, and quietly drop any that
     /// is missing — mirroring a `conf.d` registry where not every label has a file (never
     /// an error: a `.rune` referencing an unresolved key just sees it absent). Pure: no
     /// process environment touched, so unlike `rune_label_overlay` itself (which calls
     /// `discover()` and so needs the crate-wide `testkit::env` serialization any REAL test of
-    /// it would require — see `persona_model`/`persona_model_from_doc`'s identical split
-    /// for why that half is exercised only by the end-to-end proof, not a unit test here).
+    /// it would require — so that half is
+    /// exercised only by the end-to-end proof).
     #[test_id(tm0l83u)]
     #[test]
     fn extract_label_overlay_picks_known_keys_and_drops_the_rest() {
