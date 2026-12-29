@@ -163,15 +163,12 @@ mod tests {
     #[test]
     fn shipped_paths_resolve_and_each_planted_miss_is_reported_at_its_line() {
         let shipped = [
-            (
-                "spira/deps.toml",
-                "[[compat]]\nname = \"queue\"\nalias = \"queue.sh\"\n",
-            ),
             ("work/Cargo.toml", "[package]\nname = \"reply\"\n"),
             ("cockpit/tmux-env.sh", "#!/bin/sh\n"),
             ("spira/capacity.sh", "#!/bin/sh\n"),
         ];
-        let clean = "{{SPIRA_HOME}}/../bin/reply x\n{{COCKPIT}}/tmux-env.sh\n{{SPIRA_HOME}}/capacity.sh\nqueue.sh submit\n";
+        let clean =
+            "{{SPIRA_HOME}}/../bin/reply x\n{{COCKPIT}}/tmux-env.sh\n{{SPIRA_HOME}}/capacity.sh\n";
         assert_eq!(found(clean, &shipped), Vec::<String>::new());
         let broken = "ok\n{{COCKPIT}}/no-such.sh\nrun no-such-tool.sh now\n";
         assert_eq!(
@@ -189,16 +186,6 @@ mod tests {
         let shim = [("spira/t.sh", "exec -a \"$0\" queue \"$@\"\n")];
         assert_eq!(found("see t.sh submit\n", &shim), Vec::<String>::new());
         assert_eq!(found("see t.sh gone\n", &shim).len(), 1);
-    }
-
-    #[test_id(tb75jn1)]
-    #[test]
-    fn a_compat_alias_of_a_bin_that_no_longer_ships_does_not_resolve() {
-        let alias = [(
-            "spira/deps.toml",
-            "[[compat]]\nname = \"gone\"\nalias = \"gone.sh\"\n",
-        )];
-        assert_eq!(found("run gone.sh now\n", &alias).len(), 1);
     }
 
     const SKILL: &str = "spira/claude-plugins/p/skills/x/SKILL.md";

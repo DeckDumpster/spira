@@ -34,14 +34,12 @@ RUN set -e; roots=/out/root/nix/var/nix/gcroots; mkdir -p "$roots"; \
     nix --extra-experimental-features nix-command copy --no-check-sigs --to /out/root \
         $(readlink "$roots"/*)
 
-# ── Stage 3: runtime image ────────────────────────────────────────────────────
-FROM docker.io/library/ubuntu:24.04
+# ── Stage 3: the system's own programs ────────────────────────────────────────
+# spira-lint builds this stage alone to see what the image supplies beside the flake's tools.
+FROM docker.io/library/ubuntu:24.04 AS system
 ARG RUST_VERSION
 
 ENV DEBIAN_FRONTEND=noninteractive
-# Set by the builder from --platform.
-ARG TARGETARCH
-
 # ── Rust toolchain from the builder stage ──────────────────────────────────
 # /usr/local/cargo: rustup bin shims (cargo, rustc, rustup, …).
 # /usr/local/rustup: compiler toolchains; RUSTUP_HOME points here so every
@@ -96,6 +94,21 @@ RUN locale-gen en_US.UTF-8
 ENV LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
 
+# ── claude stub — satisfies 'command -v claude' checks ────────────────────
+# concierge.sh calls spira_require claude before any subcommand dispatch,
+# including the 'brief' subcommand that test-concierge.sh drives. A missing
+# claude is a hard refusal — not a degraded run — so the test fails even for
+# the sections that never invoke a real session. The stub satisfies the check;
+# any actual session invocation exits 127 so the failure is visible, not silent.
+RUN printf '#!/bin/sh\n# testenv stub: satisfies command -v claude and spira_require claude.\n# Not a real Claude installation. Exits non-zero when invoked as a session.\nprintf "claude: testenv container stub; not a real installation\\n" >&2\nexit 127\n' \
+    > /usr/local/bin/claude && chmod 0755 /usr/local/bin/claude
+
+# ── Stage 4: runtime image ────────────────────────────────────────────────────
+FROM system
+ARG RUST_VERSION
+# Set by the builder from --platform.
+ARG TARGETARCH
+
 # ── The flake's tools ──────────────────────────────────────────────────────
 # Before the first RUN that calls one. The store arrives with its database and belongs to
 # spirauser (uid 1001): an install run in here builds the release's flake into it, single-user.
@@ -121,15 +134,6 @@ RUN ln -s /nix/var/nix/gcroots/spira-dev-env/bin/bd /usr/local/bin/bd-embedded
 # System-level config is read by all users including spirauser.
 RUN git config --system user.email "spirauser@localhost" && \
     git config --system user.name "spirauser"
-
-# ── claude stub — satisfies 'command -v claude' checks ────────────────────
-# concierge.sh calls spira_require claude before any subcommand dispatch,
-# including the 'brief' subcommand that test-concierge.sh drives. A missing
-# claude is a hard refusal — not a degraded run — so the test fails even for
-# the sections that never invoke a real session. The stub satisfies the check;
-# any actual session invocation exits 127 so the failure is visible, not silent.
-RUN printf '#!/bin/sh\n# testenv stub: satisfies command -v claude and spira_require claude.\n# Not a real Claude installation. Exits non-zero when invoked as a session.\nprintf "claude: testenv container stub; not a real installation\\n" >&2\nexit 127\n' \
-    > /usr/local/bin/claude && chmod 0755 /usr/local/bin/claude
 
 # ── doctor-check: image is verified, not asserted ─────────────────────────
 COPY testenv/doctor-check.sh /usr/local/share/doctor-check.sh

@@ -1,0 +1,311 @@
+//! Where `deps-lint` learns which programs exist: the tree's own workspace, flake and
+//! Containerfile. Nothing here is a list of names.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde::Deserialize;
+
+use crate::{LintError, Tree};
+
+pub(crate) const CONTAINERFILE: &str = "spira/testenv/Containerfile";
+const LIST_PATH: &str = r#"IFS=:; for d in $PATH; do ls -1 "$d" 2>/dev/null; done"#;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Tool {
+    Nix,
+    /// The declared container backend's client.
+    Engine,
+}
+
+/// A tool's stdout, or why it gave none.
+pub(crate) type Run = dyn Fn(Tool, &[String]) -> Result<String, String> + Send + Sync;
+
+pub(crate) struct Real;
+
+impl Real {
+    pub(crate) fn run(tool: Tool, args: &[String]) -> Result<String, String> {
+        use spira_config::bounded::bounded_for;
+        use spira_config::container_backend::{Backend, CLIENT_ENV};
+        let (program, pre) = match tool {
+            Tool::Nix => (spira_config::process::nix_profile_program("nix")?, vec![]),
+            Tool::Engine => match Backend::declared()? {
+                Backend::Podman => (PathBuf::from("podman"), vec![]),
+                Backend::Docker { endpoint } => {
+                    (PathBuf::from("docker"), vec!["-H".to_string(), endpoint])
+                }
+            },
+        };
+        // batch-job: a cold image system stage or a cold environment download
+        let mut c = bounded_for(&program, "900");
+        for k in CLIENT_ENV {
+            c.env_remove(k);
+        }
+        let out = c
+            .args(pre)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{}: {e}", program.display()))?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let mut tail: Vec<&str> = said.lines().rev().take(8).collect();
+            tail.reverse();
+            return Err(format!(
+                "{} ended {}: {}",
+                program.display(),
+                out.status,
+                tail.join("\n")
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+/// The nix name of the system this process runs on.
+pub(crate) fn system() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    format!("{}-{os}", std::env::consts::ARCH)
+}
+
+/// A directory of this process's own, removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn with(files: &[(&str, String)]) -> Result<Scratch, String> {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "spira-lint-deps.{}.{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let scratch = Scratch(dir);
+        for (name, text) in files {
+            std::fs::write(scratch.0.join(name), text).map_err(|e| format!("{name}: {e}"))?;
+        }
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Deserialize)]
+struct Package {
+    name: String,
+    out: String,
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    entries: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+fn json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_json::from_str(text).map_err(|e| format!("unreadable answer: {e}"))
+}
+
+/// The flake environments the Containerfile's `for env in …;` loop links into the image.
+fn image_environments(containerfile: &str) -> Result<Vec<&str>, String> {
+    containerfile
+        .split_once("for env in ")
+        .and_then(|(_, rest)| rest.split_once(';'))
+        .map(|(names, _)| names.split_whitespace().collect::<Vec<_>>())
+        .filter(|names| !names.is_empty())
+        .ok_or_else(|| format!("{CONTAINERFILE} links no flake environment"))
+}
+
+pub(crate) struct Sources<'a> {
+    tree: &'a Tree,
+    run: &'a Run,
+}
+
+impl<'a> Sources<'a> {
+    pub(crate) fn new(tree: &'a Tree, run: &'a Run) -> Self {
+        Sources { tree, run }
+    }
+
+    /// Those of `wanted` found in no source. A source is read only while something is still
+    /// missing, cheapest first; one that cannot be read is a refusal.
+    pub(crate) fn missing(
+        &self,
+        mut wanted: BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, LintError> {
+        if wanted.is_empty() {
+            return Ok(wanted);
+        }
+        let release = crate::shipped::shipped(self.tree)?;
+        wanted.retain(|p| !release.contains_key(p));
+        let refused = |what: &'static str| {
+            move |e: String| LintError::Refused(format!("cannot read {what}: {e}"))
+        };
+        type Read<'s> = fn(&Sources<'s>) -> Result<BTreeSet<String>, String>;
+        let reads: [(&'static str, Read<'a>); 3] = [
+            ("spira-env", Sources::environment),
+            ("the test image", Sources::image),
+            ("the flake's other systems", Sources::elsewhere),
+        ];
+        for (what, read) in reads {
+            if wanted.is_empty() {
+                break;
+            }
+            let found = read(self).map_err(refused(what))?;
+            if found.is_empty() {
+                return Err(refused(what)("it holds no program".into()));
+            }
+            wanted.retain(|p| !found.contains(p));
+        }
+        Ok(wanted)
+    }
+
+    fn text(&self, path: &str) -> Result<String, String> {
+        self.tree
+            .text_of(path)
+            .ok_or_else(|| format!("{path}: not in the tree"))
+    }
+
+    fn flake(&self) -> Result<Scratch, String> {
+        Scratch::with(&[
+            ("flake.nix", self.text("flake.nix")?),
+            ("flake.lock", self.text("flake.lock")?),
+        ])
+    }
+
+    fn nix(&self, args: &[&str]) -> Result<String, String> {
+        let mut all = vec![
+            "--extra-experimental-features".to_string(),
+            "nix-command flakes".to_string(),
+        ];
+        all.extend(args.iter().map(|a| a.to_string()));
+        (self.run)(Tool::Nix, &all)
+    }
+
+    fn eval(&self, flake: &Path, attr: &str, apply: &str) -> Result<String, String> {
+        let target = format!("path:{}#{attr}", flake.display());
+        self.nix(&[
+            "eval",
+            "--json",
+            "--no-update-lock-file",
+            &target,
+            "--apply",
+            apply,
+        ])
+    }
+
+    /// The `bin` of each environment the image takes, built for this system.
+    fn environment(&self) -> Result<BTreeSet<String>, String> {
+        let flake = self.flake()?;
+        let containerfile = self.text(CONTAINERFILE)?;
+        let targets: Vec<String> = image_environments(&containerfile)?
+            .into_iter()
+            .map(|env| format!("path:{}#{env}", flake.0.display()))
+            .collect();
+        let mut args = vec![
+            "build",
+            "--no-link",
+            "--print-out-paths",
+            "--no-update-lock-file",
+        ];
+        args.extend(targets.iter().map(String::as_str));
+        let mut names = BTreeSet::new();
+        for out in self.nix(&args)?.lines() {
+            let bin = Path::new(out).join("bin");
+            let entries = std::fs::read_dir(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("{}: {e}", bin.display()))?;
+                names.insert(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        Ok(names)
+    }
+
+    /// What the Containerfile's `system` stage has on its PATH.
+    fn image(&self) -> Result<BTreeSet<String>, String> {
+        let toolchain: toml::Table = self
+            .text("rust-toolchain.toml")?
+            .parse()
+            .map_err(|e| format!("rust-toolchain.toml: {e}"))?;
+        let channel = toolchain
+            .get("toolchain")
+            .and_then(|t| t.get("channel"))
+            .and_then(|c| c.as_str())
+            .ok_or("rust-toolchain.toml names no channel")?;
+        let context = Scratch::with(&[("Containerfile", self.text(CONTAINERFILE)?)])?;
+        let arg = format!("RUST_VERSION={channel}");
+        let file = context.0.join("Containerfile").display().to_string();
+        let dir = context.0.display().to_string();
+        let engine = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            (self.run)(Tool::Engine, &args)
+        };
+        let built = engine(&[
+            "build",
+            "-q",
+            "--target",
+            "system",
+            "--build-arg",
+            &arg,
+            "-f",
+            &file,
+            &dir,
+        ])?;
+        let id = built
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .ok_or("the build named no image")?;
+        let listed = engine(&[
+            "run",
+            "--rm",
+            "--network=none",
+            id.trim(),
+            "sh",
+            "-c",
+            LIST_PATH,
+        ])?;
+        Ok(listed.lines().map(str::to_string).collect())
+    }
+
+    /// The programs of packages only another system's spira-env has. Their `bin` is listed from
+    /// the binary cache: a foreign closure is gigabytes and nothing here can run it.
+    fn elsewhere(&self) -> Result<BTreeSet<String>, String> {
+        let flake = self.flake()?;
+        let systems: Vec<String> = json(&self.eval(&flake.0, "packages", "builtins.attrNames")?)?;
+        let packages = |system: &str| -> Result<Vec<Package>, String> {
+            json(&self.eval(
+                &flake.0,
+                &format!("packages.{system}.spira-env.paths"),
+                "map (p: { name = p.pname or p.name; out = (p.bin or p).outPath; })",
+            )?)
+        };
+        let here = system();
+        let own: BTreeSet<String> = packages(&here)?.into_iter().map(|p| p.name).collect();
+        let caches = self.nix(&["config", "show", "substituters"])?;
+        let mut names = BTreeSet::new();
+        for other in systems.iter().filter(|s| **s != here) {
+            for p in packages(other)?
+                .into_iter()
+                .filter(|p| !own.contains(&p.name))
+            {
+                let bin = format!("{}/bin", p.out);
+                let mut why = "nix names no substituter".to_string();
+                let listed = caches.split_whitespace().find_map(|cache| {
+                    self.nix(&["store", "ls", "--json", "--store", cache, &bin])
+                        .and_then(|t| json::<Listing>(&t))
+                        .map_err(|e| why = e)
+                        .ok()
+                });
+                let listed = listed.ok_or_else(|| format!("{bin}: {why}"))?;
+                names.extend(listed.entries.into_keys());
+            }
+        }
+        Ok(names)
+    }
+}

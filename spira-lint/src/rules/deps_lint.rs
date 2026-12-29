@@ -1,107 +1,19 @@
-//! `deps-lint` — every external program the harness invokes is declared in `spira/deps.toml`.
-//! Ported from `spira/deps-lint.sh`. Contract: DESIGN.md.
+//! `deps-lint` — every program the tree starts is really there: in the release, in the tree's own
+//! spira-env, or in the test image.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
 
+use crate::deps_sources::{Real, Run, Sources};
 use crate::{direct_child, Entry, Finding, LintError, Rule, Tree};
 
-pub struct DepsLint;
+pub struct DepsLint {
+    run: Box<Run>,
+}
 
 const NAME: &str = "deps-lint";
-pub const MANIFEST: &str = "spira/deps.toml";
-
-/// Standard system utilities and shell functions probed with `command -v` that are not
-/// harness dependencies. A standard utility is added here, not to the manifest.
-pub const SYSTEM_ALLOW: &[&str] = &[
-    "bash",
-    "sh",
-    "dash",
-    "ssh",
-    "env",
-    "true",
-    "false",
-    "sort",
-    "cut",
-    "awk",
-    "gawk",
-    "sed",
-    "grep",
-    "find",
-    "cat",
-    "echo",
-    "printf",
-    "date",
-    "kill",
-    "sleep",
-    "wait",
-    "read",
-    "test",
-    "mkdir",
-    "rmdir",
-    "rm",
-    "mv",
-    "cp",
-    "ln",
-    "df",
-    "stat",
-    "sha256sum",
-    "wc",
-    "tr",
-    "head",
-    "tail",
-    "tee",
-    "diff",
-    "patch",
-    "timeout",
-    "curl",
-    "gcc",
-    "nc",
-    "ps",
-    "dirname",
-    "basename",
-    "ionice",
-    "nice",
-    "setsid",
-    "pgrep",
-    "fuser",
-    "script",
-    "systemctl",
-    "systemd-run",
-    "systemd-cat",
-    "stty",
-    "loginctl",
-    "id",
-    "getent",
-    "install",
-    "nodejs", // an alternate name for node on some platforms
-    "gate_meter",
-    "yield_note",
-    "rune_names", // shell functions, not programs
-];
-
-/// The declared program names. An unreadable, malformed or empty manifest is a refusal.
-pub fn declared(text: Option<String>) -> Result<BTreeSet<String>, LintError> {
-    let bad = |reason: String| LintError::BadAllow {
-        file: MANIFEST.into(),
-        line: 0,
-        reason,
-    };
-    let text = text.ok_or_else(|| bad("not found — refusing to report clean".into()))?;
-    // The source of every system is read here, so a row for any of them declares its program.
-    let mut names = BTreeSet::new();
-    for os in ["linux", "macos"] {
-        let m = spira_config::deps::parse_for(&text, os)
-            .map_err(|e| bad(format!("does not parse: {e}")))?;
-        names.extend(m.deps.into_iter().map(|d| d.name));
-    }
-    if names.is_empty() {
-        return Err(bad("declares no [[dep]] — refusing to report clean".into()));
-    }
-    Ok(names)
-}
 
 fn cv_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -156,10 +68,6 @@ impl Rule for DepsLint {
         NAME
     }
 
-    fn allow_file(&self) -> Option<&'static str> {
-        Some(MANIFEST)
-    }
-
     /// `spira/*.sh` directly in spira/, and every `*.rs`.
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs")
@@ -167,104 +75,194 @@ impl Rule for DepsLint {
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let known = declared(tree.text_of(MANIFEST))?;
-        let ok = |p: &str| known.contains(p) || SYSTEM_ALLOW.contains(&p);
-        let mut out = Vec::new();
+        let mut hits = Vec::new();
         for e in crate::scope(tree, self)? {
             let Some(c) = tree.content(e) else { continue };
             let text = String::from_utf8_lossy(c);
-            let (kind, hits) = if e.path.ends_with(".rs") {
+            let (kind, found) = if e.path.ends_with(".rs") {
                 ("Command::new", rust_spawns(&text))
             } else {
                 ("command -v", shell_probes(&text))
             };
-            for (line, prog) in hits.into_iter().filter(|(_, p)| !ok(p)) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: e.path.clone(),
-                    line: Some(line),
-                    message: format!("{prog}: {kind} of a program {MANIFEST} does not declare"),
-                });
-            }
+            hits.extend(
+                found
+                    .into_iter()
+                    .map(|(line, prog)| (e.path.clone(), line, kind, prog)),
+            );
         }
-        Ok(out)
+        let wanted: BTreeSet<String> = hits.iter().map(|h| h.3.clone()).collect();
+        let missing = Sources::new(tree, &*self.run).missing(wanted)?;
+        Ok(hits
+            .into_iter()
+            .filter(|h| missing.contains(&h.3))
+            .map(|(path, line, kind, prog)| Finding {
+                rule: NAME,
+                path,
+                line: Some(line),
+                message: format!(
+                    "{prog}: {kind} of a program that is not in the release, spira-env or the test image"
+                ),
+            })
+            .collect())
     }
 
     fn hint(&self) -> &'static str {
-        "Declare every external program in spira/deps.toml; a standard system utility goes in deps-lint's SYSTEM_ALLOW."
+        "Add the program's package to spira-env in flake.nix, or, if it is the system's to supply, to the apt packages of spira/testenv/Containerfile."
     }
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
-    vec![Box::new(DepsLint)]
+    vec![Box::new(DepsLint {
+        run: Box::new(Real::run),
+    })]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deps_sources::Tool;
     use crate::testutil::TempDir;
+    use std::sync::{Arc, Mutex};
 
-    const DEPS: &str = "[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n\n[[dep]]\nname = \"git\"\n";
-    // Assembled so this source carries no literal spawn of an undeclared program.
+    // Assembled so this source carries no literal spawn of a missing program.
     const PLANT: &str = concat!("spira-no-such", "-prog-xyz");
+    const TREE: [(&str, &str); 6] = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"own\"]\n"),
+        ("own/Cargo.toml", "[package]\nname = \"ours\"\n"),
+        ("flake.nix", "{ }\n"),
+        ("flake.lock", "{}\n"),
+        ("rust-toolchain.toml", "[toolchain]\nchannel = \"9.9.9\"\n"),
+        (
+            crate::deps_sources::CONTAINERFILE,
+            "FROM x AS system\nRUN for env in spira-env; do :; done\n",
+        ),
+    ];
 
-    fn run(t: &TempDir, files: &[&str]) -> Result<Vec<String>, LintError> {
-        let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        DepsLint
+    /// A host of one system whose spira-env holds `envtool`, whose image holds `imgtool` and whose
+    /// other system adds `fartool`. A call naming `broken` fails.
+    fn fake(t: &TempDir, broken: &'static str, calls: Arc<Mutex<Vec<String>>>) -> Box<Run> {
+        t.write("env/bin/envtool", "");
+        let env = t.path().join("env").display().to_string();
+        let here = crate::deps_sources::system();
+        Box::new(move |tool: Tool, args: &[String]| {
+            let line = args.join(" ");
+            calls.lock().unwrap().push(format!("{tool:?} {line}"));
+            if !broken.is_empty() && line.contains(broken) {
+                return Err("boom".into());
+            }
+            Ok(match tool {
+                Tool::Engine if line.starts_with("build") => "sha256:abc\n".into(),
+                Tool::Engine => "imgtool\nsh\n".into(),
+                Tool::Nix if line.contains("attrNames") => format!("[\"{here}\",\"other\"]"),
+                Tool::Nix if line.contains(" build ") => format!("{env}\n"),
+                Tool::Nix if line.contains("#packages.other.") => {
+                    r#"[{"name":"a","out":"/s/a"},{"name":"far","out":"/s/far"}]"#.into()
+                }
+                Tool::Nix if line.contains(".paths") => r#"[{"name":"a","out":"/s/a"}]"#.into(),
+                Tool::Nix if line.contains("substituters") => "https://cache.invalid\n".into(),
+                Tool::Nix if line.ends_with("/s/far/bin") => {
+                    r#"{"entries":{"fartool":{}},"type":"directory"}"#.into()
+                }
+                _ => return Err(format!("unexpected call: {line}")),
+            })
+        })
+    }
+
+    fn check(t: &TempDir, run: Box<Run>, file: &str, text: &str) -> Result<Vec<String>, LintError> {
+        for (p, body) in TREE {
+            t.write(p, body);
+        }
+        t.write(file, text);
+        let paths = TREE.iter().map(|f| f.0).chain([file]);
+        let tree = Tree::from_paths(t.path(), paths, std::iter::empty::<&str>());
+        DepsLint { run }
             .check(&tree)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
-    #[test_id(tqb9x3z)]
-    #[test]
-    fn a_planted_shell_probe_is_caught_then_clears() {
-        let t = TempDir::new("deps-sh");
-        t.write(MANIFEST, DEPS);
-        t.write(
-            "spira/planted.sh",
-            &format!("#!/bin/sh\ncommand -v {PLANT} >/dev/null\ncommand -v bd\ncommand -v sed\n"),
-        );
-        let got = run(&t, &[MANIFEST, "spira/planted.sh"]).unwrap();
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert!(
-            got[0].starts_with(&format!("deps-lint: spira/planted.sh:2: {PLANT}:")),
-            "{got:?}"
-        );
-        t.write("spira/planted.sh", "#!/bin/sh\ncommand -v bd\n");
-        assert!(run(&t, &[MANIFEST, "spira/planted.sh"]).unwrap().is_empty());
+    fn spawns(progs: &[&str]) -> String {
+        progs
+            .iter()
+            .map(|p| format!("std::process::Command::new(\"{p}\");\n"))
+            .collect()
     }
 
     #[test_id(tiawsuf)]
     #[test]
-    fn a_planted_rust_spawn_is_caught_then_clears() {
+    fn a_program_in_none_of_the_three_is_refused_by_name() {
         let t = TempDir::new("deps-rs");
-        t.write(MANIFEST, DEPS);
-        t.write(
-            "src/main.rs",
-            &format!("fn main() {{ let _ = std::process::Command::new(\"{PLANT}\"); }}\n"),
-        );
-        let got = run(&t, &[MANIFEST, "src/main.rs"]).unwrap();
+        let text = spawns(&["ours", "envtool", "imgtool", "fartool", PLANT]);
+        let run = fake(&t, "", Arc::default());
+        let got = check(&t, run, "src/main.rs", &text).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(
-            got[0].starts_with(&format!("deps-lint: src/main.rs:1: {PLANT}:")),
+            got[0].starts_with(&format!("deps-lint: src/main.rs:5: {PLANT}:")),
             "{got:?}"
         );
-        t.write(
-            "src/main.rs",
-            "fn main() { let _ = std::process::Command::new(\"git\"); }\n",
+    }
+
+    #[test_id(tqb9x3z)]
+    #[test]
+    fn a_shell_probe_is_judged_the_same_way() {
+        let t = TempDir::new("deps-sh");
+        let text = format!("command -v {PLANT}\ncommand -v imgtool\n");
+        let run = fake(&t, "", Arc::default());
+        let got = check(&t, run, "spira/planted.sh", &text).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].starts_with(&format!("deps-lint: spira/planted.sh:1: {PLANT}:")),
+            "{got:?}"
         );
-        assert!(run(&t, &[MANIFEST, "src/main.rs"]).unwrap().is_empty());
     }
 
     #[test_id(tqrkq1d)]
     #[test]
-    fn a_program_declared_for_one_system_is_declared_on_every_host() {
-        let of = |os: &str| format!("[[dep]]\nname = \"{os}-only\"\nos = \"{os}\"\n");
-        let names = declared(Some(of("linux") + &of("macos"))).unwrap();
-        assert_eq!(
-            names.into_iter().collect::<Vec<_>>(),
-            ["linux-only", "macos-only"]
+    fn the_other_systems_are_read_only_for_what_is_still_missing() {
+        let t = TempDir::new("deps-far");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let run = fake(&t, "", calls.clone());
+        let text = spawns(&["envtool", "imgtool"]);
+        assert!(check(&t, run, "src/main.rs", &text).unwrap().is_empty());
+        let calls = calls.lock().unwrap();
+        assert!(
+            !calls.iter().any(|c| c.contains("#packages.other.")),
+            "{calls:?}"
         );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("--build-arg RUST_VERSION=9.9.9")),
+            "{calls:?}"
+        );
+    }
+
+    #[test_id(tj1ig7l)]
+    #[test]
+    fn an_environment_or_image_that_cannot_be_read_is_never_clean() {
+        let t = TempDir::new("deps-none");
+        for (broken, said) in [
+            (" build --no-link", "spira-env"),
+            ("build -q", "the test image"),
+            ("run --rm", "the test image"),
+            ("attrNames", "the flake's other systems"),
+            ("/s/far/bin", "the flake's other systems"),
+        ] {
+            let run = fake(&t, broken, Arc::default());
+            let got = check(&t, run, "src/main.rs", &spawns(&[PLANT]));
+            let Err(LintError::Refused(why)) = got else {
+                panic!("{broken}: {got:?}");
+            };
+            assert!(why.contains(&format!("cannot read {said}")), "{why}");
+        }
+    }
+
+    #[test_id(tue4b7s)]
+    #[test]
+    fn the_shipped_containerfile_has_the_stage_the_lint_builds() {
+        let text = include_str!("../../../spira/testenv/Containerfile");
+        assert!(text
+            .lines()
+            .any(|l| l.starts_with("FROM ") && l.ends_with(" AS system")));
     }
 
     #[test_id(tvnw1lq)]
@@ -289,38 +287,5 @@ mod tests {
             shell_probes(&format!("x && command -v {PLANT}\n")),
             vec![(1, PLANT.to_string())]
         );
-    }
-
-    #[test_id(twvnly7)]
-    #[test]
-    fn nested_shell_is_out_of_scope() {
-        let t = TempDir::new("deps-nest");
-        t.write(MANIFEST, DEPS);
-        t.write("spira/hooks/x.sh", &format!("command -v {PLANT}\n"));
-        t.write("spira/y.sh", "true\n");
-        assert!(run(&t, &[MANIFEST, "spira/hooks/x.sh", "spira/y.sh"])
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test_id(tj1ig7l)]
-    #[test]
-    fn a_missing_or_empty_manifest_refuses_to_report_clean() {
-        let t = TempDir::new("deps-none");
-        t.write("spira/y.sh", "true\n");
-        assert!(matches!(
-            run(&t, &["spira/y.sh"]),
-            Err(LintError::BadAllow { .. })
-        ));
-        t.write(MANIFEST, "# nothing\n");
-        assert!(matches!(
-            run(&t, &[MANIFEST, "spira/y.sh"]),
-            Err(LintError::BadAllow { .. })
-        ));
-        t.write(MANIFEST, "[[dep]\n");
-        assert!(matches!(
-            run(&t, &[MANIFEST, "spira/y.sh"]),
-            Err(LintError::BadAllow { .. })
-        ));
     }
 }
