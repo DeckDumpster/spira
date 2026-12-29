@@ -3,16 +3,9 @@
 # workflow-syntax.sh — every workflow file under .github/workflows is judged by GitHub's own rules.
 #
 #   workflow-syntax.sh --gate <tree>   scan as a gate fence (prints `fence: ...`)
-#
-# A missing actionlint is a visible skip until a release lists it in spira/deps.toml, then a refusal.
 
 # covers: spira/workflow-syntax.sh .github/workflows/*
 set -uo pipefail
-
-_ws_release_supplies() {
-    local deps="${SPIRA_RELEASE:-}/spira/deps.toml"
-    [ -n "${SPIRA_RELEASE:-}" ] && [ -f "$deps" ] && grep -q '^name = "actionlint"' "$deps"
-}
 
 cmd_gate() {
     local tree="${1:-.}" files=() f out rc=0
@@ -25,13 +18,8 @@ cmd_gate() {
         return 1
     fi
     if ! command -v actionlint >/dev/null 2>&1; then
-        if _ws_release_supplies; then
-            echo "workflow-syntax: actionlint is not on PATH and the active release supplies it; refusing" >&2
-            return 1
-        fi
-        echo "workflow-syntax: actionlint is not in the active release; this check did not run"
-        echo "fence: workflow-syntax checked ${#files[@]} workflow files (actionlint absent, not run)"
-        return 0
+        echo "workflow-syntax: actionlint is not on PATH; refusing" >&2
+        return 1
     fi
     out="$(actionlint -no-color -shellcheck= -pyflakes= \
         -ignore 'potentially untrusted' -ignore 'label ".*" is unknown' "${files[@]}" 2>&1)" || rc=$?

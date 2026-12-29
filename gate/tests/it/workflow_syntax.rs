@@ -1,6 +1,4 @@
 //! The `workflow-syntax` fence, run as `gate.steps` runs it, on a tree of workflow files.
-//! Tests that judge a file need actionlint: absent while the active release does not list it they
-//! say so and return; absent once it does, they fail.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -63,24 +61,6 @@ fn run_with(tree: &Path, path: &std::ffi::OsStr, release: Option<&Path>) -> (boo
     (out.status.success(), text)
 }
 
-fn release_supplies_actionlint() -> bool {
-    std::env::var_os("SPIRA_RELEASE")
-        .and_then(|r| std::fs::read_to_string(Path::new(&r).join("spira/deps.toml")).ok())
-        .is_some_and(|d| d.lines().any(|l| l.starts_with("name = \"actionlint\"")))
-}
-
-fn checker_present() -> bool {
-    if on_path("actionlint").is_some() {
-        return true;
-    }
-    assert!(
-        !release_supplies_actionlint(),
-        "actionlint is not on PATH but the active release supplies it; a run without it is not a pass"
-    );
-    eprintln!("workflow-syntax test did not run: actionlint is not in the active release");
-    false
-}
-
 fn run(tree: &Path) -> (bool, String) {
     run_with(tree, &std::env::var_os("PATH").unwrap(), None)
 }
@@ -97,9 +77,6 @@ const HEAD: &str = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n";
 #[test_id(t1jspyu)]
 #[test]
 fn the_shipped_workflows_pass_and_the_fence_counts_them() {
-    if !checker_present() {
-        return;
-    }
     let t = TempDir::new("workflow-syntax");
     shipped(&t);
     let (ok, out) = run(&t);
@@ -113,9 +90,6 @@ fn the_shipped_workflows_pass_and_the_fence_counts_them() {
 #[test_id(t2hu0y2)]
 #[test]
 fn a_job_level_env_reading_the_runner_context_is_refused_with_file_line_and_context() {
-    if !checker_present() {
-        return;
-    }
     let gate = std::fs::read_to_string(repo().join(".github/workflows/gate.yml")).unwrap();
     let line = gate
         .lines()
@@ -133,9 +107,6 @@ fn a_job_level_env_reading_the_runner_context_is_refused_with_file_line_and_cont
 #[test_id(t7vvmqb)]
 #[test]
 fn a_secrets_context_in_a_job_level_if_is_refused_in_a_yml_and_in_a_yaml_file() {
-    if !checker_present() {
-        return;
-    }
     let text =
         format!("{HEAD}    if: ${{{{ secrets.X == 'a' }}}}\n    steps:\n      - run: echo\n");
     for name in ["extra.yml", "extra.yaml"] {
@@ -152,9 +123,6 @@ fn a_secrets_context_in_a_job_level_if_is_refused_in_a_yml_and_in_a_yaml_file() 
 #[test_id(tjpxmee)]
 #[test]
 fn an_unknown_context_and_an_expression_that_does_not_close_are_refused_with_their_line() {
-    if !checker_present() {
-        return;
-    }
     let steps = "    steps:\n      - run: echo\n        env:\n          A: ";
     let unknown = format!("{HEAD}{steps}${{{{ nonesuch.x }}}}\n");
     let t = tree_with("extra.yml", &unknown);
@@ -173,9 +141,6 @@ fn an_unknown_context_and_an_expression_that_does_not_close_are_refused_with_the
 #[test_id(t2nekfd)]
 #[test]
 fn the_runner_context_in_a_steps_env_and_with_passes() {
-    if !checker_present() {
-        return;
-    }
     let text = format!(
         "{HEAD}    steps:\n      - run: echo\n        env:\n          T: ${{{{ runner.temp }}}}/x\n      - uses: actions/checkout@v4\n        with:\n          path: ${{{{ runner.temp }}}}\n"
     );
@@ -187,9 +152,6 @@ fn the_runner_context_in_a_steps_env_and_with_passes() {
 #[test_id(tj8aj9g)]
 #[test]
 fn an_unknown_job_key_is_refused_with_its_line() {
-    if !checker_present() {
-        return;
-    }
     let text = format!("{HEAD}    bogus-key: 1\n    steps:\n      - run: echo\n");
     let t = tree_with("extra.yml", &text);
     let (ok, out) = run(&t);
@@ -202,9 +164,6 @@ fn an_unknown_job_key_is_refused_with_its_line() {
 #[test_id(twbknx0)]
 #[test]
 fn style_advice_and_shell_lint_of_run_bodies_are_not_red() {
-    if !checker_present() {
-        return;
-    }
     let text = "on: push\njobs:\n  a:\n    runs-on: no-such-label\n    steps:\n      - run: |\n          echo ${{ github.event.head_commit.message }}\n          cat $UNQUOTED | grep x\n";
     let t = tree_with("extra.yml", text);
     let (ok, out) = run(&t);
@@ -213,56 +172,39 @@ fn style_advice_and_shell_lint_of_run_bodies_are_not_red() {
 
 #[test_id(t30utav)]
 #[test]
-fn without_actionlint_the_fence_skips_visibly_until_a_release_supplies_it_then_refuses() {
+fn without_actionlint_the_fence_refuses_and_names_it_whatever_the_release_holds() {
     let t = TempDir::new("workflow-syntax");
     shipped(&t);
     let bin = TempDir::new("workflow-syntax-bin");
-    for tool in ["grep", "bash"] {
-        std::os::unix::fs::symlink(on_path(tool).unwrap(), bin.join(tool)).unwrap();
-    }
+    std::os::unix::fs::symlink(on_path("bash").unwrap(), bin.join("bash")).unwrap();
     let path = std::ffi::OsString::from(bin.path());
 
-    let old = TempDir::new("workflow-syntax-old-release");
-    std::fs::create_dir_all(old.join("spira")).unwrap();
-    std::fs::write(old.join("spira/deps.toml"), "[[dep]]\nname = \"git\"\n").unwrap();
-    for release in [None, Some(old.path())] {
-        let (ok, out) = run_with(&t, &path, release);
-        assert!(ok && out.contains("did not run"), "{out}");
-        assert!(out.contains("fence: workflow-syntax checked 6 "), "{out}");
+    let release = TempDir::new("workflow-syntax-release");
+    std::fs::create_dir_all(release.join("spira")).unwrap();
+    for deps in [None, Some("git"), Some("actionlint")] {
+        if let Some(name) = deps {
+            let text = format!("[[dep]]\nname = \"{name}\"\n");
+            std::fs::write(release.join("spira/deps.toml"), text).unwrap();
+        }
+        for r in [None, Some(release.path())] {
+            let (ok, out) = run_with(&t, &path, r);
+            assert!(
+                !ok && out.contains("actionlint") && !out.contains("fence: workflow-syntax"),
+                "{deps:?} {r:?}: {out}"
+            );
+        }
     }
-
-    let new = TempDir::new("workflow-syntax-new-release");
-    std::fs::create_dir_all(new.join("spira")).unwrap();
-    std::fs::write(
-        new.join("spira/deps.toml"),
-        "[[dep]]\nname = \"actionlint\"\n",
-    )
-    .unwrap();
-    let (ok, out) = run_with(&t, &path, Some(new.path()));
-    assert!(
-        !ok && out.contains("actionlint") && !out.contains("fence: workflow-syntax"),
-        "{out}"
-    );
 }
 
 #[test_id(tbmqnrt)]
 #[test]
 fn the_step_run_under_the_path_the_gate_composes_finds_the_pinned_actionlint_and_names_file_and_line(
 ) {
-    if !checker_present() {
-        return;
-    }
     let home = TempDir::new("workflow-syntax-home");
     let env_bin = PathBuf::from(spira_config::spira_env_bin(home.path().to_str().unwrap()));
     std::fs::create_dir_all(&env_bin).unwrap();
     std::os::unix::fs::symlink(on_path("actionlint").unwrap(), env_bin.join("actionlint")).unwrap();
     let release = TempDir::new("workflow-syntax-release");
-    std::fs::create_dir_all(release.join("spira")).unwrap();
-    std::fs::write(
-        release.join("spira/deps.toml"),
-        "[[dep]]\nname = \"actionlint\"\n",
-    )
-    .unwrap();
     let path =
         spira_config::release_env::launcher_path(release.path().to_str(), home.path().to_str(), "")
             .unwrap();
@@ -276,7 +218,7 @@ fn the_step_run_under_the_path_the_gate_composes_finds_the_pinned_actionlint_and
         "broken.yml",
         &format!("{HEAD}    steps:\n      - run: echo\n    bogus: 1\n"),
     );
-    let (ok, out) = run_with(&t, std::ffi::OsStr::new(&path), Some(release.path()));
+    let (ok, out) = run_with(&t, std::ffi::OsStr::new(&path), None);
     assert!(!ok, "{out}");
     assert!(out.contains("broken.yml:"), "{out}");
 }
