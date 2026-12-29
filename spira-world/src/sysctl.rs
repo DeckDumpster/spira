@@ -203,7 +203,7 @@ pub struct ServiceState {
 }
 
 impl ServiceState {
-    /// The lines of `show -p ActiveState -p SubState -p Job -p Result`.
+    /// The `key=value` lines `show` prints.
     pub fn parse(lines: &[String]) -> ServiceState {
         let mut state = ServiceState::default();
         for (key, value) in lines.iter().filter_map(|l| l.split_once('=')) {
@@ -226,18 +226,8 @@ impl ServiceState {
 }
 
 pub fn service_state(unit: &str) -> ServiceState {
-    ServiceState::parse(&run_lines(&[
-        "show",
-        "-p",
-        "ActiveState",
-        "-p",
-        "SubState",
-        "-p",
-        "Job",
-        "-p",
-        "Result",
-        unit,
-    ]))
+    let shown = run_lines(&["show", "-p", "ActiveState,SubState,Job,Result", unit]); // BDQ_READ_CONSIDERED="systemctl show of a unit's state, no bead"
+    ServiceState::parse(&shown)
 }
 
 /// Reads each unit after each `pause` until none is still starting or `pause` says the time is
