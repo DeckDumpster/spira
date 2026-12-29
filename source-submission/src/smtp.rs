@@ -308,3 +308,25 @@ async fn connection(
     }
     let _ = timeout(io, tls.shutdown()).await;
 }
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+
+    #[test_id(tsm7d4k)]
+    #[test]
+    fn a_message_whose_id_is_already_in_a_mailbox_is_not_delivered_again() {
+        let t = testkit::TempDir::new("smtp-dup");
+        let delivery = Delivery {
+            run_dir: t.path().join("run"),
+            home: t.path().to_path_buf(),
+            mail_root: t.path().join("mail"),
+            mute: false,
+        };
+        let raw = b"From: Me <me@spira>\nSubject: hi\nMessage-ID: <foreign-1@other>\n\nbody\n";
+        delivery.deliver(raw).unwrap();
+        delivery.deliver(raw).unwrap();
+        let held = mail::maildir::sorted_entries(&t.path().join("mail/concierge/new"));
+        assert_eq!(held.len(), 1);
+    }
+}

@@ -1384,6 +1384,25 @@ fn lock_expiry<B: Backend>(s: &Store<B>) -> Option<u64> {
         .and_then(|l| l.lock_expires_at_ms)
 }
 
+#[test_id(trc5h2q)]
+#[test]
+fn restored_claims_can_be_renewed_again_whether_or_not_they_had_lapsed() {
+    let (s, _, clock, _) = counted_claim();
+    clock.advance(500);
+    let before = lock_expiry(&s).unwrap();
+    assert_eq!(s.restore_claims("live").unwrap(), 1);
+    assert!(lock_expiry(&s).unwrap() > before);
+
+    clock.advance(3_600_000);
+    assert_eq!(s.holder_fence("sp-a").unwrap(), None, "lapsed");
+    assert_eq!(s.restore_claims("lapsed").unwrap(), 1);
+    let fence = s.holder_fence("sp-a").unwrap().expect("held again");
+    let out = s
+        .renew_lease("sp-a", &fence, &renewal(3_800, 3_700), &req("after"))
+        .unwrap();
+    assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+}
+
 #[test_id(tzaf8vg)]
 #[test]
 fn a_renewal_is_one_commit_that_restarts_the_lock_and_writes_the_record() {

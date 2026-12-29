@@ -5813,6 +5813,136 @@ pub(crate) mod verdict_run {
         );
     }
 
+    /// A stacked base whose merge fails; the prerequisite's commit is there unless `missing`.
+    struct Unmergeable {
+        missing: bool,
+    }
+    impl Git for Unmergeable {
+        fn git(&self, _: &Path, args: &[&str]) -> Out {
+            let refused = args.contains(&"merge-tree") || (args[0] == "cat-file" && self.missing);
+            Out {
+                code: i32::from(refused),
+                stdout: "landing-tip\n".into(),
+                stderr: String::new(),
+            }
+        }
+    }
+
+    struct Refusals {
+        waits: Vec<spira_config::stack_conflict::Wait>,
+        calls: Vec<(String, Vec<String>, String)>,
+        notes: Vec<Vec<String>>,
+        ledger: String,
+    }
+
+    /// Claims of each of `items`, in order, all stacked on sp-pre, over one run directory.
+    fn refused_claims(items: &[&str], missing: bool) -> Refusals {
+        let dir = testkit::TempDir::new("dwarf-stack-wait");
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert("SPIRA_RAPID_RECUR_THRESHOLD".into(), "3".into());
+        let ledger = dir.path().join("dwarf-ledger.log");
+        let (seam, exec) = (Seams(Default::default()), Calls(Default::default()));
+        let notes = Notes(Default::default());
+        for item in items {
+            with_run_launching(
+                vars.clone(),
+                &notes,
+                Unmergeable { missing },
+                &exec,
+                &|| 0,
+                &seam,
+                &Mute::default(),
+                &NoLaunch,
+                "",
+                |r| {
+                    r.ledger = Ledger {
+                        path: ledger.clone(),
+                        dry: false,
+                    };
+                    r.s.bead = item.to_string();
+                    r.s.repo = dir.path().to_path_buf();
+                    r.s.stack = [("sp-pre".to_string(), "tip1".to_string())].into();
+                    assert_eq!(r.build_claim_base(item, "local/main", "t"), Err(0));
+                },
+            );
+        }
+        let calls = std::mem::take(&mut *exec.0.lock().unwrap());
+        let notes = std::mem::take(&mut *notes.0.lock().unwrap());
+        Refusals {
+            waits: spira_config::stack_conflict::waits(dir.path()),
+            calls,
+            notes,
+            ledger: std::fs::read_to_string(&ledger).unwrap(),
+        }
+    }
+
+    fn lc_verbs<'a>(got: &'a Refusals, verb: &str) -> Vec<&'a Vec<String>> {
+        got.calls
+            .iter()
+            .filter(|(p, a, _)| p == "spira-lc" && a.first().map(String::as_str) == Some(verb))
+            .map(|(_, a, _)| a)
+            .collect()
+    }
+
+    #[test_id(tgl15fq)]
+    #[test]
+    fn a_conflicting_stack_records_what_it_waits_for_and_is_neither_counted_nor_asked_about() {
+        let got = refused_claims(&["sp-a", "sp-a", "sp-a", "sp-a"], false);
+        assert_eq!(got.waits.len(), 1);
+        assert_eq!(
+            got.waits[0].parties,
+            [("sp-pre".to_string(), "tip1".to_string())].into()
+        );
+        assert_eq!(
+            got.waits[0].cause,
+            spira_config::stack_conflict::Cause::Conflict {
+                landing_ref: "local/main".into(),
+                landing_tip: "landing-tip".into(),
+            }
+        );
+        assert!(lc_verbs(&got, "hold").is_empty(), "no ask hold");
+        assert_eq!(lc_verbs(&got, "disposition").len(), 4);
+        assert_eq!(
+            &lc_verbs(&got, "disposition")[0][..3],
+            ["disposition", "sp-a", "unbuilt"]
+        );
+        assert!(!got
+            .calls
+            .iter()
+            .any(|(_, a, _)| a.contains(&"mail".to_string())));
+        assert_eq!(got.ledger.matches(" status=stack-conflict ").count(), 4);
+    }
+
+    #[test_id(t1z9fjs)]
+    #[test]
+    fn a_missing_prerequisite_commit_is_told_apart_and_mailed_once_however_many_wait() {
+        let got = refused_claims(&["sp-a", "sp-b", "sp-a"], true);
+        assert_eq!(got.waits.len(), 1);
+        assert_eq!(
+            got.waits[0].cause,
+            spira_config::stack_conflict::Cause::Missing
+        );
+        let mails: Vec<_> = got
+            .calls
+            .iter()
+            .filter(|(p, a, _)| p == "env" && a.contains(&"mail".to_string()))
+            .collect();
+        assert_eq!(mails.len(), 1, "{mails:?}");
+        assert!(mails[0].1.contains(&"concierge".to_string()));
+        assert!(mails[0].2.contains("sp-pre") && mails[0].2.contains("tip1"));
+        let notes: Vec<_> = got.notes.iter().filter(|a| a[0] == "note").collect();
+        assert!(notes.iter().any(|a| a[1] == "sp-pre"));
+        assert!(
+            notes
+                .iter()
+                .all(|a| a[2].contains("missing") && !a[2].contains("conflict")),
+            "{notes:?}"
+        );
+        assert!(lc_verbs(&got, "hold").is_empty(), "no ask hold");
+        assert_eq!(got.ledger.matches(" status=stack-missing ").count(), 3);
+    }
+
     const RED_WHY: &str =
         "session store did not come up (rc 1): bd init (server) failed: connection refused";
 

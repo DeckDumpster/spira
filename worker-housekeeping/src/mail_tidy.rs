@@ -8,6 +8,9 @@ use crate::env::Env;
 
 pub use deciders::mail_tidy::{ARCHIVE, OBSERVE, STATUS};
 
+const KEEP_KEY: &str = "SPIRA_MAIL_ARCHIVE_KEEP";
+const INDEX_KEY: &str = "SPIRA_MAIL_INDEX";
+
 fn read(env: &Env, mailbox: &str) -> Result<Vec<Msg>, String> {
     let root = env.pin(MAIL_KEY)?;
     Ok(mail::tidy::scan(Path::new(&root), mailbox)?
@@ -67,11 +70,29 @@ fn status_through(bd: &dyn mail::bead::Bd, input: &str) -> Result<String, String
     serde_json::to_string(&snapshot).map_err(|e| e.to_string())
 }
 
-/// Every path in the batch into `<mail>/archive/cur`.
-pub fn archive(input: &str) -> Result<String, String> {
+/// Every path in the batch into `<mail>/archive/cur`, then archived mail past
+/// `SPIRA_MAIL_ARCHIVE_KEEP` that nothing open points to is deleted.
+pub fn archive(env: &Env, input: &str) -> Result<String, String> {
     let a: Archive = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let paths: Vec<PathBuf> = a.paths.iter().map(Into::into).collect();
-    mail::tidy::archive(Path::new(&a.mail), &paths).map(|n| format!("archived {n}"))
+    let archived = mail::tidy::archive(Path::new(&a.mail), &paths)?;
+    let keep_s: u64 = env
+        .pin(KEEP_KEY)?
+        .trim()
+        .parse()
+        .map_err(|_| format!("{KEEP_KEY} is not a number of seconds"))?;
+    let index = env.pin(INDEX_KEY)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let bd = mail::content::ContentBd { lc: &env.lc };
+    Ok(
+        match mail::tidy::prune(Path::new(&a.mail), Path::new(&index), keep_s, now, &bd) {
+            Ok(0) => format!("archived {archived}"),
+            Ok(n) => format!("archived {archived}, pruned {n}"),
+            Err(e) => format!("archived {archived}, pruned none: {e}"),
+        },
+    )
 }
 
 #[cfg(test)]

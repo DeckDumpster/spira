@@ -276,6 +276,7 @@ pub fn located(home: &Path) -> Result<(PathBuf, String), String> {
 
 /// Begins and runs the review of `bead`'s `tip` when `repo` is the home repository, review is armed and the tip's diff holds a test.
 fn run_review(home: &Path, repo: &str, bead: &str, tip: &str) -> Result<(), String> {
+    let spawned = now_secs();
     let deps = &session::Real;
     let (root, landing) = located(home)?;
     let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), home);
@@ -292,7 +293,7 @@ fn run_review(home: &Path, repo: &str, bead: &str, tip: &str) -> Result<(), Stri
         tip,
         armed,
         cutoff_secs: settings(deps)?.cutoff.as_secs(),
-        now: now_secs(),
+        now: spawned,
     });
     match started {
         submit::Started::Started => {

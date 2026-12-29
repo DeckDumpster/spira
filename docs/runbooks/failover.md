@@ -2,7 +2,9 @@
 
 How to move a running installation to another machine through its off-box backup, or bring it up on
 a new machine when the old one is lost. Both machines run the same steps; either may be a Mac or a
-Linux host. Only one of the two may work items at a time: both would claim the same ones.
+Linux host. Only one of the two may work items at a time: both would claim the same ones. With
+[the active-installation lease](../operating.md#the-active-installation-lease) set on both, the lease sees
+to that: step 1 releases it and step 6 takes it. Without one, the halt is all that does.
 
 What proves it: the sequence was run from a Linux host's stores onto a Mac, and the restore commands
 on both. *Not rehearsed:* steps 3 to 6 on a Linux host.
@@ -21,6 +23,7 @@ world stop --all --why "failover"
 lc-backup.sh run
 spira-lc admin-ship-drain
 spira-lc ship-status
+spira-lc lease release    # only with `lease_url` set; after the two uploads
 ```
 
 The two uploads need the upload credential in the environment.
@@ -97,10 +100,12 @@ uploads reach the new prefix.
 ## 6. Hand over
 
 Put the upload credential, the agent's sign-in and the forge's credential in place: no backup holds them.
-Then `world start`, and watch the first claim with `world scheduler-status`.
+Then `world start`, and watch the first claim with `world scheduler-status`. With the lease, `world start`
+takes it first: at once when step 1 released it, and after a countdown of up to 10 minutes when the old
+machine was lost. It refuses a store older than the last holder's backup.
 
 An item that was being worked at the handover is claimed again from its last pushed commit. What its
 builder had not committed is lost.
 
-The old machine is now the standby. Keep it halted. To go back, run this page from step 1 with the two
+The old machine is now the standby. Keep it halted; without the lease it changes nothing even if started. To go back, run this page from step 1 with the two
 machines' places exchanged and another new prefix.

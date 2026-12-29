@@ -244,6 +244,19 @@ pub struct JudgeAsk<'a> {
     pub rerun: &'a dyn Fn(Side) -> String,
 }
 
+/// A landed commit a host round may have built.
+pub struct RoundBuild<'a> {
+    pub explicit_root: &'a str,
+    pub run: &'a str,
+    pub repo: &'a str,
+    pub repo_path: &'a Path,
+    /// The PATH a gate finds `rustc` on.
+    pub path: &'a str,
+    pub commit: &'a str,
+    pub tree: &'a str,
+    pub cap_mib: u64,
+}
+
 pub trait World {
     /// `. lib.sh` once, then the values the trial needs. Err when lib.sh would not source.
     fn context(&self, repo_name: Option<&str>) -> Result<Ctx, String>;
@@ -577,6 +590,10 @@ pub trait World {
         _landref: &dyn Fn() -> Option<String>,
     ) -> Result<Option<String>, String> {
         Err("this world builds nothing ahead".into())
+    }
+    /// Make the host round's build of `of` the pool's landed entry. Err is why there is none.
+    fn prebuild_take_round(&self, _of: &RoundBuild<'_>) -> Result<(), String> {
+        Err("this world keeps no round build".into())
     }
 
     // ---- the gate machine (machine.rs)

@@ -71,6 +71,7 @@ fn listed_row(r: &Row) -> Value {
         "holder": r.holder, "claim_view": view, "express": r.express,
         "unheld_at": r.unheld_at, "ask_since": r.ask_since,
         "claimable_since": r.claimable_at.map(|t| iso(t as u64)),
+        "tip": r.tip,
         "claim": if r.claim_unset { Value::Null } else { json!({}) },
     });
     if r.holds.iter().any(|h| h == "manual") {
@@ -134,6 +135,7 @@ fn files_of(s: &Snapshot) -> String {
         reserved: s.reserved.clone(),
         carried: s.carried.clone(),
         pr_repos: s.pr_repos.clone(),
+        waits: s.waits.clone(),
         concierge: Looked::default(),
     })
     .unwrap()
@@ -1301,4 +1303,22 @@ fn a_run_of_lost_passes_outlives_an_unfinished_turn_and_ends_at_a_judged_pass() 
     assert_eq!(second.next_wake_ms, Some(NOW_MS + 120_000));
     let pass = look(&snap(vec![], vec![]), None, "{\"ids\":[]}", &second.carry);
     assert_eq!(lost(&pass.carry).next_wake_ms, Some(NOW_MS + 60_000));
+}
+
+#[test_id(t6uv5vf)]
+#[test]
+fn an_item_waiting_on_an_unbuildable_stack_is_listed_with_what_ends_the_wait() {
+    let mut pre = row("sp-pre", "CERTIFIED", 1.0);
+    pre.tip = Some("t1".into());
+    let mut item = row("sp-a", "READY", 1.0);
+    item.blocked_by = vec!["sp-pre".into()];
+    let mut s = snap(vec![pre, item], vec![]);
+    assert_eq!(lines(&s), Vec::<String>::new());
+    s.waits = vec![StackWait {
+        parties: [("sp-pre".to_string(), "t1".to_string())].into(),
+        text: "waits on sp-pre".into(),
+    }];
+    assert_eq!(only(&s), "SUSPECT sp-a READY waits on sp-pre");
+    s.rows[0].tip = Some("t2".into());
+    assert_eq!(lines(&s), Vec::<String>::new());
 }

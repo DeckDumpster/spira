@@ -1,7 +1,5 @@
-# Tests that need a container backend or a running system. One test name per line.
-# A run whose --tests names one, and every round, runs it in a testenv fixture that can run
-# containers of its own, outside the test sandbox, with SPIRA_VM_CONTAINER_TEST set. A test here
-# that needs that fixture carries #[ignore = "needs nested containers"], so no other run passes it.
+# Read only by the release before the one that finds these tests by their mark, which judges
+# that landing. Nothing in this tree reads it; delete it once that release is no longer in force.
 
 # dwarf/tests/it/boxed.rs, dwarf/tests/it/container_outlive.rs, install/tests/it/alert_drill.rs, install/tests/it/rules/,
 # tsd/tests/victoria.rs

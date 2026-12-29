@@ -81,7 +81,7 @@ pub fn of_record(rec: &Record, refuting: bool) -> Admission {
             Admission::Return(rec.return_text())
         };
     }
-    if rec.died() && rec.sessions < record::MAX_SESSIONS {
+    if rec.begins_again() {
         return Admission::Begin;
     }
     if rec.verdict == "none" {

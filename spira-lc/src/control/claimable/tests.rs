@@ -252,6 +252,27 @@ fn a_dependent_of_a_conflicting_parent_is_blocked_until_the_parent_rebases() {
     );
 }
 
+#[test_id(ti7uzdk)]
+#[test]
+fn a_dependent_of_an_unbuildable_stack_waits_until_the_prerequisite_has_a_new_tip_or_lands() {
+    let mut a = rec("A", BeadState::Certified);
+    let b = blocked_on("B", BeadState::Ready, "A");
+    let waiting = Ctx {
+        waits: vec![spira_config::stack_conflict::Wait {
+            parties: [("A".to_string(), "tip-A".to_string())].into(),
+            repo: "r".into(),
+            cause: spira_config::stack_conflict::Cause::Missing,
+        }],
+        ..ctx()
+    };
+    assert_eq!(seen(&verdict(&b, &[&a], &waiting)), blocked("A"));
+    a.row.tip = Some("tip-A2".into());
+    assert_eq!(verdict(&b, &[&a], &waiting).verdict, Verdict::Claimable);
+    a.row.tip = Some("tip-A".into());
+    a.row.state = BeadState::Landed;
+    assert_eq!(verdict(&b, &[&a], &waiting).verdict, Verdict::Claimable);
+}
+
 #[test_id(t0s9op6)]
 #[test]
 fn an_old_marker_on_an_in_delivery_parent_does_not_block_its_dependent() {

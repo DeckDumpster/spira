@@ -24,6 +24,7 @@ pub mod fixture;
 pub mod flip;
 pub mod forced;
 pub mod grafana_log;
+pub mod handoff;
 pub mod judge;
 pub mod key;
 #[cfg(test)]

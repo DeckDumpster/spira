@@ -280,5 +280,6 @@ impl Env {
             .collect();
         let what = format!("git -C {} {}", dir.display(), args.join(" "));
         spira_config::outside::within(&what, PUSH_DEADLINE, |limit| self.git(dir, &args, limit))
+            .map_err(|e| e.to_string())?
     }
 }
