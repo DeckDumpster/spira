@@ -7,7 +7,7 @@
 #
 # Only what a container cannot do is replaced: systemd units, the nix daemon install, testenv's
 # nested image build, the prune of that nested store and the root trim. Every cargo and rustup
-# step runs for real. The one install the image already carries ($SPIRA_PREFLIGHT_INSTALLED) is
+# step runs for real. The one install the image already carries ($PREFLIGHT_INSTALLED) is
 # not run again.
 
 # covers: spira/round-image-preflight.sh spira/round-image-preflight-guest.sh
@@ -53,12 +53,12 @@ exec /usr/bin/podman "$@"
 SHIM
 # No daemon runs here, so the recipe's check of the one it started is answered for it.
 printf '#!/bin/sh\necho "[\\"name=rootless\\"]"\n' > /usr/local/bin/docker
-if [ -n "${SPIRA_PREFLIGHT_INSTALLED:-}" ]; then
+if [ -n "${PREFLIGHT_INSTALLED:-}" ]; then
     cat > /usr/local/bin/apt-get <<'APT'
 #!/bin/sh
 set -f
-[ "apt-get $*" != "$(echo $SPIRA_PREFLIGHT_INSTALLED)" ] || { echo "preflight: these packages are in the cached image"; exit 0; }
-exec "${SPIRA_PREFLIGHT_APT:-/usr/bin/apt-get}" "$@"
+[ "apt-get $*" != "$(echo $PREFLIGHT_INSTALLED)" ] || { echo "preflight: these packages are in the cached image"; exit 0; }
+exec "${PREFLIGHT_APT:-/usr/bin/apt-get}" "$@"
 APT
     chmod +x /usr/local/bin/apt-get
 fi

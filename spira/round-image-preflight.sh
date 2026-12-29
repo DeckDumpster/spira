@@ -205,7 +205,7 @@ fi
 apt_secs=$((SECONDS - start))
 if [ "$rc" = 0 ] && [ "$pkg_only" = 0 ]; then
     timeout "$(left)" "${CTR_START[@]}" run --name "$cname" --cidfile "/tmp/$cname.cid" --network host "${mounts[@]}" \
-        -e "SPIRA_PREFLIGHT_INSTALLED=$apt_line" "$run_image" \
+        -e "PREFLIGHT_INSTALLED=$apt_line" "$run_image" \
         bash /guest.sh "$toolchain" >>"$log" 2>&1
     rc=$?
 fi

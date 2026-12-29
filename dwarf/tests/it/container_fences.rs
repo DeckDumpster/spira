@@ -1730,7 +1730,9 @@ fn round_image_preflight_installs_packages_once_per_base_image_content_and_insta
             .rfind(|c| c.contains("/guest.sh"))
             .unwrap();
         assert!(
-            setup.contains("-e SPIRA_PREFLIGHT_INSTALLED=apt-get install -y -qq git localhost/spira-preflight-pkgs:"),
+            setup.contains(
+                "-e PREFLIGHT_INSTALLED=apt-get install -y -qq git localhost/spira-preflight-pkgs:"
+            ),
             "{setup}"
         );
         write(rig.dir.join("plan"), &format!("{APT} jq\n"));
@@ -1758,8 +1760,8 @@ fn the_preflight_guests_apt_get_skips_only_the_install_the_image_carries() {
         let o = Command::new(dir.join("apt-get"))
             .args(args)
             .env_cleared()
-            .env("SPIRA_PREFLIGHT_APT", dir.join("real"))
-            .env("SPIRA_PREFLIGHT_INSTALLED", "apt-get install -y -qq git jq")
+            .env("PREFLIGHT_APT", dir.join("real"))
+            .env("PREFLIGHT_INSTALLED", "apt-get install -y -qq git jq")
             .output()
             .unwrap();
         String::from_utf8_lossy(&o.stdout).into_owned()
