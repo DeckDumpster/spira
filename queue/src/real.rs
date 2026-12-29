@@ -1881,17 +1881,17 @@ impl Scripts for RealScripts {
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
     }
-    fn image_check(&self, repo: &str, tree: &Path, rev: &str) -> ImageCheck {
+    fn image_check(&self, repo: &str, tree: &Path, rev: &str, build: bool) -> ImageCheck {
         let round_vm = match spira_config::release_env::tool("round-vm") {
             Ok(r) => r,
             Err(e) => return ImageCheck::Unreadable(e),
         };
-        // batch-job: a tag computation, and a build of testenv when the commit names images
-        // differently; hang-guarded at 30 min
+        // batch-job: a tag computation, and with `--build` a build of testenv when the commit
+        // names images differently; hang-guarded inside the round-open leg's deadline
         // FORK-EDGE: machine leg round-vm (image-check)
         match Command::new("timeout")
             .args([
-                "1800",
+                if build { "600" } else { "60" },
                 round_vm.as_str(),
                 "image-check",
                 "--repo",
@@ -1900,6 +1900,7 @@ impl Scripts for RealScripts {
             ])
             .arg(tree)
             .args(["--rev", rev])
+            .args(build.then_some("--build"))
             .stdin(Stdio::null())
             .counted()
             .output()

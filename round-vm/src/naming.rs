@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 /// The binary under `cache` that names images as `commit` does; `show` reads the commit's
-/// files by tree path. Built once per naming text.
+/// files by tree path. Built once per naming text, and only when `build`.
 pub fn testenv_of(
     tree: &Path,
     commit: &str,
     cache: &Path,
     show: &dyn Fn(&str) -> Option<String>,
+    build: bool,
 ) -> Result<PathBuf, String> {
     let mut key = Sha256::new();
     for (path, _) in TAG_FUNCTION {
@@ -26,6 +27,9 @@ pub fn testenv_of(
     let built = cache.join(&key).join("testenv");
     if built.is_file() {
         return Ok(built);
+    }
+    if !build {
+        return Err("its testenv is not built yet; a round builds it".into());
     }
     let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
     fs::create_dir_all(cache.join(&key)).map_err(|e| io(cache, e))?;

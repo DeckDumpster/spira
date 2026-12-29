@@ -2672,6 +2672,9 @@ pub struct GitHost {
     pub mirror_port: u16,
     /// The LAN address the VMs reach; the daemon binds only there.
     pub listen: String,
+    /// Whether naming an image may compile the commit's `testenv`: a caller under a short
+    /// deadline may not.
+    pub build_testenv: bool,
 }
 
 pub(crate) fn git(args: &[&str]) -> Result<String, String> {
@@ -2877,7 +2880,7 @@ impl Host for GitHost {
                         .map_err(|e| format!("SPIRA_RUN: {e}"))
                         .and_then(|run| {
                             let cache = Path::new(&run).join("tag-testenv");
-                            crate::naming::testenv_of(tree, commit, &cache, &show)
+                            crate::naming::testenv_of(tree, commit, &cache, &show, self.build_testenv)
                         })
                         .map_err(|e| {
                             format!("cannot tell: {commit} names its image in {path} differently from this host's testenv: {e}")

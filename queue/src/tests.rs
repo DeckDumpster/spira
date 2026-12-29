@@ -1106,9 +1106,12 @@ impl Scripts for FScripts {
             None => self.recipe_release.borrow().clone(),
         }
     }
-    fn image_check(&self, repo: &str, _: &Path, rev: &str) -> ImageCheck {
+    fn image_check(&self, repo: &str, _: &Path, rev: &str, build: bool) -> ImageCheck {
         self.image_repos.borrow_mut().push(repo.into());
-        self.calls.borrow_mut().push(format!("image-check {rev}"));
+        let asked = if build { " --build" } else { "" };
+        self.calls
+            .borrow_mut()
+            .push(format!("image-check {rev}{asked}"));
         self.image_check
             .borrow()
             .get(rev)

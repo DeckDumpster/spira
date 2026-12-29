@@ -2231,7 +2231,7 @@ fn image_absent(
     changers: &[&Member],
     of: &[String],
 ) -> Vec<Skip> {
-    let (tag, executor) = match image_at(w, at, head) {
+    let (tag, executor) = match image_at(w, at, head, true) {
         Ok(None) => return Vec::new(),
         Ok(Some(absent)) => absent,
         Err(e) => return image_unknown(w, at, base, (head, &e), changers, of),
@@ -2296,7 +2296,7 @@ fn image_unknown(
             .iter()
             .filter_map(|m| {
                 let rev = merged_onto(w, at.1, base, &m.tip);
-                let e = image_at(w, at, &rev).err()?;
+                let e = image_at(w, at, &rev, true).err()?;
                 Some(left(&m.id, &rev, &e))
             })
             .collect();
@@ -2337,7 +2337,8 @@ pub(super) fn absent_image_tag(
     if tag_inputs_touched(w, repo, base, tip).is_empty() {
         return None;
     }
-    image_at(w, (name, repo), &merged_onto(w, repo, base, tip)).unwrap_or_else(|e| {
+    let rev = merged_onto(w, repo, base, tip);
+    image_at(w, (name, repo), &rev, false).unwrap_or_else(|e| {
         w.err(format!(
             "{verb}: cannot check {id}'s testenv image ({e}) — {unreadable_rule}"
         ));
@@ -2347,12 +2348,14 @@ pub(super) fn absent_image_tag(
 
 /// The tag of the testenv image `rev` needs when the place `name`'s rounds run lacks it, and the
 /// round executor that lacks it when the repository names one; `Err` is why nobody can say.
+/// `build` lets the check compile the `testenv` that names it, which takes minutes.
 fn image_at(
     w: &World,
     (name, repo): (&str, &Path),
     rev: &str,
+    build: bool,
 ) -> Result<Option<(String, Option<String>)>, String> {
-    match w.scripts.image_check(name, repo, rev) {
+    match w.scripts.image_check(name, repo, rev, build) {
         ImageCheck::Present => Ok(None),
         ImageCheck::Absent(tag) => Ok(Some((tag, None))),
         ImageCheck::ExecutorAbsent { tag, executor } => Ok(Some((tag, Some(executor)))),

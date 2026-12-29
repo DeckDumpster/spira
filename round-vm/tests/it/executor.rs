@@ -366,6 +366,20 @@ impl Fixture {
         ])
     }
 
+    fn image_build_check(&self, repo: &str) -> Output {
+        let tree = self.tree();
+        self.round_vm(&[
+            "image-check",
+            "--build",
+            "--repo",
+            repo,
+            "--tree",
+            tree.to_str().unwrap(),
+            "--rev",
+            "HEAD",
+        ])
+    }
+
     fn tag(&self) -> String {
         let said = String::from_utf8_lossy(&self.image_check(REPO).stdout).into_owned();
         said.split_whitespace()
@@ -2417,7 +2431,13 @@ chmod +x "$target/release/testenv"
 fn a_commit_that_names_its_image_differently_is_asked_of_its_own_testenv_built_once() {
     let f = Fixture::new("exec-renamed");
     renaming_commit(&f);
-    let absent = f.image_check(REPO);
+    let unbuilt = f.image_check(REPO);
+    assert_eq!(unbuilt.status.code(), Some(2), "{}", said(&unbuilt));
+    assert!(
+        !f.controller().join("cargo-calls").exists(),
+        "a check not asked to build compiled"
+    );
+    let absent = f.image_build_check(REPO);
     assert_eq!(
         String::from_utf8_lossy(&absent.stdout).trim(),
         format!("absent retagged executor={}", f.adapter().display()),
@@ -2442,7 +2462,7 @@ fn a_commit_whose_testenv_does_not_build_cannot_be_told_and_says_why() {
     let f = Fixture::new("exec-renamed-broken");
     renaming_commit(&f);
     put(&f.controller(), "cargo-fails");
-    let out = f.image_check(REPO);
+    let out = f.image_build_check(REPO);
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
     let said = said(&out);
     assert!(

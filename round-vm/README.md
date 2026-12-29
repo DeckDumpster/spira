@@ -22,7 +22,7 @@ The program is `round-vm`.
 | `template <tree-dir> [--ref REV] [--toolchain V]`, `template --adopt <vmid>` | build a new template whose test image is built on it, or adopt an existing one |
 | `refresh <tree-dir>` | the unattended form of `template`: build only if the template lacks the tree's image, then repoint and recycle |
 | `recipe-sha [--tree DIR]` | the hash of everything a round image is built from |
-| `image-check --repo NAME --tree DIR --rev SHA` | `present` or `absent <tag>`: whether the place `NAME`'s rounds run holds the image the revision needs; `absent <tag> executor=<adapter>` when the repository names a round executor |
+| `image-check --repo NAME --tree DIR --rev SHA [--build]` | `present` or `absent <tag>`: whether the place `NAME`'s rounds run holds the image the revision needs; `absent <tag> executor=<adapter>` when the repository names a round executor. A revision that names images differently from this release is asked of its own `testenv`, compiled only with `--build` and kept under `$SPIRA_RUN/tag-testenv` |
 | `preflight-plan (--force \| --tree DIR --base REF --head REF)` | which image checks a diff requires |
 | `worker batch\|attr\|image` | on an executor host, run the job an adapter was sent, or answer its image question (see [the worker](#the-worker)) |
 | `reap-checks` | remove the containers recorded under `$HOME`: a policy pass's check containers, a foreign pass's entry container and an ordinary pass's testenv fixtures, each on the daemon that started it; non-zero while any record of these kinds remains, stderr naming each container left |
