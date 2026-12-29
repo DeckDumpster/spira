@@ -490,13 +490,13 @@ fn within(lines: &[String], head: usize) -> Vec<bool> {
             || l.starts_with(MORE_PREFIX)
             || l.trim_start().starts_with(UNRECOGNISED)
     };
-    for i in 0..lines.len() {
-        if i < head || structure(&lines[i]) {
+    for (i, l) in lines.iter().enumerate() {
+        if i < head || structure(l) {
             take(i);
         }
     }
-    for i in 0..lines.len() {
-        if is_report(&lines[i]) {
+    for (i, l) in lines.iter().enumerate() {
+        if is_report(l) {
             take(i);
         }
     }
@@ -638,6 +638,7 @@ pub fn with_shared(this: &str, shared: &[(String, Vec<String>)]) -> String {
 
 /// Records the red `steps`' failure as the bead's `eject-failure` fact. `lc` runs `spira-lc <args>`
 /// and answers its stdout.
+#[allow(clippy::too_many_arguments)]
 pub fn record(
     lc: &dyn Fn(&[String]) -> Result<String, String>,
     bead: &str,
