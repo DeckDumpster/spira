@@ -10,7 +10,7 @@ use std::time::Duration;
 use testkit::TempDir;
 
 use super::s3::{http_date, S3};
-use super::served::{alarm, described, is_change, release_wait, Gate};
+use super::served::{described, is_change, lacking, release_wait, Gate};
 use super::{Awake, Backup, Body, Facts, Lease, HOLD_FOR, OUTSIDE_RUNS, TAKE_AFTER};
 
 /// Sunday 6 September 2026, noon.
@@ -682,10 +682,15 @@ fn a_release_waits_until_no_outside_change_can_still_be_running() {
 #[test_id(ta5r9mb)]
 #[test]
 fn the_alarm_is_for_a_running_installation_without_the_lease() {
-    let lost = Err("nobody holds it".to_string());
-    assert!(alarm(&lost, false).unwrap().contains("nobody holds it"));
-    assert_eq!(alarm(&lost, true), None);
-    assert_eq!(alarm(&Ok(1), false), None);
+    let said = |status, halted| {
+        let sample = lacking(&status, halted, std::time::UNIX_EPOCH);
+        (sample.value, sample.labels)
+    };
+    let lost = || Err("nobody holds it".to_string());
+    let why = vec![("why".to_string(), "nobody holds it".to_string())];
+    assert_eq!(said(lost(), false), (1.0, why));
+    assert_eq!(said(lost(), true), (0.0, vec![]));
+    assert_eq!(said(Ok(1), false), (0.0, vec![]));
 }
 
 #[test_id(tz4k2he)]

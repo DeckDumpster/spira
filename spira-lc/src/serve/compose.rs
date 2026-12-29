@@ -61,7 +61,7 @@ pub(crate) const COMPONENTS: &[Component] = &[
         effects: &[
             "extends the lease object at lease_url",
             "writes what it refuses to lease.log in the run directory",
-            "publishes alarm/lease while a running installation does not hold the lease",
+            "pushes spira_lease_lacking to the metrics endpoint",
         ],
     },
     Component {
@@ -335,12 +335,12 @@ pub(crate) fn compose(
     mark("shipper");
     if let Some(edge) = &edges.lease {
         // Serving without it would let every change through.
-        let alarm = edges.publisher("lc-lease");
+        let metrics = edges.metrics(Duration::from_millis(250));
         edges
             .run_dir
             .clone()
             .and_then(|run| {
-                crate::lease::served::install(edge, &run, host, edges.pace.clone(), alarm)
+                crate::lease::served::install(edge, &run, host, edges.pace.clone(), metrics)
             })
             .map_err(|e| format!("the lease is not enforced, so nothing is served: {e}"))?;
     }

@@ -1,0 +1,37 @@
+# lc-serve pushes spira_lease_lacking every minute while lease_url is set, so with no lease there is
+# no series and no alarm. Only the newest sample is judged.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: lease
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-lease-lacking
+        title: This installation is running without the active-installation lease
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: last_over_time(spira_lease_lacking[5m]) and (tlast_over_time(spira_lease_lacking[5m]) == scalar(max(tlast_over_time(spira_lease_lacking[5m]))))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-lease-lacking
+        annotations:
+          summary: 'this installation is running without the active-installation lease, so it changes nothing: {{ $labels.why }}'
+          runbook: sop-alarm-lease-lacking
