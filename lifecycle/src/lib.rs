@@ -75,6 +75,9 @@ pub enum Refusal {
     /// `submit` at the tip a round already ejected as red for this bead: the same tree is
     /// red again, so only a changed tip can be submitted.
     EjectedRedTip { tip: String },
+    /// A gate red from a run that started no later than the withdrawal, at `at`, of a red at
+    /// `tip`: the old verdict, not a new one. Only a new gate run may record a red there.
+    RedWithdrawn { tip: String, at: i64 },
     /// `submit` of a tip that is not a full 40-hex object name: a certification is a claim
     /// about one exact commit, and a short or symbolic name cannot be compared to a gate verdict.
     MalformedTip { tip: String },

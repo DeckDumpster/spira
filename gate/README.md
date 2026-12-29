@@ -425,7 +425,9 @@ only when there is none.
 
 One gate records at most three flips, in the order the tests first failed. A flip past the third is held back:
 it gets no bead and no row, and the item fails as `branch-red` whatever the landing ref shows, because that
-many flips is the host and no base comparison can clear a test that passed its rerun. A flip whose fix bead
+many flips is the host and no base comparison can clear a test that passed its rerun. The one exception: when the
+judge was asked, ruled `host` every time, and nothing else about the tests is the branch's, the held flips share that
+ruling and the run is `NO_VERDICT reason=host`: nobody is charged and the tip is gated again. A flip whose fix bead
 cannot be filed or whose registry row cannot be written is `NO_VERDICT reason=flip-unrecorded`; a flip is
 never passed without its record. A flipped test with no test id cannot hold a row and stays the branch's red.
 When every failing test flipped and none was held back, the tests are settled: the verdict is PASS when
@@ -573,11 +575,16 @@ never sees an unexplained failure. The common reasons:
 | `cgroup-unavailable` | NO_VERDICT, exit 1 | The CPU-quota scope could not be created. |
 | `died` | NO_VERDICT | The gate was signalled while waiting or during a phase. |
 | `cancelled` | NO_VERDICT | `gate cancel` was honoured. |
+| `host` | NO_VERDICT | The gate judge ruled the host caused every red test it was asked about, and the flip cap kept others from it. The tip is gated again. |
 | `host-round` | NO_VERDICT | The gate-worker cancelled the run because a round took the host. Nothing is recorded in the lifecycle and the job is queued again. |
 | `exit-101` | NO_VERDICT | The gate panicked. |
 
 A replayed red says how it clears: the tree is judged again when the landing ref moves, since the key
 carries the merged tree, or once the red is absolved through the landing queue.
+
+Every run prints `gate: STARTED=<epoch seconds>` (a replay prints the judging run's), and the red it records
+carries it. A tip whose red was absolved takes no red from a run that started no later: the certify answers
+`refused` with cause `withdrawn`, and that red is not cached.
 
 ## How it is tested
 

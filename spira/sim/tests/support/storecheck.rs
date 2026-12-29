@@ -270,6 +270,7 @@ fn moves() -> Vec<(&'static str, Ev)> {
             step: None,
             message: None,
             deny: None,
+            run_started: None,
         },
     ));
     all.extend([

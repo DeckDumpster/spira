@@ -399,6 +399,7 @@ pub trait World {
         step: &str,
         message: &str,
         deny: &str,
+        started: &str,
     ) -> crate::recording::Called;
     /// `spira-lc show <bead>`: its exit code and stdout, or why it returned none.
     fn lc_row(&self, bead: &str) -> crate::recording::Called;

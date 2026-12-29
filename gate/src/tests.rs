@@ -1,7 +1,9 @@
 //! The decision logic driven through a recording fake of every boundary (DESIGN.md "Boundaries").
 
 use crate::compose::Changed;
-use crate::engine::{hands_on_build, Args, Trial, Verdict, BASEFAIL, FAIL, NOVERDICT, PASS};
+use crate::engine::{
+    hands_on_build, Args, Trial, Verdict, BASEFAIL, FAIL, HOST_LINE, NOVERDICT, PASS,
+};
 use crate::fencecache;
 use crate::key;
 use crate::ports::{
@@ -1115,6 +1117,7 @@ impl World for Fake {
         step: &str,
         message: &str,
         deny: &str,
+        started: &str,
     ) -> crate::recording::Called {
         self.lc_denies.borrow_mut().push(deny.to_string());
         self.lc.borrow_mut().push(
@@ -1124,7 +1127,9 @@ impl World for Fake {
                 .collect(),
         );
         match self.lifecycle.borrow().as_ref() {
-            Some(lc) => lc.certify(&[bead, tip, outcome, detail, "gate", step, message, deny]),
+            Some(lc) => lc.certify(&[
+                bead, tip, outcome, detail, "gate", step, message, deny, started,
+            ]),
             None => Ok((
                 0,
                 lifecycle::certify_answer::CertifyAnswer::new(
@@ -6029,6 +6034,44 @@ fn flips_beyond_the_cap_file_nothing_are_named_as_held_back_and_the_item_goes_ba
         meter(&f)
     );
     assert_eq!(certified(&f, "pass"), 0);
+}
+
+#[test_id(tiscj3i)]
+#[test]
+fn every_judged_flip_ruled_the_hosts_takes_the_held_ones_with_it_and_charges_nobody() {
+    let f = rerun_fake(&many_reds("FAIL", 7), Some(&many_reds("PASS", 7)));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Host);
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=host "),
+        "{}",
+        f.verdict_line()
+    );
+    assert_eq!((certified(&f, "red"), certified(&f, "infra")), (0, 1));
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    let why = f
+        .err
+        .borrow()
+        .iter()
+        .flat_map(|s| s.lines())
+        .find_map(|l| l.strip_prefix(HOST_LINE).map(str::to_string))
+        .expect("the sentence for the item");
+    assert!(
+        why.contains("t::t000003") && why.contains("t::t000007") && why.ends_with("at this tip."),
+        "{why}"
+    );
+}
+
+#[test_id(t2ipkjz)]
+#[test]
+fn held_flips_stay_red_when_one_judged_flip_is_the_branchs_or_left_unruled() {
+    for ruling in [flip_ruling(FlipCall::Branch), Err("unsure".into())] {
+        let f = rerun_fake(&many_reds("FAIL", 4), Some(&many_reds("PASS", 4)));
+        *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Host);
+        *f.flip_judge_for.borrow_mut() = vec![("t::t000002".into(), ruling)];
+        assert_eq!(f.run(), FAIL, "{}", f.stderr());
+        assert_eq!(certified(&f, "red"), 1);
+    }
 }
 
 #[test_id(tbyjsvv)]

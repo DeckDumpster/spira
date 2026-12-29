@@ -1191,11 +1191,12 @@ impl World for Real {
         step: &str,
         message: &str,
         deny: &str,
+        started: &str,
     ) -> Called {
         called(
             spira_config::bounded::bounded("spira-lc")
                 .args([
-                    "certify", bead, tip, outcome, detail, "gate", step, message, deny,
+                    "certify", bead, tip, outcome, detail, "gate", step, message, deny, started,
                 ])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
