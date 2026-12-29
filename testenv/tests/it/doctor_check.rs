@@ -6,13 +6,16 @@ use std::process::Command;
 
 fn check(root: &Path) -> (bool, String) {
     let script = testkit::manifest_dir().join("../spira/testenv/doctor-check.sh");
-    let out = Command::new("/bin/bash")
+    // bash is found on the test's own PATH; the script runs on the planted one.
+    let out = Command::new("bash")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["-c", r#"PATH="$1" exec "$BASH" "${@:2}""#, "bash"])
+        .arg(root.join("path"))
         .arg(script)
         .arg("--root")
         .arg(root)
         .arg(root.join("env"))
-        .env_clear()
-        .env("PATH", root.join("path"))
         .output()
         .unwrap();
     (
