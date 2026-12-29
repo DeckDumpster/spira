@@ -55,8 +55,8 @@
 //!                                       `spira_bin_tier`/`_purpose`/`_absent`: one declared
 //!                                       field, or its fallback for an undeclared name
 //!   spira-config deps require <bin>...  `spira_require`: exit 1 naming each bin not on PATH
-//!                                       plus its purpose; `deps list`/`tier`/`purpose`/
-//!                                       `absent`/`require` all read SPIRA_HOME/deps.toml
+//!                                       and the PATH; the other `deps` verbs read
+//!                                       SPIRA_HOME/deps.toml, this one reads no list
 //!
 //! `validate`, `get` and `export` read `spira.toml` from: the file argument if given (`-` for
 //! stdin, named on purpose), else the search `locate::locate` makes — `$SPIRA_TOML` (exclusive:
