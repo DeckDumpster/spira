@@ -62,6 +62,13 @@ impl Watch {
 /// Begins the line a clocked phase's output carries for the seconds it spent compiling.
 pub const COMPILE_MARK: &str = "gate-compile secs=";
 
+/// A step prints these around the part that runs under a limit of its own.
+pub const OWN_BEGIN: &str = "gate-own-clock begin";
+pub const OWN_END: &str = "gate-own-clock end";
+
+/// Begins the line a clocked phase's output carries for the seconds steps spent under their own limits.
+pub const OWN_MARK: &str = "gate-own-clock secs=";
+
 /// Cargo's own status line for a unit, `<verb> <name> v<version>`: a check that merely says
 /// "Checking" must not stop the clock.
 fn starts_compile(line: &str) -> bool {
@@ -78,11 +85,18 @@ pub struct Compiles {
     carry: String,
     since: Option<f64>,
     pub finished_secs: f64,
+    own_since: Option<f64>,
+    pub own_secs: f64,
 }
 
 impl Compiles {
     pub fn compiling(&self) -> bool {
         self.since.is_some()
+    }
+
+    /// Whether a step is running under its own limit: no clock or stall watch of the gate's runs.
+    pub fn own_clock(&self) -> bool {
+        self.own_since.is_some()
     }
 
     /// `now` is the phase's age in seconds.
@@ -91,11 +105,20 @@ impl Compiles {
         while let Some(at) = self.carry.find('\n') {
             let line: String = self.carry.drain(..=at).collect();
             let line = line.trim();
-            if let Some(secs) = crate::parse::finished_secs(line) {
+            if line.starts_with("gate-step ") {
+                self.close(now);
+                self.close_own(now);
+            } else if line == OWN_BEGIN {
+                self.close(now);
+                self.own_since.get_or_insert(now);
+            } else if line == OWN_END {
+                self.close_own(now);
+            } else if self.own_clock() {
+                continue;
+            } else if let Some(secs) = crate::parse::finished_secs(line) {
                 self.since = None;
                 self.finished_secs += secs;
-            } else if line.starts_with("error: could not compile") || line.starts_with("gate-step ")
-            {
+            } else if line.starts_with("error: could not compile") {
                 self.close(now);
             } else if starts_compile(line) {
                 self.since.get_or_insert(now);
@@ -107,6 +130,13 @@ impl Compiles {
     pub fn close(&mut self, now: f64) {
         if let Some(since) = self.since.take() {
             self.finished_secs += (now - since).max(0.0);
+        }
+    }
+
+    /// Ends a step's own clock, at its end line, its step's end or the phase's.
+    pub fn close_own(&mut self, now: f64) {
+        if let Some(since) = self.own_since.take() {
+            self.own_secs += (now - since).max(0.0);
         }
     }
 }

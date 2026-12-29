@@ -11,6 +11,8 @@ fn a_refused_start_leaves_the_halt_stamp_and_the_scheduler_as_they_were() {
     let at = |p: &str| d.path().join(p).display().to_string();
     std::fs::create_dir_all(d.path().join("run")).unwrap();
     std::fs::write(d.path().join("run/world.halted"), "seed").unwrap();
+    std::fs::create_dir_all(d.path().join("release/bin")).unwrap();
+    testkit::write_exe(d.path().join("release/bin/doctor"), "#!/bin/sh\nexit 0\n");
     let scheduler =
         std::os::unix::net::UnixListener::bind(d.path().join("scheduler.sock")).unwrap();
     scheduler.set_nonblocking(true).unwrap();
@@ -28,6 +30,7 @@ fn a_refused_start_leaves_the_halt_stamp_and_the_scheduler_as_they_were() {
         let out = Command::new(testkit::bin_exe("world"))
             .args(args)
             .env("SPIRA_TOML", &toml)
+            .env("SPIRA_RELEASE", d.path().join("release"))
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);

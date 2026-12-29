@@ -1172,9 +1172,7 @@ impl<'a> Run<'a> {
         let rc = std::thread::scope(|sc| {
             let done = self.work(sc);
             let rc = self.work_ended(done);
-            let rc = self.teardown(rc);
-            self.release_build_dir();
-            rc
+            self.teardown(rc)
         });
         // The heartbeat has joined, so this drops the last handle, which delivers what is queued
         // before the process exits.

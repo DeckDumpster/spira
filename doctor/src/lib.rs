@@ -7,6 +7,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod needs;
 pub mod ports;
 pub mod real;
 #[cfg(test)]
@@ -60,9 +61,10 @@ fn fail_bare(msg: impl Into<String>) -> Line {
     }
 }
 
-pub const USAGE: &str = "usage: doctor
+pub const USAGE: &str = "usage: doctor [--needs]
 Runs every health check on the running harness and prints the report.
 Exits 1 if any check is FAIL, 3 if it cannot start, else 0. Takes no other arguments.
+  --needs      run only what a machine must have; `world start` refuses when this exits non-zero
   -h, --help   print this and run no check
 ";
 
@@ -78,6 +80,7 @@ pub fn cli<W: World>(
         return 0;
     }
     match world() {
+        Ok(w) if args.iter().any(|a| a == "--needs") => run_needs(&w),
         Ok(w) => run(&w),
         Err(e) => {
             eprintln!("{e}");
@@ -85,6 +88,8 @@ pub fn cli<W: World>(
         }
     }
 }
+
+const HEADING: &str = "spira doctor";
 
 /// One named section of the report, in the fixed order doctor.sh printed them.
 pub struct Section {
@@ -96,7 +101,7 @@ pub struct Section {
 /// headers, `  FAIL/warn/ok  ` lines, an indented detail line, the closing tally), via
 /// `World::out`. Returns the process exit code (1 if any FAIL, else 0).
 pub fn run(w: &dyn World) -> i32 {
-    w.out("spira doctor");
+    w.out(HEADING);
 
     let mut sections: Vec<Section> = vec![
         Section {
@@ -114,6 +119,10 @@ pub fn run(w: &dyn World) -> i32 {
         Section {
             title: "runes overlays",
             lines: check_runes_overlays(w),
+        },
+        Section {
+            title: needs::TITLE,
+            lines: needs::check_needs(w),
         },
         Section {
             title: "operator overrides",
@@ -255,9 +264,25 @@ pub fn run(w: &dyn World) -> i32 {
         });
     }
 
+    report(w, &sections)
+}
+
+/// The report of [`needs::check_needs`] alone.
+pub fn run_needs(w: &dyn World) -> i32 {
+    w.out(HEADING);
+    report(
+        w,
+        &[Section {
+            title: needs::TITLE,
+            lines: needs::check_needs(w),
+        }],
+    )
+}
+
+fn report(w: &dyn World, sections: &[Section]) -> i32 {
     let mut fatal = 0u32;
     let mut warned = 0u32;
-    for s in &sections {
+    for s in sections {
         w.out("");
         w.out(s.title);
         for l in &s.lines {
@@ -1110,15 +1135,16 @@ pub fn check_dwarf_build(w: &dyn World) -> Vec<Line> {
 pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
     use ports::Placement;
     let disks = w.mounted_disks();
+    let declared = w.disk_declarations();
     let refusal = w.container_backend_refusal().map(|why| {
         fail(
             format!("container store roots: {why}"),
             "the declared container backend cannot be read, so no client was asked where its store lives.",
         )
     });
-    refusal
+    let mut lines: Vec<Line> = refusal
         .into_iter()
-        .chain(w.placement_roots().iter().map(|(key, path)| {
+        .chain(w.placement_roots().iter().filter(|(key, _)| !declared.contains_key(&needs::disk_name(key))).map(|(key, path)| {
             let Some(path) = path else {
                 return warn(format!("{key}: cannot tell where it lands"), "no path is configured or the owning tool did not answer; a root nobody can name may sit on the root filesystem.");
             };
@@ -1138,7 +1164,14 @@ pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
             Placement::Unresolved(why) => warn(format!("{key}: cannot tell where {} lands", path.display()), why),
             }
         }))
-        .collect()
+        .collect();
+    if lines.is_empty() && !declared.is_empty() {
+        lines.push(ok(format!(
+            "every root is judged by its declared disk, under {}",
+            needs::TITLE
+        )));
+    }
+    lines
 }
 
 // ============================================================================ root-disk writers

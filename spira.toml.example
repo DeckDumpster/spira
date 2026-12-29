@@ -65,3 +65,9 @@ heartbeat_seconds = 30
 # addresses = ["agy.example.com:443"]
 # dirs = ["/opt/agy"]
 # usage_command = ["agy", "usage", "--json"]
+
+# The disk each root must be on: a mount point, or "memory". `world start` refuses while a declared
+# root is elsewhere; an undeclared one is a warning. Names are in doctor/README.md, "Machine needs".
+# [disk]
+# "/tmp" = "memory"
+# cargo_home = "/srv/fast"

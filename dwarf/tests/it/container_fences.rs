@@ -239,7 +239,14 @@ ps)
         if [ "$seen" -lt "$STUB_PS_REFUSES" ]; then echo $((seen + 1)) > "$state/../ps-refused"; echo "Error: the listing is busy" >&2; exit 125; fi
     fi
     f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; [ ! -p "${STUB_LISTED:-}" ] || echo "$f" > "$STUB_LISTED"; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
-image) [ -z "${STUB_IMAGE_HANGS:-}" ] || case "$*" in *"$STUB_IMAGE_HANGS"*) exec sleep 600 ;; esac
+commit) mkdir -p "$state/../images"; : > "$state/../images/${2##*:}" ;;
+images) for n in "$state"/../images/*; do [ -e "$n" ] || continue; echo "localhost/spira-preflight-pkgs:$(basename "$n")"; done ;;
+image) case "$*" in
+    "inspect --format {{.Id}} "*) echo "${STUB_BASE_ID:-base-one}"; exit 0 ;;
+    *spira-preflight-pkgs:*) for last; do :; done; [ -e "$state/../images/${last##*:}" ] && exit 0
+        [ "$me" = podman ] || echo "Error: No such image: $last" >&2; exit 1 ;;
+    esac
+    [ -z "${STUB_IMAGE_HANGS:-}" ] || case "$*" in *"$STUB_IMAGE_HANGS"*) exec sleep 600 ;; esac
     [ -z "${STUB_IMAGE_ERRS:-}" ] || case "$*" in *"$STUB_IMAGE_ERRS"*) echo "Error: the image store is locked" >&2; [ "$me" = docker ] && exit 1 || exit 125 ;; esac
     [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) [ "$me" = podman ] || { for last; do :; done; echo "Error: No such image: $last" >&2; }; exit 1 ;; esac
     case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
@@ -1675,6 +1682,163 @@ fn interrupted_leaves_nothing(rig: &Rig, script: &str, args: &[&str], container:
         rig.assert_nothing_left();
     }
     assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+}
+
+const APT: &str = "plan=setup\nnpaths=3\ntouched=flake.nix\napt_line=apt-get install -y -qq git";
+
+fn runs_named(rig: &Rig, suffix: &str) -> usize {
+    rig.calls()
+        .iter()
+        .filter(|c| c.contains(" run --name spira-round-image-preflight-"))
+        .filter(|c| c.contains(" -i ") == (suffix == "-pkgs"))
+        .count()
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t3e1uvf)]
+#[test]
+fn round_image_preflight_installs_packages_once_per_base_image_content_and_install_line() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.disk("1:1", 0);
+        rig.disk("2:2", 0);
+        write(rig.dir.join("plan"), &format!("{APT}\n"));
+        let pass = |rig: &Rig, installs: usize, setups: usize| {
+            let (rc, out) = rig.preflight(&["--force"]);
+            assert_eq!(rc, 0, "{out}");
+            assert_eq!(runs_named(rig, "-pkgs"), installs, "{out}");
+            assert_eq!(runs_named(rig, ""), setups, "{out}");
+            let at = |mark: &str| out.lines().position(|l| l == mark);
+            assert!(
+                at("gate-own-clock begin") < at("gate-own-clock end")
+                    && at("gate-own-clock begin").is_some(),
+                "{out}"
+            );
+            assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+            assert_stage_seconds_add_up(&out);
+        };
+        pass(&rig, 1, 1);
+        pass(&rig, 1, 2);
+        let setup = rig
+            .calls()
+            .into_iter()
+            .rfind(|c| c.contains("/guest.sh"))
+            .unwrap();
+        assert!(
+            setup.contains(
+                "-e PREFLIGHT_INSTALLED=apt-get install -y -qq git localhost/spira-preflight-pkgs:"
+            ),
+            "{setup}"
+        );
+        write(rig.dir.join("plan"), &format!("{APT} jq\n"));
+        pass(&rig, 2, 3);
+        rig.set("STUB_BASE_ID", "base-two");
+        pass(&rig, 3, 4);
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tncjzp5)]
+#[test]
+fn the_preflight_guests_apt_get_skips_only_the_install_the_image_carries() {
+    let guest = std::fs::read_to_string(spira().join("round-image-preflight-guest.sh")).unwrap();
+    let shim = guest
+        .split_once("<<'APT'\n")
+        .and_then(|(_, rest)| rest.split_once("\nAPT\n"))
+        .map(|(body, _)| body)
+        .expect("the guest writes its apt-get");
+    let dir = TempDir::new("preflight-apt");
+    testkit::write_exe(dir.join("apt-get"), shim);
+    testkit::write_exe(dir.join("real"), "#!/bin/sh\necho \"real $*\"\n");
+    let said = |args: &[&str]| {
+        let o = Command::new(dir.join("apt-get"))
+            .args(args)
+            .env_cleared()
+            .env("PREFLIGHT_APT", dir.join("real"))
+            .env("PREFLIGHT_INSTALLED", "apt-get install -y -qq git jq")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let carried = said(&["install", "-y", "-qq", "git", "jq"]);
+    assert!(!carried.contains("real"), "{carried}");
+    assert_eq!(
+        said(&["install", "-y", "-qq", "rustup"]),
+        "real install -y -qq rustup\n"
+    );
+    assert_eq!(said(&["update", "-qq"]), "real update -qq\n");
+}
+
+/// How the preflight is killed: as the gate ends a phase, or with what no trap sees.
+#[derive(Clone, Copy, Debug)]
+enum Kill {
+    PhaseEnd,
+    Uncatchable,
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tsn2a4t)]
+#[test]
+fn a_killed_round_image_preflight_leaves_no_container_in_either_stage() {
+    use std::os::unix::process::CommandExt;
+    for b in BOTH {
+        for plan in ["plan=setup\n", APT] {
+            for kill in [Kill::PhaseEnd, Kill::Uncatchable] {
+                let mut rig = Rig::with_config(b, true, &[("SPIRA_PREFLIGHT_TIMEOUT", "120")]);
+                rig.disk("1:1", 0);
+                rig.disk("2:2", 0);
+                write(rig.dir.join("plan"), &format!("{plan}\nnpaths=3\n"));
+                rig.set("STUB_RUN_SLEEP", "20");
+                let (tree, sysfs) = (
+                    rig.tree.display().to_string(),
+                    rig.dir.join("sysfs").display().to_string(),
+                );
+                let mut child = rig
+                    .command(
+                        "round-image-preflight.sh",
+                        &["--tree", &tree, "--sysfs", &sysfs, "--force"],
+                    )
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .unwrap();
+                while rig.state().is_empty() {
+                    assert!(
+                        child.try_wait().unwrap().is_none(),
+                        "the fence exited before it started its container"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: ends at the marker or the script's exit; the runner's per-test deadline bounds a hang
+                }
+                let group = -(child.id() as i32);
+                match kill {
+                    Kill::PhaseEnd => unsafe {
+                        libc::kill(group, libc::SIGTERM);
+                        std::thread::sleep(std::time::Duration::from_secs(2)); // clock-safe: the gate's own grace before its SIGKILL
+                        libc::kill(group, libc::SIGKILL);
+                    },
+                    Kill::Uncatchable => unsafe {
+                        libc::kill(child.id() as i32, libc::SIGKILL);
+                    },
+                }
+                child.wait().unwrap();
+                // Shorter than the client's own 20s: only a removal empties this.
+                for _ in 0..100 {
+                    if rig.state().is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100)); // clock-safe: a bounded wait for the guard's removal
+                }
+                assert!(
+                    rig.state().is_empty(),
+                    "{kill:?} {plan}: container left: {:?}",
+                    rig.state()
+                );
+                rig.assert_endpoint_only();
+            }
+        }
+    }
 }
 
 // covers: UC-safety-fences-36

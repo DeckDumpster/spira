@@ -16,6 +16,9 @@ pub const ETC_ALTERNATIVES: &str = "/etc/alternatives";
 pub const ETC_SSL: &str = "/etc/ssl";
 /// The network interfaces of this process's namespace.
 pub const PROC_NET_DEV: &str = "/proc/net/dev";
+/// `1` where AppArmor lets only profiled programs create user namespaces.
+pub const APPARMOR_USERNS_RESTRICTION: &str =
+    "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 /// How many inotify instances one user may hold.
 pub const INOTIFY_MAX_USER_INSTANCES: &str = "/proc/sys/fs/inotify/max_user_instances";
 
