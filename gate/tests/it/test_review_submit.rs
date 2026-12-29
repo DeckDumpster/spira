@@ -276,6 +276,7 @@ struct Deps_ {
     answer: Result<String, String>,
     second: Option<Result<String, String>>,
     sessions: Cell<u32>,
+    inputs: RefCell<Vec<String>>,
 }
 
 impl Deps for Deps_ {
@@ -303,10 +304,11 @@ impl Deps for Deps_ {
         &self,
         _: &str,
         _: &str,
-        _: &str,
+        input: &str,
         cutoff: Duration,
         tree: &Tree,
     ) -> Result<String, String> {
+        self.inputs.borrow_mut().push(input.to_string());
         self.sessions.set(self.sessions.get() + 1);
         assert_eq!(
             cutoff,
@@ -325,6 +327,7 @@ impl Deps for Deps_ {
 struct Left {
     notes: RefCell<Vec<(String, String)>>,
     emitted: RefCell<Vec<Record>>,
+    told: Cell<u32>,
 }
 
 impl Effects for Left {
@@ -334,6 +337,9 @@ impl Effects for Left {
     }
     fn emit(&self, rec: &Record) {
         self.emitted.borrow_mut().push(rec.clone());
+    }
+    fn tell(&self, _: &Record) {
+        self.told.set(self.told.get() + 1);
     }
 }
 
@@ -346,6 +352,15 @@ fn review_asked(
     second: Option<Result<String, String>>,
     now: &dyn Fn() -> u64,
 ) -> (Fixture, Left, Record, u32) {
+    let (f, left, rec, n, _) = review_inputs(answer, second, now);
+    (f, left, rec, n)
+}
+
+fn review_inputs(
+    answer: Result<String, String>,
+    second: Option<Result<String, String>>,
+    now: &dyn Fn() -> u64,
+) -> (Fixture, Left, Record, u32, Vec<String>) {
     let f = fixture(true);
     let git = f.git();
     assert_eq!(start(&call(&f, &git, true)), Started::Started);
@@ -354,12 +369,13 @@ fn review_asked(
         answer,
         second,
         sessions: Cell::new(0),
+        inputs: RefCell::new(Vec::new()),
     };
     let left = Left::default();
     run_session(&deps, &left, &git, "main", "sp-x", &f.tip, now).unwrap();
     let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
     let n = deps.sessions.get();
-    (f, left, rec, n)
+    (f, left, rec, n, deps.inputs.into_inner())
 }
 
 #[test_id(tnf6c1y)]
@@ -447,6 +463,10 @@ fn the_gate_tooling_dashboard_has_a_test_code_reviewer_panel_querying_each_count
         "test_review_refutations",
         "test_review_wrong_sendbacks",
         "test_review_sendbacks_landed",
+        "test_review_seconds",
+        "test_review_died",
+        "test_review_out_of_form",
+        "test_review_cut",
     ] {
         assert!(
             exprs.iter().any(|e| e.contains(counter)),
@@ -458,12 +478,113 @@ fn the_gate_tooling_dashboard_has_a_test_code_reviewer_panel_querying_each_count
 #[test_id(tre7ry1)]
 #[test]
 fn an_answer_outside_the_form_is_asked_for_once_more_and_the_second_one_counts() {
-    let (_f, _left, rec, sessions) = review_asked(
+    let (_f, _left, rec, sessions, inputs) = review_inputs(
         Ok("Looks fine to me".into()),
         Some(Ok("VERDICT: clean".into())),
         &|| 1030,
     );
     assert_eq!((sessions, rec.verdict.as_str()), (2, "clean"));
+    assert!(!inputs[0].contains(gate::test_review::verdict::FORM));
+    assert!(inputs[1].starts_with(&inputs[0]));
+    assert!(inputs[1].contains(gate::test_review::verdict::FORM));
+}
+
+#[test_id(tdie1ss)]
+#[test]
+fn a_session_that_fails_is_a_death_not_an_ask_and_the_review_begins_again_until_the_third() {
+    let (f, left, rec, sessions) = review(Err("the session failed (exit 1)".into()));
+    assert_eq!(
+        (sessions, rec.ended_by, rec.sessions),
+        (1, Some(EndedBy::Died), 1)
+    );
+    let git = f.git();
+    for n in 2..=3u32 {
+        assert_eq!(
+            admission_of(&f, &git, false),
+            gate::test_review::admit::Admission::Begin
+        );
+        let again = Call {
+            now: 2000,
+            ..call(&f, &git, true)
+        };
+        assert_eq!(start(&again), Started::Started);
+        let r = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+        assert_eq!((r.state, r.sessions), (State::Running, n));
+        assert_eq!(start(&again), Started::Already);
+        let none = gate::test_review::verdict::Verdict::None("gone".into());
+        let end = Ending {
+            verdict: &none,
+            by: EndedBy::Died,
+            now: 2010,
+        };
+        assert!(record::finish(
+            &f.run(),
+            &left,
+            "sp-x",
+            &f.tip,
+            &end,
+            &|_, _| None
+        ));
+    }
+    let gate::test_review::admit::Admission::Return(text) = admission_of(&f, &git, false) else {
+        panic!("the third death returns the item")
+    };
+    assert!(
+        text.starts_with(gate::test_review::admit::NO_VERDICT),
+        "{text}"
+    );
+    assert_eq!(left.told.get(), 1);
+}
+
+#[test_id(tdie2st)]
+#[test]
+fn a_running_record_past_its_cutoff_and_grace_is_ended_as_died_by_whoever_reads_it() {
+    use gate::test_review::admit::Admission;
+    let f = fixture(true);
+    let git = f.git();
+    assert_eq!(start(&call(&f, &git, true)), Started::Started);
+    let at = |now| {
+        let left = Left::default();
+        let a = gate::test_review::admit::admission(&gate::test_review::admit::Ask {
+            run: &f.run(),
+            git: &git,
+            landing: "main",
+            bead: "sp-x",
+            tip: &f.tip,
+            armed: true,
+            refuting: false,
+            now,
+            fx: &left,
+        });
+        let n = left.emitted.borrow().len();
+        (a, n)
+    };
+    assert_eq!(
+        at(1000 + 90 + 60),
+        (Admission::Wait("its test review is running".into()), 0)
+    );
+    assert_eq!(at(1000 + 90 + 61), (Admission::Begin, 1));
+    let mut third = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+    third.sessions = 3;
+    third.state = State::Running;
+    third.ended_by = None;
+    record::write(&f.run(), &third).unwrap();
+    let left = Left::default();
+    let a = gate::test_review::admit::admission(&gate::test_review::admit::Ask {
+        run: &f.run(),
+        git: &git,
+        landing: "main",
+        bead: "sp-x",
+        tip: &f.tip,
+        armed: true,
+        refuting: false,
+        now: 5000,
+        fx: &left,
+    });
+    assert!(matches!(a, Admission::Return(_)), "{a:?}");
+    assert_eq!(left.told.get(), 1);
+    let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+    assert_eq!(rec.ended_by, Some(EndedBy::Died));
 }
 
 #[test_id(tre7ry2)]
@@ -562,6 +683,8 @@ fn admission_of(f: &Fixture, git: &Git, refuting: bool) -> gate::test_review::ad
         tip: &f.tip,
         armed: true,
         refuting,
+        now: 1030,
+        fx: &Left::default(),
     })
 }
 

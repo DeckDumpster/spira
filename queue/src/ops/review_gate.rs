@@ -30,6 +30,8 @@ pub(super) fn why(c: &Ctx, path: &Path, id: &str, tip: &str) -> Option<String> {
         armed,
         refuting: spira_config::test_review_ledger::refutation(&c.s.run, id)
             .is_some_and(|f| f.tip == tip),
+        now: gate::test_review::now_secs(),
+        fx: &gate::test_review::session::Real,
     });
     let reason = match a {
         Admission::Admit => return None,

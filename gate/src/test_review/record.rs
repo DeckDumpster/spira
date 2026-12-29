@@ -20,6 +20,17 @@ pub enum EndedBy {
     Session,
     Cut,
     Pass,
+    /// The session was gone or failed; not an ask, so the review begins again.
+    Died,
+}
+
+/// How long past its own cutoff a running record may be before it is taken for dead.
+pub const GRACE_SECS: u64 = 60;
+/// Review sessions one tip may have, the first included, before its death returns the item.
+pub const MAX_SESSIONS: u32 = 3;
+
+fn first_session() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +48,8 @@ pub struct Record {
     pub tip: String,
     pub started: u64,
     pub cutoff_secs: u64,
+    #[serde(default = "first_session")]
+    pub sessions: u32,
     pub tests: Vec<Reviewed>,
     pub state: State,
     /// `clean`, `send-back` or `none`; empty while running.
@@ -66,6 +79,7 @@ impl Record {
             tip: tip.into(),
             started,
             cutoff_secs,
+            sessions: 1,
             tests,
             state: State::Running,
             verdict: String::new(),
@@ -80,6 +94,30 @@ impl Record {
 
     pub fn deadline(&self) -> u64 {
         self.started + self.cutoff_secs
+    }
+
+    /// Running past its deadline and the grace: whatever ran it is gone.
+    pub fn is_stale(&self, now: u64) -> bool {
+        self.state == State::Running && now > self.deadline() + GRACE_SECS
+    }
+
+    pub fn died(&self) -> bool {
+        self.state == State::Ended && self.ended_by == Some(EndedBy::Died)
+    }
+
+    /// The review that follows this one, or None when the tip has had its sessions.
+    pub fn next_session(&self, now: u64) -> Option<Record> {
+        (self.died() && self.sessions < MAX_SESSIONS).then(|| {
+            let mut r = Record::running(
+                &self.bead,
+                &self.tip,
+                now,
+                self.cutoff_secs,
+                self.tests.clone(),
+            );
+            r.sessions = self.sessions + 1;
+            r
+        })
     }
 
     /// Ends the review with `verdict`; `test_of` names the test holding a file and line.
@@ -148,6 +186,7 @@ impl Record {
             match self.ended_by {
                 Some(EndedBy::Cut) => ", cut at its cutoff",
                 Some(EndedBy::Pass) => ", ended by the gate's PASS",
+                Some(EndedBy::Died) => ", died",
                 _ => "",
             }
         );
@@ -238,10 +277,31 @@ pub fn begin(run: &Path, rec: &Record) -> std::io::Result<bool> {
     }
 }
 
+/// Puts `next` in the place of the died review `old`; false when another reader already did.
+pub fn restart(run: &Path, old: &Record, next: &Record) -> std::io::Result<bool> {
+    let claim = run.join("test-review").join(format!(
+        "{}-{}.session{}",
+        old.bead,
+        &old.tip[..old.tip.len().min(12)],
+        next.sessions
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(claim)
+    {
+        Ok(_) => write(run, next).map(|()| true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// What a finished review leaves outside its file.
 pub trait Effects {
     fn note(&self, bead: &str, text: &str) -> Result<(), String>;
     fn emit(&self, rec: &Record);
+    /// Tells the Concierge that `rec`'s tip died of its last session.
+    fn tell(&self, _rec: &Record) {}
 }
 
 /// How a review ends: its verdict, who ended it and when.
@@ -270,6 +330,9 @@ pub fn finish(
     let _ = spira_config::test_review_ledger::note_send_backs(run, &rec.sent_back());
     let _ = fx.note(bead, &rec.note());
     fx.emit(&rec);
+    if rec.died() && rec.sessions >= MAX_SESSIONS {
+        fx.tell(&rec);
+    }
     true
 }
 
