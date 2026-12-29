@@ -464,17 +464,17 @@ pub fn sendmail_close_bead(
     let reason = suit_reason(kind, first_para);
     close(bd, bead, &reason).map_err(|e| match e {
         LcError::Refused(m) => {
-            LcError::Refused(format!("mail.sh: bead close refused for {bead}: {m}"))
+            LcError::Refused(format!("mail: bead close refused for {bead}: {m}"))
         }
-        LcError::Fault(m) => LcError::Fault(format!("mail.sh: bead close failed for {bead}: {m}")),
+        LcError::Fault(m) => LcError::Fault(format!("mail: bead close failed for {bead}: {m}")),
         LcError::ReadEnded(m) => {
-            LcError::ReadEnded(format!("mail.sh: bead close failed for {bead}: {m}"))
+            LcError::ReadEnded(format!("mail: bead close failed for {bead}: {m}"))
         }
         LcError::NotRunning(m) => {
-            LcError::NotRunning(format!("mail.sh: bead close failed for {bead}: {m}"))
+            LcError::NotRunning(format!("mail: bead close failed for {bead}: {m}"))
         }
         LcError::ContentUnreachable(m) => {
-            LcError::ContentUnreachable(format!("mail.sh: bead close failed for {bead}: {m}"))
+            LcError::ContentUnreachable(format!("mail: bead close failed for {bead}: {m}"))
         }
     })?;
     let mut warnings = Vec::new();
@@ -485,7 +485,7 @@ pub fn sendmail_close_bead(
                 &wid,
                 &format!("Operator verdict on decision bead {bead}: {}", body),
             ) {
-                warnings.push(format!("mail.sh: note failed for {wid}: {e}"));
+                warnings.push(format!("mail: note failed for {wid}: {e}"));
             }
         }
     }
