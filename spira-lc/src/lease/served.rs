@@ -344,12 +344,10 @@ pub(crate) fn planning_backup_complete() -> Result<(), String> {
         return Ok(());
     }
     let script = spira_config::process::spira_home().join("lc-backup.sh");
-    let out = state_store::phases::child("lc-backup.sh", || {
-        spira_config::bounded::bounded_for(&script, "120")
-            .arg("complete")
-            .output()
-    })
-    .map_err(|e| format!("{}: {e}", script.display()))?;
+    let mut command = crate::proc::bounded_for(&script, "120")?;
+    command.arg("complete");
+    let out = state_store::phases::child("lc-backup.sh", || command.output())
+        .map_err(|e| format!("{}: {e}", script.display()))?;
     if out.status.success() {
         return Ok(());
     }
