@@ -230,9 +230,12 @@ integration test phases) leave results of the same shape. A pass ends with one o
 | `incomplete` | the run produced no usable verdict (machine lost, wall clock, no output) | `ATTRIBUTING`, with no member blamed |
 
 A pass with no verdict is retried within limits: a lost machine reruns the pass, no output reruns it once
-and pages on the second, an over-cap pass is certified once more and then reported as a capacity fault with
-the round left open. A member aboard several consecutive faulted passes is ejected. If the landing ref moved
-during the pass, the tree is rebuilt once and judged again.
+once, an over-cap pass is certified once more and then reported as a capacity fault with the round left
+open. A member aboard several consecutive passes that ran tests and still faulted is ejected. A pass in which
+no test ran ejects only a member the failure itself names: a step input it changes, a setting it adds, the
+image or `ci_entry` it changes, or a file of its own that does not compile. The same machine fault twice in a
+row, in any rounds, stops the repository's rounds and tells the operator once; `queue round start` lifts the
+stop. If the landing ref moved during the pass, the tree is rebuilt once and judged again.
 
 ### A round of a repository with a check policy
 

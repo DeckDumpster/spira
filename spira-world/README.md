@@ -96,7 +96,9 @@ not take the halt it prints `stop INCOMPLETE` and exits 1.
 and lifts the checkpoint holds. It enables and starts every timer the installer enables, and every service whose shipped
 unit declares a plane being started (the metrics stack is on observability), leaving a suspended or kept one alone. It waits
 up to a minute for those services. If the scheduler does not take the resume, or a timer or service is not active, it reports
-the world as running degraded, naming each, and exits 1. It refuses while cutover mode is on.
+the world as running degraded, naming each, and exits 1. It refuses while cutover mode is on. When it would start the work
+plane it first runs `doctor --needs` and refuses, changing nothing, on a lack or a doctor that cannot run
+([machine needs](../doctor/README.md#machine-needs)).
 
 **Drain.** A drain stops new claims and lets running work finish. `drain` writes the drain stamp, halts the
 scheduler, and polls every 10 seconds until no dwarf is live. At `--deadline` it slays what remains and
@@ -161,6 +163,7 @@ rune. The list of reactive runes is read by running one fixed `lib.sh` function 
 | A unit will not stop | named in the output, exit 1 | stopped by hand; repeat |
 | Drain times out | `NOT DRAINED`, exit 1; the stamp stays | `world resume`, or a deadline drain |
 | `start` in cutover mode, or `cutover-mode` with a live dwarf | refused | `world stop` first |
+| `start` on a machine that lacks something | refused, exit 1, each lack and its command | the commands run |
 | `store-maintenance` command cannot run | exit 127; the store is restarted | a valid command |
 | `slay` cannot save the worktree | the worktree is left in place, exit 1 | fixed by hand |
 | `slay --close` cannot park a branch | deletion refused, exit 1 | fixed by hand |

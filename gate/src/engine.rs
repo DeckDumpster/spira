@@ -4367,7 +4367,7 @@ pub fn left_field(left: &[(String, f64)]) -> String {
 pub fn charged(name: &str) -> bool {
     !matches!(
         name.strip_prefix("base-").unwrap_or(name),
-        "tools" | "fences" | "build" | "gate-build" | "publish"
+        "tools" | "fences" | "build" | "gate-build" | "gate-own" | "publish"
     )
 }
 
@@ -4390,7 +4390,8 @@ fn steps_note(steps: &str, now: u64) -> String {
     )
 }
 
-/// The command was ended under its clocks only because compiling used SPIRA_GATE_TIMEOUT up.
+/// The command was ended under its clocks only because compiling, or a step under its own limit,
+/// used SPIRA_GATE_TIMEOUT up.
 fn timeout_spent_compiling(
     phases: &[(String, u64)],
     budget: u64,
@@ -4401,7 +4402,7 @@ fn timeout_spent_compiling(
         .iter()
         .rev()
         .nth(1)
-        .is_some_and(|(n, _)| n.ends_with("gate-build"));
+        .is_some_and(|(n, _)| n.ends_with("gate-build") || n.ends_with("gate-own"));
     compiled && phase_cap_hit(phases, budget).is_none() && spent < deadline
 }
 
@@ -4874,7 +4875,7 @@ pub fn run_composed<W: World>(
             _ => 0,
         };
         if charged(name) {
-            *spent += wall - compile;
+            *spent += wall.saturating_sub(compile + parse::step_own_secs(&out, wall));
         }
         (rc, out, wall)
     };
@@ -5048,7 +5049,18 @@ pub fn run_composed<W: World>(
             if compile > 0 {
                 phases.push((format!("{prefix}{first}-build"), compile));
             }
-            phases.push((format!("{prefix}{first}"), wall - compile));
+            let own = if first == "gate" {
+                parse::step_own_secs(&out, wall)
+            } else {
+                0
+            };
+            if own > 0 {
+                phases.push((format!("{prefix}{first}-own"), own));
+            }
+            phases.push((
+                format!("{prefix}{first}"),
+                wall.saturating_sub(compile + own),
+            ));
             rebuilt.fences(prefix, &out);
             if rc == 124 || stall::is_stall(rc, &out) {
                 if let Some(text) = steps_file.and_then(|f| w.read(&f)) {

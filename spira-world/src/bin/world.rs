@@ -6,7 +6,8 @@
 //! `SPIRA_RUNTIME_SOCKET`; `status` reads `scheduler status`. The `world.halted` stamps are
 //! still written by the same action for every reader not yet converted. The keep list
 //! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt, heimdall) is
-//! never stopped. `resume` never lifts a stopped world; `start` does.
+//! never stopped. `resume` never lifts a stopped world; `start` does. A `start` of the work
+//! plane is refused while `doctor --needs` fails.
 //!
 //!   world.sh stop [--why "..."] [--work] [--observability] [--maintenance] [--all]
 //!                 [--hard] [--round-drain] [--round-drain-timeout SECS]
@@ -600,6 +601,22 @@ fn cmd_stop(args: &[String]) -> i32 {
     0
 }
 
+/// `doctor --needs` prints each lack with its command. A doctor that cannot run refuses too.
+fn machine_has_what_it_needs() -> Result<(), String> {
+    let doctor = spira_config::release_env::tool("doctor")?;
+    let out = spira_config::bounded::bounded_for(doctor, "600s")
+        .arg("--needs")
+        .output()
+        .map_err(|e| format!("cannot run doctor --needs: {e}"))?;
+    print!("{}", String::from_utf8_lossy(&out.stdout));
+    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err("this machine lacks something the report above names (doctor --needs)".to_string())
+    }
+}
+
 /// Nothing where no lease is configured. `if_held` asks for no lease it does not already hold.
 fn take_lease(if_held: bool) -> Result<(), String> {
     if spira_config::process::cfg("SPIRA_LEASE_URL")?.is_empty() {
@@ -641,6 +658,10 @@ fn cmd_start(args: &[String]) -> i32 {
         }
     }
     if planes.contains(&Plane::Work) {
+        if let Err(e) = machine_has_what_it_needs() {
+            eprintln!("spira: REFUSING to start — {e}");
+            return 1;
+        }
         if let Err(why) = take_lease(args.iter().any(|a| a == "--if-held")) {
             eprintln!("spira: REFUSING to start — the active-installation lease: {why}");
             return 1;
