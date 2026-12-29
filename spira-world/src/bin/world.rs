@@ -597,6 +597,25 @@ fn cmd_stop(args: &[String]) -> i32 {
     0
 }
 
+/// The store refuses claims in a repository this could not look up, so a failure only warns.
+fn look_up_restored() {
+    let run = spira_config::bounded::bounded("spira-lc")
+        .args(["admin-restore", "check", "--apply"])
+        .output();
+    match run {
+        Ok(out) => {
+            for stream in [&out.stdout, &out.stderr] {
+                for line in String::from_utf8_lossy(stream).lines() {
+                    if !line.is_empty() {
+                        println!("  restore: {line}");
+                    }
+                }
+            }
+        }
+        Err(e) => eprintln!("  WARNING: the restored items could not be looked up: {e}"),
+    }
+}
+
 fn cmd_start(args: &[String]) -> i32 {
     let planes = selected_planes(args, &[Plane::Work, Plane::Observability]);
     match spira_world::cutover::read(&run_or_die()) {
@@ -626,6 +645,10 @@ fn cmd_start(args: &[String]) -> i32 {
             None,
             "world start",
         );
+    }
+    // Before the scheduler claims: after a restore, items whose commits are missing start again.
+    if planes.contains(&Plane::Work) {
+        look_up_restored();
     }
     let mut degraded = Vec::new();
     if planes.contains(&Plane::Work)

@@ -17,6 +17,16 @@ pub fn publish(w: &World, repo: Option<&str>) -> i32 {
     publish_with(w, repo, lock_held_by_caller(w))
 }
 
+/// Nothing of a restored repository is published until its items' commits are looked up.
+fn looked_up(w: &World, label: &str, repo: &str) -> Result<(), i32> {
+    w.lc.fresh_read(&["list", "--unexamined", "--repo", repo])
+        .map(drop)
+        .map_err(|e| {
+            w.err(format!("queue {label}: {e}"));
+            FAIL
+        })
+}
+
 /// `lock_held`: the caller (to-forge, or SPIRA_QUEUE_LOCK_HELD=1) already holds the lock.
 pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
     let Ok(c) = resolve(w, "publish", repo) else {
@@ -74,6 +84,9 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
     .is_err()
     {
         return FAIL;
+    }
+    if let Err(rc) = looked_up(w, "publish", &name) {
+        return rc;
     }
     let _g = if lock_held {
         None
@@ -726,6 +739,10 @@ pub fn publish_settle(w: &World, repo: Option<&str>) -> i32 {
                 ));
                 rc = FAIL;
             }
+            continue;
+        }
+        if let Err(e) = looked_up(w, "publish-settle", &name) {
+            rc = e;
             continue;
         }
         if c.r.unpublished {

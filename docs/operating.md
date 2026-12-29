@@ -537,6 +537,10 @@ gap between runs, and an `--out` that exists; a refusal leaves no `--out`. It ne
 snapshot. A run missing after the newest one downloaded cannot be detected, so compare the revision it
 says it replayed through with what you expect.
 
+A restored store is marked: nothing of a repository with a live item is claimed, put in a round or published
+until `spira-lc admin-restore check --apply` (`world start` runs it) has looked up its items' commits. An item
+whose commit is missing, and every item built on it, starts again; `admin-restore check` alone only reports.
+
 3. Put it in place. Choose a `spira.lc_backup_url` prefix that has never been used: the restored store's
 revisions repeat ones already shipped. `STORE` is `spira.lc_store_path`, `SHIP` is `spira.lc_ship_dir`
 (`<run>/lc-ship` while that is empty), `NEW` is the `<path>` you restored to, `CONFIG` is the config
