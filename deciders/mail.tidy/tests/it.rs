@@ -26,6 +26,8 @@ fn set() -> Vec<(&'static str, &'static str)> {
         (MAILBOX_KEY, "operator"),
         (MAIL_KEY, "mail-root"),
         (FRESH_KEY, "3600"),
+        ("SPIRA_MAIL_ARCHIVE_KEEP", "86400"),
+        ("SPIRA_MAIL_INDEX", "mail-index"),
         (LABEL_KEY, "ask-pin"),
         (DB_KEY, "db"),
     ]
@@ -77,7 +79,7 @@ fn the_directory_alone_declares_the_stream_the_requests_the_keys_the_pool_and_no
     assert_eq!(declared.effects, [OBSERVE, STATUS, ARCHIVE]);
     assert_eq!(declared.pools.get(STATUS), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.wakes, ["planning/"]);
-    assert_eq!(declared.keys.len(), 6);
+    assert_eq!(declared.keys.len(), 8);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
     assert_eq!(declared.pools.get(OBSERVE), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(ARCHIVE), None, "the archive runs in the host pool");

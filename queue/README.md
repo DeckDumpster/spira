@@ -292,7 +292,8 @@ head. For the harness repository it then builds a release from the binaries the 
 (`release build --bin-dir`), verifies it and activates it; the tested artifacts are the deployed ones. It
 records each member as delivered, mails the landing, starts `rebase-waiting` in the background and has `hel`
 remove the landed branches. A landing of the harness repository also starts `gate prebuild` in a unit of its
-own (its output is `<run>/gate-prebuild.log`), so the gates that follow start from a build of what landed.
+own (its output is `<run>/gate-prebuild.log`), so the gates that follow start from a build of what landed:
+the host round's own build when it kept one, else one the prebuild compiles after logging why.
 
 With `spira.home_repo_ships_release` `false` (the Home repository's runtime is managed apart) a landing of the Home repository builds, verifies and activates no release: it needs no `--worktree` binaries, `releases/current` is left as it was, and a text-only tip lands by lint as in any other repository. Its boundary sync is skipped when the landed tree has no `spira/boundary.sh`; a tree that has one runs it, and a non-zero exit is reported. `queue rollback-local` then moves the ref back and needs no release of that head. The key is read only where a Home repository is landed; a missing key refuses the landing, naming it.
 
