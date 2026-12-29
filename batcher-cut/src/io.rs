@@ -8,6 +8,7 @@
 //! same bd/event-log side effects a second time in Rust.
 
 use lifecycle::reason::{GateRedReason, ReturnedReason};
+use spira_config::round_ended::{HOST_WAIT, HOST_WAIT_SINCE};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -5066,6 +5067,12 @@ pub struct OpenRound {
     /// Who ejected each bead of `ejected`, in the same order, from the record's `ejected_by` key.
     pub ejected_by: Vec<String>,
     pub age_secs: u64,
+    /// Since when (epoch seconds) and why the green round has waited on this host to land.
+    pub host_wait: Option<(u64, String)>,
+}
+
+pub(crate) fn host_wait_of(why: &str, since: &str) -> Option<(u64, String)> {
+    (!why.is_empty()).then(|| (since.parse().unwrap_or(0), why.to_string()))
 }
 
 /// The suite names of a round record's `red` value.
@@ -5144,6 +5151,7 @@ pub fn open_round_of(r: &store_view::Round, now: u64) -> OpenRound {
         age_secs: get("opened")
             .parse()
             .map_or(0, |t: u64| now.saturating_sub(t)),
+        host_wait: host_wait_of(get(HOST_WAIT), get(HOST_WAIT_SINCE)),
     }
 }
 
@@ -5172,6 +5180,7 @@ fn open_rounds_of(out: &str) -> Vec<OpenRound> {
                 ejected: ejected_of(&get("ejected")),
                 ejected_by: ejected_of(&get("ejected_by")),
                 age_secs: get("wall_secs").parse().unwrap_or(0),
+                host_wait: host_wait_of(&get(HOST_WAIT), &get(HOST_WAIT_SINCE)),
             })
         })
         .collect()

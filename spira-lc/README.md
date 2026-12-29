@@ -125,6 +125,7 @@ Keys are read through `spira-config`. The ones that shape behaviour:
 | `SPIRA_LC_ASKERS` | Whether a request's `because` is kept on the changes it makes and its reply names them (`revs`, `seen`). Off: neither is done; nothing else changes |
 | `SPIRA_LC_REQUEST_LEDGER_SECS` | How long a write's recorded answer is kept for a resend |
 | `SPIRA_SLOW_QUERY_MS`, `SPIRA_SLOW_QUERY_LOG` | Threshold and file of the slow-query log |
+| `SPIRA_LEASE_URL`, `SPIRA_LEASE_KEY_FILE` | The active-installation lease and its credential (`src/lease/`); empty URL: none. See [operating](../docs/operating.md#the-active-installation-lease) |
 | `SPIRA_LC_BACKUP_URL`, `SPIRA_LC_SHIP_DIR`, `SPIRA_LC_SHIP_SECS`, `SPIRA_LC_SHIP_SNAPSHOT_SECS`, `SPIRA_LC_SHIP_MAX_AGE_SECS` | Off-box shipping of the control store |
 | `SPIRA_BEADS_SQL_HOST`, `_PORT`, `_USER`, `_PASSWORD_FILE`, `_WRITER_PASSWORD_FILE`, `SPIRA_DB` | The planning store's SQL server and the reader and writer accounts |
 | `SPIRA_VICTORIALOGS_URL`, `SPIRA_METRICS_ENDPOINT`, `SPIRA_OTEL_COLLECTOR_ENDPOINT` | Where transitions, counters and request spans are sent |

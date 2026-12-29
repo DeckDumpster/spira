@@ -216,6 +216,13 @@ pub fn run(w: &dyn World) -> i32 {
             lines: check_dangling_bin_links(w),
         },
     ];
+    let watches = check_file_watches(w);
+    if !watches.is_empty() {
+        sections.push(Section {
+            title: "file watches",
+            lines: watches,
+        });
+    }
     let sign_ins = check_claude_sign_ins(w);
     if !sign_ins.is_empty() {
         sections.push(Section {
@@ -1741,6 +1748,42 @@ pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
     }
 
     out
+}
+
+// ============================================================================ file watches
+
+/// The most inotify instances a full integration run held at once: three runs at 32 test threads,
+/// its own processes' descriptors sampled every 20 ms, each instance counted once.
+pub const TEST_RUN_WATCHES: usize = 88;
+
+/// Never fatal: the limit is raised where it is short, not waited on.
+pub fn check_file_watches(w: &dyn World) -> Vec<Line> {
+    if cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    const KEY: &str = "fs.inotify.max_user_instances";
+    let path = Path::new(system_paths::INOTIFY_MAX_USER_INSTANCES);
+    let Some(limit) = w
+        .read_file(path)
+        .and_then(|t| t.trim().parse::<usize>().ok())
+    else {
+        return vec![warn(
+            format!("cannot tell {KEY}: {} is unreadable", path.display()),
+            "",
+        )];
+    };
+    let held = w.inotify_instances_held();
+    let msg = format!(
+        "{held} of {limit} inotify instances in use ({KEY}); a test run needs {TEST_RUN_WATCHES}"
+    );
+    if limit.saturating_sub(held) >= TEST_RUN_WATCHES {
+        return vec![ok(msg)];
+    }
+    let enough = (held + TEST_RUN_WATCHES).next_power_of_two().max(1024);
+    vec![warn(
+        msg,
+        format!("Raise it: echo {KEY}={enough} | sudo tee /etc/sysctl.d/61-spira-inotify.conf && sudo sysctl --system"),
+    )]
 }
 
 // ============================================================================ concierge singleton

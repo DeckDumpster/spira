@@ -753,6 +753,7 @@ dependencies = [
 name = "doctor"
 version = "1.0.0"
 dependencies = [
+ "file-watch",
  "libc",
  "runtime",
  "spira-config",
@@ -801,6 +802,7 @@ dependencies = [
  "bead",
  "file-watch",
  "gate",
+ "hel",
  "libc",
  "lifecycle",
  "mail",
@@ -2714,6 +2716,7 @@ dependencies = [
  "bytes",
  "decider",
  "desired-state-pure",
+ "file-watch",
  "forge",
  "gh-intake",
  "hel",
@@ -5027,11 +5030,14 @@ dependencies = [
  "dwarf",
  "file-watch",
  "filings-collect",
+ "heimdall",
  "hel",
+ "held-inputs",
  "incident",
  "libc",
  "mail",
  "queue",
+ "rebase-stale",
  "reconciler",
  "reconciler-engine",
  "reconciler-flow",

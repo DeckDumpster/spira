@@ -58,7 +58,7 @@ fn a_program_that_lists_the_history_is_named_as_growing_with_it() {
     let hosts = Seeded::new(host);
     let got = shape("lister", |history, _| {
         let d = hosts.at(history);
-        count(|| std::fs::read_dir(d.path()).unwrap().count()).1
+        count(|| std::fs::read_dir(d.path().join("history")).unwrap().count()).1
     });
     let said = got.unwrap_err();
     assert!(

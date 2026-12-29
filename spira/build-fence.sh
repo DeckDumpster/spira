@@ -154,13 +154,12 @@ stream="$CARGO_TARGET_DIR/build-fence.$$.json"
 errs="$CARGO_TARGET_DIR/build-fence.$$.err"
 trap 'rm -f "$stream" "$errs"' EXIT
 # The release in force starts this with no CARGO_BUILD_JOBS; require it once one that hands it over is.
-"$CARGO_BIN" check -j "${GATE_STEP_JOBS:-${CARGO_BUILD_JOBS:-6}}" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json >"$stream" 2>"$errs"; rc=$?
+"$CARGO_BIN" check -j "${GATE_STEP_JOBS:-${CARGO_BUILD_JOBS:-6}}" "${scope[@]}" --locked --config profile.dev.incremental=false --message-format=json 2>&1 >"$stream" | tee "$errs" >&2; rc=${PIPESTATUS[0]}
 # `work checks` reads from it what this row recompiled.
 [ ! -f "$CARGO_TARGET_DIR/spira-row-units" ] || cat "$stream" >> "$CARGO_TARGET_DIR/spira-row-units"
 if [ "$rc" -ne 0 ]; then
     printf 'build-fence: cargo check FAILED (rc=%s) — RED certification, not a suite failure\n' "$rc" >&2
     jq -r 'select(.reason=="compiler-message") | .message.rendered // empty' "$stream" >&2 2>/dev/null
-    cat "$errs" >&2
     if ! counts="$(jq -rs '[(map(select(.reason=="compiler-message" and .message.level=="error")) | length), (map(select(.reason=="compiler-artifact")) | length)] | @tsv' "$stream" 2>&1)"; then
         printf 'build-fence: cannot read cargo'"'"'s message stream: %s\n' "$counts" >&2
         exit 1

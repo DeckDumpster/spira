@@ -408,7 +408,8 @@ impl InotifyWatch {
 
     /// Must be called on the runtime that will await [`Watch::changed`].
     pub fn new() -> Result<Self, String> {
-        let fd = inotify::Inotify::init().map_err(|e| format!("inotify: {e}"))?;
+        let fd = inotify::Inotify::init()
+            .map_err(|e| format!("inotify: {}", file_watch::explain(&e)))?;
         // SAFETY: `fd` owns the inotify descriptor for the life of the AsyncFd.
         let fd = unsafe {
             tokio::io::unix::AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE)

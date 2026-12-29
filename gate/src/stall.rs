@@ -59,26 +59,54 @@ impl Watch {
     }
 }
 
+/// Begins the line a clocked phase's output carries for the seconds it spent compiling.
+pub const COMPILE_MARK: &str = "gate-compile secs=";
+
+/// Cargo's own status line for a unit, `<verb> <name> v<version>`: a check that merely says
+/// "Checking" must not stop the clock.
+fn starts_compile(line: &str) -> bool {
+    let mut w = line.split_whitespace();
+    matches!(w.next(), Some("Compiling" | "Checking"))
+        && w.nth(1)
+            .and_then(|v| v.strip_prefix('v'))
+            .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// What a phase's output says about its compiling, read line by line as it arrives.
 #[derive(Default)]
 pub struct Compiles {
     carry: String,
-    pub compiling: bool,
+    since: Option<f64>,
     pub finished_secs: f64,
 }
 
 impl Compiles {
-    pub fn feed(&mut self, chunk: &str) {
+    pub fn compiling(&self) -> bool {
+        self.since.is_some()
+    }
+
+    /// `now` is the phase's age in seconds.
+    pub fn feed(&mut self, now: f64, chunk: &str) {
         self.carry.push_str(chunk);
         while let Some(at) = self.carry.find('\n') {
             let line: String = self.carry.drain(..=at).collect();
             let line = line.trim();
             if let Some(secs) = crate::parse::finished_secs(line) {
-                self.compiling = false;
+                self.since = None;
                 self.finished_secs += secs;
-            } else if line.starts_with("Compiling ") {
-                self.compiling = true;
+            } else if line.starts_with("error: could not compile") || line.starts_with("gate-step ")
+            {
+                self.close(now);
+            } else if starts_compile(line) {
+                self.since.get_or_insert(now);
             }
+        }
+    }
+
+    /// Ends a compile cargo gave no `Finished` line for: it took as long as it was seen to.
+    pub fn close(&mut self, now: f64) {
+        if let Some(since) = self.since.take() {
+            self.finished_secs += (now - since).max(0.0);
         }
     }
 }
@@ -122,11 +150,37 @@ mod tests {
     #[test]
     fn a_finished_line_ends_a_compile_and_its_seconds_are_summed_across_chunks() {
         let mut c = Compiles::default();
-        c.feed("   Compiling a v0.1\n  Fini");
-        assert!(c.compiling);
-        c.feed("shed `test` profile [unoptimized + debuginfo] target(s) in 3m 27s\n");
-        assert!(!c.compiling);
-        c.feed("    Finished `test` profile [unoptimized] target(s) in 1.50s\n");
+        c.feed(1.0, "   Compiling a v0.1\n  Fini");
+        assert!(c.compiling());
+        c.feed(
+            2.0,
+            "shed `test` profile [unoptimized + debuginfo] target(s) in 3m 27s\n",
+        );
+        assert!(!c.compiling());
+        c.feed(
+            3.0,
+            "    Finished `test` profile [unoptimized] target(s) in 1.50s\n",
+        );
         assert_eq!(c.finished_secs, 208.5);
+    }
+
+    #[test_id(tbx2k7q)]
+    #[test]
+    fn a_compile_cargo_never_finished_counts_the_time_it_was_seen_to_run() {
+        for end in ["error: could not compile `a`", "gate-step RED rc=1 :: a"] {
+            let mut c = Compiles::default();
+            c.feed(1.0, "    Checking a v0.1.0 (/x)\n");
+            c.feed(31.0, &format!("{end}\n"));
+            assert!(!c.compiling(), "{end}");
+            assert_eq!(c.finished_secs, 30.0, "{end}");
+        }
+    }
+
+    #[test_id(tm4c9wd)]
+    #[test]
+    fn a_check_that_says_it_is_checking_is_not_a_compile() {
+        let mut c = Compiles::default();
+        c.feed(1.0, "Checking the tree\nCompiling rules of 3 files\n");
+        assert!(!c.compiling());
     }
 }

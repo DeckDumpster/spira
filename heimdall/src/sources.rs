@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use file_watch::{Inotify, WatchMask};
+use file_watch::{Inotify, WatchDescriptor, WatchMask};
 use spira_store::lc_call::LcClient;
 
 use crate::serve::Cause;
@@ -31,7 +31,7 @@ pub fn watch_files(run_dir: &Path, tx: Sender<Cause>) -> Result<(), String> {
         .add(run_dir, dir_mask)
         .map_err(|e| format!("cannot watch {}: {e}", run_dir.display()))?;
     let dwarf: PathBuf = run_dir.join(DWARF_DIR);
-    let mut dwarf_wd = inotify.watches().add(&dwarf, still_mask).ok();
+    let mut dwarf_wd = watch_if_there(&mut inotify, &dwarf, still_mask);
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
@@ -51,7 +51,7 @@ pub fn watch_files(run_dir: &Path, tx: Sender<Cause>) -> Result<(), String> {
                 }
             }
             if appeared && dwarf_wd.is_none() {
-                dwarf_wd = inotify.watches().add(&dwarf, still_mask).ok();
+                dwarf_wd = watch_if_there(&mut inotify, &dwarf, still_mask);
                 moved = true;
             }
             if moved && tx.send(Cause::Files).is_err() {
@@ -60,6 +60,20 @@ pub fn watch_files(run_dir: &Path, tx: Sender<Cause>) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+/// A directory not made yet is no failure; any other is said.
+fn watch_if_there(inotify: &mut Inotify, dir: &Path, mask: WatchMask) -> Option<WatchDescriptor> {
+    match inotify.watches().add(dir, mask) {
+        Ok(wd) => Some(wd),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                let why = file_watch::explain(&e);
+                eprintln!("heimdall: cannot watch {}: {why}", dir.display());
+            }
+            None
+        }
+    }
 }
 
 /// Which cause a changed key is: the runtime's journal for the scheduler, anything else the store.

@@ -255,13 +255,18 @@ impl History {
         }
     }
 
-    /// What finished items leave in `run`.
+    /// What finished items leave under `run`: a folder each in `run/history`.
     pub fn seed_run(self, run: &Path) {
         const KINDS: [&str; 5] = ["log", "task.md", "system.md", "saga", "jsonl"];
         std::fs::create_dir_all(run).expect("make the run folder");
         for n in 0..self.finished_files() {
-            let name = format!("sp-old{}.{}", n / KINDS.len(), KINDS[n % KINDS.len()]);
-            std::fs::File::create(run.join(name)).expect("seed a finished item's file");
+            let id = format!("sp-old{}", n / KINDS.len());
+            let item = run.join("history").join(&id);
+            if n % KINDS.len() == 0 {
+                std::fs::create_dir_all(&item).expect("make a finished item's folder");
+            }
+            let name = format!("{id}.{}", KINDS[n % KINDS.len()]);
+            std::fs::File::create(item.join(name)).expect("seed a finished item's file");
         }
     }
 

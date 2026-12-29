@@ -2332,10 +2332,13 @@ fn hang_guard(
 ) -> Option<i32> {
     let dir = marker.parent().unwrap_or(Path::new("."));
     let _ = fs::create_dir_all(dir);
-    let mut watch = watch_dir(dir);
-    if watch.is_none() {
-        eprintln!("queue: no inotify for the hang guard; the limit counts from the start");
-    }
+    let mut watch = watch_dir(dir)
+        .map_err(|why| {
+            eprintln!(
+                "queue: no inotify for the hang guard: {why}; the limit counts from the start"
+            )
+        })
+        .ok();
     let mut counted = std::time::Instant::now(); // clock-safe: the guard measures real elapsed time
     let mut held = watch.is_some() && marker.exists();
     loop {
@@ -2367,15 +2370,18 @@ fn hang_guard(
     Some(137)
 }
 
-fn watch_dir(dir: &Path) -> Option<Inotify> {
-    let watch = Inotify::init().ok()?;
+fn watch_dir(dir: &Path) -> Result<Inotify, String> {
+    let watch = Inotify::init().map_err(|e| file_watch::explain(&e))?;
     let mask = WatchMask::CREATE
         | WatchMask::DELETE
         | WatchMask::MOVED_TO
         | WatchMask::MOVED_FROM
         | WatchMask::CLOSE_WRITE;
-    watch.watches().add(dir, mask).ok()?;
-    Some(watch)
+    watch
+        .watches()
+        .add(dir, mask)
+        .map_err(|e| format!("{}: {}", dir.display(), file_watch::explain(&e)))?;
+    Ok(watch)
 }
 
 fn drain(watch: &mut Inotify) {

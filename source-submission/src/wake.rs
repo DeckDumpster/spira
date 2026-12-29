@@ -174,7 +174,7 @@ pub struct Files {
 
 impl Files {
     pub fn new() -> Result<Files, String> {
-        let inotify = Inotify::init().map_err(|e| e.to_string())?;
+        let inotify = Inotify::init().map_err(|e| file_watch::explain(&e))?;
         Ok(Files {
             // SAFETY: `inotify` owns its descriptor for the life of the AsyncFd.
             fd: unsafe { AsyncFd::register_with_interest(inotify, Interest::READABLE) }

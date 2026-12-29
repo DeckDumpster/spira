@@ -21,6 +21,7 @@ use std::time::Duration;
 const USAGE: &str = "usage:
   release build <commit> [--repo R] [--target-dir T | --bin-dir D] [--clean-image-entries F]
   release verify <sha> [--no-pre-activate] [--clean-image-entries F]   (F: the entries the executor's image adds, one path a line; with it a name clash with an executable a clean worker lacks exits 83)
+  release host-settings <tree>   (one line per REQUIRED setting this host leaves unfilled for <tree>: what build and verify would refuse, exiting 75)
   release config-stage <tree>   (prints SPIRA_TOML with <tree>'s config delta applied; the layers stay in a scratch dir)
   release activate <sha> [--hotfix <reason>] [--repo R] [--landed-ref REF] [--settle SECS] [--read-limit-ms MS] [--warm-wait SECS]
   release rollback [--require-ready] [--repo R] [--settle SECS]   (--require-ready: stand only on a target that comes up and is ready, else restore the starting release and exit 1)
@@ -185,6 +186,46 @@ fn checkout_for(a: &Args, env: &config::Env) -> Option<PathBuf> {
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
         })
+}
+
+/// Before anything reads the config: `build`, and a `verify` that runs pre-activate, exit
+/// [`release::HOST_FAULT_EXIT`] on an unfilled REQUIRED setting. A tree or layers that cannot
+/// be read are left to the step itself to report.
+fn refuse_unfilled(
+    a: &Args,
+    env: &config::Env,
+    cmd: &str,
+    rest: &[String],
+) -> Result<(), (u8, String)> {
+    let spec = env
+        .get(spira_config::process::TOML_ENV)
+        .filter(|s| !s.is_empty());
+    let (Some(spec), Some(rev)) = (spec, rest.first()) else {
+        return Ok(());
+    };
+    let releases = a.flags.releases.as_deref();
+    let unfilled = match cmd {
+        "build" => {
+            let repo = checkout_for(a, env).unwrap_or_else(|| PathBuf::from("."));
+            release::config_delta::unfilled_required_for_commit(
+                &RealGit, spec, releases, &repo, rev,
+            )
+        }
+        "verify" if a.pre_activate && release::is_sha(rev) => {
+            release::config_delta::releases_for_spec(spec, releases).and_then(|r| match r {
+                Some(r) => release::config_delta::unfilled_required(spec, Some(&r), &r.join(rev)),
+                None => Ok(Vec::new()),
+            })
+        }
+        _ => return Ok(()),
+    };
+    match unfilled {
+        Ok(unfilled) if !unfilled.is_empty() => Err((
+            release::HOST_FAULT_EXIT,
+            release::unfilled_refusal(&unfilled),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// [`Config::resolve`], except that `verify` and `activate` of a release resolve against that
@@ -590,6 +631,25 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         // and `intake` needs only the unit directory — resolving the full Config would refuse
         // every one of them on a box whose releases directory cannot be found, which is exactly
         // the state an uninstall may be reached from.
+        "host-settings" => {
+            want(1)?;
+            let spec = env
+                .get(spira_config::process::TOML_ENV)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    fail("host-settings needs SPIRA_TOML naming the layers to read".into())
+                })?;
+            let unfilled = release::config_delta::unfilled_required(
+                spec,
+                a.flags.releases.as_deref(),
+                Path::new(&rest[0]),
+            )
+            .map_err(fail)?;
+            for line in unfilled {
+                println!("{line}");
+            }
+            return Ok(());
+        }
         "config-stage" => {
             want(1)?;
             let spec = env
@@ -643,6 +703,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
     if let (true, Ok(toml)) = (cmd == "install-tarball", spira_config::process::spec()) {
         env.insert(spira_config::process::TOML_ENV.into(), toml);
     }
+    refuse_unfilled(&a, &env, cmd, rest)?;
     let (cfg, staged_repo) = resolve_config(&a, &env, cmd, rest).map_err(|e| (1, e))?;
     let repo = || {
         staged_repo

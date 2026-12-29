@@ -49,6 +49,7 @@ pub struct Fake {
     pub cockpit_snapshot: RefCell<Result<(), String>>,
     pub stray: RefCell<Vec<String>>,
     pub stdout: RefCell<Vec<String>>,
+    pub watches_held: RefCell<usize>,
     pub sccache_help: RefCell<Option<String>>,
     pub sccache_show_stats: RefCell<Option<String>>,
     pub sccache_dav_addr: RefCell<Option<String>>,
@@ -115,6 +116,7 @@ impl Default for Fake {
             scheduler_status: RefCell::new(None),
             stray: RefCell::new(Vec::new()),
             stdout: RefCell::new(Vec::new()),
+            watches_held: RefCell::new(0),
             sccache_help: RefCell::new(None),
             sccache_show_stats: RefCell::new(None),
             sccache_dav_addr: RefCell::new(None),
@@ -287,6 +289,9 @@ impl World for Fake {
     }
     fn sccache_show_stats(&self) -> Option<String> {
         self.sccache_show_stats.borrow().clone()
+    }
+    fn inotify_instances_held(&self) -> usize {
+        *self.watches_held.borrow()
     }
     fn git_daemon_base_paths(&self, _port: u16) -> Vec<String> {
         self.daemon_bases.borrow().clone()
@@ -2114,6 +2119,48 @@ fn operator_channel_missing_inotify_warns_when_not_operated() {
     assert!(out
         .iter()
         .any(|l| l.level == Level::Warn && l.msg.contains("inotifywait")));
+}
+
+// ============================================================================ file watches
+
+#[cfg(target_os = "linux")]
+#[test_id(tnk63ei)]
+#[test]
+fn file_watches_warn_only_when_a_test_run_would_not_fit_in_what_is_left() {
+    let f = Fake::default();
+    let limit = 200;
+    f.contents.borrow_mut().insert(
+        system_paths::INOTIFY_MAX_USER_INSTANCES.into(),
+        format!("{limit}\n"),
+    );
+    *f.watches_held.borrow_mut() = limit - TEST_RUN_WATCHES;
+    let fits = check_file_watches(&f);
+    assert_eq!(levels(&fits), vec![Level::Ok]);
+    assert!(fits[0].msg.starts_with("112 of 200 "), "{}", fits[0].msg);
+
+    *f.watches_held.borrow_mut() += 1;
+    let short = check_file_watches(&f);
+    assert_eq!(levels(&short), vec![Level::Warn]);
+    let detail = short[0].detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("fs.inotify.max_user_instances=1024 | sudo tee"),
+        "{detail}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test_id(tk0g9do)]
+#[test]
+fn an_unreadable_watch_limit_is_said_not_counted_as_room() {
+    let f = Fake::default();
+    let out = check_file_watches(&f);
+    assert_eq!(levels(&out), vec![Level::Warn]);
+    run(&f);
+    let report = f.stdout.borrow().join("\n");
+    assert!(
+        report.contains("file watches\n  warn  cannot tell fs.inotify.max_user_instances"),
+        "{report}"
+    );
 }
 
 // ============================================================================ concierge singleton

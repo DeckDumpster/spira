@@ -233,7 +233,21 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     let steps = Arc::new(Steps::default());
     let handed: Arc<std::sync::Mutex<Option<std::os::fd::OwnedFd>>> = Default::default();
     let clock = VirtualClock::new(1_000);
+    // This installation held the lease when its lc-serve last stopped.
+    let s3 = crate::lease::tests::StandIn::start();
+    let boot = spira_provider_sdk::process::boot_id().expect("a boot id");
+    std::fs::write(run.join("installation-id"), "me\n").unwrap();
+    std::fs::write(
+        run.join("lease-holding.json"),
+        json!({ "boot": boot, "nonces": ["n"] }).to_string(),
+    )
+    .unwrap();
+    s3.plant(br#"{"installation":"me","nonce":"n","backed_up_to":0}"#);
     let edges = Edges {
+        lease: Some(crate::lease::served::Edge {
+            url: "s3://b/lease/active.json".to_string(),
+            key_file: s3.key_file(dir.path()).display().to_string(),
+        }),
         tap: (Duration::from_millis(20), Duration::from_millis(100)),
         collector: collector.addr().to_string(),
         ledger_ttl: Duration::from_secs(600),
@@ -402,6 +416,36 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
                 "no request span at the collector; posts: {}",
                 collector.posts().len()
             );
+        },
+    );
+    assert_effect(
+        "lease holder",
+        "extends the lease object at lease_url",
+        &mut || {
+            let end = Instant::now() + FAILSAFE;
+            while s3.puts() == 0 {
+                assert!(Instant::now() < end, "no extension reached S3");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        },
+    );
+    assert_effect(
+        "lease holder",
+        "writes what it would have refused to lease.log in the run directory",
+        &mut || {
+            // A lease this process does not hold yet, or any more: the change is logged.
+            crate::lease::served::note_request(&["a-change".to_string()]);
+            let log = run.join(crate::lease::served::LOG);
+            let end = Instant::now() + FAILSAFE;
+            loop {
+                let said = std::fs::read_to_string(&log).unwrap_or_default();
+                if said.contains("holding the lease") {
+                    return;
+                }
+                assert!(Instant::now() < end, "lease.log says: {said:?}");
+                crate::disk::flush();
+                std::thread::sleep(Duration::from_millis(20));
+            }
         },
     );
     assert_effect(
