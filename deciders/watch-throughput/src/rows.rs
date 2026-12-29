@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use batcher_pure::landing::{self, LandProgress};
+use lifecycle::mending::{MendingRow, MendingState};
 use watcher_pure::dependency;
 
 /// Each lifecycle row's bead mapped to the first prerequisite its `blocked_by` names.
@@ -151,6 +152,7 @@ pub fn open_rounds(batches: &[Value], runs: &BTreeMap<String, Option<u64>>) -> V
                     &recorded["tests"]["done"],
                     &recorded["unit"]["done"]
                 ],
+                recorded["build_log"],
             ]);
             let word = |v: &Value| v.as_str().map(str::to_string);
             let landing_step = word(&land["step"]).filter(|_| b["state"] == "GREEN");
@@ -171,11 +173,52 @@ pub fn open_rounds(batches: &[Value], runs: &BTreeMap<String, Option<u64>>) -> V
                 batch: batch.to_string(),
                 phase,
                 mark: mark.to_string(),
-                step: word(&land["step"]).filter(|_| land["ended"] != true),
+                steps: word(&land["step"])
+                    .filter(|_| land["ended"] != true)
+                    .into_iter()
+                    .collect(),
                 active: runs.get(batch).copied().flatten(),
+                mending_until: None,
+                slot_waiting: false,
             })
         })
         .collect()
+}
+
+/// Dates each round's repair from its live mending rows, and names it where the round stands
+/// between a red pass and the next.
+pub fn repairs(rounds: &mut [Round], batches: &[Value], mendings: &[MendingRow], now: u64) {
+    let at = i64::try_from(now).unwrap_or(i64::MAX);
+    for r in rounds {
+        let mut named = vec![];
+        for m in mendings.iter().filter(|m| m.batch_id == r.batch) {
+            let left = m
+                .live_deadline(at)
+                .and_then(|d| u64::try_from(d).ok())
+                .filter(|d| *d > now);
+            if let Some(until) = left {
+                r.mending_until = r.mending_until.max(Some(until));
+                r.steps
+                    .push(format!("mend {}/{}@{}", m.pass, m.suite, m.version));
+            }
+            let stands = match (m.state, left) {
+                (MendingState::Waiting, _) => "no mender has picked it up",
+                (_, Some(_)) => "its mender is working",
+                (_, None) => "its mender is overdue",
+            };
+            named.push(format!("{}: {stands}", m.suite));
+        }
+        let state = batches
+            .iter()
+            .find(|b| b["batch_id"].as_str() == Some(r.batch.as_str()))
+            .and_then(|b| b["state"].as_str());
+        if let Some(state @ ("ATTRIBUTING" | "REBUILDING")) = state {
+            if named.is_empty() {
+                named.push(state.to_lowercase());
+            }
+            r.phase = format!("repair of its red ({})", named.join(", "));
+        }
+    }
 }
 
 /// The prerequisites a waiting bead is blocked by that no live row says the state of.

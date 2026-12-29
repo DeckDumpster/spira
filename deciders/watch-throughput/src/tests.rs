@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use batcher_pure::landing::LandWait;
+use lifecycle::mending::MendingState;
 use crate::batcher_local::{LandAttempt, LandVerdict};
 
 const NOW: u64 = 10_000_000;
@@ -907,6 +908,7 @@ fn reads(
         (LIVE_ROWS, live),
         (PREREQUISITES, prerequisites),
         (ROUNDS, rounds),
+        (MENDINGS, vec![]),
     ]
     .into_iter()
     .map(|(fact, rows)| (fact.to_string(), serde_json::Value::Array(rows).to_string()))
@@ -1633,4 +1635,170 @@ mod halt {
         let halt = Halt { since: 100, why: "y".into() };
         assert!(halt.held_text(40).contains("(0s)"));
     }
+}
+
+/// One mending row of round `bt`'s first pass, picked up unless WAITING.
+fn mending(state: MendingState, deadline: u64, version: u64) -> MendingRow {
+    let mut row = MendingRow::failed("bt", 1, "unit-tests");
+    row.state = state;
+    if state != MendingState::Waiting {
+        row.picked_at = Some(10_053);
+        row.deadline = Some(deadline as i64);
+    }
+    row.version = version;
+    row
+}
+
+/// A look at `now_s` over a bead waiting since long before round `bt`, standing in `state` with its
+/// red pass recorded, the live mending rows `rows`, and the certify leg `leg` the batcher carries.
+fn repair_look(
+    carried: &Carry,
+    now_s: u64,
+    state: &str,
+    rows: &[MendingRow],
+    leg: Option<(&str, &str)>,
+) -> Turn {
+    let mut r = open_round("bt", state, "", false);
+    r["progress"] = serde_json::json!({"phase": "done", "step": "end"});
+    let mut reads = reads(vec![row("b1", "SUBMITTED", "r", 9_000)], vec![], vec![r]);
+    reads.insert(MENDINGS.to_string(), serde_json::to_string(rows).unwrap());
+    let carries = leg
+        .map(|(unit, head)| {
+            let carry = serde_json::json!({"repos": {"r": {"batch": "bt", "leg": unit, "leg_head": head}}});
+            ("batcher.local".to_string(), carry.to_string())
+        })
+        .into_iter()
+        .collect();
+    let facts = Facts {
+        reads,
+        carries,
+        ..Facts::default()
+    };
+    let snap = Snapshot {
+        released: BTreeMap::from([("b1".to_string(), None)]),
+        ..readable(vec![RepoLanding {
+            repo: "r".into(),
+            last_landing: 9_000,
+            ..Default::default()
+        }])
+    };
+    let body = serde_json::to_string(&snap).unwrap();
+    call(
+        answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
+        &facts,
+        carried,
+        now_s * 1000,
+        &cfg(),
+    )
+}
+
+#[test_id(tq3m7pd)]
+#[test]
+fn a_red_being_repaired_and_the_certify_leg_after_it_are_not_a_stall() {
+    use MendingState::{Mending, Waiting as Unpicked};
+    // The red is at 10_000; the mender picks it up, commits, and its mend is taken at 10_575;
+    // the certify leg of the next pass starts at 10_581.
+    let looks: [(u64, Vec<MendingRow>, Option<(&str, &str)>); 6] = [
+        (10_000, vec![mending(Unpicked, 0, 1)], None),
+        (10_060, vec![mending(Mending, 10_353, 2)], None),
+        (10_180, vec![mending(Mending, 10_700, 3)], None),
+        (10_600, vec![mending(Mending, 10_700, 3)], None),
+        (10_640, vec![], None),
+        (10_651, vec![], Some(("r.bt.certify1", "mended"))),
+    ];
+    let mut carry = Carry::default();
+    for (now, rows, leg) in looks {
+        let t = repair_look(&carry, now, "ATTRIBUTING", &rows, leg);
+        assert!(named(&t, FILE).is_empty(), "{now}: {:?}", t.acts);
+        carry = t.carry;
+    }
+}
+
+#[test_id(th8v2kc)]
+#[test]
+fn the_start_of_the_next_certify_leg_is_progress_at_once_and_only_once() {
+    let first = repair_look(&Carry::default(), 10_000, "ATTRIBUTING", &[], None);
+    let leg = Some(("r.bt.certify1", "mended"));
+    let started = repair_look(&first.carry, 10_700, "ATTRIBUTING", &[], leg);
+    assert!(named(&started, FILE).is_empty(), "{:?}", started.acts);
+    let still = repair_look(&started.carry, 11_300, "ATTRIBUTING", &[], leg);
+    assert_eq!(named(&still, FILE).len(), 1, "a leg already seen is no progress");
+}
+
+#[test_id(tz5n9wr)]
+#[test]
+fn a_red_nobody_picks_up_or_whose_mender_is_overdue_pages_naming_the_repair() {
+    use MendingState::{Mending, Waiting as Unpicked};
+    let paged = |rows: Vec<MendingRow>, later: Vec<MendingRow>, at: u64| {
+        let first = repair_look(&Carry::default(), 10_000, "ATTRIBUTING", &rows, None);
+        let stuck = repair_look(&first.carry, at, "ATTRIBUTING", &later, None);
+        filing(&stuck).title
+    };
+    let waiting = vec![mending(Unpicked, 0, 1)];
+    let title = paged(waiting.clone(), waiting, 10_600);
+    assert!(title.contains("repair of its red (unit-tests: no mender has picked it up)"), "{title}");
+    let held = vec![mending(Mending, 10_300, 2)];
+    let title = paged(held.clone(), held.clone(), 10_600);
+    assert!(title.contains("repair of its red (unit-tests: its mender is overdue)"), "{title}");
+    let title = paged(held, vec![], 10_600);
+    assert!(title.contains("repair of its red (attributing)"), "expiry is no progress: {title}");
+}
+
+#[test_id(tm6c4xb)]
+#[test]
+fn a_look_is_armed_for_the_moment_a_mender_runs_out() {
+    let held = [mending(MendingState::Mending, 10_300, 2)];
+    let t = repair_look(&Carry::default(), 10_000, "ATTRIBUTING", &held, None);
+    assert_eq!(t.wake, Some(10_300 * 1000));
+}
+
+#[test_id(tw9j3fs)]
+#[test]
+fn a_round_waiting_for_the_host_slot_progresses_with_the_round_that_holds_it() {
+    let look = |carried: &Carry, now: u64, holder_done: u64| {
+        let waiting = open_round("bt", "CI_RUNNING", "build", false);
+        let mut holder = open_round("held", "CI_RUNNING", "suites", false);
+        holder["repo"] = "q".into();
+        holder["progress"] = pass("suites", "suites", holder_done, now);
+        let facts = Facts {
+            reads: reads(vec![row("b1", "SUBMITTED", "r", 9_000)], vec![], vec![waiting, holder]),
+            ..Facts::default()
+        };
+        let snap = Snapshot {
+            released: BTreeMap::from([("b1".to_string(), None)]),
+            slot_waiting: ["bt".to_string()].into(),
+            ..readable(vec![RepoLanding {
+                repo: "r".into(),
+                last_landing: 9_000,
+                ..Default::default()
+            }])
+        };
+        let body = serde_json::to_string(&snap).unwrap();
+        call(
+            answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
+            &facts,
+            carried,
+            now * 1000,
+            &cfg(),
+        )
+    };
+    let first = look(&Carry::default(), 10_000, 1);
+    let moving = look(&first.carry, 10_700, 2);
+    assert!(named(&moving, FILE).is_empty(), "{:?}", moving.acts);
+    let holder_stuck = look(&moving.carry, 11_300, 2);
+    assert!(filing(&holder_stuck).title.contains("waiting for the host round slot"));
+}
+
+#[test_id(tk2p8gy)]
+#[test]
+fn a_build_whose_logs_grow_is_progressing_and_one_whose_logs_stop_is_not() {
+    let rounds = || vec![open_round("bt", "CI_RUNNING", "build", false)];
+    let build = |bytes: u64| {
+        Some(serde_json::json!({"phase": "unit-build", "step": "unit-build", "build_log": bytes}))
+    };
+    let first = replay(&Carry::default(), 10_000, 9_400, rounds(), build(10));
+    let grown = replay(&first.carry, 10_600, 9_400, rounds(), build(20));
+    assert!(named(&grown, FILE).is_empty(), "{:?}", grown.acts);
+    let stopped = replay(&grown.carry, 11_200, 9_400, rounds(), build(20));
+    assert_eq!(named(&stopped, FILE).len(), 1);
 }

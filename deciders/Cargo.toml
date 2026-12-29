@@ -33,6 +33,7 @@ cut-limits = { path = "../cut-limits" }
 decider = { path = "../decider" }
 drafts = { path = "../drafts" }
 incident-pure = { path = "../incident-pure" }
+lifecycle = { path = "../lifecycle" }
 nonwork-pure = { path = "../nonwork-pure" }
 round-codes = { path = "../round-codes" }
 serde = { version = "1", features = ["derive"] }
@@ -44,7 +45,6 @@ unit-model = { path = "../unit-model" }
 watcher-pure = { path = "../watcher-pure" }
 
 [dev-dependencies]
-lifecycle = { path = "../lifecycle" }
 runtime = { path = "../runtime" }
 runtime-host = { path = "../runtime-host" }
 runtime-watchers = { path = "../runtime-watchers" }

@@ -48,6 +48,22 @@ fn read_within<D: Send + 'static>(
     out
 }
 
+/// The batches whose pass waits for the host round slot: its results say so, and the process
+/// that wrote it lives.
+fn slot_waiting(run: &Path) -> BTreeSet<String> {
+    fs::read_dir(run.join("rounds"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let batch = name.strip_suffix(".results")?;
+            let pid = fs::read_to_string(e.path().join(round_vm::host::SLOT_WAIT_FILE)).ok()?;
+            spira_config::proc_table::exists_named(pid.trim()).then(|| batch.to_string())
+        })
+        .collect()
+}
+
 /// A store maintenance as the throughput decider reads it, with whether its owner lives.
 pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -> wtp::Maintenance {
     wtp::Maintenance {
@@ -256,6 +272,7 @@ impl Alerted {
             reserved: scoped_stop::reserved_ids(&self.run_dir),
             stopped: landing_stopped(&self.run_dir),
             runs: self.forge_activity(&p.runs),
+            slot_waiting: slot_waiting(&self.run_dir),
             landings,
             records,
             halt,

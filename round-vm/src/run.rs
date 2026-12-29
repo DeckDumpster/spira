@@ -1379,6 +1379,12 @@ fi
 unit_build_mark="$HOME/round-work/.runtime/spira/batch-results/unit-build"
 mkdir -p "$(dirname "$unit_build_mark")"
 echo building > "$unit_build_mark"
+# A compile says nothing until it ends; its logs growing is what shows it is alive.
+( while kill -0 $$ 2>/dev/null; do
+    cat ~/round-unit-build.log ~/round-wrapper-build.log ~/round-bins-build.log 2>/dev/null | wc -c > "${unit_build_mark}-log-bytes"
+    sleep 10
+done ) >/dev/null 2>&1 &
+unit_build_beat=$!
 drop_unit_binaries_without_dep_info
 t_ut=$(date +%s)
 : > ~/round-unit-build.mark
@@ -1397,6 +1403,7 @@ if ! unit_bins > ~/round-bins-build.log 2>&1; then
     tail -60 ~/round-bins-build.log >&2
     exit 4
 fi
+kill "${unit_build_beat:-}" 2>/dev/null || true
 echo built > "$unit_build_mark"
 unit_build_secs=$(( $(date +%s) - t_ut ))
 unit_total=$(grep -c '^ *Executable ' ~/round-unit-build.log)
