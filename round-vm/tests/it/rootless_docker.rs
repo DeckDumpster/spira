@@ -435,7 +435,7 @@ fn the_target_runner_runs_a_cargo_run_artifact_and_refuses_a_harness_of_either_l
     let run = |at: &str| {
         let bin = profile.join(at);
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink("/bin/sh", &bin).unwrap();
+        std::os::unix::fs::symlink(system_paths::BIN_SH, &bin).unwrap();
         Command::new("bash")
             .arg(&runner)
             .arg(&bin)
