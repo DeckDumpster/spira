@@ -75,6 +75,8 @@ pub struct Config {
     /// The operator's resolved testenv limits as `key = value` lines for the VM's `round-config.toml`.
     pub testenv_limits: String,
     pub pids_limit: u64,
+    /// `SPIRA_SCCACHE_DAV_ADDR` as configured; empty tells a round of no shared cache.
+    pub sccache_addr: String,
     /// The fixture network profile every pass's testenv and bubblewrap probe run under.
     pub testenv_network: Network,
     /// The fixture security arguments every pass's testenv, its sandbox probe included, runs under.
@@ -133,6 +135,8 @@ pub(crate) struct Fields {
     pub cap_secs: u64,
     pub testenv_limits: String,
     pub pids_limit: u64,
+    /// `SPIRA_SCCACHE_DAV_ADDR` as configured; empty tells a round of no shared cache.
+    pub sccache_addr: String,
     pub testenv_network: Network,
     pub testenv_security: FixtureSecurity,
     pub tailscale: bool,
@@ -347,6 +351,7 @@ impl Config {
             cap_secs: must_cfg_parse("SPIRA_ROUND_CERTIFY_WALL_SECS")?,
             testenv_limits: testenv_limits()?,
             pids_limit: must_cfg_parse("SPIRA_TESTENV_PIDS_LIMIT")?,
+            sccache_addr: must_cfg(spira_config::build::STORE_ADDR_ENV)?,
             testenv_network: Network::declared().map_err(|e| format!("round-vm: {e}"))?,
             testenv_security: FixtureSecurity::declared().map_err(|e| format!("round-vm: {e}"))?,
             tailscale: spira_config::funnel::tailscale_on(&must_cfg("SPIRA_TAILSCALE")?)
@@ -399,6 +404,7 @@ impl Config {
             cap_secs: f.cap_secs,
             testenv_limits: f.testenv_limits,
             pids_limit: f.pids_limit,
+            sccache_addr: f.sccache_addr,
             testenv_network: f.testenv_network,
             testenv_security: f.testenv_security,
             tailscale: f.tailscale,
@@ -563,6 +569,7 @@ mod tests {
             cap_secs: 900,
             testenv_limits: "testenv_suite_cap = 600\n".into(),
             pids_limit: 4096,
+            sccache_addr: String::new(),
             testenv_network: Network::Default,
             testenv_security: FixtureSecurity::Builtin,
             tailscale: true,

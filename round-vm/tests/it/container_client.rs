@@ -35,7 +35,7 @@ image) [ -e "$st/no-image" ] && { echo "Error response from daemon: No such imag
        echo sha256:imageid ;;
 rm) shift; for a in "$@"; do case "$a" in -*) ;; *) rm -f "$st/containers/$a" ;; esac; done ;;
 run) shift
-     while [ $# -gt 0 ]; do case "$1" in --cidfile) cidfile="$2"; shift 2 ;; --rm) shift ;; --pids-limit|-v|-w|-e) shift 2 ;; -*) shift ;; *) break ;; esac; done
+     while [ $# -gt 0 ]; do case "$1" in --cidfile) cidfile="$2"; shift 2 ;; --rm) shift ;; -e) export "$2"; shift 2 ;; --pids-limit|-v|-w) shift 2 ;; -*) shift ;; *) break ;; esac; done
      cid="ctr$$"; echo "$cid" > "$cidfile"; : > "$st/containers/$cid"
      for last; do :; done
      trap 'kill $child 2>/dev/null; exit 143' TERM
@@ -82,7 +82,7 @@ fn client_shell(dir: &Path, home: &Path, script: &str) -> (i32, String) {
 fn entry_segment(entry: &str, cap: u64) -> String {
     let from = FOREIGN_SCRIPT.find("\nphase entry\n").unwrap();
     format!(
-        "phase() {{ :; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"; cd \"$HOME\"\nset -- 1 2 3 4 5 6 7 8 {cap}\nimage=sha256:imageid workdir=/work pids_limit=64 on_host=- entry={} cache=() deny=()\nctr_init\n{}",
+        "phase() {{ :; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"; cd \"$HOME\"\nset -- 1 2 3 4 5 6 7 8 {cap}\nimage=sha256:imageid workdir=/work pids_limit=64 on_host=- entry={} cache=() deny=()\n: \"${{sccache_endpoint=}}\" \"${{check_sccache_endpoint=}}\"\nctr_init\n{}",
         shell_quote(entry),
         &FOREIGN_SCRIPT[from..]
     )
@@ -126,6 +126,26 @@ fn a_host_pass_on_docker_runs_a_ci_entry_to_a_pass_and_to_a_red_and_calls_no_pod
                 .all(|e| e == ENDPOINT),
             "every call goes to the declared endpoint"
         );
+    }
+}
+
+#[test_id(tua30t3)]
+#[test]
+fn a_ci_entry_sees_the_shared_cache_address_it_was_sent_and_none_when_sent_none() {
+    // The image `-` is an entry run outside any container.
+    for image in ["sha256:imageid", "-"] {
+        for (sent, want) in [("http://cache:9431", "http://cache:9431"), ("", "absent")] {
+            let (state, home) = pass_home("ci-sccache");
+            let entry = "echo \"seen=${SHARED_SCCACHE_ENDPOINT-absent}\"";
+            let segment = entry_segment(entry, 30).replace(
+                "image=sha256:imageid ",
+                &format!("image={image} sccache_endpoint={sent} "),
+            );
+            let script = format!("mkdir -p \"$HOME/round-work\"\n{segment}");
+            let (code, out) = client_shell(state.path(), home.path(), &script);
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains(&format!("seen={want}\n")), "{image}: {out}");
+        }
     }
 }
 

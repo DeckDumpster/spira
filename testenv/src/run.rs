@@ -688,6 +688,7 @@ fn run_foreign(
             return Finish::fault(2, "no-jobs", 0);
         }
     };
+    let sccache = spira_config::build::container_endpoint(&s.sccache_addr);
     let runner = foreign::TierRun {
         cache: &cache,
         rt: deps.rt,
@@ -708,6 +709,7 @@ fn run_foreign(
         cores: jobs,
         concurrent: if share.is_some() { 1 } else { tiers.len() },
         pids_limit: s.pids_limit,
+        sccache_endpoint: sccache.as_deref(),
         deny_list: deny.as_ref().map(|(path, _)| path.as_path()),
         session: owner.as_ref().map(|o| (s.run.as_path(), o)),
     };

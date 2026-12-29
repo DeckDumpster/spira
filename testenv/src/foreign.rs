@@ -963,6 +963,8 @@ pub struct TierRun<'a> {
     pub cores: usize,
     pub concurrent: usize,
     pub pids_limit: u64,
+    /// The shared compile cache as a tier's container reaches it.
+    pub sccache_endpoint: Option<&'a str>,
     /// The host file of the deny list the run was handed.
     pub deny_list: Option<&'a Path>,
     /// The builder session the containers are started for, and the run directory that records them.
@@ -1075,6 +1077,14 @@ impl TierRun<'_> {
             .as_ref()
             .map(|_| self.cache.mounts())
             .unwrap_or_default();
+        // A tier with `needs` is told by the round that runs it.
+        use spira_config::build::ENDPOINT_ENV;
+        if let Some(url) = self
+            .sccache_endpoint
+            .filter(|_| !tier.env.contains_key(ENDPOINT_ENV))
+        {
+            env.push((ENDPOINT_ENV.into(), url.into()));
+        }
         let (mut ro_mounts, fixture_env) = fixture_mounts(tier);
         env.extend(fixture_env);
         if let Some(list) = self.deny_list.filter(|_| attached.is_some()) {
@@ -1609,6 +1619,7 @@ mod tests {
             cores: 4,
             concurrent: 1,
             pids_limit: 12345,
+            sccache_endpoint: None,
             deny_list: None,
             session: None,
             isolated: None,
@@ -1736,6 +1747,7 @@ mod tests {
             cores: 4,
             concurrent: 1,
             pids_limit: 1,
+            sccache_endpoint: None,
             deny_list: None,
             session: None,
             isolated: None,

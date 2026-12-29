@@ -64,6 +64,35 @@ pub enum Wrapper {
 /// default — absent means the unit is not installed and no build points at a shared store.
 pub const STORE_ADDR_ENV: &str = "SPIRA_SCCACHE_DAV_ADDR";
 
+/// The variable a project's tiers and CI entry are told the shared cache's URL by.
+pub const ENDPOINT_ENV: &str = "SHARED_SCCACHE_ENDPOINT";
+
+/// `addr` ([`STORE_ADDR_ENV`]) as a container on this host reaches the store: by name, never by
+/// the host's LAN address, which rootless networking copies into the container itself.
+pub fn container_endpoint(addr: &str) -> Option<String> {
+    let addr = addr.trim();
+    if addr.is_empty() {
+        return None;
+    }
+    let authority = addr.split_once("://").map_or(addr, |(_, rest)| rest);
+    let authority = authority.split('/').next().unwrap_or_default();
+    match authority
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+    {
+        Some(port) => Some(format!("http://host.containers.internal:{port}")),
+        None => {
+            eprintln!("spira_config::build: {STORE_ADDR_ENV}={addr}: no port — containers are not told of the shared store");
+            None
+        }
+    }
+}
+
+/// `addr` as anywhere but a container on this host reaches the store; `auto` is resolved here.
+pub fn lan_endpoint(addr: &str) -> Option<String> {
+    Store::from_values(|_| Some(addr.to_string())).map(|s| s.endpoint)
+}
+
 /// The configured store address, resolved in-process from this binary's own environment and
 /// the `spira.toml` [`crate::discover`] finds. `None` on an unset `SPIRA_HOME`, a resolution
 /// error, or an unconfigured store.
@@ -495,6 +524,21 @@ codegen-units = 4
 [profile.test]
 codegen-units = 4
 "#;
+
+    #[test_id(t2pvh9d)]
+    #[test]
+    fn a_container_here_reaches_the_store_by_name_and_everywhere_else_by_address() {
+        let named = Some("http://host.containers.internal:9431".to_string());
+        for addr in ["auto:9431", "192.0.2.5:9431", "http://192.0.2.5:9431/"] {
+            assert_eq!(container_endpoint(addr), named, "{addr}");
+        }
+        assert_eq!(
+            lan_endpoint("192.0.2.5:9431").as_deref(),
+            Some("http://192.0.2.5:9431")
+        );
+        assert_eq!((container_endpoint(""), lan_endpoint("")), (None, None));
+        assert_eq!(container_endpoint("192.0.2.5"), None);
+    }
 
     #[test_id(tks7ex8)]
     #[test]

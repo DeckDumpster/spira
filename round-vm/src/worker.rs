@@ -225,6 +225,8 @@ fn batch_job(spec: BatchSpec, site: Site) -> Result<BatchJob, String> {
         round_batch: spec.round_batch,
         members: spec.members,
         upgrade_members: spec.upgrade_members,
+        sccache_endpoint: spec.sccache_endpoint,
+        check_sccache_endpoint: spec.check_sccache_endpoint,
         container: site.container,
         cancel: Default::default(),
     })
@@ -448,6 +450,8 @@ mod tests {
             round_batch: String::new(),
             members: vec!["m".into()],
             upgrade_members: Vec::new(),
+            sccache_endpoint: String::new(),
+            check_sccache_endpoint: String::new(),
             resume_pass: None,
             contract: String::new(),
         };
@@ -503,6 +507,8 @@ mod tests {
             round_batch: String::new(),
             members: vec![],
             upgrade_members: Vec::new(),
+            sccache_endpoint: String::new(),
+            check_sccache_endpoint: String::new(),
             resume_pass: pass.map(str::to_string),
             contract: String::new(),
         }

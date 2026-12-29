@@ -387,6 +387,14 @@ holds that cache's exclusive lock for the whole entry. It waits for running gate
 holding the cache's intent lock while it waits so that it goes ahead of gates that arrive later; if the
 gates never let go the entry is not run and the pass is recorded incomplete.
 
+A foreign repository's entry, and each check of a check policy, is told the shared compile cache's URL as
+`SHARED_SCCACHE_ENDPOINT` when `SPIRA_SCCACHE_DAV_ADDR` is set, on a VM, an executor or this host:
+`http://host.containers.internal:<port>` in a container on this host, and the Spira host's LAN address
+everywhere else (`auto` is resolved on the Spira host), with no fallback between the two. With the setting
+empty the variable is absent. A check's own `env` wins, and an `isolation = "offline"` check still has no
+network. Docker does not define `host.containers.internal` by itself, so a host round on Docker may hand its
+container a name that does not resolve.
+
 ### The pool
 
 The hypervisor holds one round machine at a time. `machine.rs` models each as a state machine, and every

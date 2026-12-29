@@ -402,6 +402,12 @@ file, appended there for the process that started the run. These runs are not ve
 a per-repository warm build cache under a lock; a tier that finds it held waits, bounded by the cap, and
 ends `reason=cache-wait` naming the holder.
 
+**The shared compile cache.** When `SPIRA_SCCACHE_DAV_ADDR` is set, every tier's environment carries the
+cache's URL as `SHARED_SCCACHE_ENDPOINT`: `http://host.containers.internal:<port>` in a tier's container, and
+the host's LAN address for a tier with `needs`, which runs outside one. With the setting empty the variable
+is absent. A tier's own `env` wins. Docker does not define `host.containers.internal` by itself, so on
+`SPIRA_CONTAINER_BACKEND=docker` the name may not resolve in a tier's container.
+
 **The container backend.** `SPIRA_CONTAINER_BACKEND` (`podman` or `docker`) selects what runs
 a tier; with `docker`, `SPIRA_DOCKER_HOST` is the rootless daemon's `unix://` endpoint, and `DOCKER_HOST`,
 `DOCKER_CONTEXT` and the client's own configuration never choose it. An unknown backend, or `docker` without an
