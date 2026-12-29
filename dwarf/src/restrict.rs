@@ -406,6 +406,129 @@ impl UsageReaders for SpawnReaders {
     }
 }
 
+/// The sources of `entries`' usage, starting the reader of each that owes a reading.
+fn read_usage(
+    entries: &[SignInEntry],
+    spec: &str,
+    run: &std::path::Path,
+    now: i64,
+    readers: &dyn UsageReaders,
+) -> BTreeMap<String, spira_config::tool_usage::Source> {
+    let usage = usage_sources(entries, spec);
+    for e in entries {
+        let owed = usage
+            .get(&spira_config::tool_usage::key(e))
+            .is_some_and(|src| {
+                spira_config::tool_usage::owed(run, src, now)
+                    && spira_config::tool_usage::claim_reader(run, src, now)
+            });
+        if owed {
+            readers.start(e);
+        }
+    }
+    usage
+}
+
+/// The pick as `entries` stand, each with `more` sessions on top of those running on it.
+#[allow(clippy::too_many_arguments)]
+fn pick_among(
+    rune: &str,
+    entries: &[SignInEntry],
+    usage: &BTreeMap<String, spira_config::tool_usage::Source>,
+    run: &std::path::Path,
+    default_pause: &std::path::Path,
+    now: i64,
+    params: &crate::account_pick::Params,
+    more: &[usize],
+) -> crate::account_pick::Pick {
+    let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
+    let open = |d: &std::path::Path| {
+        entries
+            .iter()
+            .filter(|e| e.path == d)
+            .all(|e| sign_in_open(rune, e, default_pause, now))
+    };
+    let by_path = |d: &std::path::Path| entries.iter().find(|e| e.path == d).cloned();
+    crate::account_pick::pick_with(
+        &paths,
+        &crate::account_pick::Basis {
+            reading: &|d| match by_path(d) {
+                Some(e) if usage.contains_key(&spira_config::tool_usage::key(&e)) => {
+                    spira_config::tool_usage::read(run, &spira_config::tool_usage::key(&e))
+                        .filter(|t| t.failed.is_none())
+                        .map(|t| t.reading)
+                }
+                _ => spira_config::claude_usage::read(run, d),
+            },
+            open: &open,
+            lasting: &|_| true,
+            first_by_session: &|d| by_path(d).is_some_and(|e| e.is_claude()),
+            why_unknown: &|d| match by_path(d) {
+                Some(e) if !usage.contains_key(&spira_config::tool_usage::key(&e)) => {
+                    "no usage_command configured"
+                }
+                _ => "no usage reading: the call failed, was unreadable, or has not answered yet",
+            },
+            running: &|d| {
+                by_path(d).map_or(0, |e| crate::builder_load::running(run, &e.to_string()))
+                    + paths
+                        .iter()
+                        .position(|p| p == d)
+                        .and_then(|i| more.get(i))
+                        .map_or(0, |n| *n)
+            },
+            costs: &|d| {
+                by_path(d).map_or_else(Default::default, |e| {
+                    crate::builder_load::costs(run, &e.to_string())
+                })
+            },
+            params: *params,
+        },
+        now,
+    )
+}
+
+/// How many further sessions `entries` can carry, by the rule a starting session asks; `None` when
+/// no session is refused for room, as with fewer than two sign-ins.
+#[allow(clippy::too_many_arguments)]
+pub fn sessions_room(
+    rune: &str,
+    spec: &str,
+    entries: &[SignInEntry],
+    run: &std::path::Path,
+    default_pause: &std::path::Path,
+    now: i64,
+    readers: &dyn UsageReaders,
+    params: &crate::account_pick::Params,
+) -> Option<u32> {
+    // More than any pool asks for.
+    const ENOUGH: u32 = 1000;
+    if entries.len() < 2 {
+        return None;
+    }
+    let usage = read_usage(entries, spec, run, now, readers);
+    let mut more = vec![0; entries.len()];
+    let mut room = 0;
+    while room < ENOUGH {
+        let picked = pick_among(
+            rune,
+            entries,
+            &usage,
+            run,
+            default_pause,
+            now,
+            params,
+            &more,
+        );
+        let Some(i) = picked.index else {
+            break;
+        };
+        more[i] += 1;
+        room += 1;
+    }
+    Some(room)
+}
+
 /// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
 /// sign-in); [`crate::account_pick::pick_with`] takes the open one whose capacity is worth most;
 /// with none able to carry a session it is an
@@ -432,58 +555,8 @@ pub fn sign_in_checked(
     if entries.is_empty() {
         return Ok(None);
     }
-    let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
-    let open = |d: &std::path::Path| {
-        entries
-            .iter()
-            .filter(|e| e.path == d)
-            .all(|e| sign_in_open(rune, e, default_pause, now))
-    };
-    let usage = usage_sources(entries, spec);
-    for e in entries {
-        let owed = usage
-            .get(&spira_config::tool_usage::key(e))
-            .is_some_and(|src| {
-                spira_config::tool_usage::owed(run, src, now)
-                    && spira_config::tool_usage::claim_reader(run, src, now)
-            });
-        if owed {
-            readers.start(e);
-        }
-    }
-    let by_path = |d: &std::path::Path| entries.iter().find(|e| e.path == d).cloned();
-    let picked = crate::account_pick::pick_with(
-        &paths,
-        &crate::account_pick::Basis {
-            reading: &|d| match by_path(d) {
-                Some(e) if usage.contains_key(&spira_config::tool_usage::key(&e)) => {
-                    spira_config::tool_usage::read(run, &spira_config::tool_usage::key(&e))
-                        .filter(|t| t.failed.is_none())
-                        .map(|t| t.reading)
-                }
-                _ => spira_config::claude_usage::read(run, d),
-            },
-            open: &open,
-            lasting: &|_| true,
-            first_by_session: &|d| by_path(d).is_some_and(|e| e.is_claude()),
-            why_unknown: &|d| match by_path(d) {
-                Some(e) if !usage.contains_key(&spira_config::tool_usage::key(&e)) => {
-                    "no usage_command configured"
-                }
-                _ => "no usage reading: the call failed, was unreadable, or has not answered yet",
-            },
-            running: &|d| {
-                by_path(d).map_or(0, |e| crate::builder_load::running(run, &e.to_string()))
-            },
-            costs: &|d| {
-                by_path(d).map_or_else(Default::default, |e| {
-                    crate::builder_load::costs(run, &e.to_string())
-                })
-            },
-            params: *params,
-        },
-        now,
-    );
+    let usage = read_usage(entries, spec, run, now, readers);
+    let picked = pick_among(rune, entries, &usage, run, default_pause, now, params, &[]);
     let no_room = || {
         let labels: Vec<std::path::PathBuf> =
             entries.iter().map(|e| e.to_string().into()).collect();

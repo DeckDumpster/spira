@@ -396,6 +396,11 @@ fn gather(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String
         .into_iter()
         .chain(gathered.snap.marker_ends_ms.iter().copied())
         .chain(lease_ends_ms)
+        // No watch covers every reading the sign-ins' room is judged on.
+        .chain(
+            (!gathered.snap.sign_in_room.is_empty())
+                .then(|| gathered.snap_ms + deciders::sentinel_call::CADENCE_MS),
+        )
         .min()
         .unwrap_or(u64::MAX);
     // An unread exclusion is asked again; a dwarf whose end nothing would report is read again.
@@ -674,6 +679,7 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
     );
     snap.marker_ends_ms = marker_ends_ms(&run, snap_ms);
     snap.start_refusals = standing_refusals(&run);
+    snap.sign_in_room = sign_in_room(&run, &roster, now_s)?;
     snap.throttle = plan::ck7_throttled(
         run.join("queue-throttled").is_file(),
         pinned
@@ -688,6 +694,54 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
         snap_ms,
         local,
     })
+}
+
+/// The further sessions each rune's sign-ins can carry, asked of the rule its dwarf would ask, so
+/// none is started to be refused. A rune that runs on a registered executor is not refused there.
+fn sign_in_room(
+    run: &Path,
+    roster: &[String],
+    now_s: i64,
+) -> Result<BTreeMap<String, u32>, String> {
+    let Ok(spec) = spira_config::process::spec() else {
+        return Ok(BTreeMap::new());
+    };
+    let Ok(doc) = spira_config::load(Path::new(&spec)) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut room = BTreeMap::new();
+    for rune in roster {
+        let entries = doc
+            .persona
+            .get(rune)
+            .map(|p| p.sign_in_entries())
+            .unwrap_or_default();
+        if entries.len() < 2 || spira_config::launch::runs_on_registered(&doc, rune) {
+            continue;
+        }
+        let params = dwarf::account_pick::Params::read(&spira_config::process::cfg)?;
+        // Only a tool's usage takes a reader, which is the release's own dwarf.
+        let readers: Box<dyn dwarf::restrict::UsageReaders> =
+            if entries.iter().all(spira_config::SignInEntry::is_claude) {
+                Box::new(dwarf::restrict::NoReaders)
+            } else {
+                Box::new(dwarf::restrict::SpawnReaders {
+                    exe: spira_config::release_env::tool("dwarf")?.into(),
+                })
+            };
+        let n = dwarf::restrict::sessions_room(
+            rune,
+            &spec,
+            &entries,
+            run,
+            &run.join("capacity-pause"),
+            now_s,
+            readers.as_ref(),
+            &params,
+        );
+        room.extend(n.map(|n| (rune.clone(), n)));
+    }
+    Ok(room)
 }
 
 /// The refusals to start whose input has not changed since a dwarf recorded them; the rest are
