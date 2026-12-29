@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_lease_lacking{why="drill"}', value = 1, age = 40 },
+]
