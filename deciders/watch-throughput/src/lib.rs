@@ -14,8 +14,10 @@
 //! (an idle prerequisite, or none) files as any stall, naming the oldest bead's prerequisite.
 //!
 //! An open round that has progressed within the stall bound holds the page back: its store row,
-//! the phase, step or test counts its pass records there, a land step it has not been in, or (a
-//! forge batch) its CI run's last activity.
+//! the phase, step, test counts or build log its pass records there, a land step or certify leg it
+//! has not been in, a mender picking up, committing or checking its red, or (a forge batch) its CI
+//! run's last activity. A round whose mender is inside its deadline is never stalled, and one
+//! waiting for the host round slot progresses with the rounds that are not.
 //! A round quiet that long pages and names where it stands. A repo that cuts no rounds (pr, push)
 //! has nothing to hold it. A reserved bead, and a repo whose `rounds` or `land` lane is stopped,
 //! are not waiting.
@@ -71,6 +73,7 @@ use watcher_pure::iso8601::stamp;
 pub use watcher_pure::dependency;
 
 use batcher_pure::landing::LandProgress;
+use lifecycle::mending::MendingRow;
 
 use crate::batcher_local::{LandAttempt, LandVerdict};
 
@@ -306,6 +309,12 @@ pub struct Snapshot {
     /// Forge batch → its CI run's last activity, for each batch the observe was asked for.
     #[serde(default)]
     pub runs: BTreeMap<String, Option<u64>>,
+    /// The store's live mending rows.
+    #[serde(default)]
+    pub mendings: Vec<MendingRow>,
+    /// The batches whose pass is waiting for the host round slot.
+    #[serde(default)]
+    pub slot_waiting: BTreeSet<String>,
     /// The open rounds, from the declared reads.
     #[serde(default)]
     pub rounds: Vec<Round>,
@@ -320,9 +329,15 @@ pub struct Round {
     pub phase: String,
     /// Differs from the last look's when the round has progressed.
     pub mark: String,
-    /// The land step it is in; one it has not been in before is progress, a retried one is not.
+    /// The land step, certify leg and repair steps it is at; one it has not been at before is
+    /// progress, a retried one is not.
     #[serde(default)]
-    pub step: Option<String>,
+    pub steps: Vec<String>,
+    /// The latest deadline of the menders working on it that have not passed theirs.
+    #[serde(default)]
+    pub mending_until: Option<u64>,
+    #[serde(default)]
+    pub slot_waiting: bool,
     /// Epoch seconds of activity the round's source dates itself.
     #[serde(default)]
     pub active: Option<u64>,
@@ -343,6 +358,8 @@ pub struct Seen {
     pub at: u64,
     #[serde(default)]
     pub steps: BTreeSet<String>,
+    #[serde(default)]
+    pub mending_until: Option<u64>,
 }
 
 /// A forge batch whose CI run the observe is to read.
@@ -482,6 +499,7 @@ pub fn due(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<
     }));
     at.extend(snap.oldest_round.map(|t| t + 24 * 3600 + 1));
     at.extend(carry.rounds.values().map(|s| s.at + cfg.stall_s));
+    at.extend(carry.rounds.values().filter_map(|s| s.mending_until));
     at.into_iter()
         .map(|t| t * 1000)
         .filter(|t| *t > now_ms)
@@ -510,16 +528,41 @@ fn follow_rounds(next: &mut Carry, carry: &Carry, snap: &Snapshot, now: u64) {
     for r in &snap.rounds {
         let was = carry.rounds.get(&r.batch);
         let mut steps = was.map(|s| s.steps.clone()).unwrap_or_default();
-        let new_step = r.step.as_ref().is_some_and(|s| steps.insert(s.clone()));
+        let mut new_step = false;
+        for s in &r.steps {
+            new_step |= steps.insert(s.clone());
+        }
+        // A repair that ended before its deadline is progress; one that ran out is not.
+        let repaired = r.mending_until.is_none()
+            && was.is_some_and(|s| s.mending_until.is_some_and(|d| now < d));
         let at = match was {
-            Some(s) if s.mark == r.mark && !new_step => s.at,
+            Some(s) if s.mark == r.mark && !new_step && !repaired => s.at,
             Some(_) => now,
             None => next.progressed.get(&r.repo).map_or(now, |p| p.at),
         };
         let at = at.max(r.active.unwrap_or(0).min(now));
         let mark = r.mark.clone();
-        next.rounds
-            .insert(r.batch.clone(), Seen { mark, at, steps });
+        let mending_until = r.mending_until;
+        next.rounds.insert(
+            r.batch.clone(),
+            Seen {
+                mark,
+                at,
+                steps,
+                mending_until,
+            },
+        );
+    }
+    let holder = snap
+        .rounds
+        .iter()
+        .filter(|r| !r.slot_waiting)
+        .filter_map(|r| next.rounds.get(&r.batch).map(|s| s.at))
+        .max();
+    for r in snap.rounds.iter().filter(|r| r.slot_waiting) {
+        if let Some((seen, at)) = next.rounds.get_mut(&r.batch).zip(holder) {
+            seen.at = seen.at.max(at);
+        }
     }
     for l in snap.landings.iter().filter(|l| l.oldest.is_some()) {
         let newest = snap
@@ -825,7 +868,11 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             next.waiting_on.insert(l.repo.clone(), clause);
             continue;
         }
-        if freshest(l, snap, &next.rounds, now_ms).is_some_and(|(_, q)| q < cfg.stall_s) {
+        let mended = snap
+            .rounds
+            .iter()
+            .any(|r| r.repo == l.repo && r.mending_until.is_some());
+        if mended || freshest(l, snap, &next.rounds, now_ms).is_some_and(|(_, q)| q < cfg.stall_s) {
             continue;
         }
         let f = stall_filing(l, snap, &next.rounds, now_ms, cfg);
@@ -920,6 +967,23 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
 struct BatcherRepo {
     blocked: BTreeMap<String, String>,
     land_attempts: Vec<LandAttempt>,
+    batch: Option<String>,
+    leg: Option<String>,
+    leg_head: String,
+    /// The rounds stacked on this one.
+    above: Vec<BatcherRepo>,
+}
+
+/// Each batch's certify leg as the batchers carry it, named with the head it certifies.
+fn certify_legs(repos: &[BatcherRepo], out: &mut BTreeMap<String, String>) {
+    for r in repos {
+        if let (Some(batch), Some(leg)) = (&r.batch, &r.leg) {
+            if leg.rsplit_once('.').is_some_and(|(_, w)| w.starts_with("certify")) {
+                out.insert(batch.clone(), format!("{leg}@{}", r.leg_head));
+            }
+        }
+        certify_legs(&r.above, out);
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -1089,11 +1153,22 @@ fn complete(
     if runs.iter().any(|a| !snap.runs.contains_key(&a.batch)) {
         return Completion::Runs(runs);
     }
+    let mut rounds = rows::open_rounds(&batches, &snap.runs);
+    rows::repairs(&mut rounds, &batches, &snap.mendings, now);
+    let mut legs = BTreeMap::new();
+    certify_legs(&batcher_repos(Ok(facts)), &mut legs);
+    for r in &mut rounds {
+        r.steps.extend(legs.get(&r.batch).map(|l| format!("certify {l}")));
+        r.slot_waiting = snap.slot_waiting.contains(&r.batch);
+        if r.slot_waiting {
+            r.phase = "waiting for the host round slot".into();
+        }
+    }
     Completion::Whole(Box::new(Snapshot {
         repos: rows::round_counts(&batches),
         unlanded: rows::unlanded_rounds(&batches, now),
         oldest_round: batches.iter().filter_map(rows::last_at).min(),
-        rounds: rows::open_rounds(&batches, &snap.runs),
+        rounds,
         landings,
         states,
         blocked,
