@@ -122,14 +122,14 @@ impl Run<'_> {
     }
 
     /// Moves the next launch to a sign-in not yet `tried`; with none free it stays where it is.
-    /// A resumed session's transcript is its sign-in's, so it stays too.
-    pub(crate) fn change_sign_in(&mut self, tried: &[SignInEntry]) {
-        if self.s.resumed {
-            return;
-        }
+    /// Answers whether it moved.
+    pub(crate) fn change_sign_in(&mut self, tried: &[SignInEntry]) -> bool {
         let allowed = match self.allowed_sign_ins(&self.s.bead) {
             Ok((allowed, _)) => allowed,
-            Err(e) => return self.log(&format!("{}: {e}", self.f())),
+            Err(e) => {
+                self.log(&format!("{}: {e}", self.f()));
+                return false;
+            }
         };
         let registered = self.s.executor.is_some();
         let free: Vec<SignInEntry> = allowed
@@ -137,11 +137,14 @@ impl Run<'_> {
             .filter(|e| !tried.contains(e) && !(registered && e.is_claude()))
             .collect();
         if free.is_empty() {
-            return;
+            return false;
         }
         let params = match self.account_params() {
             Ok(p) => p,
-            Err(e) => return self.log(&format!("{}: {e}", self.f())),
+            Err(e) => {
+                self.log(&format!("{}: {e}", self.f()));
+                return false;
+            }
         };
         let signed = restrict::sign_in_checked(
             self.f(),
@@ -161,6 +164,7 @@ impl Run<'_> {
                 if !self.s.controller_checked {
                     self.s.claude_config_dir = None;
                 }
+                return true;
             }
             Ok(None) => {}
             Err(e) => self.log(&format!(
@@ -169,6 +173,7 @@ impl Run<'_> {
                 e.text
             )),
         }
+        false
     }
 
     /// After the last silent start a mender's round is told when its failure was taken.

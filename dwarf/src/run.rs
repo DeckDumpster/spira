@@ -3280,6 +3280,9 @@ impl<'a> Run<'a> {
         let mut resume = None;
         let mut tried = Vec::new();
         let mut starts = 0;
+        // A resumed launch writes its message over the brief; a cold one elsewhere needs it back.
+        let brief_file = self.run_dir().join(format!("{bead}.task.md"));
+        let brief = std::fs::read(&brief_file).ok();
         let (rc, acp) = loop {
             let (rc, acp, trace) = self.launch_once(work, &logf, &mut resume, &mut launched)?;
             let Some(quiet) = self.stop.silent() else {
@@ -3288,13 +3291,23 @@ impl<'a> Run<'a> {
             self.check_stop()?;
             starts += 1;
             self.record_silent(starts, &quiet, &trace);
+            // A remote stop that was not confirmed may have left that session running.
+            if self.stop.executor_failure().is_some() {
+                break (rc, acp);
+            }
             if starts == crate::silent::STARTS {
                 self.publish_ended(rc, launched);
                 self.give_up_silent();
                 return Err(Abort::Silent);
             }
             tried.extend(self.running_sign_in());
-            self.change_sign_in(&tried);
+            if self.change_sign_in(&tried) {
+                resume = None;
+                self.s.resumed = false;
+                if let Some(brief) = &brief {
+                    let _ = std::fs::write(&brief_file, brief);
+                }
+            }
         };
         let launched = launched.unwrap_or_else(|| self.now());
         let logged = saga::saga_path(&logf);

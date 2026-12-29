@@ -1183,6 +1183,15 @@ fn a_menders_own_return_retires_its_item() {
     assert!(!offered(&r, "sp-m"));
 }
 
+#[test_id(tojojiu)]
+#[test]
+fn a_listed_failure_names_the_item_bound_to_mend_it() {
+    let r = bound();
+    let listed: serde_json::Value =
+        serde_json::from_str(&r.ok(&["mending", "list", "--live"])).unwrap();
+    assert_eq!(listed[0]["mender"], "sp-m");
+}
+
 #[test_id(tbrz02t)]
 #[test]
 fn a_binding_made_after_the_failure_ended_retires_the_item_at_once() {
