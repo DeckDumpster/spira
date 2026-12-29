@@ -1,7 +1,7 @@
 //! What an item is blocked on, in words an operator can act on; Loom and the terminal pane both
 //! read it from here.
 
-use crate::lcview::{age, bead_ids_in, AskRow, Row, Snapshot};
+use crate::lcview::{age, bead_ids_in, AskRow, Kind, Row, Snapshot};
 
 fn ask_of<'a>(s: &'a Snapshot, id: &str) -> Option<&'a AskRow> {
     s.asks.iter().find(|a| a.id == id)
@@ -44,6 +44,56 @@ pub fn paused(s: &Snapshot, r: &Row) -> Option<String> {
     } else {
         format!("{head}, {why}")
     })
+}
+
+fn said_by(s: &Snapshot, verb: &str, owner: &str, reason: &str) -> String {
+    let you = s.operator.iter().any(|o| o.eq_ignore_ascii_case(owner));
+    let who = if you { "you" } else { owner };
+    let why: String = reason.trim().chars().take(PAUSE_REASON_CUT).collect();
+    format!("{verb} by {who}: {why}")
+}
+
+/// Why the claim tool leaves a READY or REWORK row that is not blocked, held or paused out of the
+/// queue, in words; `None` for a row that has its place in it.
+pub fn kept_out(s: &Snapshot, r: &Row) -> Option<String> {
+    let c = r.claim.as_ref()?;
+    let fixed = match c.verdict {
+        Kind::TakenOver => Some("taken over"),
+        Kind::OutOfScope => Some("not in the loop"),
+        Kind::TooDeep => Some("stacked too deep"),
+        Kind::StackUnchanged => Some("waiting for its stack to change"),
+        Kind::CannotTell => Some("cannot tell"),
+        _ => None,
+    };
+    if let Some(words) = fixed {
+        return Some(words.into());
+    }
+    if let (Kind::Carried, Some(carrier)) = (c.verdict, &c.blocker) {
+        return Some(format!("carried by {carrier}"));
+    }
+    if let Some(res) = s.reservations.iter().find(|x| x.bead == r.id) {
+        return Some(said_by(s, "reserved", &res.owner, &res.reason));
+    }
+    if s.occupied.contains(&r.id) {
+        return Some("in use: its worktree is open".into());
+    }
+    if !matches!(c.verdict, Kind::Claimable | Kind::Stopped) {
+        return None;
+    }
+    if c.runes.is_empty() {
+        return Some("no persona lane".into());
+    }
+    if c.verdict != Kind::Stopped {
+        return None;
+    }
+    let stop = s
+        .stops
+        .iter()
+        .find(|x| x.repo == r.repo && x.lanes.iter().any(|l| l == "claims"));
+    Some(stop.map_or_else(
+        || "cannot tell".into(),
+        |x| said_by(s, "stopped", &x.owner, &x.reason),
+    ))
 }
 
 /// The unfinished blockers the claim judgement counts for `r`, in the order it names them.
