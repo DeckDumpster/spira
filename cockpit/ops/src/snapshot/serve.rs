@@ -54,7 +54,7 @@ pub const FAST: TierSpec = TierSpec {
         "deliveries/",
         "duties/",
     ],
-    topics: &["ref/#", "world/state", "stop/#"],
+    topics: &["ref/#", "world/state", "stop/#", "cost/units"],
     needs_view_dir: true,
 };
 
@@ -465,83 +465,130 @@ fn published_files(run: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// A stamp of `paths`' modification times and sizes: it moves when any of them is written.
-fn stamp(paths: &[PathBuf]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for p in paths {
-        match std::fs::metadata(p) {
-            Ok(m) => (m.len(), m.modified().ok()).hash(&mut h),
-            Err(_) => 0u8.hash(&mut h),
-        }
-    }
-    h.finish()
+/// Whether `spec` shows a live dwarf, whose traces and leases are named by the dwarf and so by
+/// no list of paths.
+fn shows_dwarves(spec: &TierSpec) -> bool {
+    spec.probes.iter().any(|(n, _)| registry_name(n) == "now")
 }
 
-/// What the dwarves' traces and leases hold, for a tier that shows a live dwarf: they are named
-/// by the dwarf, so no list of paths can say them.
-fn dwarf_stamp(run_dir: &Path, spec: &TierSpec) -> u64 {
-    if spec.probes.iter().any(|(n, _)| registry_name(n) == "now") {
-        inputs::dwarf_writes(run_dir, true)
-    } else {
-        0
-    }
+/// The tiers an event on `name` in `dir` moves: those that stat that path or the directory that
+/// holds it, and those showing a dwarf for a lease or trace in the run directory.
+fn tiers_moved(
+    per_tier: &[Vec<PathBuf>],
+    run_dir: &Path,
+    prefix: &str,
+    dir: &Path,
+    name: &str,
+) -> Vec<usize> {
+    let full = dir.join(name);
+    let dwarf = dir == run_dir && inputs::is_dwarf_file(name, prefix, true);
+    (0..TIERS.len())
+        .filter(|&i| {
+            per_tier[i].iter().any(|p| p.starts_with(&full) || p == dir)
+                || (dwarf && shows_dwarves(TIERS[i]))
+        })
+        .collect()
 }
 
-/// How long the files wait goes between looks at the stamp of the files the tiers' keys stat.
-const FILE_LOOK: Duration = Duration::from_secs(1);
-
-fn watch_files(run_dir: PathBuf, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
-    let per_tier: Vec<Vec<PathBuf>> = TIERS.iter().map(|t| tier_files(t, &run_dir)).collect();
-    let stamp_of = |i: usize| stamp(&per_tier[i]) ^ dwarf_stamp(&run_dir, TIERS[i]);
-    let mut last: Vec<u64> = (0..TIERS.len()).map(stamp_of).collect();
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(FILE_LOOK);
-        for i in 0..TIERS.len() {
-            let now = stamp_of(i);
-            if now != last[i] {
-                last[i] = now;
-                let name = TIERS[i].name;
-                wakes.wake(|t| t.name == name);
-            }
-        }
-    }
+/// Wakes the tiers a write to the files their keys stat moves, as the kernel reports it, and
+/// makes no call between writes.
+fn watch_files(run_dir: PathBuf, wakes: Arc<Wakes>) -> Result<(), String> {
+    let per_tier = TIERS.iter().map(|t| tier_files(t, &run_dir)).collect();
+    watch_tier_files(run_dir, per_tier, wakes)
 }
 
-fn watch_units(
-    completions: Arc<dyn runtime::units::UnitCompletions>,
+fn watch_tier_files(
+    run_dir: PathBuf,
+    per_tier: Vec<Vec<PathBuf>>,
     wakes: Arc<Wakes>,
-    stop: Arc<AtomicBool>,
-) {
-    while !stop.load(Ordering::Relaxed) {
-        let wait = completions
-            .wake()
-            .ok()
-            .flatten()
-            .and_then(|w| match w {
-                runtime::units::Wake::Bus(bus) => Some(bus.fd),
-                runtime::units::Wake::Owed(_) => None,
-            })
-            .map(|fd| {
-                use std::os::fd::AsRawFd;
-                let mut p = libc::pollfd {
-                    fd: fd.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: one valid pollfd for the descriptor `fd` keeps open for the call.
-                unsafe { libc::poll(&mut p, 1, FILE_LOOK.as_millis() as i32) };
-            })
-            .is_some();
-        if !wait {
-            std::thread::sleep(FILE_LOOK);
+) -> Result<(), String> {
+    use inotify::{EventMask, Inotify, WatchMask};
+    let prefix = spira_config::process::cfg("SPIRA_ID_PREFIX").unwrap_or_default();
+    let mut inotify = Inotify::init().map_err(|e| format!("inotify: {e}"))?;
+    let mask = WatchMask::CREATE
+        | WatchMask::DELETE
+        | WatchMask::MOVED_TO
+        | WatchMask::MOVED_FROM
+        | WatchMask::CLOSE_WRITE
+        | WatchMask::MODIFY
+        | WatchMask::ATTRIB;
+    let mut dirs = BTreeMap::new();
+    let mut watch = |dir: &Path| -> Result<(), String> {
+        if dirs.values().any(|d: &PathBuf| d == dir) {
+            return Ok(());
         }
-        match completions.ran() {
-            Ok(ran) if !ran.is_empty() => {
-                inputs::units_moved();
-                wakes.wake_all();
+        let wd = inotify
+            .watches()
+            .add(dir, mask)
+            .map_err(|e| format!("cannot watch {}: {e}", dir.display()))?;
+        dirs.insert(wd, dir.to_path_buf());
+        Ok(())
+    };
+    watch(&run_dir)?;
+    for p in per_tier.iter().flatten() {
+        if p.is_dir() {
+            watch(p).unwrap_or_else(|why| eprintln!("cockpit-snapshot: {why}"));
+        }
+        if let Some(near) = p.ancestors().skip(1).find(|d| d.is_dir()) {
+            watch(near).unwrap_or_else(|why| eprintln!("cockpit-snapshot: {why}"));
+        }
+    }
+    std::thread::Builder::new()
+        .name("cockpit-files".into())
+        .spawn(move || {
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                let Ok(events) = inotify.read_events_blocking(&mut buf) else {
+                    eprintln!("cockpit-snapshot: the file watch ended");
+                    return;
+                };
+                for ev in events {
+                    if ev.mask.contains(EventMask::Q_OVERFLOW) {
+                        wakes.wake_all();
+                        continue;
+                    }
+                    let Some(dir) = dirs.get(&ev.wd) else {
+                        continue;
+                    };
+                    let name = ev.name.and_then(|n| n.to_str()).unwrap_or_default();
+                    let moved = tiers_moved(&per_tier, &run_dir, prefix.trim(), dir, name);
+                    wakes.wake(|t| moved.iter().any(|&i| TIERS[i].name == t.name));
+                }
             }
-            _ => {}
+        })
+        .map(drop)
+        .map_err(|e| format!("cockpit-files: {e}"))
+}
+
+/// Takes up each unit end when the bus says there is one, and holds no timer between.
+fn watch_units(completions: Arc<dyn runtime::units::UnitCompletions>, wakes: Arc<Wakes>) {
+    use std::os::fd::AsRawFd;
+    let bus = match completions.wake() {
+        Ok(Some(runtime::units::Wake::Bus(bus))) => bus,
+        other => {
+            let why = other.err().map(|e| e.to_string()).unwrap_or_default();
+            eprintln!("cockpit-snapshot: no unit wake: {why}");
+            return;
+        }
+    };
+    loop {
+        if matches!(completions.ran(), Ok(ran) if !ran.is_empty()) {
+            inputs::units_moved();
+            wakes.wake_all();
+        }
+        let mut p = libc::pollfd {
+            fd: bus.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd for the descriptor `bus` keeps open for the call.
+        let ready = unsafe { libc::poll(&mut p, 1, -1) };
+        let err = std::io::Error::last_os_error().kind();
+        if ready < 0 && err != std::io::ErrorKind::Interrupted
+            || p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+        {
+            eprintln!("cockpit-snapshot: the unit wake ended");
+            return;
         }
     }
 }
@@ -662,12 +709,11 @@ pub fn run() -> Result<(), String> {
         )?;
     }
     {
-        let (r, w, s) = (run_dir.clone(), wakes.clone(), stop.clone());
-        spawn("cockpit-files", Box::new(move || watch_files(r, w, s)))?;
+        watch_files(run_dir.clone(), wakes.clone())?;
     }
     {
-        let (u, w, s) = (units.completions(), wakes.clone(), stop.clone());
-        spawn("cockpit-units", Box::new(move || watch_units(u, w, s)))?;
+        let (u, w) = (units.completions(), wakes.clone());
+        spawn("cockpit-units", Box::new(move || watch_units(u, w)))?;
     }
     if let Ok(socket) = spira_pub::configured_socket(&cfg) {
         let (w, s) = (wakes.clone(), stop.clone());
@@ -877,27 +923,66 @@ mod tests {
         assert_eq!(out.read_again_ms, None, "a live dwarf names no time");
     }
 
+    fn per_tier(run: &Path) -> Vec<Vec<PathBuf>> {
+        TIERS.iter().map(|t| tier_files(t, run)).collect()
+    }
+
+    fn names_of(tiers: Vec<usize>) -> Vec<&'static str> {
+        tiers.into_iter().map(|i| TIERS[i].name).collect()
+    }
+
     #[test_id(tlscoxe)]
     #[test]
-    fn a_dwarf_trace_appended_to_wakes_the_fast_tier_and_the_clock_alone_does_not() {
-        let run = testkit::TempDir::new("snapshot-trace");
-        let trace = run.path().join("sweep-live.log");
-        std::fs::write(&trace, "one\n").unwrap();
-        let first = dwarf_stamp(run.path(), &FAST);
-        assert_eq!(
-            spira_config::vtime::with_now_for_test(2_000_007_200, || dwarf_stamp(
-                run.path(),
-                &FAST
-            )),
-            first,
-            "two hours on with no write"
+    fn a_dwarf_trace_or_lease_written_moves_the_tier_that_shows_a_dwarf_and_no_other_file_does() {
+        let run = Path::new("run-under-test");
+        let tiers = per_tier(run);
+        let moved = |name: &str| names_of(tiers_moved(&tiers, run, "sp", run, name));
+        assert_eq!(moved("sp-n1.log"), ["5s"]);
+        assert_eq!(moved("sweep-a.log"), ["5s"]);
+        assert_eq!(moved("dwarf-n1.lease"), ["5s"]);
+        assert!(
+            moved("unrelated.log").is_empty(),
+            "positive control above: a file no tier reads moves none"
         );
-        std::fs::write(&trace, "one\ntwo\n").unwrap();
-        assert_ne!(dwarf_stamp(run.path(), &FAST), first);
-        assert_eq!(
-            dwarf_stamp(run.path(), &MINUTE),
-            0,
-            "a tier that shows no dwarf is not woken by one"
+        assert!(moved("other-n1.log").is_empty(), "another prefix's trace");
+    }
+
+    #[test_id(tfe83ir)]
+    #[test]
+    fn the_scheduler_marking_a_value_it_took_is_a_file_the_fast_tier_watches_and_the_others_do_not()
+    {
+        let run = testkit::TempDir::new("snapshot-repin-mark");
+        let mark = run.path().join(inputs::REPINNED_FILE);
+        let watched = |spec: &TierSpec| tier_files(spec, run.path()).contains(&mark);
+        assert!(watched(&FAST));
+        assert!(!watched(&SLOW));
+        let tiers = per_tier(run.path());
+        let moved = names_of(tiers_moved(
+            &tiers,
+            run.path(),
+            "",
+            run.path(),
+            inputs::REPINNED_FILE,
+        ));
+        assert_eq!(moved, ["5s"]);
+    }
+
+    #[test_id(tq7w2nd)]
+    #[test]
+    fn the_file_watch_is_woken_by_a_lease_written() {
+        let run = testkit::TempDir::new("snapshot-quiet-files");
+        let wakes = Arc::new(Wakes::default());
+        let none = vec![Vec::new(); TIERS.len()];
+        watch_tier_files(run.path().to_path_buf(), none, wakes.clone()).unwrap();
+        assert!(woken(&wakes).is_empty(), "nothing written, nothing woken");
+        std::fs::write(run.path().join("dwarf-n1.lease"), "x").unwrap();
+        assert!(
+            wakes.wait_from(
+                0,
+                Instant::now(),
+                Some(Instant::now() + Duration::from_secs(60))
+            ),
+            "a lease written wakes the fast tier"
         );
     }
 
@@ -939,6 +1024,7 @@ mod tests {
             config_digest: None,
             logs: &logs,
             snapshot: &|| None,
+            costs: &|| Err("no broker".into()),
         };
         Some(view::gather(fast, &env, NOW.load(Ordering::SeqCst)))
     }
@@ -1025,20 +1111,6 @@ mod tests {
             after(at(9), at(5), Some(at(20)), false),
             Step::Until(Some(at(20)))
         );
-    }
-
-    #[test_id(tfe83ir)]
-    #[test]
-    fn the_scheduler_marking_a_value_it_took_is_a_file_the_fast_tier_watches_and_the_others_do_not()
-    {
-        let run = testkit::TempDir::new("snapshot-repin-mark");
-        let mark = run.path().join(inputs::REPINNED_FILE);
-        let watched = |spec: &TierSpec| tier_files(spec, run.path()).contains(&mark);
-        assert!(watched(&FAST));
-        assert!(!watched(&SLOW));
-        let before = stamp(std::slice::from_ref(&mark));
-        std::fs::write(&mark, "re-pinned K 1 -> 2\n").unwrap();
-        assert_ne!(stamp(&[mark]), before);
     }
 
     #[test_id(t8z8g0m)]

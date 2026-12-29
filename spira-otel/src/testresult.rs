@@ -771,9 +771,7 @@ mod tests {
             logs.test_summary(60),
             Err(LogsError::Status(500, _))
         ));
-        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", gone.local_addr().unwrap());
-        drop(gone);
+        let url = "http://127.0.0.1:0".to_string();
         assert!(matches!(
             Logs::new(&url).unwrap().flips(60),
             Err(LogsError::Unreachable(_))

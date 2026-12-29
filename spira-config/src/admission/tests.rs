@@ -57,66 +57,30 @@ fn run_dir() -> testkit::TempDir {
 #[test_id(tcv9s5c)]
 #[test]
 fn the_documents_size_wins_over_the_environment_a_waiter_inherited() {
-    let b = Host {
-        cores: 32,
-        mem_avail_mib: 36_000,
-    };
     assert_eq!(
-        size_in(Pool::Test, Some(8), Some("3"), b),
-        8,
+        size_in(Pool::Test, Some(8), Some("3")),
+        Ok(8),
         "the document's size, not the session's"
     );
     assert_eq!(
-        size_in(Pool::Test, None, Some("5"), b),
-        5,
+        size_in(Pool::Test, None, Some("5")),
+        Ok(5),
         "no document: the environment"
     );
+    let why = size_in(Pool::Test, None, None).unwrap_err();
+    assert!(why.contains("SPIRA_TEST_PAR"), "{why}");
     assert_eq!(
-        size_in(Pool::Test, None, None, b),
-        4,
-        "neither: derived from the box"
-    );
-    assert_eq!(
-        size_in(Pool::Test, Some(0), Some("5"), b),
-        5,
+        size_in(Pool::Test, Some(0), Some("5")),
+        Ok(5),
         "a zero in the document is not a size"
     );
 }
 
-#[test_id(tjd2e78)]
-#[test]
-fn derived_sizes_follow_the_measured_costs() {
-    // This box on 2026-09-30: 32 cores, ~36 GiB available.
-    let b = Host {
-        cores: 32,
-        mem_avail_mib: 36_000,
-    };
-    assert_eq!(derive(Pool::Test, b), 4);
-    assert_eq!(derive(Pool::Gate, b), 8);
-    // Memory binds before cores on a starved box; never below 1.
-    let starved = Host {
-        cores: 32,
-        mem_avail_mib: 9_000,
-    };
-    assert_eq!(derive(Pool::Test, starved), 1);
-    let tiny = Host {
-        cores: 2,
-        mem_avail_mib: 500,
-    };
-    for p in Pool::ALL {
-        assert_eq!(derive(p, tiny), 1, "{p:?}");
-    }
-}
-
 #[test_id(tzsogx9)]
 #[test]
-fn a_positive_key_wins_anything_else_derives() {
-    let b = Host {
-        cores: 32,
-        mem_avail_mib: 36_000,
-    };
-    assert_eq!(size(Pool::Test, Some("5"), b), 5);
-    assert_eq!(size(Pool::Test, Some(" 2 "), b), 2);
+fn a_positive_key_wins_anything_else_is_refused_by_name() {
+    assert_eq!(size(Pool::Test, Some("5")), Ok(5));
+    assert_eq!(size(Pool::Test, Some(" 2 ")), Ok(2));
     for v in [
         None,
         Some(""),
@@ -125,7 +89,8 @@ fn a_positive_key_wins_anything_else_derives() {
         Some("-1"),
         Some("2.5"),
     ] {
-        assert_eq!(size(Pool::Test, v, b), 4, "{v:?}");
+        let why = size(Pool::Test, v).unwrap_err();
+        assert!(why.contains("SPIRA_TEST_PAR"), "{v:?}: {why}");
     }
 }
 
@@ -458,10 +423,6 @@ fn real_procs_reads_this_process() {
 fn a_heavy_build_is_admitted_beside_holders_once_the_document_raises_the_pool() {
     let d = run_dir();
     let p = FakeProcs::with(&[(10, 1, 1), (20, 2, 1)]);
-    let b = Host {
-        cores: 32,
-        mem_avail_mib: 36_000,
-    };
     try_take(&d, Pool::Test, 3, &h(10, 1, "sp-held"), 0, now_epoch(), &p).unwrap();
     let q = Request {
         run: &d,
@@ -473,7 +434,7 @@ fn a_heavy_build_is_admitted_beside_holders_once_the_document_raises_the_pool() 
         bound_secs: None,
     };
     // Sized as the session's environment says (3), it does not fit beside the holder.
-    let stale = || size_in(Pool::Test, None, Some("3"), b);
+    let stale = || size_in(Pool::Test, None, Some("3")).unwrap();
     assert!(
         acquire_unless(
             &q,
@@ -489,7 +450,7 @@ fn a_heavy_build_is_admitted_beside_holders_once_the_document_raises_the_pool() 
         "under 3 it waits"
     );
     // Sized as testenv now sizes it, document first, it is admitted at once.
-    let live = || size_in(Pool::Test, Some(64), Some("3"), b);
+    let live = || size_in(Pool::Test, Some(64), Some("3")).unwrap();
     let g = acquire(
         &q,
         &Seams {
@@ -700,15 +661,7 @@ fn the_stagger_never_holds_an_empty_pool_or_a_disabled_one() {
 fn a_second_cold_build_waits_on_the_cold_slot_until_the_first_releases() {
     let d = run_dir();
     let p = FakeProcs::with(&[(10, 1, 1), (20, 2, 1)]);
-    let size = || {
-        derive(
-            Pool::Cold,
-            Host {
-                cores: 32,
-                mem_avail_mib: 36_000,
-            },
-        )
-    };
+    let size = || super::size(Pool::Cold, None).unwrap();
     assert_eq!(size(), 1);
     let first = acquire(
         &Request {
@@ -791,11 +744,7 @@ fn only_a_toolchain_change_or_an_empty_target_is_cold() {
 fn a_second_unit_tests_batch_waits_for_the_first_and_names_it_while_other_pools_are_free() {
     let d = run_dir();
     let p = FakeProcs::with(&[(10, 1, 1), (20, 2, 1), (30, 3, 1)]);
-    let host = Host {
-        cores: 32,
-        mem_avail_mib: 36_000,
-    };
-    let unit = || derive(Pool::Unit, host);
+    let unit = || size(Pool::Unit, None).unwrap();
     assert_eq!(unit(), 1);
     let first = acquire(
         &Request {
@@ -816,7 +765,7 @@ fn a_second_unit_tests_batch_waits_for_the_first_and_names_it_while_other_pools_
     );
     assert!(first.held());
 
-    let test = || derive(Pool::Test, host);
+    let test = || size(Pool::Test, Some("1")).unwrap();
     let other = acquire(
         &Request {
             run: &d,
@@ -919,28 +868,6 @@ fn a_lease_with_a_cap_end_round_trips_and_one_written_without_it_reads_as_none()
             .until,
         None
     );
-}
-
-#[test_id(tuue9fk)]
-#[test]
-fn the_run_ceiling_is_the_cores_over_one_runs_cargo_jobs_and_never_below_one() {
-    let big = Host {
-        cores: 32,
-        mem_avail_mib: 1,
-    };
-    assert_eq!(derive(Pool::Run, big), 5);
-    assert_eq!(
-        derive(
-            Pool::Run,
-            Host {
-                cores: 4,
-                mem_avail_mib: 1
-            }
-        ),
-        1
-    );
-    assert_eq!(size(Pool::Run, Some("3"), big), 3);
-    assert_eq!(Pool::Run.size_env(), "SPIRA_TESTENV_MAX_RUNS");
 }
 
 #[test_id(ttqozvw)]

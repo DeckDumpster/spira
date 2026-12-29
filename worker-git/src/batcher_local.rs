@@ -400,7 +400,13 @@ fn push_oldest_owed(repo: &str, owing: &[bl::Owing]) {
 fn overrides(run: &Path, repo: &str, rc: Option<&bl::RepoCarry>) -> Vec<pace::Recut> {
     let files = pace::Files::new(run, repo);
     if let Some(rc) = rc {
-        files.prune_recuts(|r| rc.unjudged.iter().any(|u| u.usable(r)));
+        files.prune_recuts(|r| {
+            if r.members.is_empty() {
+                rc.unjudged.iter().any(|u| u.usable(r))
+            } else {
+                !rc.recut_done.contains(&bl::recut_key(r))
+            }
+        });
     }
     files.recuts()
 }
@@ -436,7 +442,10 @@ fn unit_running(
     use runtime::units::{UnitFacts, UnitHandle, UnitState};
     let units = units.ok_or("no unit manager configured")?;
     let handle = UnitHandle::of(task, key).map_err(|e| e.0)?;
-    let facts = runtime::units::effect(units, runtime::units::UNIT_FACTS, &json(&handle)?)?;
+    let input = json(&handle)?;
+    let facts = runtime::units::asked_again(|| {
+        runtime::units::effect(units, runtime::units::UNIT_FACTS, &input)
+    })?;
     let facts: UnitFacts =
         serde_json::from_str(&facts).map_err(|e| format!("unit facts of {key}: {e}"))?;
     Ok(matches!(

@@ -7,9 +7,11 @@ use crate::recording::Called;
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
 use spira_config::bounded::Counted as _;
 use spira_config::fact_kind;
+use spira_config::scratch_tree;
 use spira_config::GateMode;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::io::{AsRawFd, OwnedFd};
@@ -68,7 +70,7 @@ fn close_inherited_fds(cmd: &mut Command) {
 /// [`RETIRED_VARS`] for a parity diff): `Real::context` read each one back out of the bash
 /// process that had just sourced `lib.sh`/conf.sh, a second, bash-shaped derivation of
 /// values `spira_config::resolve()` already computes in-process. `. "$HERE/lib.sh"` still
-/// runs (the fixed VARS list below and `host_cores` are all this script still echoes back),
+/// runs (the fixed VARS list below is all this script still echoes back),
 /// but the retired names are no longer echoed through the NUL-framed dump;
 /// `merge_resolved_config` (below) computes them afterward and merges them into the same
 /// `kv` map. `repo_root`/`spira_landref`/`repo_gate`/`spira_home_repo` are ALSO no longer
@@ -81,6 +83,9 @@ pub(crate) const VARS: &[&str] = &[
     "SPIRA_GATE_BEAD",
     spira_config::admission::CALLER_ENV,
     "SPIRA_GATE_ALL",
+    // The hand-over, stated by the gate's caller: no config key holds it.
+    spira_config::shares::JOBS_ENV,
+    spira_config::shares::TESTS_ENV,
     "SPIRA_VERDICT_REPEAT_CONSIDERED",
     "SPIRA_TESTENV_SETUP_SHARE",
     "SPIRA_TESTENV_WARM_SLOTS",
@@ -120,7 +125,6 @@ pub const RETIRED_VARS: &[&str] = &[
     "SPIRA_UNIT_TEST_DEADLINE_PERIODS",
     "SPIRA_INTEGRATION_TEST_DEADLINE_SECS",
     "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS",
-    "SPIRA_BATCH_MAXPAR",
     "SPIRA_PATH",
     // sp-xtdqi: the shared compilation cache's own address — a config-file-only setting
     // (no default) must reach the gate's build the same way `SPIRA_RUN` etc. do, never only
@@ -150,7 +154,6 @@ HERE="$1"; RN="$2"; shift 2
 __kv() { printf '%s=%s\0' "$1" "$2"; }
 __kv repo_name "$RN"
 for __v in "$@"; do __kv "$__v" "${!__v-}"; done
-__kv host_cores "$(host_cores)"
 exit 0
 "#;
 
@@ -254,6 +257,7 @@ impl Real {
             std::sync::Arc::new(std::sync::Mutex::new(crate::stall::Compiles::default()));
         let reader_compiles = compiles.clone();
         let mut r = r;
+        let began = Instant::now();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let mut chunk = [0u8; 8192];
@@ -262,10 +266,10 @@ impl Real {
                     break;
                 }
                 buf.extend_from_slice(&chunk[..n]);
-                reader_compiles
-                    .lock()
-                    .unwrap()
-                    .feed(&String::from_utf8_lossy(&chunk[..n]));
+                reader_compiles.lock().unwrap().feed(
+                    began.elapsed().as_secs_f64(),
+                    &String::from_utf8_lossy(&chunk[..n]),
+                );
                 if let Some(line) = String::from_utf8_lossy(&chunk[..n])
                     .lines()
                     .rev()
@@ -276,7 +280,6 @@ impl Real {
             }
             let _ = tx.send(buf);
         });
-        let began = Instant::now();
         let mut watch = stall_ms.map(|b| crate::stall::Watch::new(b, 0));
         let mut stalled = false;
         let mut cut = false;
@@ -296,7 +299,7 @@ impl Real {
             }
             let (compiling, compiled_secs) = {
                 let c = compiles.lock().unwrap();
-                (c.compiling, c.finished_secs)
+                (c.compiling(), c.finished_secs)
             };
             if let Some(limit) = deadline.filter(|_| !cut && !compiling) {
                 let ran = began.elapsed().as_secs_f64() - compiled_secs;
@@ -341,6 +344,15 @@ impl Real {
         let mut out = trim_nl(String::from_utf8_lossy(&buf).into_owned());
         if cpu_unreadable {
             out = format!("gate: CPU progress cannot be read (no cgroup v2); only compiler output counts as progress\n{out}");
+        }
+        if deadline.is_some() {
+            let mut c = compiles.lock().unwrap();
+            c.close(began.elapsed().as_secs_f64());
+            // Truncated, so a phase cut at its deadline never reads as under it.
+            let secs = c.finished_secs as u64;
+            if secs > 0 {
+                out = format!("{out}\n{}{secs}", crate::stall::COMPILE_MARK);
+            }
         }
         if cut && !stalled {
             return (124, out);
@@ -535,16 +547,12 @@ impl Real {
         cleaned.map(drop)
     }
 
-    /// Release a pool lease, send its one report and say which surplus folders went.
+    /// Release a pool lease and send its one report.
     fn release_lease(&self, lease: spira_config::build_dir::Lease, bead: &str) {
         let report = lease.report(bead);
-        let released = lease.release();
+        lease.release();
         eprintln!("{report}");
         spira_config::build_dir::meter_report(&report);
-        for gone in &released.deleted {
-            self.eprint(&format!("gate: {gone}"));
-        }
-        spira_config::build_dir::meter_evictions(&released.deleted);
     }
 
     fn git(&self, repo: &Path) -> Command {
@@ -597,11 +605,6 @@ impl Real {
 
 fn trim_nl(s: String) -> String {
     s.trim_end_matches('\n').to_string()
-}
-
-/// This box's one-minute load average.
-pub fn load1() -> Option<f64> {
-    spira_config::proc_table::load_average()
 }
 
 /// An unreadable key sends nothing, as an empty one does.
@@ -671,11 +674,10 @@ impl World for Real {
         }
         let mut take = |k: &str| kv.remove(k);
         let raw_repo_name = take("repo_name").unwrap_or_default();
-        let host_cores = take("host_cores").unwrap_or_else(|| "1".into());
 
         // spira_config::repos (sp-37rmg/sp-o88bx, in-process here since sp-k6lku, "wave
         // 4.13"): repo_root/spira_landref/repo_gate/spira_home_repo no longer a bash seam
-        // call — the CONTEXT script above only sources lib.sh now for VARS and host_cores.
+        // call — the CONTEXT script above only sources lib.sh now for VARS.
         // Registry::from_env (sp-k6lku, following the Concierge's structural directive)
         // is the one door onto a registry built from a bare env map — `kv` already carries
         // SPIRA_REPO_MAP if `merge_resolved_config` just resolved it, and `from_env` fills
@@ -709,7 +711,6 @@ impl World for Real {
             landref,
             declared_base,
             gate_cmd,
-            host_cores,
             land,
         })
     }
@@ -1123,9 +1124,6 @@ impl World for Real {
     fn otlp_endpoint(&self) -> String {
         collector_endpoint(spira_config::process::cfg)
     }
-    fn load1(&self) -> Option<f64> {
-        load1()
-    }
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         spira_otel::cgroup::Mark::own()
     }
@@ -1368,17 +1366,6 @@ impl World for Real {
         Some(crate::key::sha256_hex(&buf))
     }
 
-    fn nproc_all(&self) -> u64 {
-        let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) };
-        if n > 0 {
-            n as u64
-        } else {
-            4
-        }
-    }
-    fn mem_avail_mib(&self) -> u64 {
-        spira_config::proc_table::memory_available_kib().map_or(1600, |kib| kib / 1024)
-    }
     fn admission_try(&self, dir: &Path, slot: u64, who: &str) -> bool {
         let Ok(f) = OpenOptions::new()
             .create(true)
@@ -1452,21 +1439,23 @@ impl World for Real {
         let _ = fs::write(p, format!("{} {}\n", std::process::id(), pgid));
     }
     fn checkout(&self, repo: &Path, tree: &Path, rev: &str, want: &str) -> Result<(), String> {
-        let add = || {
+        let mut git =
+            |args: &[&OsStr]| scratch_tree::answer(self.git(repo).args(args).counted().output());
+        let cannot = |why: String| {
+            format!(
+                "gate: cannot create a gate worktree at {}: {why}",
+                tree.display()
+            )
+        };
+        if scratch_tree::half_made(tree) {
+            scratch_tree::clear_broken(&mut git, tree).map_err(cannot)?;
+        }
+        let mut add = || {
             self.lib(
                 r#"spira_prune_worktrees "$1" >/dev/null 2>&1"#,
                 &[&repo.to_string_lossy()],
             );
-            self.git(repo)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(tree)
-                .arg(rev)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .counted()
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+            scratch_tree::add(&mut git, &["-q", "--detach"], tree, rev).map_err(cannot)
         };
         let quiet = |c: &mut Command| {
             c.stdout(Stdio::null())
@@ -1477,12 +1466,7 @@ impl World for Real {
                 .unwrap_or(false)
         };
         if !tree.join(".git").exists() {
-            if !add() {
-                return Err(format!(
-                    "gate: cannot create a gate worktree at {}",
-                    tree.display()
-                ));
-            }
+            add()?;
         } else {
             if !quiet(
                 self.git(tree)
@@ -1494,12 +1478,7 @@ impl World for Real {
                         .args(["worktree", "remove", "--force"])
                         .arg(tree),
                 );
-                if !add() {
-                    return Err(format!(
-                        "gate: cannot create a gate worktree at {}",
-                        tree.display()
-                    ));
-                }
+                add()?;
             }
             quiet(self.git(tree).args(["clean", "-xdff", "-e", "target"]));
             let _ = File::open(tree).and_then(|d| d.set_modified(SystemTime::now()));
@@ -1832,7 +1811,7 @@ impl World for Real {
         )
     }
 
-    fn run_tests(
+    fn run_clocked(
         &self,
         tree: &Path,
         env: &[(String, String)],
@@ -2078,6 +2057,38 @@ mod tests {
             w.tree_lock_try(),
             "the reopened file is the one at the path"
         );
+    }
+
+    #[test_id(tk7p3wd)]
+    #[test]
+    fn a_gate_tree_a_killed_worktree_add_left_locked_is_replaced_and_a_refused_one_says_why() {
+        use crate::ports::World;
+        let d = testkit::TempDir::new("gate-real-killed-add");
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let head = testkit::git(&repo, &["rev-parse", "HEAD"]);
+        let head = head.trim();
+        let tree = d.path().join("trees/.gate.r.b");
+        let w = crate::real::Real::new(d.path().to_path_buf());
+
+        for keep_dir in [false, true] {
+            w.checkout(&repo, &tree, head, head).unwrap();
+            let link = std::fs::read_to_string(tree.join(".git")).unwrap();
+            let admin = std::path::PathBuf::from(link.trim().strip_prefix("gitdir: ").unwrap());
+            std::fs::write(admin.join("locked"), "initializing").unwrap();
+            if !keep_dir {
+                std::fs::remove_dir_all(&tree).unwrap();
+            }
+            w.checkout(&repo, &tree, head, head).unwrap();
+            assert!(!admin.join("locked").exists(), "keep_dir {keep_dir}");
+            std::fs::remove_dir_all(&tree).unwrap();
+            testkit::git(&repo, &["worktree", "prune"]);
+        }
+
+        let said = w.checkout(&repo, &tree, "no-such-rev", head).unwrap_err();
+        assert!(said.contains("invalid reference: no-such-rev"), "{said}");
     }
 
     #[test_id(t0db818)]
@@ -2355,42 +2366,6 @@ mod tests {
         assert!(real.leases.borrow().is_empty());
     }
 
-    #[test_id(tltngq9)]
-    #[test]
-    fn a_gates_release_of_a_builder_directory_deletes_the_repositorys_surplus_folder() {
-        let p = pool("exit 0\n");
-        let two = ["a", "b"].map(|w| {
-            spira_config::build_dir::lease_for(
-                &p.bases,
-                w,
-                "r",
-                2,
-                spira_config::build_dir::HolderKind::Hand,
-            )
-            .unwrap()
-        });
-        two.into_iter().for_each(|l| {
-            l.release();
-        });
-        p.real
-            .build_in_bases(&p.tree, &builder(&p), &p.bases)
-            .unwrap();
-        // A day whose newest lease is in the far future and held one folder.
-        std::fs::write(
-            p.bases[0].join("r/peaks.json"),
-            r#"{"version":1,"peaks":[{"at":"2999-01-01T00:00:00.000000000Z","live":1}]}"#,
-        )
-        .unwrap();
-        p.real.release_target(&p.tree, false, false, 1 << 10, "r");
-        assert_eq!(
-            ["r/1", "r/2"]
-                .iter()
-                .filter(|d| p.bases[0].join(d).exists())
-                .count(),
-            1
-        );
-    }
-
     #[test_id(tplaceh)]
     #[test]
     fn a_slot_released_reserved_for_the_bead_is_leased_by_its_gate() {
@@ -2407,7 +2382,6 @@ mod tests {
         .ok()
         .unwrap()
         .release_reserved("sp-a")
-        .1
         .unwrap();
         let line = p
             .real
@@ -2643,7 +2617,6 @@ mod tests {
         bd::lease_for(&p.bases, "sp-a", "r", 4, bd::HolderKind::Hand)
             .unwrap()
             .release_reserved("sp-a")
-            .1
             .unwrap();
         let _next = bd::lease_for(&p.bases, "sp-next", "r", 4, bd::HolderKind::Hand).unwrap();
         assert_eq!(prepare(&p, &p.tree, Some(&b)), BuildDir::Builder);
@@ -2904,6 +2877,10 @@ mod tests {
     }
 
     fn tested_for(deadline: u64, cmd: &str) -> (i32, String) {
+        clocked(30_000, deadline, cmd)
+    }
+
+    fn clocked(stall_ms: u64, deadline: u64, cmd: &str) -> (i32, String) {
         let t = testkit::TempDir::new("gate-test-deadline");
         let tmp = t.path().to_path_buf();
         super::Real::new(tmp.clone()).run_watched(
@@ -2911,7 +2888,7 @@ mod tests {
             &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())],
             "60",
             Some(super::StallWatch {
-                bound_ms: 30_000,
+                bound_ms: stall_ms,
                 sample_ms: 20,
                 cpu: &|| Some(1),
             }),
@@ -2944,6 +2921,32 @@ mod tests {
     fn a_compile_in_progress_is_not_cut_at_the_deadline() {
         let (rc, out) = tested_for(1, "echo '   Compiling a v0.1'; sleep 2; echo built");
         assert_eq!(rc, 0, "{out}");
+    }
+
+    #[test_id(tn8k4qs)]
+    #[test]
+    fn a_step_that_checks_past_its_deadline_after_a_failed_compile_is_cut() {
+        let (rc, out) = tested_for(
+            1,
+            "echo '   Compiling a v0.1'; echo 'gate-step RED rc=1 :: a'; exec sleep 30",
+        );
+        assert_eq!(rc, 124, "{out}");
+    }
+
+    #[test_id(tj2p9xe)]
+    #[test]
+    fn a_clocked_phase_says_how_long_it_compiled() {
+        let (rc, out) = tested_for(5, "echo '   Checking a v0.1'; sleep 2");
+        assert_eq!(rc, 0, "{out}");
+        let secs = crate::parse::step_compile_secs(&out, 60);
+        assert!(secs >= 2, "{out}");
+    }
+
+    #[test_id(tw5r1hd)]
+    #[test]
+    fn a_compile_in_a_clocked_phase_that_makes_no_progress_is_a_stall() {
+        let (rc, out) = clocked(1_000, 30, "echo '   Compiling a v0.1'; exec sleep 30");
+        assert!(crate::stall::is_stall(rc, &out), "{rc} {out}");
     }
 
     fn watched(stall: Option<super::StallWatch>, cmd: &str) -> (i32, String) {

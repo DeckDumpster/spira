@@ -31,9 +31,14 @@ pub fn classify(rc: i32, out: &str) -> GateRun {
 /// `SPIRA_GATE_LOCK_WAIT` folded to at least twice the timeout.
 pub fn pins(pinned: &BTreeMap<String, String>) -> Snapshot {
     let timeout = pinned.get("SPIRA_GATE_TIMEOUT").map(String::as_str);
-    let base_env = spira_config::process::spec()
+    let mut base_env = spira_config::process::spec()
         .map(|toml| base_env(vec![], &toml))
         .unwrap_or_default();
+    // A leg's gate is told its numbers; with none published it refuses by name.
+    match spira_config::shares::configured() {
+        Ok(env) => base_env.extend(env),
+        Err(why) => eprintln!("gate-worker: {why}"),
+    }
     Snapshot {
         run_dir: pinned.get("SPIRA_RUN").cloned().unwrap_or_default(),
         gate_timeout: gate_timeout(timeout),
@@ -74,6 +79,8 @@ pub struct Ports<'a> {
     pub hold: &'a dyn Fn(&str, &str) -> Result<(), String>,
     /// A bead's lifecycle state; `None` when it has no row.
     pub bead_state: &'a dyn Fn(&str) -> Result<Option<String>, String>,
+    /// Records, with the arguments of `spira-lc gate-wait`, that a gate gave way or started.
+    pub gate_wait: &'a dyn Fn(&[&str]) -> Result<(), String>,
 }
 
 fn queue(p: &Ports) -> landing_pass::gateq::GateQueue {
@@ -207,6 +214,20 @@ pub fn tip(p: &Ports, input: &str) -> Result<String, String> {
         .unwrap_or_default())
 }
 
+/// The record only explains a wait to an alarm, so a failure to write it is said and the
+/// effect stands: the alarm then fires as it would with nothing known.
+fn told_gate_wait(p: &Ports, args: &[&str]) {
+    if let Err(why) = (p.gate_wait)(args) {
+        eprintln!("gate-wait {}: {why}", args.join(" "));
+    }
+}
+
+fn gave_way(p: &Ports, bead: &str, tip: &str, repo: &str) {
+    if !bead.is_empty() {
+        told_gate_wait(p, &["gave-way", bead, tip, repo]);
+    }
+}
+
 /// Claim the chosen job for the slot: one rename, refused when it is already claimed.
 pub fn claim(p: &Ports, input: &str) -> Result<String, String> {
     let sj = slot_job(input, CLAIM)?;
@@ -218,6 +239,7 @@ pub fn claim(p: &Ports, input: &str) -> Result<String, String> {
         .map_or(0, |j| j.submitted_at);
     q.claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
         .map(|_| {
+            told_gate_wait(p, &["started", &sj.job.bead]);
             if submitted_at > 0 {
                 landing_pass::telemetry::queue_interval(
                     &landing_pass::telemetry::sink(),
@@ -313,6 +335,7 @@ pub fn complete(p: &Ports, input: &str) -> Result<String, String> {
             run.reason.as_deref(),
             Some("cancelled" | landing_pass::gateq::HOST_ROUND)
         );
+    let yielded = run.reason.as_deref() == Some(landing_pass::gateq::HOST_ROUND);
     let (repo, branch, tip, bead) = (
         job.repo.clone(),
         job.branch.clone(),
@@ -331,6 +354,9 @@ pub fn complete(p: &Ports, input: &str) -> Result<String, String> {
             },
         )
         .map_err(|e| format!("{COMPLETE}: {e}"))?;
+    if matches!(settled, landing_pass::gateq::Settled::Requeued) && yielded {
+        gave_way(p, &bead, &tip, &repo);
+    }
     let mut word = match &settled {
         landing_pass::gateq::Settled::Requeued => {
             "ended without a verdict, queued again".to_string()
@@ -376,9 +402,17 @@ pub fn recover(p: &Ports, input: &str) -> Result<String, String> {
 /// One claimed file its slot does not hold goes back to the inbox.
 pub fn return_claim(p: &Ports, input: &str) -> Result<String, String> {
     let sj = slot_job(input, RETURN)?;
+    let (open, round_repo) = host_round_in(p.vm_state_dir);
+    let yielded = deciders::gate_worker::round_holds(open, round_repo.as_deref(), &sj.job.repo)
+        && !sj.job.keeps_host();
     queue(p)
         .release(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
-        .map(|_| format!("slot {} returned {}", sj.slot, sj.job.key()))
+        .map(|_| {
+            if yielded {
+                gave_way(p, &sj.job.bead, &sj.job.tip, &sj.job.repo);
+            }
+            format!("slot {} returned {}", sj.slot, sj.job.key())
+        })
         .ok_or_else(|| format!("{RETURN}: slot {} does not hold {}", sj.slot, sj.job.key()))
 }
 
@@ -479,6 +513,7 @@ mod tests {
             repo_root: &|_| Ok(None),
             hold: &|_, _| Ok(()),
             bead_state: &|_| Ok(None),
+            gate_wait: &|_| Ok(()),
         };
         let filing = crate::gate_worker::Filing {
             slot: 0,

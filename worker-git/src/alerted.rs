@@ -14,10 +14,39 @@ use deciders::watch_throughput as wtp;
 use deciders::watch_throughput::{
     LastLanding, Records, RepoLanding, Snapshot as ThroughputSnapshot,
 };
+use spira_config::scoped_stop;
 
 /// What the throughput observe's store calls share: the deadline less a margin for the rest of the observe.
 const THROUGHPUT_STORE_BOUND: std::time::Duration =
     std::time::Duration::from_millis(wtp::DEADLINE_MS - 10_000);
+
+/// The share of the observe's deadline the forge reads may take, all of them together.
+const FORGE_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Each ask's batch mapped to what `read` dates it, `None` for every one not read within `bound`.
+fn read_within<D: Send + 'static>(
+    bound: std::time::Duration,
+    asks: Vec<(wtp::RunAsk, D)>,
+    read: impl Fn(&(wtp::RunAsk, D)) -> Option<u64> + Send + 'static,
+) -> BTreeMap<String, Option<u64>> {
+    let mut out: BTreeMap<String, Option<u64>> =
+        asks.iter().map(|(a, _)| (a.batch.clone(), None)).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for ask in &asks {
+            if tx.send((ask.0.batch.clone(), read(ask))).is_err() {
+                break;
+            }
+        }
+    });
+    let until = std::time::Instant::now() + bound;
+    while let Ok((batch, at)) =
+        rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+    {
+        out.insert(batch, at);
+    }
+    out
+}
 
 /// A store maintenance as the throughput decider reads it, with whether its owner lives.
 pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -> wtp::Maintenance {
@@ -81,6 +110,18 @@ struct ThroughputParams {
     /// The beads whose hold releases are read.
     #[serde(default)]
     history: Vec<String>,
+    /// The forge batches whose CI runs are read.
+    #[serde(default)]
+    runs: Vec<wtp::RunAsk>,
+}
+
+/// The repos a recorded stop keeps from landing a submitted item.
+fn landing_stopped(run: &Path) -> BTreeSet<String> {
+    scoped_stop::repo_stops(run)
+        .into_iter()
+        .filter(|s| s.lanes.iter().any(|l| l == "rounds" || l == "land"))
+        .map(|s| s.repo)
+        .collect()
 }
 
 fn to_json(s: &ThroughputSnapshot) -> Result<String, String> {
@@ -131,10 +172,14 @@ impl Alerted {
     /// landed on its landing ref by hour, the round record files, and the hold releases asked for.
     pub fn throughput_snapshot(&self, input: &str) -> Result<String, String> {
         let bounded = self.within((self.time.now(), THROUGHPUT_STORE_BOUND));
-        bounded.throughput_observed(input)
+        bounded.throughput_observed(input, || spira_config::process::cfg("SPIRA_ID_PREFIX"))
     }
 
-    fn throughput_observed(&self, input: &str) -> Result<String, String> {
+    fn throughput_observed(
+        &self,
+        input: &str,
+        id_prefix: impl FnOnce() -> Result<String, String>,
+    ) -> Result<String, String> {
         let p: ThroughputParams =
             serde_json::from_str(input).map_err(|e| format!("throughput params unparsed: {e}"))?;
         let halt = held_on(
@@ -184,7 +229,7 @@ impl Alerted {
             "throughput id prefix",
             &self.run_dir,
             |i| i.config(),
-            || spira_config::process::cfg("SPIRA_ID_PREFIX"),
+            id_prefix,
         ) {
             Ok(p) => p,
             Err(e) => return to_json(&blind(format!("SPIRA_ID_PREFIX: {e}"))),
@@ -208,6 +253,9 @@ impl Alerted {
         };
         to_json(&ThroughputSnapshot {
             readable: true,
+            reserved: scoped_stop::reserved_ids(&self.run_dir),
+            stopped: landing_stopped(&self.run_dir),
+            runs: self.forge_activity(&p.runs),
             landings,
             records,
             halt,
@@ -216,6 +264,33 @@ impl Alerted {
             maintenance,
             released,
             ..Default::default()
+        })
+    }
+
+    /// When the CI run on each batch's branch last did something; a run that cannot be read in
+    /// time dates nothing.
+    fn forge_activity(&self, asks: &[wtp::RunAsk]) -> BTreeMap<String, Option<u64>> {
+        let registry = crate::queue_step::registry().ok();
+        let dirs: Vec<(wtp::RunAsk, Option<PathBuf>)> = asks
+            .iter()
+            .map(|a| {
+                let dir = registry
+                    .as_ref()
+                    .and_then(|r| crate::queue_step::root(r, &a.repo).ok());
+                (a.clone(), dir)
+            })
+            .collect();
+        read_within(FORGE_BOUND, dirs, |(a, dir)| {
+            let dir = dir.as_ref()?;
+            let forge = |verb: &str, args: &[&str]| {
+                let r = crate::queue_step::forge_call(dir, verb, args, None)?;
+                if r.ok() {
+                    Ok(r.out)
+                } else {
+                    Err(r.err)
+                }
+            };
+            crate::queue_step::run_of(&forge, &a.branch)?.last_activity
         })
     }
 
@@ -440,5 +515,76 @@ impl Alerted {
             asked.len(),
             parts.held.len()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spira_test_id::test_id;
+
+    use super::*;
+
+    #[test_id(twq4n7d)]
+    #[test]
+    fn only_a_stop_of_the_rounds_or_land_lane_keeps_a_repo_from_landing() {
+        let d = testkit::TempDir::new("throughput-stops");
+        for (repo, lane) in [
+            ("a", "rounds"),
+            ("b", "land"),
+            ("c", "claims"),
+            ("d", "publish"),
+        ] {
+            scoped_stop::pause_repo(d.path(), repo, &[lane.into()], "o", "r", "u", 1).unwrap();
+        }
+        let stopped: Vec<String> = landing_stopped(d.path()).into_iter().collect();
+        assert_eq!(stopped, ["a", "b"]);
+    }
+
+    #[test_id(tn5w8ke)]
+    #[test]
+    fn a_forge_read_that_never_answers_dates_nothing_and_keeps_what_was_read() {
+        let asks = ["quick", "hung"].map(|batch| {
+            let ask = wtp::RunAsk {
+                batch: batch.into(),
+                ..Default::default()
+            };
+            (ask, ())
+        });
+        let (_hold, never) = std::sync::mpsc::channel::<()>();
+        let never = std::sync::Mutex::new(never);
+        let bound = std::time::Duration::from_millis(200);
+        let read = read_within(bound, asks.into(), move |(a, ())| {
+            if a.batch == "hung" {
+                let _ = never.lock().map(|r| r.recv());
+            }
+            Some(7)
+        });
+        assert_eq!(read["quick"], Some(7));
+        assert_eq!(read["hung"], None);
+    }
+
+    #[test_id(tj3r9xa)]
+    #[test]
+    fn the_observe_hands_on_the_reservations_the_stops_and_each_run_asked_for() {
+        let d = testkit::TempDir::new("throughput-observe");
+        let map = d.path().join("map");
+        fs::write(&map, "").unwrap();
+        scoped_stop::reserve(d.path(), "sp-held", "o", "r", "", 1).unwrap();
+        scoped_stop::pause_repo(d.path(), "a", &["land".into()], "o", "r", "u", 1).unwrap();
+        let world = World {
+            run_dir: d.path().to_path_buf(),
+            queue_dir: d.path().join("queue"),
+            repo_map: map,
+            ..Default::default()
+        };
+        let asked = r#"{"now":100,"runs":[{"batch":"bt","repo":"nowhere","branch":"queue/b"}]}"#;
+        let said = Alerted::new(world)
+            .throughput_observed(asked, || Ok("sp".into()))
+            .unwrap();
+        let snap: ThroughputSnapshot = serde_json::from_str(&said).unwrap();
+        assert!(snap.readable, "{}", snap.why);
+        assert!(snap.reserved.contains("sp-held"));
+        assert!(snap.stopped.contains("a"));
+        assert_eq!(snap.runs, BTreeMap::from([("bt".to_string(), None)]));
     }
 }

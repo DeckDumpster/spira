@@ -95,6 +95,19 @@ Three writers, each replacing or editing the whole list:
 2. **`mark_rejudge`** (`spira-lc/src/control/store/readiness.rs` `Store::mark_rejudge`, reached from `spira-lc/src/bd.rs` `mark_rejudge`). After a planning write it replaces the list: with the one new dependency on `dep add`, and with an empty list on `dep rm`, a priority, parent, status or defer update, or a `split-child` relabel (`spira_store::planning::claim_input_change`). It does nothing for a record no pass has judged.
 3. **`set_edge`** (`spira-lc/src/control/store/direct.rs` `Store::set_edge`). Adds or removes one id. Reached from `bead.sh dep add|remove` → the content door → `spira-lc dep-add|dep-remove` (`spira-lc/src/control/state/rounds.rs` `edge`). That primitive is served only to the content door's mirror callers and is refused from the command line (`spira-lc/src/lib.rs` `cli_refusal`).
 
+A pass is `republish-dependents` (from `readiness-dependents` on a `lifecycle/` change, and from
+`sentinel-call` for the items the claim view marks `republish`) or a whole `bulk-ready-by-rune`
+outside an observe (the watchtower's idle reading). The claim write reads `claimable`: it refuses
+on a stored judgement except a host verdict or a snooze that ran out.
+
+Not republished until the next pass that reaches them:
+- A SUBMITTED or CERTIFIED record after a planning write: its `blocked_by` holds only the new
+  dependency, or nothing. The round batchers add the content store's edges themselves, and the
+  claim does not apply to it; `watch-throughput` and `queue stage`'s ordering see the short list,
+  and a round refuses a member over a newly named dependency of a kind that does not block.
+- A READY record a scoped stop or a stack-conflict marker has just taken out of the claim view: it
+  still reads claimable. Every claim reads the view first, so none is made on it.
+
 So between passes it is a mix of all three, and after a pass it holds only the last judged
 blocker. `Readiness.gates` is keyed by every blocker the last pass read (the parent plus the
 `blocks` targets), but it is a pass output, not an edge store.

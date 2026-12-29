@@ -45,9 +45,7 @@ fn a_served_request_writes_one_span_and_a_dead_sink_changes_nothing() {
         format!("Some(AnyValue {{ value: Some(IntValue({body_len})) }})")
     );
 
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = gone.local_addr().unwrap().to_string();
-    drop(gone);
+    let addr = "127.0.0.1:0".to_string();
     let dead = spira_otel::Sink::buffered(&addr, "spira-lc");
     let (reply2, code2) = ask(Some(&dead), req);
     assert_eq!(

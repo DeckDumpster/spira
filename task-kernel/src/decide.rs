@@ -571,6 +571,13 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::EachPathUnder(key, under) => out.extend(
+                s.task_config()
+                    .get(key)
+                    .into_iter()
+                    .flat_map(|v| v.split_whitespace())
+                    .map(|p| std::path::Path::new(p).join(under)),
+            ),
             Watch::PathList(key) => out.extend(
                 s.task_config()
                     .get(key)
@@ -784,6 +791,7 @@ fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
         | Watch::PathTree(k)
         | Watch::PathTreeTo(k, _)
         | Watch::PathList(k)
+        | Watch::EachPathUnder(k, _)
         | Watch::Numbered(_, _, k) => Some(*k),
         Watch::EachWord { key, .. } | Watch::IfSet { key, .. } | Watch::PathOrBelow { key, .. } => {
             Some(*key)
@@ -1708,6 +1716,7 @@ mod tests {
             Watch::ConfigLayers,
             Watch::TmuxSocketDir,
         ];
+        const ARRIVALS: &'static [Watch] = &[Watch::EachPathUnder("BASES_KEY", ".marks")];
 
         fn watched_paths(config: &String) -> Vec<PathBuf> {
             vec![PathBuf::from(config).join("named")]
@@ -1738,7 +1747,15 @@ mod tests {
             ("SPIRA_TOML", Some("a.toml:b.toml")),
             ("TMUX_TMPDIR", Some("tmx")),
         ]);
-        let pins = crate::fixture::Pins::of(&[("DIR_KEY", "rel"), ("NAME_KEY", "boxes")]);
+        let pins = crate::fixture::Pins::of(&[
+            ("DIR_KEY", "rel"),
+            ("NAME_KEY", "boxes"),
+            ("BASES_KEY", "one two"),
+        ]);
+        assert_eq!(
+            arrivals::<Rooted, _>(&pins),
+            [PathBuf::from("one/.marks"), PathBuf::from("two/.marks")]
+        );
         let files = watched::<Rooted, _>(&pins);
         let socket = files
             .iter()
@@ -1757,6 +1774,8 @@ mod tests {
                 PathBuf::from("rel/bin"),
                 PathBuf::from("a.toml"),
                 PathBuf::from("b.toml"),
+                PathBuf::from("one/.marks"),
+                PathBuf::from("two/.marks"),
                 PathBuf::from("boxes/named"),
             ]
         );

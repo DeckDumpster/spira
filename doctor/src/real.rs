@@ -130,6 +130,7 @@ const RESOLVED_KEYS: &[&str] = &[
     "SPIRA_DOLT_DATA",
     "SPIRA_FORGE_HOOK_FUNNEL_PORT",
     "SPIRA_FORGE_HOOK_PORT",
+    "SPIRA_HOME_REPO",
     "SPIRA_IDENTITY_PROJECTS",
     "SPIRA_INSTANCE",
     "SPIRA_MAIL_MUTE",
@@ -328,11 +329,12 @@ impl World for Real {
         home: &Path,
         name: &str,
     ) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
-        let out = spira_config::bounded::bounded("gate")
+        let out = spira_config::bounded::bounded(spira_config::release_env::tool("gate")?)
             .arg("--home")
             .arg(home)
             .args(["--definition", "--json"])
             .arg(name)
+            .envs(self.child_env.iter().cloned())
             .stdin(Stdio::null())
             .output();
         match out {
@@ -739,6 +741,10 @@ impl World for Real {
             .iter()
             .flat_map(|p| target_roots_in(p, Path::new(system_paths::ROOT)))
             .collect()
+    }
+
+    fn inotify_instances_held(&self) -> usize {
+        inotify_instances_held()
     }
 
     fn git_daemon_base_paths(&self, port: u16) -> Vec<String> {
@@ -1214,6 +1220,31 @@ fn classify_metrics_flag(program: &str, out: std::io::Result<std::process::Outpu
         _ => return MetricsFlag::NotTrue,
     };
     unreadable(cause, &out.stderr)
+}
+
+/// Every process's descriptors that can be read, which without privilege is this user's.
+fn inotify_instances_held() -> usize {
+    use spira_config::proc_table;
+    proc_table::all()
+        .into_iter()
+        .filter_map(|pid| proc_table::open_files(pid).ok())
+        .flatten()
+        .filter(|f| f.as_os_str() == "anon_inode:inotify")
+        .count()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod watch_count_tests {
+    use super::inotify_instances_held;
+
+    #[test_id(t7vun1l)]
+    #[test]
+    fn an_instance_this_process_opens_is_counted() {
+        let _held: Vec<_> = (0..3)
+            .map(|_| file_watch::Inotify::init().expect("inotify"))
+            .collect();
+        assert!(inotify_instances_held() >= 3);
+    }
 }
 
 #[cfg(test)]

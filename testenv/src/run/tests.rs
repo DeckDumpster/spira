@@ -216,8 +216,6 @@ mod admission_wait {
         let run = get("SPIRA_RUN")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(format!("{}-run", system_paths::NONEXISTENT)));
-        let (maxpar_requested, maxpar_refusal) =
-            crate::settings::resolve_maxpar(&get("SPIRA_BATCH_MAXPAR").unwrap_or_default());
         Settings {
             resume: get("SPIRA_TESTENV_RESUME"),
             tier_events: get(gate::tier::EVENTS_ENV).map(PathBuf::from),
@@ -238,21 +236,12 @@ mod admission_wait {
                 num!("SPIRA_INTEGRATION_TEST_DEADLINE_SECS").unwrap_or(60),
                 2,
             ),
-            load_max_pct: num!("SPIRA_TESTENV_LOAD_MAX_PCT").unwrap_or(0),
-            load_wait: num!("SPIRA_TESTENV_LOAD_WAIT").unwrap_or(0),
             slot_wait: num!("SPIRA_TESTENV_SLOT_WAIT").unwrap_or(600),
             run_scope: false,
-            maxpar_requested,
-            maxpar_refusal,
-            maxpar_ceiling: num!("SPIRA_BATCH_MAXPAR_CEILING"),
-            mem_reserve_mib: num!("SPIRA_BATCH_MEM_RESERVE_MIB").unwrap_or(1024),
             mem_per_suite_mib: num!("SPIRA_BATCH_MEM_PER_SUITE_MIB").unwrap_or(192),
-            mem_avail_mib: num!("SPIRA_BATCH_MEM_AVAIL_MIB"),
-            psi_threshold: num!("SPIRA_BATCH_PSI_THRESHOLD").unwrap_or(10.0),
             orphan_min_age: num!("SPIRA_BATCH_ORPHAN_MIN_AGE").unwrap_or(3600),
             orphan_prefix: get("SPIRA_BATCH_ORPHAN_PREFIX")
                 .unwrap_or_else(|| "spira-batch-".into()),
-            peak_warn_frac: num!("SPIRA_BATCH_PEAK_WARN_FRAC").unwrap_or(60),
             exec_fault_threshold: num!("SPIRA_BATCH_EXEC_FAULT_THRESHOLD").unwrap_or(5).max(1),
             liveness_retries: num!("SPIRA_BATCH_LIVENESS_RETRIES").unwrap_or(3).max(1),
             liveness_sleep: num!("SPIRA_BATCH_LIVENESS_SLEEP").unwrap_or(3),
@@ -270,7 +259,7 @@ mod admission_wait {
                 .or_else(|| get("SPIRA_BATCH_RUN_ID"))
                 .unwrap_or_else(|| "local-1000".into()),
             scratch_slots: num!("SPIRA_TESTENV_SCRATCH_SLOTS").unwrap_or(4),
-            max_runs: num!("SPIRA_TESTENV_MAX_RUNS"),
+            max_runs: num!("SPIRA_TESTENV_MAX_RUNS").unwrap_or(5),
             scratch_root: run.join("scratch"),
             unit_runner: get("SPIRA_TESTENV_UNIT_RUNNER")
                 .map(|v| crate::sandbox::Runner::parse(&v).unwrap())
@@ -292,7 +281,6 @@ mod admission_wait {
                 rounds_keep: num!("SPIRA_ROUNDS_KEEP").unwrap_or(100),
             },
             pids_limit: 32768,
-            foreign_target_max_gib: 40,
             foreign_target_idle_hours: 48,
             warm_slots: num!("SPIRA_TESTENV_WARM_SLOTS").unwrap_or(3),
             setup_share: num!("SPIRA_TESTENV_SETUP_SHARE")
@@ -301,7 +289,6 @@ mod admission_wait {
             warm_boot_timeout: num!("SPIRA_TESTENV_WARM_BOOT_TIMEOUT")
                 .unwrap_or(600u64)
                 .max(1),
-            warm_shed_free_mib: num!("SPIRA_TMPFS_SHED_FREE_MIB").unwrap_or(6144),
             landing_containers: get("SPIRA_LANDING_CONTAINERS").map(PathBuf::from),
             spira_db: get("SPIRA_DB"),
             otlp_endpoint: get("SPIRA_OTEL_COLLECTOR_ENDPOINT").unwrap_or_default(),
@@ -470,8 +457,9 @@ mod admission_wait {
         let env: HashMap<String, String> = [
             ("SPIRA_RUN", root.join("run").display().to_string()),
             ("SPIRA_BATCH_LIVENESS_SLEEP", "0".into()),
-            ("SPIRA_BATCH_PSI_THRESHOLD", "0".into()),
-            ("SPIRA_BATCH_MAXPAR", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
+            ("CARGO_BUILD_JOBS", "4".into()),
+            ("SPIRA_TEST_PAR", "4".into()),
             ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
@@ -534,7 +522,6 @@ mod admission_wait {
             warm_refill: &|_, _, _| {},
             spawn_sweep: &|_| {},
             runner_exe: exe,
-            load1: &|| Some(0.0),
             sleep: &sleep,
         };
         let branch = if shell_only.is_empty() {
@@ -1556,6 +1543,9 @@ mod admission_wait {
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
             ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
+            ("CARGO_BUILD_JOBS", "4".into()),
+            ("SPIRA_TEST_PAR", "4".into()),
             ("HOME", root.display().to_string()),
         ]
         .into_iter()
@@ -1588,7 +1578,6 @@ mod admission_wait {
             warm_refill: &|_, _, _| {},
             spawn_sweep: &|_| {},
             runner_exe: exe,
-            load1: &|| Some(0.0),
             sleep: &sleep,
         };
         let call = |flag: &str| {
@@ -1741,6 +1730,9 @@ mod admission_wait {
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
             ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
+            ("CARGO_BUILD_JOBS", "4".into()),
+            ("SPIRA_TEST_PAR", "4".into()),
             (
                 gate::tier::EVENTS_ENV,
                 root.join("handed.events").display().to_string(),
@@ -1784,7 +1776,6 @@ mod admission_wait {
             warm_refill: &|_, _, _| {},
             spawn_sweep: &|_| {},
             runner_exe: exe,
-            load1: &|| Some(0.0),
             sleep: &sleep,
         };
         let argv: Vec<String> = flags
@@ -2666,6 +2657,9 @@ mod admission_wait {
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
             ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
+            ("CARGO_BUILD_JOBS", "4".into()),
+            ("SPIRA_TEST_PAR", "4".into()),
             ("HOME", root.display().to_string()),
         ]
         .into_iter()
@@ -2698,7 +2692,6 @@ mod admission_wait {
             warm_refill: &|_, _, _| {},
             spawn_sweep: &|_| {},
             runner_exe: exe,
-            load1: &|| Some(0.0),
             sleep: &sleep,
         };
         let cache = spira_config::foreign_cache::dir(
@@ -2906,8 +2899,9 @@ mod admission_wait {
         let env: HashMap<String, String> = [
             ("SPIRA_RUN", root.join("run").display().to_string()),
             ("SPIRA_BATCH_LIVENESS_SLEEP", "0".into()),
-            ("SPIRA_BATCH_PSI_THRESHOLD", "0".into()),
-            ("SPIRA_BATCH_MAXPAR", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
+            ("CARGO_BUILD_JOBS", "4".into()),
+            ("SPIRA_TEST_PAR", "4".into()),
             ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
@@ -2950,7 +2944,6 @@ mod admission_wait {
                 warm_refill: &|_, _, _| {},
                 spawn_sweep: &|_| {},
                 runner_exe: exe.clone(),
-                load1: &|| Some(0.0),
                 sleep: &|_| {},
             };
             execute(parse(&full).unwrap(), &deps);
@@ -3024,8 +3017,9 @@ mod admission_wait {
         let env: HashMap<String, String> = [
             ("SPIRA_RUN", root.join("run").display().to_string()),
             ("SPIRA_BATCH_LIVENESS_SLEEP", "0".into()),
-            ("SPIRA_BATCH_PSI_THRESHOLD", "0".into()),
-            ("SPIRA_BATCH_MAXPAR", "2".into()),
+            ("TESTENV_SUITES_AT_ONCE", "2".into()),
+            ("CARGO_BUILD_JOBS", "4".into()),
+            ("SPIRA_TEST_PAR", "4".into()),
             ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
@@ -3069,7 +3063,6 @@ mod admission_wait {
             warm_refill: &|_, _, _| {},
             spawn_sweep: &|_| {},
             runner_exe: exe.clone(),
-            load1: &|| Some(0.0),
             sleep: &|_| {},
         };
         execute(parse(&full).unwrap(), &deps);

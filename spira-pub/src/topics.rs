@@ -126,6 +126,9 @@ pub fn lapsed(bead: &str) -> String {
 /// The cockpit collector's merged snapshot, retained: its `KEY='VALUE'` lines as one JSON string.
 pub const COCKPIT_SNAPSHOT: &str = "cockpit/snapshot";
 
+/// What the units that ended in the last hour used, retained: [`crate::costs::Costs`].
+pub const UNIT_COSTS: &str = "cost/units";
+
 /// Every bead's lifecycle state, retained: `{state, from, actor, at}`.
 pub const BEAD_STATES: &str = "bead/+/state";
 

@@ -398,6 +398,7 @@ pub const BASE_RELATIVE: &[&str] = &[
     "persona-prompt-refs",
     "published-command-refs",
     "new-shell-suite",
+    "test-bins",
 ];
 
 /// What a branch changed relative to `git merge-base <base> HEAD`: per touched file, the
@@ -890,6 +891,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/decider_pure.rs", r)),
     );
     all.extend(
+        rules::effect_default_answer::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/effect_default_answer.rs", r)),
+    );
+    all.extend(
         rules::env_edit_shared_binary::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/env_edit_shared_binary.rs", r)),
@@ -1005,6 +1011,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/one_runtime.rs", r)),
     );
     all.extend(
+        rules::outside_door::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/outside_door.rs", r)),
+    );
+    all.extend(
         rules::otel_binaries::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/otel_binaries.rs", r)),
@@ -1093,6 +1104,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
         rules::store_door::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/store_door.rs", r)),
+    );
+    all.extend(
+        rules::test_bins::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/test_bins.rs", r)),
     );
     all.extend(
         rules::test_id_duplicate::rules()
@@ -1211,11 +1227,7 @@ pub fn run(tree: &Tree, rules: &[Box<dyn Rule>]) -> Vec<RuleResult> {
             report: r.report(),
         }
     };
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(MAX_WORKERS)
-        .min(rules.len());
+    let workers = MAX_WORKERS.min(rules.len());
     if workers <= 1 {
         return rules.iter().map(|r| one(r.as_ref())).collect();
     }

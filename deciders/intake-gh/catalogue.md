@@ -1,8 +1,8 @@
 ### `intake.gh` (f)
 
-**Trigger:** Wakes on an issue delivery (`forge.changed`) and on `planning/` and `lifecycle/`; no period. Reads GitHub on a delivery, on the first ask after the observe starts, and on a due it arms: the rate-limit reset, the 3 h deferral alarm, or one of five doubling retries of a failed read (a carried-open number no answer settled among them)
+**Trigger:** Wakes on an issue delivery (`forge.changed`), on `github-refs/` and `gh-closeout/`, on `world/state`, the repository map, the config files and the observe's start file, and at once after a newly held filing refusal; no period. Reads GitHub on a delivery, on the first ask after the observe starts, and on a due it arms: the rate-limit reset, the 3 h deferral alarm, or one of five doubling retries of a failed read (a carried-open number no answer settled among them)
 
-**Reads:** The store's GitHub refs and the lifecycle rows of a reopened issue's beads, as facts; in the observe, open issues of each registered repository through the forge, the page cache on disk, git config, the registry; the world halt
+**Reads:** The lifecycle rows of a reopened issue's beads, as a fact; in the observe, the store's items by the exact references of open issues not yet settled, open issues of each registered repository through the forge, the page cache on disk, git config, the registry; the world halt
 
 **Writes or publishes:** Work beads for trusted issues, untrusted records for the rest, a seen note, the close of a promoted untrusted record, an operator digest mail, an operator mail for an unverifiable author; retained topic `issue/<repo>/<n>` per issue transition; conditions on `watch/intake.gh/<repo>` and `/all`
 

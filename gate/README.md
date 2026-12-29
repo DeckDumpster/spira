@@ -362,13 +362,13 @@ cannot be shipped from it. The verdict is unchanged either way.
 
 `SPIRA_GATE_DEADLINE` is the tests' clock. The `tools`, `fences`, `build` and `publish` phases, and the same
 phases of the base trial, are not charged to it; every other phase is, including the rerun of red tests, except the seconds cargo spends compiling inside the unit `test` phase (its `Finished ... in` lines): the deadline's clock does not run while it compiles, and those seconds are left out of `test_clock=` and `unit_run_secs=`. The compile stays in `phases=` as `test-build:<s>` and in `test_recompiled=1` (a `Finished` line with no `Compiling` line before it is cargo waiting on the host over a fresh build: off the clock too, but counted in neither), and is bounded by `SPIRA_GATE_BUILD_STALL` and `SPIRA_GATE_TIMEOUT` alone. The alert in `spira/metrics/grafana/provisioning/alerting/gate-recompile.yaml` reports it from `test_recompiled`. A charged phase runs under the smaller of `SPIRA_GATE_TIMEOUT` and what is left of
-the deadline, and the phase that runs the whole gate command is also capped at `SPIRA_GATE_BUDGET`. A phase
+the deadline, and the phase that runs the whole gate command (`gate`, `base-gate`) is also capped at `SPIRA_GATE_BUDGET`. That phase is charged for what is not compiling: from cargo's `Compiling` or `Checking` line for a unit until its `Finished` line (or the step's end, or `could not compile`) neither the cap nor the deadline runs, and those seconds are logged as their own phase, `gate-build:<s>` (`base-gate-build`). A step must therefore let cargo's status lines through: no `-q`, and no stderr held in a file. A phase
 killed at either limit is `NO_VERDICT` with `reason=deadline` or `reason=phase-cap`, naming the phase, except
 the test phase of a unit composition cut at the deadline: it answers on the tests that finished, red if any failed,
 else a pass whose verdict and gate.log line (`left_to_round=`) name the selected crates, each with the
-seconds of its tests that did finish, as left to the round (no crate's tests are known complete); a cut with no test finished stays `NO_VERDICT`. The seconds charged appear in the log as `test_clock=`.
+seconds of its tests that did finish, as left to the round (no crate's tests are known complete); a cut with no test finished stays `NO_VERDICT`. A `NO_VERDICT` that ends the gate command partway names the step it was in and the time in each step. A gate phase ended because compiling used up `SPIRA_GATE_TIMEOUT`, with neither clock spent, is `reason=timeout`. The seconds charged appear in the log as `test_clock=`.
 
-Compilation has no clock. An uncharged phase is watched instead: when it prints no compiler output and its
+Compilation has no clock. An uncharged phase, and a compile inside a charged one, is watched instead: when it prints no compiler output and its
 process group gains no CPU time for `SPIRA_GATE_BUILD_STALL` seconds it is ended as
 `NO_VERDICT reason=build-stall`. A build that keeps making progress is bounded only by `SPIRA_GATE_TIMEOUT`.
 

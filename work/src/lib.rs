@@ -391,7 +391,6 @@ pub struct CheckLine<'a> {
     pub staged: bool,
     pub ran_s: u64,
     pub budget_s: u64,
-    pub load1: Option<f64>,
     pub record: Option<&'a gate::unitrecord::UnitRecord>,
     /// The workspace packages a compiling row recompiled and found fresh.
     pub units: Option<&'a gate::units::Units>,
@@ -415,7 +414,7 @@ pub fn checks_log_line(l: &CheckLine) -> String {
         None => "-".into(),
     };
     format!(
-        "{} {} {} bead={} row={} via={} rc={} outcome={} ran={} phases={} crates={} selection={} target={} compiled={} fresh={} load1={} load_wait={} budget={} deferred_to={}",
+        "{} {} {} bead={} row={} via={} rc={} outcome={} ran={} phases={} crates={} selection={} target={} compiled={} fresh={} budget={} deferred_to={}",
         l.ts,
         l.repo,
         l.branch,
@@ -431,16 +430,9 @@ pub fn checks_log_line(l: &CheckLine) -> String {
         or_dash(r.and_then(|r| r.target.as_deref())),
         or_dash(r.and_then(|r| r.compiled).map(|n| n.to_string()).or_else(|| l.units.map(|u| names(&u.compiled)))),
         or_dash(r.and_then(|r| r.fresh).map(|n| n.to_string()).or_else(|| l.units.map(|u| names(&u.fresh)))),
-        or_dash(r.and_then(|r| r.load1_start).or(l.load1).map(|v| format!("{v:.2}"))),
-        or_dash(r.and_then(|r| r.load_wait_s)),
         l.budget_s,
         or_dash(l.deferred_to),
     )
-}
-
-/// The 1-minute load average, as the kernel reports it.
-pub fn load1_now() -> Option<f64> {
-    spira_config::proc_table::load_average()
 }
 
 /// What a pass of `work checks` is recorded against: the tip, the base the crates were selected

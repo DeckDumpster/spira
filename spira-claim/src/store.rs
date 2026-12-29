@@ -46,11 +46,6 @@ pub struct Store {
 /// Shared by every [`Store`] a process makes, so a later pass knows what an earlier one raised.
 pub type AlertRaised = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
-/// Whether this process's last refused readiness publish has not been followed by an accepted one.
-pub fn readiness_publish_refused() -> bool {
-    process_alert().load(Ordering::SeqCst)
-}
-
 fn process_alert() -> AlertRaised {
     static RAISED: std::sync::OnceLock<AlertRaised> = std::sync::OnceLock::new();
     RAISED.get_or_init(AlertRaised::default).clone()

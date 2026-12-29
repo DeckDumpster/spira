@@ -475,8 +475,6 @@ pub fn share_tree(cache_root: &Path, repo: &str, share: Option<&Share>) -> Optio
 /// delete live dependencies, since cargo never touches an artifact it reuses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Bound {
-    /// A warm target larger than this after a merge is removed. 0: no cutoff.
-    pub max_bytes: u64,
     /// Another repository's target unused for this long is removed. None: never.
     pub idle: Option<Duration>,
 }
@@ -562,6 +560,31 @@ pub fn reap_stale_runs_with(
         }
     }
     out
+}
+
+/// Removes each repository's warm target that a merge left over `max_bytes` (0 = no cutoff) and
+/// no run holds. The host's to run: it sizes whole directories.
+pub fn enforce_cutoffs(root: &Path, max_bytes: u64) -> Vec<(PathBuf, u64)> {
+    let mut gone = Vec::new();
+    if max_bytes == 0 {
+        return gone;
+    }
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = e.path();
+        let target = dir.join("target");
+        if !target.is_dir() {
+            continue;
+        }
+        let Some(_ex) = foreign_cache::try_flock(&dir, libc::LOCK_EX) else {
+            continue;
+        };
+        let bytes = crate::reap::size_of(&target);
+        if bytes > max_bytes && std::fs::remove_dir_all(&target).is_ok() {
+            let _ = std::fs::create_dir_all(&target);
+            gone.push((target, bytes));
+        }
+    }
+    gone
 }
 
 pub struct Attached {
@@ -652,21 +675,6 @@ impl Cache {
             }
         }
         gone
-    }
-
-    /// Drops this repository's warm target when a merge has left it over the cutoff; the
-    /// caller holds the exclusive lock. Returns the size it removed.
-    fn enforce_cutoff(&self) -> Option<u64> {
-        if self.bound.max_bytes == 0 {
-            return None;
-        }
-        let target = self.dir.join("target");
-        let bytes = crate::reap::size_of(&target);
-        if bytes <= self.bound.max_bytes || std::fs::remove_dir_all(&target).is_err() {
-            return None;
-        }
-        let _ = std::fs::create_dir_all(&target);
-        Some(bytes)
     }
 
     fn run_dir(&self, cname: &str) -> PathBuf {
@@ -802,15 +810,7 @@ impl Cache {
             Some(_ex) => {
                 let held = Instant::now();
                 match move_into(&run.join("upper"), &self.dir.join("target")) {
-                    Ok(()) => {
-                        if let Some(b) = self.enforce_cutoff() {
-                            log(&format!(
-                                "{cname}: warm target was {} MiB after the merge, over the {} MiB cutoff: removed; the next run builds cold",
-                                b >> 20,
-                                self.bound.max_bytes >> 20
-                            ));
-                        }
-                    }
+                    Ok(()) => {}
                     Err((path, e)) => log(&format!(
                         "{cname}: warm cache publish failed (not a verdict; the warm target is stale): {}: {e}",
                         path.display()
@@ -1377,6 +1377,22 @@ pub fn tier_line(name: &str, o: Outcome, secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tv4c9qd)]
+    #[test]
+    fn only_a_warm_target_over_the_cutoff_is_emptied_and_zero_is_no_cutoff() {
+        let root = testkit::TempDir::new("foreign-cutoff");
+        for (repo, bytes) in [("big", 1 << 20), ("small", 1)] {
+            let t = root.path().join(repo).join("target");
+            std::fs::create_dir_all(&t).unwrap();
+            std::fs::write(t.join("o"), vec![1u8; bytes]).unwrap();
+        }
+        assert!(enforce_cutoffs(root.path(), 0).is_empty());
+        let gone = enforce_cutoffs(root.path(), 1 << 19);
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert!(!root.path().join("big/target/o").exists());
+        assert!(root.path().join("small/target/o").exists());
+    }
+
     #[test_id(tzt36hw)]
     #[test]
     fn a_fixture_that_changed_after_the_run_began_is_refused_when_its_check_starts() {
@@ -1519,7 +1535,7 @@ mod tests {
         let idle = Some(Duration::from_secs(3600));
         let stale = Cache::new(root.path(), "stale");
         let fresh = Cache::new(root.path(), "fresh");
-        let me = Cache::new(root.path(), "me").bounded(Bound { max_bytes: 0, idle });
+        let me = Cache::new(root.path(), "me").bounded(Bound { idle });
         for c in [&stale, &fresh, &me] {
             c.prepare().unwrap();
         }
@@ -1543,7 +1559,6 @@ mod tests {
         let root = testkit::TempDir::new("foreign-idle-held");
         let busy = Cache::new(root.path(), "busy");
         let me = Cache::new(root.path(), "me").bounded(Bound {
-            max_bytes: 0,
             idle: Some(Duration::from_secs(1)),
         });
         busy.prepare().unwrap();

@@ -399,24 +399,27 @@ impl<S: Session> Sessions<S> {
     /// Runs `script` on an idle session, a fresh one while under the cap, or the next one released,
     /// given up as [`abandon_reads_scoped`] says.
     ///
-    /// A read whose session was lost is asked again on another, up to once for each place the pool
-    /// has: a session left from before a restart is dead, and asking twice changes nothing.
+    /// A read or a lone SELECT whose session was lost is asked again on another, up to once for
+    /// each place the pool has: a session left from before a restart is dead, and asking twice
+    /// changes nothing.
     pub(crate) fn run(
         &self,
         open: impl Fn() -> Result<S, ScriptFailure>,
         script: &str,
     ) -> Result<Vec<Vec<Value>>, ScriptFailure> {
         let read = ABANDONABLE.with(|a| a.get());
+        let repeatable = read || crate::wire::lone_select(script);
         let lost = std::cell::Cell::new(false);
         let mut asked = 0;
         loop {
             lost.set(false);
             let out = self.run_once(&open, script, &lost);
             asked += 1;
-            if !(read && lost.get() && asked <= self.cap) {
+            if !(repeatable && lost.get() && asked <= self.cap) {
                 return out;
             }
-            if let Some(request) = state_store::phases::current() {
+            // A writing request may have sent a change before this SELECT: that mark stays.
+            if let Some(request) = state_store::phases::current().filter(|_| read) {
                 request.note_content_unsent();
             }
         }
@@ -1251,7 +1254,7 @@ mod reach_tests {
         }
     }
 
-    fn after_a_restart(read: bool) -> (bool, usize) {
+    fn after_a_restart(read: bool, script: &str) -> (bool, usize) {
         let pool: Sessions<Dead> = Sessions::new(2);
         let ran = Arc::new(AtomicUsize::new(0));
         let pooled = |dead| {
@@ -1265,7 +1268,7 @@ mod reach_tests {
         };
         let _ = pool.with_session(pooled(true), |_| ((), true));
         let _abandon = read.then(abandon_reads_scoped);
-        let out = pool.run(pooled(false), "select 1");
+        let out = pool.run(pooled(false), script);
         (out.is_ok(), ran.load(Ordering::SeqCst))
     }
 
@@ -1295,15 +1298,28 @@ mod reach_tests {
     #[test_id(tr3c8vd)]
     #[test]
     fn a_read_on_a_session_left_from_before_a_restart_is_asked_again_and_a_write_is_not() {
+        let asked_again = (true, 2);
+        assert_eq!(after_a_restart(true, "SELECT 1; SELECT 2"), asked_again);
         assert_eq!(
-            after_a_restart(true),
-            (true, 2),
-            "the dead session, then a new one"
+            after_a_restart(false, "select 1"),
+            asked_again,
+            "a writer's lone SELECT changed nothing"
         );
-        assert_eq!(
-            after_a_restart(false),
-            (false, 1),
-            "a write may have applied"
+        for change in ["UPDATE t SET a = 1", "SELECT 1; DELETE FROM t"] {
+            assert_eq!(
+                after_a_restart(false, change),
+                (false, 1),
+                "{change}: it may have applied"
+            );
+        }
+        let request = Arc::new(state_store::phases::Recorder::default());
+        let _tracking = state_store::phases::track_scoped(request.clone());
+        request.note_content_sent();
+        after_a_restart(false, "select 1");
+        request.note_content_refused();
+        assert!(
+            !request.refused_unsent(),
+            "a change sent before the SELECT stays sent"
         );
     }
 }

@@ -407,6 +407,9 @@ impl Run<'_> {
     fn fast_tier_red(&self) -> Option<crate::fast_tier::Red> {
         let work = self.s.work.as_deref()?;
         let base_fq = self.base_fq_for(&self.current_stack());
+        let bases =
+            spira_config::build_dir::parse_bases(&self.conf.s(spira_config::build_dir::BASE_ENV));
+        let handed = spira_config::shares::published(&bases).map_or(Vec::new(), |s| s.env().into());
         crate::fast_tier::red(
             self.d.git,
             self.d.exec,
@@ -416,6 +419,7 @@ impl Run<'_> {
             &base_fq,
             &self.s.bead,
             false,
+            &handed,
         )
     }
 

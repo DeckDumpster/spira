@@ -479,11 +479,19 @@ fn a_listening_socket_is_read_from_the_tcp_table_by_port() {
     assert_eq!(listening_inodes(table, 3307), Vec::<u64>::new());
 }
 
+#[test_id(tcl7pt1)]
+#[test]
+fn two_claims_held_at_once_are_different_ports_below_the_ephemeral_range() {
+    let (a, b) = (claim_port().unwrap(), claim_port().unwrap());
+    assert_ne!(a.port, b.port);
+    let low = ephemeral_low().unwrap();
+    assert!(a.port < low && b.port < low);
+}
+
 #[test_id(t7vapim)]
 #[test]
 fn nothing_listening_is_not_ready() {
-    let port = free_port().unwrap();
-    assert!(!greets(&([127, 0, 0, 1], port).into()));
+    assert!(!greets(&([127, 0, 0, 1], 0).into()));
 }
 
 #[test_id(tqnl46y)]

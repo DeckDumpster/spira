@@ -1607,9 +1607,7 @@ fn close_with_the_reader_down_or_the_ledger_commit_failing_leaves_the_review_unc
 #[test_id(tiqle0c)]
 #[test]
 fn seal_against_a_dead_reader_address_names_the_address_and_route_and_leaves_the_review_staged() {
-    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", dead.local_addr().unwrap());
-    drop(dead);
+    let base = "http://127.0.0.1:0".to_string();
     let token = TempDir::new("cr-dead-token");
     std::fs::write(token.path().join("t"), "tok").unwrap();
     let mut w = world();

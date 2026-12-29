@@ -782,14 +782,6 @@ pub fn parse_diff_raw(z: &[u8]) -> Vec<Changed> {
     out
 }
 
-/// The width of the host phases: `CARGO_BUILD_JOBS` — the host's cores, whatever
-/// the pool's size. How many gates run together is `certify_par`'s job, never a narrower
-/// gate (law-reduce-the-count-never-throttle-the-job; gate/DESIGN-admission.md D3). It was
-/// `cores ÷ certify_par`, which slowed a lone gate for gates that did not exist.
-pub fn jobs(host_cores: u64) -> u64 {
-    host_cores.max(1)
-}
-
 fn pkgs(crates: &[String]) -> String {
     crates.iter().fold(String::new(), |acc, c| acc + " -p " + c)
 }
@@ -2374,14 +2366,6 @@ mod tests {
             ]
         );
         assert!(parse_diff_raw(b"").is_empty());
-    }
-
-    #[test_id(t2kkaye)]
-    #[test]
-    fn a_gate_runs_at_the_hosts_full_width_whatever_the_pool() {
-        assert_eq!(jobs(32), 32);
-        assert_eq!(jobs(3), 3);
-        assert_eq!(jobs(0), 1);
     }
 
     const ALL: Targets = Targets {

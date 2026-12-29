@@ -25,6 +25,7 @@ use deciders::sweep_archive::{retired, IndexRow, Snapshot, Source, WorktreeDir, 
 pub const LIVE_SECS: u64 = 24 * 3600;
 /// A directory timestamp lags the clock by the kernel's coarse tick; this is well over it.
 const SLACK_NS: u128 = 2_000_000_000;
+const OVERFLOWED: &str = "the watch's event queue overflowed";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,7 +43,8 @@ struct Heard {
     dirs: BTreeSet<PathBuf>,
     /// Directories something happened in, for the reclaim window.
     touched: BTreeSet<PathBuf>,
-    lost: bool,
+    /// Why events were lost, when they were.
+    lost: Option<String>,
 }
 
 struct Queue {
@@ -98,8 +100,8 @@ impl Queue {
             let events = match self.inotify.read_events(&mut buf) {
                 Ok(events) => events,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
-                Err(_) => {
-                    self.heard.lost = true;
+                Err(e) => {
+                    self.heard.lost = Some(format!("inotify read: {}", file_watch::explain(&e)));
                     return;
                 }
             };
@@ -107,7 +109,7 @@ impl Queue {
             for ev in events {
                 any = true;
                 if ev.mask.contains(EventMask::Q_OVERFLOW) {
-                    self.heard.lost = true;
+                    self.heard.lost = Some(OVERFLOWED.into());
                 }
                 if ev.mask.contains(EventMask::IGNORED) {
                     self.dirs.remove(&ev.wd.get_watch_descriptor_id());
@@ -161,7 +163,8 @@ fn lock(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
 
 impl Watcher {
     fn new(log: PathBuf) -> Result<Watcher, String> {
-        let inotify = Inotify::init().map_err(|e| format!("inotify: {e}"))?;
+        let inotify =
+            Inotify::init().map_err(|e| format!("inotify: {}", file_watch::explain(&e)))?;
         let events = inotify.as_raw_fd();
         let queue = Arc::new(Mutex::new(Queue {
             inotify,
@@ -260,6 +263,10 @@ pub struct Sweeper {
     missing_roots: BTreeSet<PathBuf>,
 }
 
+fn walking(why: &str) -> String {
+    format!("spira-runtime: sweep.archive: {why}; walking every root")
+}
+
 fn state_path(p: &Paths) -> PathBuf {
     p.archive.join("live.json")
 }
@@ -310,20 +317,31 @@ impl Sweeper {
     /// The transcripts a pass must decide on, and the retired worktrees' directories. The first
     /// call is the pass after a start. A watch that cannot be kept falls back to the full walk.
     pub fn observe(&mut self, p: &Paths) -> Result<Snapshot, String> {
+        self.observe_saying(p, &mut |line| eprintln!("{line}"))
+    }
+
+    /// [`Sweeper::observe`], `say` given each line it logs.
+    pub fn observe_saying(
+        &mut self,
+        p: &Paths,
+        say: &mut dyn FnMut(&str),
+    ) -> Result<Snapshot, String> {
         let now = since_epoch();
         let found = match &self.watcher {
             Some(w) => {
                 let heard = w.take();
-                if heard.lost {
-                    self.reconcile(p)
-                } else {
-                    self.hear(p, heard)
+                match &heard.lost {
+                    Some(why) => {
+                        say(&walking(why));
+                        self.reconcile(p)
+                    }
+                    None => self.hear(p, heard),
                 }
             }
             None => self.start(p),
         };
         if let Err(why) = found {
-            eprintln!("spira-runtime: sweep.archive: {why}; walking every root");
+            say(&walking(&why));
             *self = Sweeper::default();
             return Ok(archive::observe(p));
         }
@@ -335,7 +353,7 @@ impl Sweeper {
     /// Overflows the watch, as a burst the kernel could not hold does.
     pub fn lose_events(&self) {
         if let Some(w) = &self.watcher {
-            lock(&w.queue).heard.lost = true;
+            lock(&w.queue).heard.lost = Some(OVERFLOWED.into());
         }
     }
 

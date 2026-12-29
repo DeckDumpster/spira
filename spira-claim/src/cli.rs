@@ -15,7 +15,7 @@ use crate::decide::Thresholds;
 use crate::verdicts;
 use events::EventRow;
 use rank::{EpicLookup, LifecycleRow, ReadyRow, Verdict};
-pub use store::{readiness_publish_refused, TickView};
+pub use store::TickView;
 use store::{Config, Store};
 
 pub const USAGE: i32 = 1;
@@ -74,7 +74,7 @@ const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--jso
        spira-claim urgent [<rune>...]                                                  (claimable P0 and REWORK beads, less those only full-repository building runes take: id, priority, rework 0|1, express 0|1, tab-separated)
        spira-claim rune-exclude <rune> [own-exclusions]                    (rune_exclude; resolves $SPIRA_HOME in-process, $SPIRA_RUNES)
        spira-claim rune-ready <rune> [--json [--freshness]] [--express]                             (rune_ready; plus $SPIRA_READY_CACHE; --json: the rows themselves, never cached)
-       spira-claim bulk-ready-by-rune                                      (bulk_ready_by_rune; the machine's claimable set)
+       spira-claim bulk-ready-by-rune [--no-publish]                       (bulk_ready_by_rune; the machine's claimable set)
        spira-claim republish-dependents --changed a,b                     (judge and publish the records waiting on or under them)
        spira-claim unpoison --bead ID [--bead ID...] --cause TEXT [--dry-run]
                             [--credit SLUG] [--actor NAME] [--poison-at N]   (the one writer: DESIGN.md §8)
@@ -137,6 +137,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--apply",
     "--express",
     "--dropped",
+    "--no-publish",
 ];
 
 impl Args {
@@ -1725,9 +1726,6 @@ fn rune_ready_over(
     Outcome::ok(mine.len().to_string())
 }
 
-/// What opens `bulk-ready-by-rune`'s warning when its readiness pass failed before publishing.
-pub const NOT_PUBLISHED: &str = "readiness not published";
-
 /// `bulk-ready-by-rune`'s answer.
 #[derive(Debug, Default)]
 pub struct ReadyByRune {
@@ -1824,8 +1822,10 @@ fn ready_by_rune_over(
     for (rune, labels) in &full {
         withhold_full(&mut view, rune, labels, &env.config.home_repo);
     }
-    if let Err(e) = machine_judged(a, env, &st, true) {
-        warnings.push(format!("{NOT_PUBLISHED}: {}", first_line(&e)));
+    if !a.has("--no-publish") {
+        if let Err(e) = machine_judged(a, env, &st, true) {
+            warnings.push(format!("readiness not published: {}", first_line(&e)));
+        }
     }
     let repair_labels = env.config.repair_labels.get();
     if let Err(why) = &repair_labels {
@@ -1883,7 +1883,7 @@ fn push_unclaimable(
 
 /// `bulk-ready-by-rune`: [`bulk_ready_by_rune`] (lib.sh:734) under the CLI's own flags.
 fn cmd_bulk_ready_by_rune(a: &Args, env: &mut Env) -> Outcome {
-    if let Err(e) = a.check_known(&["--scope-label", "--noloop-label"]) {
+    if let Err(e) = a.check_known(&["--scope-label", "--noloop-label", "--no-publish"]) {
         return Outcome::usage(e);
     }
     match ready_by_rune(a, env) {

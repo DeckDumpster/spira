@@ -212,6 +212,8 @@ pub struct Attempt {
     pub tip: String,
     pub base: String,
     pub outcome: Outcome,
+    /// The evidence note landed, so a retry asks for the send-back alone.
+    pub noted: bool,
 }
 
 /// Carried between turns: each bead's `Sifted` state and the tip it was judged at, each
@@ -378,6 +380,8 @@ struct Screen<'a> {
     acts: Vec<Act>,
     tips: BTreeMap<String, String>,
     sifted: BTreeMap<String, String>,
+    /// Beads whose send-back at this tip never landed: it was not one of theirs to count.
+    unsent: BTreeSet<String>,
 }
 
 impl Screen<'_> {
@@ -552,7 +556,9 @@ impl Screen<'_> {
                 }
                 continue;
             }
-            let prior = self.send_backs(&c.id);
+            let prior = self
+                .send_backs(&c.id)
+                .saturating_sub(u8::from(self.unsent.contains(&c.id)));
             if prior >= SEND_BACK_CAP {
                 if self.beads.get(&c.id) != Some(&(Sifted::Capped, c.tip.clone())) {
                     let _ = self.set(&c.id, Sifted::Capped, &c.tip);
@@ -624,14 +630,26 @@ pub fn screen(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
             continue;
         }
         let open = repo.open_members();
+        let attempt_of = |c: &Cand| next.sent.get(&c.id).filter(|a| a.tip == c.tip);
+        let at_base = |c: &Cand, a: &Attempt| {
+            repo.candidates
+                .get(&c.id)
+                .is_some_and(|f| a.base == f.base)
+        };
+        let unsent: BTreeSet<String> = pool
+            .iter()
+            .filter(|c| attempt_of(c).is_some_and(|a| matches!(a.outcome, Outcome::Failed(_))))
+            .map(|c| c.id.clone())
+            .collect();
+        let noted: BTreeSet<String> = pool
+            .iter()
+            .filter(|c| attempt_of(c).is_some_and(|a| a.noted && at_base(c, a)))
+            .map(|c| c.id.clone())
+            .collect();
         let refused: BTreeMap<String, Option<(Sifted, String)>> = pool
             .iter()
             .filter(|c| {
-                repo.candidates.get(&c.id).is_some_and(|f| {
-                    next.sent
-                        .get(&c.id)
-                        .is_some_and(|a| a.tip == c.tip && a.base == f.base)
-                })
+                attempt_of(c).is_some_and(|a| !unsent.contains(&c.id) && at_base(c, a))
             })
             .map(|c| (c.id.clone(), next.beads.get(&c.id).cloned()))
             .collect();
@@ -650,6 +668,7 @@ pub fn screen(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
                 .iter()
                 .filter_map(|r| r.sifted_tip.clone().map(|t| (r.id.clone(), t)))
                 .collect(),
+            unsent,
         };
         screen.run(&pool, &open);
         let (mut made, mut beads) = (screen.acts, screen.beads);
@@ -669,6 +688,9 @@ pub fn screen(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
                 };
                 continue;
             }
+            if a.effect == NOTE && noted.contains(&w.id) {
+                continue;
+            }
             if a.effect == SEND_BACK {
                 let base = repo
                     .candidates
@@ -682,6 +704,7 @@ pub fn screen(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
                         tip: w.tip.clone(),
                         base,
                         outcome: Outcome::Pending,
+                        noted: noted.contains(&w.id),
                     },
                 ));
             }
@@ -821,8 +844,13 @@ impl Decide {
     fn observed(&self, input: &Input<'_, Carry, Config>, snap: &Snapshot) -> Decision<Carry> {
         let (mut next, acts) = screen(input.carried, snap);
         let mut effects = vec![];
+        let notes: BTreeSet<String> = acts
+            .iter()
+            .filter(|a| a.effect == NOTE)
+            .map(|a| a.key.clone())
+            .collect();
         for act in acts {
-            if act.effect == SEND_BACK {
+            if act.effect == SEND_BACK && notes.contains(&note_key(&act.key)) {
                 next.pending.insert(note_key(&act.key), act);
             } else {
                 effects.push(request(&act));
@@ -843,19 +871,27 @@ impl Decide {
     ) -> Decision<Carry> {
         let mut next = input.carried.clone();
         let mut effects = vec![];
-        let lost = matches!(
-            outcome,
+        // Nothing else need move after a call that did not land, so the screen is owed again.
+        let again = (asked.name != OBSERVE
+            && matches!(outcome, Answer::Failed(_) | Answer::TimedOut { .. }))
+        .then_some(input.now_ms + CADENCE_MS);
+        let why = |name: &str| match outcome {
+            Answer::Failed(why) => why.clone(),
             Answer::TimedOut {
-                lost_at_restart: true
-            }
-        );
+                lost_at_restart: true,
+            } => "lost at a restart".into(),
+            _ => format!("timed out after {} ms", deadline_of(name)),
+        };
         let write = serde_json::from_str::<Write>(&asked.input)
             .ok()
             .filter(|_| asked.name != decider::STORE_CALL);
         match (asked.name.as_str(), outcome) {
-            (decider::STORE_CALL, _) if !lost => {
+            (decider::STORE_CALL, _) => {
                 let Some(id) = noted_bead(asked) else {
-                    return self.unchanged(input);
+                    return Decision {
+                        next_wake_ms: again,
+                        ..self.unchanged(input)
+                    };
                 };
                 let pending = next
                     .pending
@@ -864,17 +900,18 @@ impl Decide {
                         let tip = k.strip_prefix(&format!("{id}:"))?.strip_suffix(":note")?;
                         Some((k.clone(), tip.to_string()))
                     });
-                let why = match outcome {
-                    Answer::Failed(why) => why.clone(),
-                    _ => format!("timed out after {} ms", deadline_of(NOTE)),
-                };
                 let ok = matches!(outcome, Answer::Succeeded(_));
                 if let Some((key, tip)) = pending {
                     let act = next.pending.remove(&key).expect("found above");
                     if ok {
                         effects.push(request(&act));
-                    } else if let Some(a) = next.sent.get_mut(&id).filter(|a| a.tip == tip) {
-                        a.outcome = Outcome::Failed(why);
+                    }
+                    if let Some(a) = next.sent.get_mut(&id).filter(|a| a.tip == tip) {
+                        if ok {
+                            a.noted = true;
+                        } else {
+                            a.outcome = Outcome::Failed(why(NOTE));
+                        }
                     }
                 }
             }
@@ -907,15 +944,11 @@ impl Decide {
                     }));
                 }
             }
-            (SEND_BACK, _) if !lost => {
+            (SEND_BACK, _) => {
                 let Some(w) = &write else {
                     return self.unchanged(input);
                 };
                 let ok = matches!(outcome, Answer::Succeeded(_));
-                let why = match outcome {
-                    Answer::Failed(why) => why.clone(),
-                    _ => format!("timed out after {} ms", deadline_of(&asked.name)),
-                };
                 let mut settle = |outcome: Outcome| {
                     if let Some(a) = next.sent.get_mut(&w.id).filter(|a| a.tip == w.tip) {
                         a.outcome = outcome;
@@ -924,7 +957,7 @@ impl Decide {
                 settle(if ok {
                     Outcome::Applied
                 } else {
-                    Outcome::Failed(why)
+                    Outcome::Failed(why(SEND_BACK))
                 });
             }
             _ => {}
@@ -932,7 +965,7 @@ impl Decide {
         Decision {
             effects,
             carry: next,
-            next_wake_ms: None,
+            next_wake_ms: again,
         }
     }
 

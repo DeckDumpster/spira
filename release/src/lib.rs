@@ -41,9 +41,18 @@ pub mod verify;
 pub mod waiting;
 pub mod workspace;
 
-/// `release verify`'s exit when only late programs failed it (EX_TEMPFAIL): the cause may be
-/// the host's, not the release's.
+/// `release verify`'s exit when only late programs failed it, and it and `release build`'s when a
+/// REQUIRED setting is unfilled (EX_TEMPFAIL): the cause is the host's, not the release's.
 pub const HOST_FAULT_EXIT: u8 = 75;
+
+/// What `release build` and `release verify` say, exiting [`HOST_FAULT_EXIT`], of `unfilled`
+/// ([`config_delta::unfilled_required`]).
+pub fn unfilled_refusal(unfilled: &[String]) -> String {
+    format!(
+        "release: REQUIRED settings are empty or unset on this host; set each in the config, and the same commit passes:\n  {}",
+        unfilled.join("\n  ")
+    )
+}
 
 /// `release build`'s and `release verify`'s exit when every name clash is with an executable this
 /// worker has and a clean worker of its executor would not: the same release is worth building

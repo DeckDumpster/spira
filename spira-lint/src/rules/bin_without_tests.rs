@@ -9,7 +9,6 @@ pub struct BinWithoutTests;
 
 const NAME: &str = "bin-without-tests";
 const ROOT: &str = "Cargo.toml";
-const ALLOW_FILE: &str = "spira-lint/bin-without-tests-allow";
 
 /// The `src/main.rs` bin cargo declares by itself, when no `[[bin]]` claims it.
 fn discovered(tree: &Tree, dir: &str, manifest: &toml::Table) -> Option<String> {
@@ -48,14 +47,6 @@ fn skipped(target: &toml::Value) -> bool {
 impl Rule for BinWithoutTests {
     fn name(&self) -> &'static str {
         NAME
-    }
-
-    fn allow_file(&self) -> Option<&'static str> {
-        Some(ALLOW_FILE)
-    }
-
-    fn allows_sites(&self) -> bool {
-        true
     }
 
     fn applies_to(&self, e: &crate::Entry) -> bool {

@@ -1293,3 +1293,78 @@ fn a_dwarf_with_no_bead_is_counted_and_not_named_and_an_unrecorded_one_is_named_
     assert_eq!(split.directed, class(1, &["y"]));
     assert_eq!(split.unrecorded, class(2, &["old"]));
 }
+
+#[test_id(t506m9a)]
+#[test]
+fn items_the_claim_view_marks_are_published_again_one_call_at_a_time_and_a_failure_is_said() {
+    let woke_at = |carried: &Carry, now_ms: u64, ids: &[String], rev: u64| {
+        let beads: Vec<_> = ids
+            .iter()
+            .map(|id| serde_json::json!({"bead_id": id, "republish": rev}))
+            .chain([serde_json::json!({"bead_id": "sp-fine"})])
+            .collect();
+        let view = serde_json::json!({"rev": 4, "beads": beads}).to_string();
+        let facts = Facts {
+            reads: [(CLAIMABLE.to_string(), view)].into(),
+            ..Facts::default()
+        };
+        Decide::default().decide(&Input {
+            event: &Event::Woke,
+            now_ms,
+            facts: Ok(&facts),
+            delivered: &[],
+            carried,
+            config: &config(),
+        })
+    };
+    let woke = |carried: &Carry, now_ms: u64, ids: &[String]| woke_at(carried, now_ms, ids, 3);
+    let named = |d: &Decision<Carry>| {
+        d.effects.iter().find_map(|e| match e {
+            Effect::Request(r) if r.name == decider::STORE_CALL => {
+                Some((r.input.clone(), decider::store_argv(&r.input).unwrap()))
+            }
+            _ => None,
+        })
+    };
+    let answer = |carried: &Carry, input: &str, outcome: Outcome| {
+        turn(answered(decider::STORE_CALL, input, outcome), carried, NOW)
+    };
+    let two = ["sp-a".to_string(), "sp-c".to_string()];
+    let first = woke(&Carry::default(), NOW, &two);
+    let (input, argv) = named(&first).expect("a call");
+    assert_eq!(argv, [REPUBLISH, "--changed", "sp-a,sp-c"]);
+    assert!(named(&woke(&Carry::default(), NOW, &[])).is_none());
+
+    let again = Carry {
+        state: State::Idle,
+        ..first.carry.clone()
+    };
+    assert!(named(&woke(&again, NOW + 1, &two)).is_none(), "one at a time");
+    assert!(named(&woke(&again, NOW + REPUBLISH_DEADLINE_MS, &two)).is_some());
+
+    let failed = answer(&again, &input, Outcome::Failed("no store".into()));
+    let said = |d: &Decision<Carry>| {
+        d.effects
+            .iter()
+            .any(|e| matches!(e, Effect::Emit { tag, body, .. } if tag == PUBLISH_FAILED && body.contains("no store")))
+    };
+    assert!(said(&failed));
+    assert!(!said(&answer(&failed.carry, &input, Outcome::Failed("no store".into()))));
+    assert!(named(&woke(&failed.carry, NOW + 1, &two)).is_some());
+
+    let many: Vec<String> = (0..=MOST_REPUBLISHED).map(|n| format!("sp-{n:03}")).collect();
+    let full = woke(&Carry::default(), NOW, &many);
+    let (input, argv) = named(&full).expect("a call");
+    assert_eq!(argv[2].split(',').count(), MOST_REPUBLISHED);
+    let done = answer(&full.carry, &input, Outcome::Succeeded("1".into()));
+    let idle = |carry: Carry| Carry {
+        state: State::Idle,
+        ..carry
+    };
+    let rest = woke(&idle(done.carry), NOW + 1, &many);
+    let (input, argv) = named(&rest).expect("a call");
+    assert_eq!(argv[2], "sp-100", "those already asked are not asked again");
+    let all = idle(answer(&rest.carry, &input, Outcome::Succeeded("1".into())).carry);
+    assert!(named(&woke(&all, NOW + 2, &many)).is_none(), "nothing changed");
+    assert!(named(&woke_at(&all, NOW + 2, &many, 4)).is_some(), "judged anew");
+}

@@ -324,9 +324,9 @@ impl Git for FGit {
         self.branches.borrow().clone()
     }
     fn worktree_prune(&self, _: &Path) {}
-    fn worktree_add_detached(&self, _: &Path, p: &Path, sha: &str) -> bool {
+    fn worktree_add_detached(&self, _: &Path, p: &Path, sha: &str) -> Result<(), String> {
         if self.add_refused.borrow().as_deref() == Some(sha) {
-            return false;
+            return Err(format!("fatal: invalid reference: {sha}"));
         }
         self.refs
             .borrow_mut()
@@ -335,7 +335,7 @@ impl Git for FGit {
         if self.materialise.get() {
             let _ = std::fs::create_dir_all(p);
         }
-        true
+        Ok(())
     }
     fn worktree_reset(&self, _: &Path, p: &Path, sha: &str) -> Result<(), String> {
         if self.add_refused.borrow().as_deref() == Some(sha) {
@@ -826,6 +826,7 @@ struct FScripts {
     /// `release <sub>` exit status by subcommand (absent = 0), and the stderr line it prints.
     release_rc: RefCell<BTreeMap<String, (i32, String)>>,
     /// What `release build` answers on stdout (absent = the commit it was asked for).
+    unfilled: RefCell<String>,
     build_answers: RefCell<Option<String>>,
     /// When set, `release activate` records whether `spira`'s queue lock was free under it.
     lock_probe: RefCell<Option<PathBuf>>,
@@ -1507,6 +1508,8 @@ impl Scripts for FScripts {
                     .clone()
                     .unwrap_or_else(|| args[1].clone())
             )
+        } else if args[0] == "host-settings" {
+            self.unfilled.borrow().clone()
         } else {
             String::new()
         };
@@ -5961,7 +5964,11 @@ fn a_landing_made_during_an_activation_is_activated_when_it_ends() {
     assert_eq!(land_h1(&t, &wt), 0, "{}", t.err());
     assert_eq!(activated(&t), ["h1", "h2"]);
     assert_eq!(in_force(&t), "h2", "nothing is left behind local/main");
-    assert!(t.s().run.join("release-activate-h2.log").exists());
+    assert!(t
+        .s()
+        .run
+        .join("release-logs/release-activate-h2.log")
+        .exists());
     assert!(t.out().contains("activating it next"), "{}", t.out());
 }
 
@@ -6119,7 +6126,9 @@ fn detached_activation_from_a_unit_the_release_restarts(
     };
     let r = t.with_world(|w| crate::ops::deploy::activate(w, &plan, sha));
     let exit_file = fs::read_to_string(crate::real::exit_record_path(
-        &t.s().run.join("release-activate-0ed1c65f3aaa.log"),
+        &t.s()
+            .run
+            .join("release-logs/release-activate-0ed1c65f3aaa.log"),
     ))
     .ok();
     (

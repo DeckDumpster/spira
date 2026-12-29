@@ -3,6 +3,8 @@ extern crate spira_test_id;
 
 mod clock_relay;
 mod package;
+#[cfg(target_os = "linux")]
+mod scaling;
 
 use testkit::{broker, TempDir};
 

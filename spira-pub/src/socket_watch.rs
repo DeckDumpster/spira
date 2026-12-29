@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use file_watch::{EventMask, Inotify, WatchMask};
 
 pub struct SocketWatch {
-    inotify: Option<Inotify>,
+    /// The error is why the watch could not be opened.
+    inotify: Result<Inotify, String>,
     dir: PathBuf,
     file: OsString,
     armed: bool,
@@ -23,7 +24,7 @@ impl SocketWatch {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         SocketWatch {
-            inotify: Inotify::init().ok(),
+            inotify: Inotify::init().map_err(|e| file_watch::explain(&e)),
             dir: dir.to_path_buf(),
             file: socket.file_name().unwrap_or_default().to_os_string(),
             armed: false,
@@ -36,11 +37,17 @@ impl SocketWatch {
         if self.armed {
             return Ok(());
         }
-        let inotify = self.inotify.as_mut().ok_or("inotify is unavailable")?;
+        let inotify = self
+            .inotify
+            .as_mut()
+            .map_err(|why| format!("inotify is unavailable: {why}"))?;
         inotify
             .watches()
             .add(&self.dir, WatchMask::CREATE)
-            .map_err(|e| format!("cannot watch {}: {e}", self.dir.display()))?;
+            .map_err(|e| {
+                let why = file_watch::explain(&e);
+                format!("cannot watch {}: {why}", self.dir.display())
+            })?;
         self.armed = true;
         Ok(())
     }
@@ -48,6 +55,7 @@ impl SocketWatch {
     pub fn fd(&self) -> Option<RawFd> {
         self.inotify
             .as_ref()
+            .ok()
             .filter(|_| self.armed)
             .map(|i| i.as_raw_fd())
     }
@@ -55,7 +63,7 @@ impl SocketWatch {
     /// Consumes every queued event; true when the socket may have been created since the last
     /// drain (a lost event counts, since it may have been that one).
     pub fn drain(&mut self) -> bool {
-        let Some(inotify) = self.inotify.as_mut() else {
+        let Ok(inotify) = self.inotify.as_mut() else {
             return false;
         };
         let mut created = false;

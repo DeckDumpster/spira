@@ -10,6 +10,8 @@ If the request and the sheet disagree, the request is right. You change nothing.
 4. Where the repository has `docs/installation-notes/`: does this alter an executor verb,
    configuration key, systemd unit, command or stored format an installation depends
    on, and add no new file there? That is a finding. Editing an existing note is one too.
+5. Does it add or lengthen a static list, in code or beside it, that Ryan has not approved by name?
+   That is a finding; quote law-ryan-alone-approves-a-static-list. Judge it by reading.
 
 Read the code around the diff where the diff makes you doubt it. Leave style
 alone.

@@ -194,6 +194,12 @@ impl From<String> for Unbuilt {
     }
 }
 
+fn host_cause(rc: i32) -> bool {
+    [release::HOST_FAULT_EXIT, release::HOST_CONFLICT_EXIT]
+        .map(i32::from)
+        .contains(&rc)
+}
+
 /// Build (from the tested binaries) and verify `head`'s release; the sha on success.
 pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, Unbuilt> {
     let Some(bins) = &plan.bins else {
@@ -218,9 +224,7 @@ pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, Un
         None,
     )
     .map_err(|e| match e {
-        StepFail::Exited(why, rc) if rc == i32::from(release::HOST_CONFLICT_EXIT) => {
-            Unbuilt::Host(why)
-        }
+        StepFail::Exited(why, rc) if host_cause(rc) => Unbuilt::Host(why),
         StepFail::Exited(why, _) | StepFail::Unread(why) => Unbuilt::Tree(why),
     })?;
     let sha = out
@@ -237,13 +241,7 @@ pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, Un
     }
     match step_in(w, plan, &bin, "verify", args(&["verify", &sha]), None) {
         Ok(_) => Ok(sha),
-        Err(StepFail::Exited(why, rc))
-            if [release::HOST_FAULT_EXIT, release::HOST_CONFLICT_EXIT]
-                .map(i32::from)
-                .contains(&rc) =>
-        {
-            Err(Unbuilt::Host(why))
-        }
+        Err(StepFail::Exited(why, rc)) if host_cause(rc) => Err(Unbuilt::Host(why)),
         Err(StepFail::Exited(why, _) | StepFail::Unread(why)) => Err(Unbuilt::Tree(why)),
     }
 }
@@ -318,8 +316,7 @@ fn settle_unit(w: &World, unit: &str) {
     let deadline = w.clock.now() + UNIT_SETTLE_WAIT_SECS;
     loop {
         let st = w.scripts.unit_active_state(unit);
-        if matches!(st.as_str(), "active" | "failed" | "inactive" | "") || w.clock.now() >= deadline
-        {
+        if matches!(st.as_str(), "active" | "failed" | "inactive") || w.clock.now() >= deadline {
             return;
         }
         w.clock.sleep(UNIT_SETTLE_POLL_SECS);
@@ -339,10 +336,15 @@ fn activation_bin(w: &World, plan: &Plan, sha: &str) -> Result<PathBuf, String> 
     release_bin(plan.bins.as_deref(), || w.scripts.release_tool())
 }
 
+/// Under the run folder: one log per activation, out of the folder programs list.
+const RELEASE_LOGS: &str = "release-logs";
+
 fn activate_once(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
     let bin = activation_bin(w, plan, sha)?;
     let key: String = sha.chars().take(12).collect();
-    let log = plan.run.join(format!("release-activate-{key}.log"));
+    let logs = plan.run.join(RELEASE_LOGS);
+    std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    let log = logs.join(format!("release-activate-{key}.log"));
     let detached = w
         .scripts
         .own_unit_restarted_by(&plan.releases.join(sha))

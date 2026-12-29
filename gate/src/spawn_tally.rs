@@ -7,8 +7,9 @@ use crate::compose::{self, Member};
 use serde_json::Value;
 use spira_config::bounded::Counted as _;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub const FENCE: &str = "spawn-tally";
 
@@ -288,6 +289,33 @@ fn clippy(tree: &Path, conf: &Path, target: &Path, scope: &[String]) -> Command 
     cmd
 }
 
+/// `cmd`'s output, its compile status lines also printed as they arrive: the gate reads them to
+/// keep the compile off the step's clock.
+fn relayed(mut cmd: Command) -> std::io::Result<std::process::Output> {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .counted()
+        .spawn()?;
+    let pipe = child.stderr.take().expect("stderr is piped");
+    let said = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+            let text = String::from_utf8_lossy(&line);
+            let verb = text.split_whitespace().next();
+            if matches!(verb, Some("Compiling" | "Checking" | "Finished" | "error:")) {
+                eprintln!("{text}");
+            }
+            all.extend(line);
+            all.push(b'\n');
+        }
+        all
+    });
+    let mut out = child.wait_with_output()?;
+    out.stderr = said.join().unwrap_or_default();
+    Ok(out)
+}
+
 /// Judges the crates `<base>...HEAD` touches; with no base, every crate in the closure.
 fn check(tree: &Path, base: Option<&str>) -> Result<Verdict, String> {
     // batch-job: cargo resolving the workspace under full gate load
@@ -343,9 +371,7 @@ fn check(tree: &Path, base: Option<&str>) -> Result<Verdict, String> {
     // batch-job: a compile of the scoped crates
     let mut selected = scope.clone();
     compose::with_unifier(&mut selected, &ws.members);
-    let run = clippy(tree, &conf, &target, &selected)
-        .counted()
-        .output()
+    let run = relayed(clippy(tree, &conf, &target, &selected))
         .map_err(|e| format!("cargo clippy: {e}"))?;
     crate::units::record(&callers, &String::from_utf8_lossy(&run.stdout));
     let stderr = String::from_utf8_lossy(&run.stderr);

@@ -3,6 +3,7 @@
 //! the verbs differ from a hand's scratch scripts in that spira-lc and loom can
 //! all see the round (DESIGN.md §2.2).
 
+use spira_config::round_ended::{HOST_WAIT, HOST_WAIT_SINCE};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -2656,10 +2657,10 @@ fn open_with_steps(
     if let Some(p) = wt.parent() {
         let _ = fs::create_dir_all(p);
     }
-    if !w.git.worktree_add_detached(&path, &wt, &base_sha) {
+    if let Err(why) = w.git.worktree_add_detached(&path, &wt, &base_sha) {
         steps.lap("worktree");
         w.err(format!(
-            "queue {label}: cannot create the round worktree {}",
+            "queue {label}: cannot create the round worktree {}: {why}",
             wt.display()
         ));
         return FAIL;
@@ -2884,6 +2885,7 @@ fn open_with_steps(
         &kv,
     );
     round_event(w, &c.s.run, "open", &repo_name, &batch, by, &fields);
+    say_unfilled(w, &c, label, &wt);
     w.out(format!("steps={}", steps.field()));
     w.out(format!("batch={batch}"));
     w.out(format!("head={head}"));
@@ -3200,6 +3202,11 @@ fn status(w: &World, repo: Option<&str>) -> i32 {
     if let Some(red) = kv.get("red").filter(|r| !r.is_empty()) {
         w.out(format!("red={red}"));
     }
+    for k in [HOST_WAIT, HOST_WAIT_SINCE] {
+        if let Some(v) = kv.get(k) {
+            w.out(format!("{k}={v}"));
+        }
+    }
     w.out(format!("wall_secs={}", since(kv, "opened")));
     runner_lines(w, kv.get("batch_id").unwrap_or(""), "");
     for (i, kv) in open.iter().enumerate().skip(1) {
@@ -3220,6 +3227,11 @@ fn status(w: &World, repo: Option<&str>) -> i32 {
         }
         if let Some(red) = kv.get("red").filter(|r| !r.is_empty()) {
             w.out(format!("round{n}_red={red}"));
+        }
+        for k in [HOST_WAIT, HOST_WAIT_SINCE] {
+            if let Some(v) = kv.get(k) {
+                w.out(format!("round{n}_{k}={v}"));
+            }
         }
         w.out(format!("round{n}_wall_secs={}", since(kv, "opened")));
         runner_lines(w, kv.get("batch_id").unwrap_or(""), &format!("round{n}_"));
@@ -6987,6 +6999,46 @@ pub(super) fn reconcile_unrecorded(w: &World, c: &Ctx, path: &Path) {
     }
 }
 
+/// Says at once which settings this host leaves unfilled for the release the round at `wt` will
+/// build. It neither holds nor refuses the round: a round is never held back once its members
+/// are ready.
+fn say_unfilled(w: &World, c: &Ctx, label: &str, wt: &Path) {
+    if c.r.name != c.s.home_repo || c.s.home_ships_release == Some(false) {
+        return;
+    }
+    let Some(releases) =
+        c.s.releases
+            .as_deref()
+            .filter(|r| super::deploy::release_in_force(r))
+    else {
+        return;
+    };
+    let args = [
+        "host-settings".to_string(),
+        wt.display().to_string(),
+        "--releases".to_string(),
+        releases.display().to_string(),
+    ];
+    let said = w.scripts.release_tool().and_then(|bin| {
+        let r = w.scripts.release(&bin, &args, &c.s.db);
+        if r.rc == 0 {
+            Ok(r.out)
+        } else {
+            Err(super::deploy::step_failure("host-settings", r.rc, &r.err))
+        }
+    });
+    match said {
+        Ok(out) if out.trim().is_empty() => {}
+        Ok(out) => w.err(format!(
+            "queue {label}: WARNING — this round runs, but its landing will be refused until these REQUIRED settings are filled on this host (set each in the config):\n  {}",
+            out.trim().lines().collect::<Vec<_>>().join("\n  ")
+        )),
+        Err(why) => w.err(format!(
+            "queue {label}: WARNING — this host's settings were not checked for the round: {why}"
+        )),
+    }
+}
+
 /// Why `round land` landed nothing: its exit ([`LandRefusal::exit`]) is what a lander acts on;
 /// the word that starts its stderr is for the operator (law-a-matcher-reads-code-not-prose).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7114,6 +7166,26 @@ fn land_round(
         ));
         return Err(refused(FAIL));
     }
+    let open = live_records(w, &c).map_err(|e| {
+        w.err(format!(
+            "queue {label}: cannot tell which rounds are open: {e}"
+        ));
+        refused(FAIL)
+    })?;
+    if let Some((ahead, why)) = open
+        .iter()
+        .filter(|o| o.get("batch_id") != Some(batch))
+        .filter(|o| phase_of(w, o.get("batch_id").unwrap_or("")) == "green")
+        .find_map(|o| Some((o.get("batch_id")?, o.get(HOST_WAIT)?)))
+    {
+        w.err(format!("queue {label}: round {batch} waits: round {ahead} passed and is waiting on this host, and lands first ({why})"));
+        return Err((LandRefusal::Stacked, FAIL));
+    }
+    // Off the record for the attempt: whatever ends it other than the host again is not a wait.
+    let waited_since = kv.get(HOST_WAIT_SINCE).map(str::to_string);
+    let waited = waited_since.is_some();
+    kv.remove(HOST_WAIT);
+    kv.remove(HOST_WAIT_SINCE);
     if let Some(r) = remerge_if_moved(w, by, label, &c, &path, batch, &mut kv) {
         return Err(r);
     }
@@ -7125,8 +7197,12 @@ fn land_round(
         .join("release")
         .is_dir()
         .then_some(wt.as_path());
+    let said = HeldErr {
+        io: w.io,
+        err: Default::default(),
+    };
     let (rc, pending) = land_local_deferring(
-        w,
+        &World { io: &said, ..*w },
         Some(&c.r.name),
         &head,
         &Text::Arg(csv(&members)),
@@ -7135,8 +7211,22 @@ fn land_round(
         true,
         None,
     );
+    let said = said.err.into_inner();
+    if !said.is_empty() {
+        w.io.err(&said);
+    }
     let base = c.r.landref.clone().unwrap_or_default();
     if rc != OK && !w.git.is_ancestor(&path, &head, &base) {
+        let host = rc == super::LAND_RELEASE_UNANSWERED;
+        if host {
+            let why = said.lines().rev().find(|l| !l.trim().is_empty());
+            let since = waited_since.unwrap_or_else(|| w.clock.now().to_string());
+            set(&mut kv, HOST_WAIT, &one_line(why.unwrap_or("(no stderr)")));
+            set(&mut kv, HOST_WAIT_SINCE, &since);
+        }
+        if host || waited {
+            save(w, label, &c, &kv).map_err(refused)?;
+        }
         if let Some(p) = pending {
             p.discard(w);
         }

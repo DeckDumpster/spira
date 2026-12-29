@@ -49,6 +49,7 @@ pub struct Fake {
     pub cockpit_snapshot: RefCell<Result<(), String>>,
     pub stray: RefCell<Vec<String>>,
     pub stdout: RefCell<Vec<String>>,
+    pub watches_held: RefCell<usize>,
     pub sccache_help: RefCell<Option<String>>,
     pub sccache_show_stats: RefCell<Option<String>>,
     pub sccache_dav_addr: RefCell<Option<String>>,
@@ -115,6 +116,7 @@ impl Default for Fake {
             scheduler_status: RefCell::new(None),
             stray: RefCell::new(Vec::new()),
             stdout: RefCell::new(Vec::new()),
+            watches_held: RefCell::new(0),
             sccache_help: RefCell::new(None),
             sccache_show_stats: RefCell::new(None),
             sccache_dav_addr: RefCell::new(None),
@@ -287,6 +289,9 @@ impl World for Fake {
     }
     fn sccache_show_stats(&self) -> Option<String> {
         self.sccache_show_stats.borrow().clone()
+    }
+    fn inotify_instances_held(&self) -> usize {
+        *self.watches_held.borrow()
     }
     fn git_daemon_base_paths(&self, _port: u16) -> Vec<String> {
         self.daemon_bases.borrow().clone()
@@ -594,6 +599,7 @@ fn rust_repo(f: &Fake, name: &str, checkout_ref: &str, gate: DefinitionAnswer) {
     f.cargo_dirs
         .borrow_mut()
         .push((PathBuf::from(format!("r/{name}")), checkout_ref.into()));
+    f.dirs.borrow_mut().push(PathBuf::from(format!("r/{name}")));
     f.gate_defs.borrow_mut().insert(name.into(), Ok(gate));
 }
 
@@ -657,7 +663,7 @@ fn gate_compile_check_testenv_build_tier_is_ok() {
 
 #[test_id(ti4emoq)]
 #[test]
-fn gate_compile_check_testenv_without_build_tier_fails() {
+fn gate_compile_check_testenv_without_build_tier_is_ok() {
     let f = Fake::default();
     rust_repo(
         &f,
@@ -666,12 +672,7 @@ fn gate_compile_check_testenv_without_build_tier_fails() {
         answer("queue.local", DefinitionSource::Testenv, "testenv x", false),
     );
     let out = check_gate_compile_check(&f);
-    assert_eq!(out[0].level, Level::Fail);
-    assert!(
-        out[0].msg.contains("declares no build tier"),
-        "{}",
-        out[0].msg
-    );
+    assert_eq!(out[0].level, Level::Ok, "{}", out[0].msg);
 }
 
 #[test_id(t3h90da)]
@@ -829,7 +830,26 @@ fn gate_compile_check_unresolved_gate_fails() {
         .detail
         .as_deref()
         .unwrap_or("")
-        .contains("<unresolved: no gate.steps>"));
+        .contains("no gate.steps"));
+}
+
+#[test_id(tqlqipj)]
+#[test]
+fn a_gate_finding_is_fatal_for_the_home_repository_and_a_warning_for_any_other() {
+    let f = Fake::default();
+    f.set("SPIRA_HOME_REPO", "harness");
+    for name in ["harness", "product"] {
+        rust_repo(
+            &f,
+            name,
+            "local/main",
+            answer("queue.local", DefinitionSource::Column, "", false),
+        );
+    }
+    assert_eq!(
+        levels(&check_gate_compile_check(&f)),
+        vec![Level::Fail, Level::Warn]
+    );
 }
 
 // ============================================================================ store
@@ -2099,6 +2119,48 @@ fn operator_channel_missing_inotify_warns_when_not_operated() {
     assert!(out
         .iter()
         .any(|l| l.level == Level::Warn && l.msg.contains("inotifywait")));
+}
+
+// ============================================================================ file watches
+
+#[cfg(target_os = "linux")]
+#[test_id(tnk63ei)]
+#[test]
+fn file_watches_warn_only_when_a_test_run_would_not_fit_in_what_is_left() {
+    let f = Fake::default();
+    let limit = 200;
+    f.contents.borrow_mut().insert(
+        system_paths::INOTIFY_MAX_USER_INSTANCES.into(),
+        format!("{limit}\n"),
+    );
+    *f.watches_held.borrow_mut() = limit - TEST_RUN_WATCHES;
+    let fits = check_file_watches(&f);
+    assert_eq!(levels(&fits), vec![Level::Ok]);
+    assert!(fits[0].msg.starts_with("112 of 200 "), "{}", fits[0].msg);
+
+    *f.watches_held.borrow_mut() += 1;
+    let short = check_file_watches(&f);
+    assert_eq!(levels(&short), vec![Level::Warn]);
+    let detail = short[0].detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("fs.inotify.max_user_instances=1024 | sudo tee"),
+        "{detail}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test_id(tk0g9do)]
+#[test]
+fn an_unreadable_watch_limit_is_said_not_counted_as_room() {
+    let f = Fake::default();
+    let out = check_file_watches(&f);
+    assert_eq!(levels(&out), vec![Level::Warn]);
+    run(&f);
+    let report = f.stdout.borrow().join("\n");
+    assert!(
+        report.contains("file watches\n  warn  cannot tell fs.inotify.max_user_instances"),
+        "{report}"
+    );
 }
 
 // ============================================================================ concierge singleton

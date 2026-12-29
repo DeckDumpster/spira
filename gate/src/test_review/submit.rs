@@ -35,8 +35,19 @@ pub fn start(c: &Call) -> Started {
     if !c.armed {
         return Started::Off;
     }
-    if record::read(c.run, c.bead, c.tip).is_some() {
+    let prior = record::read(c.run, c.bead, c.tip);
+    if prior.as_ref().is_some_and(|r| !r.died()) {
         return Started::Already;
+    }
+    if let Some(old) = prior {
+        let Some(next) = old.next_session(c.now) else {
+            return Started::Already;
+        };
+        return match record::restart(c.run, &old, &next) {
+            Ok(true) => Started::Started,
+            Ok(false) => Started::Already,
+            Err(e) => Started::Failed(e.to_string()),
+        };
     }
     let tests = match c
         .git
@@ -86,11 +97,11 @@ pub fn run_session(
     let (verdict, by) = if left == 0 {
         (Verdict::None(format!("{CUT} cutoff")), EndedBy::Cut)
     } else {
-        let ask = |left: u64| {
+        let ask = |left: u64, input: &str| {
             deps.session(
                 &set.model,
                 PROMPT,
-                &text,
+                input,
                 Duration::from_secs(left),
                 &Tree {
                     root: git.root(),
@@ -98,17 +109,17 @@ pub fn run_session(
                 },
             )
         };
-        let mut answered = ask(left);
-        if matches!(&answered, Ok(a) if matches!(verdict::parse(a), Verdict::None(_))) {
+        let mut answered = ask(left, &text);
+        if let Ok(Verdict::None(why)) = answered.as_ref().map(|a| verdict::parse(a)) {
             let left = rec.deadline().saturating_sub(now());
             if left > 0 {
-                answered = ask(left);
+                answered = ask(left, &format!("{text}\n{}", verdict::reask(&why)));
             }
         }
         match answered {
             Ok(answer) => (verdict::parse(&answer), EndedBy::Session),
             Err(why) if why.starts_with(CUT) => (Verdict::None(why), EndedBy::Cut),
-            Err(why) => (Verdict::None(why), EndedBy::Session),
+            Err(why) => (Verdict::None(why), EndedBy::Died),
         }
     };
     record::finish(
