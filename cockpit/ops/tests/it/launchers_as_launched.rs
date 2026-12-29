@@ -339,7 +339,7 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let (mut master, mut slave) = (0, 0);
-    let mut size = libc::winsize {
+    let size = libc::winsize {
         ws_row: 50,
         ws_col: 160,
         ws_xpixel: 0,
@@ -352,7 +352,7 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut size,
+                &size,
             )
         },
         0
