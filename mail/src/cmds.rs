@@ -827,7 +827,7 @@ pub fn attempt_of_send(
 
 /// One TSV line: mailbox, message id, tracking bead, kind, default, and — sixth, possibly
 /// empty — the work bead the question is about.
-fn index_record(
+pub(crate) fn index_record(
     index_file: &Path,
     mailbox: &str,
     msgid: &str,
@@ -884,7 +884,7 @@ pub fn list(env: &Env, mailbox: &str, unread_only: bool) -> Result<String, Strin
         } else {
             "new"
         };
-        let text = fs::read_to_string(&f).unwrap_or_default();
+        let text = maildir::read_text(&f).unwrap_or_default();
         let from = non_empty_or_dash(message::header_line_sed(&text, "From"));
         let subject = non_empty_or_dash(message::header_line_sed(&text, "Subject"));
         let date = non_empty_or_dash(message::header_line_sed(&text, "Date"));
@@ -931,7 +931,7 @@ pub fn read_cmd(env: &Env, mailbox: &str, msg: Option<&str>) -> Result<String, S
     };
 
     let content =
-        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        maildir::read_text(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     maildir::mark_seen(&dir, &path)
         .map_err(|e| format!("cannot mark {} read: {e}", path.display()))?;
     Ok(content)

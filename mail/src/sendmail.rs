@@ -110,15 +110,16 @@ pub fn compose(raw: &str, from: Option<&str>, in_reply_to: Option<&str>) -> Resu
     Ok(format!("{added}{separator}{raw}"))
 }
 
-/// `_find_message_by_id`: scans every mailbox's `new/` (mailbox-name order), then every
-/// mailbox's `cur/` (same order) — mail.sh's own two-pass glob (`"$SPIRA_MAIL"/*/new`, then
-/// `"$SPIRA_MAIL"/*/cur`).
+/// The message whose Message-ID is `msgid`, found by its filename ([`maildir::name_of_id`]):
+/// every mailbox's `new/` (mailbox-name order), then every mailbox's `cur/`. Mail not delivered
+/// under its id's name is not found, and is answered as an unknown id is.
 pub fn find_message_by_id(mail_root: &Path, msgid: &str) -> Option<PathBuf> {
     let msgid = msgid.strip_prefix('<').unwrap_or(msgid);
     let msgid = msgid.strip_suffix('>').unwrap_or(msgid);
     if msgid.is_empty() {
         return None;
     }
+    let name = maildir::name_of_id(msgid);
     let mut mailboxes: Vec<String> = fs::read_dir(mail_root)
         .into_iter()
         .flatten()
@@ -128,18 +129,11 @@ pub fn find_message_by_id(mail_root: &Path, msgid: &str) -> Option<PathBuf> {
         .collect();
     mailboxes.sort();
 
-    for sub in ["new", "cur"] {
-        for mbox in &mailboxes {
-            for f in maildir::sorted_entries(&mail_root.join(mbox).join(sub)) {
-                let text = fs::read_to_string(&f).unwrap_or_default();
-                let fid = message::header_ci_before_blank(&text, "message-id");
-                if strip_angle_brackets(&fid) == msgid {
-                    return Some(f);
-                }
-            }
-        }
-    }
-    None
+    ["new", "cur"].into_iter().find_map(|sub| {
+        mailboxes
+            .iter()
+            .find_map(|mbox| maildir::find_named(&mail_root.join(mbox), sub, &name))
+    })
 }
 
 fn from_localpart(from: &str) -> String {
@@ -256,7 +250,7 @@ pub fn sendmail_to(
 
     if !in_reply_to.is_empty() {
         if let Some(path) = find_message_by_id(mail_root, &in_reply_to) {
-            let text = fs::read_to_string(&path).unwrap_or_default();
+            let text = maildir::read_text(&path).unwrap_or_default();
             let orig_from = message::header_ci_before_blank(&text, "from");
             dest_mailbox = reply_mailbox(&orig_from, home, mail_root);
             original = Some(Orig::read(&text));
@@ -275,7 +269,17 @@ pub fn sendmail_to(
 
     let dir = mail_root.join(&dest_mailbox);
     maildir::mail_ensure(&dir).map_err(|e| format!("cannot ensure mailbox {dest_mailbox}: {e}"))?;
-    let msgid = maildir::mint_msgid();
+    let carried_id = message::header_ci_before_blank(raw, "message-id");
+    let named = maildir::name_of_id(&carried_id);
+    let msgid = if carried_id.trim().is_empty()
+        || ["new", "cur"]
+            .iter()
+            .any(|sub| maildir::find_named(&dir, sub, &named).is_some())
+    {
+        maildir::mint_msgid()
+    } else {
+        named
+    };
     fs::write(dir.join("tmp").join(&msgid), raw)
         .map_err(|e| format!("cannot write message: {e}"))?;
     let own_mailbox = to.is_none()
