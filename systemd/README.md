@@ -47,10 +47,6 @@ nothing enables it; something else starts it when needed.
 | `lc-backup-drill.service` | `lc-backup.sh drill`, which restores the newest backup into a scratch directory and compares row counts; afterwards `lc-backup.sh explain-drill`. Up to eight hours, at idle priority. | oneshot | `lc-backup-drill.timer`; also release activation, when a file named in its `X-Spira-StartWhenChanged` line changed | user |
 | `lc-backup-drill.timer` | Fires the drill once a week. | timer | enabled | user |
 
-One more pair is installed but has no template here: `spira-watchdog.service` and `spira-watchdog.timer`
-are rendered from code in the `install` crate. The timer is enabled, and its service restarts the scheduler
-when the scheduler is wedged or absent.
-
 ## Configuration files rendered alongside
 
 | File | What it is | Placed by |

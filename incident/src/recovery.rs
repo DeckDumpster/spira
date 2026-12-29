@@ -149,7 +149,10 @@ mod tests {
             }
         );
         assert_eq!(at(RAISED + REMINDER_S).references, ["incident:x"]);
-        let (_, recurred) = alarm::decide(&held, "incident:x", RAISED + REMINDER_S - 1);
+        let recurred = format!(
+            "incident:x\t{RAISED}\t{RAISED}\tt\t1\t{}\t0\t{ENDS_WHEN_QUIET}\n",
+            RAISED + REMINDER_S - 1
+        );
         assert!(ended(&recurred, RAISED + REMINDER_S, &none)
             .references
             .is_empty());

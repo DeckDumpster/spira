@@ -45,7 +45,7 @@ Pure, no IO. Reuses: `screen::cut_pool` (`batcher-cut/src/screen.rs:50`), `base_
 | Corpus | `unit.ran` red | Attributing (`eject` + re-run leg) |
 | Corpus | `unit.ran` green | Mending if menders open, else Certifying |
 | Attributing | the attribution line says faulted (a red nobody judged, or a stall) | Done (`abandon` as `round-unjudged`: no member charged, each back at its branch head, no pause; the identity — base and members at their tips — is carried until the repo lands; each member still held owes a solo trial at its tip, named in the abandon text. After a round of members that owed nothing the turn goes to the owing members; after a solo trial the turn stays where its cut left it) |
-| Idle, Assembling, Opened | the round it would cut has a carried unjudged identity and no `batcher recut` allows it | that cut is not made. At the cut, the other side's (below) is made instead; when nothing is cut, `alarm/round-unjudged:<repo>` is raised once per identity and latest round, and cleared once a round is cut, the repo lands or the override is given |
+| Idle, Assembling, Opened | the round it would cut has a carried unjudged identity and no `batcher recut` allows it | that cut is not made. At the cut, the other side's (below) is made instead; when nothing is cut, the no-cut reason names the identity, its rounds and the exit |
 | Idle | observe: trigger, a member owes a solo trial, free members' turn (the last cut was solo), or a free base fix waits | Assembling on the free cut (today's selection with every owing member, and what stacks on one, taken out; owing members are left out as `unjudged-solo`); the turn passes to the owing |
 | Idle | observe: trigger, a member owes a solo trial, the owing members' turn (the last cut was free, or a round of free members ended `round-unjudged` since) | Assembling on one owing member alone (the earliest marked, one whose solo cut was asked going to the back, with a sift pass and no unlanded prerequisite, skipping a held or refused identity; free members whose own cut could have been made are left out as `solo-round`); the turn passes to the free |
 | Idle | observe: the side whose turn it is has no cut that can be made | the other side's cut on the same tick; with neither, Idle and nothing is cut |
@@ -115,8 +115,6 @@ Illegal: any leg event whose `round_key` is not the carried round's is refused n
 | `batcher.local.clear_landed` | store | 30 s | the registry's LANDED beads | none: a failed clear is tried again on the next tick |
 | `batcher.local.pause` | store | 5 s | repo + lane | — (`pace.rs:248`) |
 | `batcher.local.pause_ask` | store | 15 s | `<repo>:pause:<since>` | open duplicate ask (`mail`) |
-| `batcher.local.pause_alarm` | store | 15 s | `<repo>:pause-alarm:<tick>` or `<repo>:unjudged-alarm:<tick>` | a duplicate within the reminder interval is silent (`incident alarm`); a failed raise is tried again on the next tick |
-| `batcher.local.pause_clear` | store | 15 s | `<repo>:pause-clear:<tick>` or `<repo>:unjudged-clear:<tick>` | none: a failed clear is tried again on the next tick |
 
 Metrics (`tsd-write --family batch-round`, `io.rs:2104-2118`) become in-process `spira-otel` pushes, not an effect.
 

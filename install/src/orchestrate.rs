@@ -159,6 +159,7 @@ pub fn seed_statutes(
 }
 
 const STORE_LOG_LINES: usize = 20;
+const LOG_LINE_MAX: usize = 300;
 /// The restart of a `Type=notify` store service returns only once the store answers.
 const STORE_RESTART_SECS: &str = "30";
 
@@ -192,10 +193,44 @@ pub fn start_store_service(
 }
 
 fn last_lines(log: &Path, n: usize) -> String {
-    match watchdog::log_tail(log, n) {
+    match log_tail(log, n) {
         Ok(lines) => format!("the last lines of {}:\n{}", log.display(), lines.join("\n")),
         Err(e) => format!("its log could not be read: {e}"),
     }
+}
+
+/// The last `n` non-empty lines of `path`, each cut to a readable length; reads at most the
+/// file's last 64 KiB, so a large log costs one bounded read.
+fn log_tail(path: &Path, n: usize) -> Result<Vec<String>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let len = f
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    let from = len.saturating_sub(64 * 1024);
+    f.seek(SeekFrom::Start(from))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text
+        .lines()
+        .skip(usize::from(from > 0))
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    lines = lines.split_off(lines.len().saturating_sub(n));
+    Ok(lines
+        .into_iter()
+        .map(|l| {
+            if l.chars().count() > LOG_LINE_MAX {
+                format!("{}…", l.chars().take(LOG_LINE_MAX).collect::<String>())
+            } else {
+                l.to_string()
+            }
+        })
+        .collect())
 }
 
 type Step<'a> = &'a mut dyn FnMut() -> Result<(), String>;
@@ -372,6 +407,20 @@ mod tests {
         fn sleep_secs(&self, n: u64) {
             self.clock.set(self.clock.get() + n);
         }
+    }
+
+    #[test_id(tlgtl01)]
+    #[test]
+    fn the_log_tail_is_the_last_lines_each_cut_and_an_unreadable_log_is_an_error() {
+        let d = testkit::TempDir::new("log-tail");
+        let p = d.path().join("log");
+        let long = "x".repeat(LOG_LINE_MAX + 5);
+        std::fs::write(&p, format!("a\n\nb\n{long}\n")).unwrap();
+        let tail = log_tail(&p, 2).unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0], "b");
+        assert_eq!(tail[1].chars().count(), LOG_LINE_MAX + 1);
+        assert!(log_tail(&d.path().join("absent"), 2).is_err());
     }
 
     #[test_id(ttsb7g0)]

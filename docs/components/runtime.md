@@ -12,7 +12,6 @@ gives the operator the verbs to stop, start, drain and resume it. The work the l
 |---|---|---|
 | `runtime` | the contract: events, handlers, commands, the journal, the engine, the host loop, the unit manager port | [README](../../runtime/README.md) |
 | `spira-runtime` | the scheduler service's `main` and the composition of its deciders over `runtime-host`, the host machinery: settings, registration, effect runner, sources, sink, control socket | [README](../../spira-runtime/README.md) |
-| `watchdog` | the one check outside the loop; restarts the scheduler and raises an alarm | [README](../../watchdog/README.md) |
 | `spira-ctrl` | the record of what an operator has suspended on purpose | [README](../../spira-ctrl/README.md) |
 | `spira-world` | `world`, `dwarves` and `slay`: stop, start, drain, limit, and stop one dwarf | [README](../../spira-world/README.md) |
 | `decider` | The contract a task decides under: event, time and declared facts in; effects, carried state and next wake out. | — |
@@ -73,10 +72,8 @@ neither the change feed nor the sweep and runs on its own timer and on events se
 An effect that passes its deadline is reported to its task as timed out and its class permit is given back;
 the runner's thread is left to finish and its result is discarded.
 
-**Being watched.** Two things watch the loop. The unit manager kills and restarts the service if kicks stop.
-Separately, a timer runs `spira-watchdog pass`, which reads the unit state and the time of the last
-committed turn from `scheduler status`. If the unit is gone it starts it; if turns have stopped it restarts
-it; after two starts it pages, and it holds the alarm `alarm/watchdog` until a healthy pass.
+**Being watched.** The unit manager kills and restarts the service if kicks stop, and restarts it without
+limit. The `spira-scheduler-not-turning` alert rule pages when the last committed turn is too old.
 
 **Stopping.** `world stop` writes the halt stamp, sends `scheduler halt` to the control socket, stops the
 units of the chosen planes, and runs `slay` for each live dwarf. The scheduler process keeps running, halted,
@@ -98,7 +95,6 @@ tasks read the record and leave the subject alone.
 | Task state, open effects, schedule rows, poison rows | `runtime` engine, via the journal | control store, writer `scheduler` |
 | In-flight marker | `runtime` | runtime directory, memory filesystem |
 | Halt, drain and cutover stamps | `spira-world` | `<run>` |
-| Watchdog incident and restart count | `watchdog` | `<run>` |
 | Suspensions | `spira-ctrl` | the file at `SPIRA_CTRL` |
 | Wide event log | `spira-runtime` | `<run>`, read by the metrics collector |
 
@@ -134,4 +130,3 @@ tasks read the record and leave the subject alone.
 - A task reads no configuration after start; a key it needs is declared on its row.
 - Every task declares its default mode as `observe` or `act` in its `task.toml`; `SPIRA_TASK_MODE_OVERRIDES` holds only the operator's changes.
 - Only the scheduler's halt gates work. Units carry no guard of their own.
-- The watchdog depends on nothing the loop provides except the status request.

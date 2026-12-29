@@ -49,8 +49,6 @@ pub struct HostValues {
     pub lc_store_path: String,
     /// The spec SPIRA_TOML names — the one source every rendered unit runs under.
     pub toml: String,
-    /// `SPIRA_WATCHDOG_EVERY_SECS`: seconds between the watchdog's passes on its timer.
-    pub watchdog_every_s: String,
     /// `SPIRA_DOLT_MEM_LIMIT_MIB` and `SPIRA_DOLT_MEM_MAX_MIB`: the store server's target and kill.
     pub dolt_mem_limit_mib: String,
     pub dolt_mem_max_mib: String,
@@ -319,7 +317,6 @@ mod tests {
             sccache_dav_root: "run/sccache-dav".into(),
             test_docker_socket: "run/test-docker/spira-test-docker.sock".into(),
             repo_map: "".into(),
-            watchdog_every_s: "60".into(),
             dolt_mem_limit_mib: "40000".into(),
             dolt_mem_max_mib: "50000".into(),
             unit_user: String::new(),

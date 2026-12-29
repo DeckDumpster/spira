@@ -16,7 +16,7 @@ are documented in groups under `docs/components/`.
 | Configuration and releases | `spira-config`, `release`, `install`, `doctor`, `skew`, `repo-contract`. | [configuration-and-releases](components/configuration-and-releases.md) |
 | Stores | The control store's contract, engine, client and projection; planning-store durability; `loom`. | [stores](components/stores.md) |
 | Lifecycle | The state machines, the one program that applies them, and the guard against other paths. | [lifecycle](components/lifecycle.md) |
-| Runtime | The scheduler's contract and host, the watchdog, `world`, `dwarves`, `slay`, `ctrl`. | [runtime](components/runtime.md) |
+| Runtime | The scheduler's contract and host, `world`, `dwarves`, `slay`, `ctrl`. | [runtime](components/runtime.md) |
 | Runtime tasks | The catalogue of jobs the scheduler hosts. | [runtime-tasks](components/runtime-tasks.md) |
 | Dwarves and work | `dwarf`, `work`, `bead`, claim order, the planner, the tending personas. | [dwarves-and-work](components/dwarves-and-work.md) |
 | Gates and tests | `gate`, `testenv`, `test-registry`, `test-plan`, `spira-lint`. | [gates-and-tests](components/gates-and-tests.md) |
@@ -365,7 +365,7 @@ same; exit 2 is a refusal that a retry cannot fix.
 3. Where the default is wrong, say so: `X-Spira-StartWhenChanged=<paths>` starts a oneshot when its paths
    change, and `# first-run: skip <reason>` keeps a oneshot from running after each activation. Every
    activation restarts every running long-lived service; there is no opt-out.
-4. Prefer a scheduler task to a timer. Only the backup pair and the watchdog are timers.
+4. Prefer a scheduler task to a timer. Only the backup pair are timers.
 
 `units-install --render` prints
 what a template renders to, and `units-install --list-manifest` what the manifest holds. Code refers to an

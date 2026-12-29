@@ -3,15 +3,12 @@
 //!
 //!   incident systemd <unit>           file an incident for a failed systemd user unit
 //!   incident file <title> [-|<file>]  file one from an arbitrary payload
-//!   incident alarm <title> [-|<file>]  publish a detector's condition, no bead
 //!   incident alarm --clear <reference>  the condition ended: clear its retained `alarm/<reference>`
 //!   incident clear-retired              clear held alarms on the retired list; run at activation
 //!   incident grafana-alarms [address] hold Grafana's notifications as `alarm/grafana/<rule uid>`
 //!   incident retry [<reference>]      make refused and unread rows pending again
 //!   incident list                     open incidents, then the unfiled rows
 //!   incident collapse <dup> --of <keep>  mark <dup> a duplicate of <keep> and label it for the meter
-//!   incident alarms-pass [--no-fallback]  the alarms component's minute pass
-//!   incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]
 //!
 //! `backfill-ref-labels`, `retire-unsatisfiable-delivers` and `repair-mismatch-delivers`
 //! are retired (DESIGN.md §Decisions): one-time migrations with no live caller, already
@@ -20,36 +17,13 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-use std::io::Read;
 use std::process::ExitCode;
 
-use incident::alarm::Raised;
 use incident::intake::*;
-use incident::ports::{Bd, Clock, Mailer};
+use incident::ports::Bd;
 use incident::real::{RealBd, RealClock, RealMailer};
 use incident::run;
 use spira_pub::report::Reporter;
-
-fn cmd_alarm(env: &Env, mailer: &dyn Mailer, clock: &dyn Clock, title: &str) -> ExitCode {
-    let mut body = Vec::new();
-    let _ = std::io::stdin().read_to_end(&mut body);
-    match incident::alarm::raise(env, &Reporter::new("incident"), mailer, clock, title, &body) {
-        Ok(raised) => {
-            println!(
-                "{}",
-                match raised {
-                    Raised::Noted => "noted",
-                    Raised::Deduped => "deduped",
-                }
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("incident: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
 
 /// `incident alarm --clear <reference>`: the detector saw its condition end.
 fn cmd_alarm_clear(env: &Env, reference: &str) -> ExitCode {
@@ -198,124 +172,6 @@ fn cmd_supersede_red(env: &Env, bd: &RealBd, repo: &str, landing: &str, round: &
     }
 }
 
-/// The store over [`spira_store::lc_call::LcClient`], every answer JSON.
-struct SpiraLc {
-    client: spira_store::lc_call::LcClient,
-}
-
-impl reconciler_engine::lc::Lc for SpiraLc {
-    fn call(&self, args: &[String]) -> (i32, serde_json::Value) {
-        incident::alarms_pass::lc_json(&self.client, args)
-    }
-}
-
-fn spira_lc() -> Result<SpiraLc, String> {
-    Ok(SpiraLc {
-        client: spira_store::lc_call::LcClient::configured()?,
-    })
-}
-
-fn alarms_config(env: &Env, fallback: bool) -> Result<incident::alarms_pass::Config, String> {
-    Ok(incident::alarms_pass::Config {
-        run_dir: std::path::PathBuf::from(&env.spira_run),
-        host: hostname(),
-        fallback,
-    })
-}
-
-/// Runs `f` with the real ports: spira-lc, mail in-process, the mailbox fallback and the wall clock.
-fn with_ports<R>(f: impl FnOnce(&incident::alarms_pass::Ports) -> R) -> Result<R, String> {
-    use incident::alarms_pass::{MailPrimary, MaildirFallback, Ports};
-    let mail_env = mail::env::Env::load()?;
-    let bd = mail::bead::BdCli::configured(mail_env.bd_conn_retries)?;
-    let fallback = MaildirFallback {
-        mail_root: mail_env.mail_root.clone(),
-        mute: mail_env.mute,
-    };
-    let primary = MailPrimary { env: mail_env, bd };
-    let lc = spira_lc()?;
-    let ports = Ports {
-        lc: &lc,
-        primary: &primary,
-        fallback: &fallback,
-        clock: &runtime::ports::WallClock,
-    };
-    Ok(f(&ports))
-}
-
-/// `incident alarms-pass [--no-fallback]`.
-fn cmd_alarms_pass(env: &Env, args: &[String]) -> ExitCode {
-    let fallback = !args.iter().any(|a| a == "--no-fallback");
-    let result = alarms_config(env, fallback)
-        .and_then(|cfg| with_ports(|p| incident::alarms_pass::run(p, &cfg)))
-        .and_then(|r| r);
-    match result {
-        Ok(r) => {
-            println!(
-                "incident: alarms-pass: {} sent, {} undelivered, published={}",
-                r.sent.len(),
-                r.undelivered_open,
-                r.published
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("incident: alarms-pass: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// `incident page --no-fallback --probe <mailbox> [--interval S]` sends the probe through the
-/// primary path alone, once or every S seconds; `incident page --probe-health [--max-age S]` exits
-/// 0 only when the latest probe delivered within S seconds.
-fn cmd_page(env: &Env, args: &[String]) -> ExitCode {
-    let flag = |name: &str| {
-        args.iter()
-            .position(|a| a == name)
-            .and_then(|i| args.get(i + 1))
-            .cloned()
-    };
-    if args.iter().any(|a| a == "--probe-health") {
-        let max_age = flag("--max-age")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(7200);
-        return match incident::alarms_pass::probe_health(
-            std::path::Path::new(&env.spira_run),
-            now_epoch().max(0) as u64,
-            max_age,
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                println!("{e}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    let (Some(mailbox), true) = (flag("--probe"), args.iter().any(|a| a == "--no-fallback")) else {
-        eprintln!("usage: incident page --no-fallback --probe <mailbox> [--interval S] | incident page --probe-health [--max-age S]");
-        return ExitCode::from(2);
-    };
-    let interval = flag("--interval").and_then(|v| v.parse::<u64>().ok());
-    loop {
-        let r = alarms_config(env, false)
-            .and_then(|cfg| with_ports(|p| incident::alarms_pass::probe(p, &cfg, &mailbox)))
-            .and_then(|r| r);
-        match &r {
-            Ok(id) => println!("{} probe delivered as {id}", now_iso()),
-            Err(e) => println!("{} probe FAILED: {e}", now_iso()),
-        }
-        let Some(secs) = interval else {
-            return if r.is_ok() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
-        };
-        std::thread::sleep(std::time::Duration::from_secs(secs));
-    }
-}
-
 fn main() -> ExitCode {
     if let Err(e) = spira_config::release_env::ensure_release_path() {
         eprintln!("incident: {e}");
@@ -347,28 +203,18 @@ fn main() -> ExitCode {
         }
     };
 
-    match args.first().map(String::as_str) {
-        Some("alarms-pass") => return cmd_alarms_pass(&env_cfg, &args[1..]),
-        Some("page") => return cmd_page(&env_cfg, &args[1..]),
-        Some("clear-retired") => return cmd_clear_retired(&env_cfg),
-        _ => {}
+    if let Some("clear-retired") = args.first().map(String::as_str) {
+        return cmd_clear_retired(&env_cfg);
     }
 
     if args.first().map(String::as_str) == Some("alarm") {
-        let Some(title) = args.get(1) else {
-            eprintln!(
-                "usage: incident alarm <title> [-|<file>] | incident alarm --clear <reference>"
-            );
+        let (Some("--clear"), Some(reference), None) =
+            (args.get(1).map(String::as_str), args.get(2), args.get(3))
+        else {
+            eprintln!("usage: incident alarm --clear <reference>");
             return ExitCode::from(2);
         };
-        if title == "--clear" {
-            let (Some(reference), None) = (args.get(2), args.get(3)) else {
-                eprintln!("usage: incident alarm --clear <reference>");
-                return ExitCode::from(2);
-            };
-            return cmd_alarm_clear(&env_cfg, reference);
-        }
-        return cmd_alarm(&env_cfg, &RealMailer, &RealClock, title);
+        return cmd_alarm_clear(&env_cfg, reference);
     }
 
     let bd = match RealBd::from_env() {
@@ -444,7 +290,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("incident.sh — turn a production event into a bead or a held alarm\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident clear-retired              clear held alarms on the retired list\n  incident grafana-alarms           hold Grafana's notifications as alarm topics\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
+            eprintln!("incident.sh — turn a production event into a bead\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm --clear <reference>  clear a condition held before alarms moved to Grafana\n  incident clear-retired              clear held alarms on the retired list\n  incident grafana-alarms           hold Grafana's notifications as alarm topics\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident collapse <dup> --of <keep>  mark a duplicate incident");
             ExitCode::from(1)
         }
     }

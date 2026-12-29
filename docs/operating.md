@@ -207,7 +207,7 @@ whose verification command passes. An ask that stops applying for any other reas
 | Hold every item that arrives | `world hold-incoming --why T [--review-by ISO] [--owner O]` | Each item born or promoted from then on carries a manual hold; rounds and running work carry on. Let one through with `spira-lc unhold <id> manual`. |
 | Stop holding arrivals | `world release-incoming` | Turns that off and lifts the holds it placed that still stand; prints each id lifted or left. |
 | Hold one repository's rounds | `batcher pause-set --repo R --by operator --reason T` | `pause-lift` resumes, `pause-show` prints. A `--by` other than `concierge` or `operator` is refused. |
-| Cut again a round that ended without landing | `batcher recut --repo R --batch ID --by operator --reason "<what changed>"` | One cut of that round's members and no others, or a refusal saying why. For an unjudged round, `ID` is the latest one `alarm/round-unjudged:R` names. |
+| Cut again a round that ended without landing | `batcher recut --repo R --batch ID --by operator --reason "<what changed>"` | One cut of that round's members and no others, or a refusal saying why. For an unjudged round, `ID` is the latest one the batcher's no-cut reason names. |
 | Suspend one unit or condition | `ctrl suspend <subject> --reason <text> --owner <bead> [--until YYYY-MM-DD]` | Repair tasks leave the subject alone. `ctrl resume <subject>` ends it; `ctrl list` prints all; `ctrl divergence` shows where the record and the units disagree. |
 | Change the dwarf limits | `dwarves set <n>`, `dwarves unset`, `dwarves pool <n>` | Sets the fleet ceiling (`spira.max_live_dwarves`) or the task pool (`spira.max_dwarves`). |
 | Pause for an account outage | `capacity.sh pause <seconds>`, `capacity.sh resume` | `capacity.sh status` says whether a pause is in force. |
@@ -411,7 +411,6 @@ What the common findings mean:
 
 | Finding | Raised by | Meaning | First thing to read |
 |---|---|---|---|
-| `alarm/watchdog` | `spira-watchdog` | The scheduler is down or its turns have stopped; restarts were tried. | `<run>/watchdog-incident.json`, `<run>/spira-runtime.log` |
 | `sentinel-stale` | heimdall | The task that calls dwarves has not fired within its bound. | `world scheduler-status --json` |
 | `gate-red-streak/<repo>` | heimdall | Several different beads failed the gate at one line: the landing ref is probably red. | The gate output of any of them |
 | `gate-noverdict-streak/<repo>` | heimdall | Several beads ended with no verdict for one reason: the gate itself is broken. | The gate's log |
@@ -644,7 +643,6 @@ nobody released can be taken 10 minutes after its last extension.
 |---|---|---|
 | `spira-runtime.log` | the scheduler | A task is not running, or the scheduler restarts. |
 | `world.halted`, `world.draining` | `world` | Nothing is being claimed; the text says when and why. |
-| `watchdog-incident.json` | `spira-watchdog` | The scheduler was restarted from outside. |
 | `dwarf-ledger.log` | `dwarf` | You need what each session did and how it ended. |
 | `<bead>.saga` | `dwarf` | One bead's sessions misbehave: what each did. `dwarf transcript --bead <id>` prints it. |
 | `<bead>.log` | `dwarf` | You need the tool's own raw output. |

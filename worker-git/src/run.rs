@@ -119,12 +119,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (bl::PAUSE_ASK, |env, input| {
         local::pause_ask(&env.batcher(), input)
     }),
-    (bl::PAUSE_ALARM, |env, input| {
-        local::pause_alarm(&env.batcher(), input)
-    }),
-    (bl::PAUSE_CLEAR, |env, input| {
-        local::pause_clear(&env.batcher(), input)
-    }),
     (bl::KEEP_CERTIFY_OUTPUT, |env, input| {
         local::keep_certify_output(&env.batcher(), input)
     }),
@@ -409,8 +403,6 @@ pub(crate) mod tests {
             send_ask: Box::new(|_| Err("no mail here".into())),
             send_amendment: Box::new(|_| Err("no mail here".into())),
             concierge_mail: Box::new(|| Err("no mail here".into())),
-            raise_alarm: Box::new(|_| Err("no incident here".into())),
-            clear_alarm: Box::new(|_| Err("no incident here".into())),
             queue_dir: run.join("queue"),
             lc_socket: run.join("no-store.sock"),
             registry: Box::new(|| {
@@ -1062,7 +1054,7 @@ pub(crate) mod tests {
             .iter()
             .filter(|e| e.starts_with("batcher."))
             .collect();
-        assert_eq!(batchers.len(), 42);
+        assert_eq!(batchers.len(), 40);
         for e in batchers {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }

@@ -5,7 +5,7 @@ handler may do in answer to one, what is written down before anything acts, and 
 restart. It exists so that every periodic job in the harness is a small pure function inside one process,
 instead of a separate timer and program, and so that the same job can run against a real clock or a virtual
 one. The service [`spira-runtime`](../spira-runtime/README.md) hosts the engine with real effects; the
-[`watchdog`](../watchdog/README.md), the simulator and several other crates use its ports (the unit manager,
+the simulator and several other crates use its ports (the unit manager,
 the socket client, the wide event types). It calls the lifecycle store's socket for its journal, the system's
 unit manager for units, and nothing else.
 
