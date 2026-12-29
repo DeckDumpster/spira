@@ -1214,9 +1214,9 @@ if [ -d ~/round-work/target ] && [ "$(cat ~/round-work/target/.rustc-id 2>/dev/n
 fi
 mkdir -p ~/round-work/target
 printf '%s' "$rustc_id" > ~/round-work/target/.rustc-id
-export RUSTC_WRAPPER="$CARGO_HOME/bin/sccache"
+export RUSTC_WRAPPER="$HOME/spira-env/bin/sccache"
 if [ ! -x "$RUSTC_WRAPPER" ]; then
-    echo "round-vm: sccache is missing on this VM: $RUSTC_WRAPPER" >&2
+    echo "round-vm: sccache is missing from the round's spira-env: $RUSTC_WRAPPER" >&2
     exit 5
 fi
 export SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -2228,16 +2228,21 @@ fn keep_fault_evidence(
 }
 
 /// A host round runs on this box's own disk, so the configured `cargo_home` replaces the
-/// template's path (`SPIRA_ROUND_VM_CACHE_HOME`) there; a Proxmox VM keeps the template's.
+/// template's path (`SPIRA_ROUND_VM_CACHE_HOME`) there; a Proxmox VM keeps the template's. With
+/// neither set, a host round uses `.cargo` under `user_home`, never under its own `HOME`.
 pub(crate) fn job_cache_home(
     host: bool,
     configured: Option<&str>,
     cargo_home: Option<&str>,
+    user_home: Option<&str>,
 ) -> Option<String> {
+    if !host {
+        return configured.map(str::to_string);
+    }
     cargo_home
-        .filter(|_| host)
         .or(configured)
         .map(str::to_string)
+        .or_else(|| user_home.map(|h| format!("{h}/.cargo")))
 }
 
 /// The ssh session's side of a batch: it stages the script on the VM, starts it detached in its
@@ -4377,20 +4382,11 @@ fn run_pass_in(
             "this host's address is unresolved (SPIRA_ROUND_VM_HOST_ADDR, auto by default)"
         ));
     };
-    if executor.is_none() && fs::File::open(&cfg.host_key).is_err() {
-        return refuse(format_args!(
-            "SPIRA_ROUND_VM_HOST_KEY not readable: {}",
-            cfg.host_key.display()
-        ));
-    }
-    if executor.is_none() && cfg.cache_home.is_none() {
-        return refuse(format_args!(
-            "SPIRA_ROUND_VM_CACHE_HOME is not set, by environment or in the \
-             operator's own config file — cannot resolve the VM-side CARGO_HOME; the \
-             template's own sccache lives wherever `round-vm template` was told to put it, \
-             and this binary refuses to guess (law-a-binary-resolves-the-config-it-reads). \
-             Set it to match."
-        ));
+    // With no host to offer it to, a round is bound for a VM before anything is prepared for it.
+    if executor.is_none() && env.host_plan.is_none() && !args.pin_host {
+        if let Err(why) = vm_settings(cfg) {
+            return refuse(format_args!("{why}"));
+        }
     }
     let (commit_sha, tree_sha) = match env.host.head(&args.tree_dir) {
         Ok(h) => h,
@@ -4521,8 +4517,14 @@ fn run_pass_in(
         built_elsewhere(env, args, &round, code, "a round executor");
         return code;
     }
-    let (host_slot, decision) = match place_on_host(env, args, &commit_sha, &progress, &results_dir)
-    {
+    let placement = match place_on_host(env, args, &commit_sha, &progress, &results_dir) {
+        HostPlacement::NotOffered(d) => match vm_settings(cfg) {
+            Ok(()) => HostPlacement::NotOffered(d),
+            Err(why) => HostPlacement::Refused { why },
+        },
+        placed => placed,
+    };
+    let (host_slot, decision) = match placement {
         HostPlacement::Host(slot, d) => (Some(slot), Some(d)),
         HostPlacement::NotOffered(d) => (None, d),
         HostPlacement::Refused { why } => {
@@ -5096,6 +5098,30 @@ struct Round<'a> {
     tree: &'a str,
 }
 
+/// What a round needs before a VM is leased for it, and a host round does not.
+fn vm_settings(cfg: &Config) -> Result<(), String> {
+    if let Some(why) = &cfg.vm_blank {
+        return Err(why.clone());
+    }
+    if fs::File::open(&cfg.host_key).is_err() {
+        return Err(format!(
+            "SPIRA_ROUND_VM_HOST_KEY not readable: {}",
+            cfg.host_key.display()
+        ));
+    }
+    if cfg.cache_home.is_none() {
+        return Err(
+            "SPIRA_ROUND_VM_CACHE_HOME is not set, by environment or in the \
+             operator's own config file — cannot resolve the VM-side CARGO_HOME; the \
+             template's own sccache lives wherever `round-vm template` was told to put it, \
+             and this binary refuses to guess (law-a-binary-resolves-the-config-it-reads). \
+             Set it to match."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Tell the landing of a green harness round why no build of it is here to hand on.
 fn built_elsewhere(env: &RunEnv, args: &RunArgs, round: &Round<'_>, code: i32, place: &str) {
     let root = env.host_plan.and_then(|p| p.target_root.as_deref());
@@ -5486,7 +5512,7 @@ fn on_vm_run(
         cache_home: if args.ci_entry.is_some() {
             foreign_cache_dir(cfg, args).filter(|_| vm.handle == crate::host::HOST_HANDLE).map(|d| d.display().to_string())
         } else {
-            job_cache_home(vm.handle == crate::host::HOST_HANDLE, cfg.cache_home.as_deref(), cfg.cargo_home.as_deref())
+            job_cache_home(vm.handle == crate::host::HOST_HANDLE, cfg.cache_home.as_deref(), cfg.cargo_home.as_deref(), std::env::var("HOME").ok().filter(|h| !h.is_empty()).as_deref())
         },
         testenv_registry: cfg.testenv_registry.clone(),
         setup_alarm_secs: cfg.setup_alarm_secs,
@@ -8899,6 +8925,30 @@ mod tests {
         );
     }
 
+    #[test_id(tm4rk2e)]
+    #[test]
+    fn the_round_takes_sccache_from_its_spira_env_not_the_cargo_home() {
+        let from = REMOTE_SCRIPT.find("\nexport RUSTC_WRAPPER=").unwrap();
+        let to = from + REMOTE_SCRIPT[from..].find("\nfi\n").unwrap() + 4;
+        let d = TempDir::new();
+        let bin = d.path().join("spira-env/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(d.path().join("cargo/bin")).unwrap();
+        testkit::write_exe(bin.join("sccache"), "#!/bin/sh\n");
+        let run = format!("{}printf %s \"$RUSTC_WRAPPER\"", &REMOTE_SCRIPT[from..to]);
+        let out = std::process::Command::new("bash")
+            .args(["-c", &run])
+            .env("HOME", d.path())
+            .env("CARGO_HOME", d.path().join("cargo"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            bin.join("sccache").to_string_lossy()
+        );
+    }
+
     #[test_id(tfo7k67)]
     #[test]
     fn an_early_preflight_exit_leaves_a_runner_output_to_pull() {
@@ -9006,7 +9056,7 @@ mod tests {
         // in-place one, is the one the original fault actually hit.
         let cache_home = REMOTE_SCRIPT.find("export CARGO_HOME=\"$cache_home\"").expect("CARGO_HOME comes from the operator's own env (cache_home), never a hardcoded literal — a literal names one operator's box");
         let wrapper = REMOTE_SCRIPT
-            .find("export RUSTC_WRAPPER=\"$CARGO_HOME/bin/sccache\"")
+            .find("\nexport RUSTC_WRAPPER=")
             .expect("RUSTC_WRAPPER set outright, by absolute path");
         let endpoint = REMOTE_SCRIPT.find("export SCCACHE_WEBDAV_ENDPOINT=\"http://${host_addr}:9431\"").expect("the webdav endpoint reuses the VM's own host_addr, the same address the mirror already uses");
         let build = REMOTE_SCRIPT
@@ -9017,7 +9067,7 @@ mod tests {
             "the cache must be wired up before the first build, not just before testenv's"
         );
         // The VM's PATH must still find cargo/rustc (the pre-existing $HOME/.cargo/bin,
-        // rustup's own shims) AND the new CARGO_HOME/bin (where sccache now installs) —
+        // rustup's own shims) AND CARGO_HOME/bin (the round's toolchain) —
         // neither replaces the other.
         assert!(REMOTE_SCRIPT.contains("$CARGO_HOME/bin:$HOME/.cargo/bin:"));
         assert!(!REMOTE_SCRIPT.contains("/home/"), "no literal home directory — cache_home is an operator-supplied argument, not a hardcoded path");
@@ -9027,12 +9077,16 @@ mod tests {
     #[test]
     fn a_proxmox_vm_keeps_the_templates_cache_home() {
         assert_eq!(
-            job_cache_home(false, Some("tmpl/.cargo"), Some("vol/cargo")),
+            job_cache_home(false, Some("tmpl/.cargo"), Some("vol/cargo"), Some("me")),
             Some("tmpl/.cargo".to_string())
         );
         assert_eq!(
-            job_cache_home(true, Some("tmpl/.cargo"), None),
+            job_cache_home(true, Some("tmpl/.cargo"), None, Some("me")),
             Some("tmpl/.cargo".to_string())
+        );
+        assert_eq!(
+            job_cache_home(true, None, None, Some("me")),
+            Some("me/.cargo".to_string())
         );
     }
 
@@ -9040,11 +9094,11 @@ mod tests {
     #[test]
     fn a_host_round_gets_the_configured_cargo_home() {
         assert_eq!(
-            job_cache_home(true, Some("tmpl/.cargo"), Some("vol/cargo")),
+            job_cache_home(true, Some("tmpl/.cargo"), Some("vol/cargo"), None),
             Some("vol/cargo".to_string())
         );
         assert_eq!(
-            job_cache_home(true, None, Some("vol/cargo")),
+            job_cache_home(true, None, Some("vol/cargo"), None),
             Some("vol/cargo".to_string())
         );
         let export = REMOTE_SCRIPT
@@ -9066,7 +9120,7 @@ mod tests {
             .find("cargo build -j \"$(nproc)\" -q --profile release --workspace")
             .unwrap();
         let guard = REMOTE_SCRIPT
-            .find("sccache is missing on this VM")
+            .find("sccache is missing from the round's spira-env")
             .expect("a missing sccache is named before the build");
         assert!(at < guard && guard < build);
     }
@@ -13794,7 +13848,11 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         fx4.cfg.cache_home = None;
         assert_eq!(go(&fx4, &FakeRemote::green(), &tree(&fx4)), 2);
 
-        for f in [&fx, &fx2, &fx3, &fx4] {
+        let mut fx5 = fixture();
+        fx5.cfg.vm_blank = Some("round-vm: SPIRA_ROUND_VM_SSH_PORT is blank".into());
+        assert_eq!(go(&fx5, &FakeRemote::green(), &tree(&fx5)), 2);
+
+        for f in [&fx, &fx2, &fx3, &fx4, &fx5] {
             assert_eq!(f.fp.count("clone"), 0);
         }
     }
@@ -13983,6 +14041,33 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             },
             a,
         )
+    }
+
+    #[test_id(tq7wn3d)]
+    #[test]
+    fn a_host_round_runs_with_every_vm_only_setting_empty() {
+        let mut fx = fixture();
+        fx.cfg.host_key = PathBuf::new();
+        fx.cfg.host_pubkey = PathBuf::new();
+        fx.cfg.cache_home = None;
+        fx.cfg.cargo_home = None;
+        fx.cfg.vm_blank = Some("round-vm: SPIRA_ROUND_VM_SSH_PORT is blank".into());
+        let host = FakeRemote::green();
+        let mut plan = host_plan(host, CALM);
+        plan.home = fx.cfg.run_dir.join("home");
+        for a in [round_args(&fx), pinned(&fx)] {
+            assert_eq!(go_with_host(&fx, &FakeRemote::green(), &plan, &a), 0);
+        }
+        // The host's store lacks this tree's image, so the round would need a VM.
+        let elsewhere = RunArgs {
+            tree_dir: fx.d.path().join("newer-image"),
+            ..round_args(&fx)
+        };
+        assert_eq!(
+            go_with_host(&fx, &FakeRemote::green(), &plan, &elsewhere),
+            2
+        );
+        assert_eq!(fx.fp.count("clone"), 0);
     }
 
     fn recorded_where(fx: &Fixture) -> String {
