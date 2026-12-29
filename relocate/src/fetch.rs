@@ -121,9 +121,7 @@ impl Fetch<'_> {
     pub fn registry(&self) -> Result<bool, String> {
         let newest = self
             .list("", "archive")?
-            .into_iter()
-            .filter(|n| n.starts_with(REGISTRY_KEYS))
-            .next_back();
+            .into_iter().rfind(|n| n.starts_with(REGISTRY_KEYS));
         match newest {
             Some(n) => self
                 .get("", &format!("archive/{n}"), REGISTRY_FILE)

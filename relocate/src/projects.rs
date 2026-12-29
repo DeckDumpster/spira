@@ -7,7 +7,7 @@ use crate::host::{Host, LONG};
 
 /// The remote a checkout is cloned from: the one it publishes to, else the one its landing ref
 /// names, else `origin`, else the first.
-fn chief<'a>(p: &'a Project) -> Option<&'a (String, String)> {
+fn chief(p: &Project) -> Option<&(String, String)> {
     let published = p
         .publish
         .as_ref()
