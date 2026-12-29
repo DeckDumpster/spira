@@ -700,7 +700,8 @@ An installation that does not hold the lease changes no work and nothing outside
   running and cannot submit.
 
 When the lease returns, every claim in progress gets its full length again and nothing is reclaimed for 2
-minutes. While an installation that is not halted lacks the lease, `alarm/lease` says why. Refusals are in
+minutes. While an installation that is not halted lacks the lease, the Grafana alarm `spira-lease-lacking`
+says why. Refusals are in
 `lease.log` in the run directory. `world start` takes the lease before it lifts any halt, counting down while
 another installation's is still live; Ctrl-C leaves the world as it was. Nothing takes over by itself, and
 after a reboot the lease is not held until `world start` or `lease acquire`.
