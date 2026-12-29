@@ -5909,6 +5909,11 @@ fn the_shipped_store_server_unit_is_notify_with_a_finite_start_bound() {
 
 // ---------------------------------------------------------------- verify: the release's flake builds
 
+fn stub(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    testkit::write_exe(path, body);
+}
+
 /// Verifies release A, carrying `files` and no `spira/deps.toml`, with `nix`, over an installed
 /// env that no flake of it built. Asserts that verify left that env alone, and returns its
 /// `deps:` problems.
