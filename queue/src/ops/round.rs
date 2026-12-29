@@ -773,8 +773,14 @@ pub(super) fn call_mender(
         w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: spira-lc cannot say which pass it is on"));
         return;
     };
+    let missed = |why: String| {
+        w.err(format!(
+            "queue round failed: WARNING — no mender bead filed for {suite} of {batch}: {why}"
+        ));
+        note_on_row(w, batch, pass, suite, &why);
+    };
     if c.r.name.is_empty() {
-        w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the repo is unnamed, so the bead could not be claimed"));
+        missed("the repo is unnamed, so the bead could not be claimed".into());
         return;
     }
     let marker = mender_marker(&rounds_dir(c), batch, pass, suite);
@@ -789,17 +795,24 @@ pub(super) fn call_mender(
         .or_else(|| suite_output(&results, suite, 0).map(|o| failure_excerpt(&o)))
         .unwrap_or_else(|| "(the suite left no output in the round's results)".into());
     if let Some(cause) = repo_config_refusal(&output) {
-        w.out(format!("queue round failed: no mender bead for {suite} in pass {pass} of {batch}: {} was refused for a repo-config reason ({cause}) that no mend can fix", c.r.name));
+        let why = format!(
+            "{} was refused for a repo-config reason ({cause}) that no mend can fix",
+            c.r.name
+        );
+        w.out(format!(
+            "queue round failed: no mender bead for {suite} in pass {pass} of {batch}: {why}"
+        ));
+        settle_without_mender(w, batch, pass, suite, &why);
         return;
     }
     let Some(repo_path) = c.r.path.as_ref() else {
-        w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the repo has no path, so the failure spec cannot name it"));
+        missed("the repo has no path, so the failure spec cannot name it".into());
         return;
     };
     let members = match spec_members(w, c, batch, &kv.members()) {
         Ok(m) => m,
         Err(e) => {
-            w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the failure spec could not name the tips pass {pass} ran: {e}; report the failure again to retry"));
+            missed(format!("the failure spec could not name the tips pass {pass} ran: {e}; report the failure again to retry"));
             return;
         }
     };
@@ -816,7 +829,7 @@ pub(super) fn call_mender(
         "members": members,
     });
     if let Err(e) = write_atomic(&spec_path, &spec.to_string()) {
-        w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the failure spec could not be written: {e}"));
+        missed(format!("the failure spec could not be written: {e}"));
         return;
     }
     let body = format!(
@@ -855,8 +868,46 @@ pub(super) fn call_mender(
             if let NotFiled::Refused(why) = &not_filed {
                 report_refused_filing(w, c, &title, &labels, why);
             }
-            w.err(format!("queue round failed: WARNING — the mender bead for {suite} of {batch} could not be filed; report the failure again to retry"));
+            let (NotFiled::Refused(why) | NotFiled::Unknown(why)) = &not_filed;
+            missed(format!(
+                "its item could not be filed: {why}; report the failure again to retry"
+            ));
         }
+    }
+}
+
+/// Writes on the failure's WAITING row why no mender was filed, for the round that waits on it.
+fn note_on_row(w: &World, batch: &str, pass: u32, suite: &str, why: &str) {
+    row_event(
+        w,
+        batch,
+        pass,
+        suite,
+        serde_json::json!({"Diagnosis": {"text": why}}),
+    );
+}
+
+/// No mender is ever filed for this failure: its row is settled, so the round does not wait.
+fn settle_without_mender(w: &World, batch: &str, pass: u32, suite: &str, why: &str) {
+    let why = format!("{why}; {}", lifecycle::mending::NO_MENDER);
+    note_on_row(w, batch, pass, suite, &why);
+    row_event(
+        w,
+        batch,
+        pass,
+        suite,
+        serde_json::json!({"Unsure": {"at": 0}}),
+    );
+}
+
+fn row_event(w: &World, batch: &str, pass: u32, suite: &str, kind: serde_json::Value) {
+    let actor = lifecycle::mending::QUEUE_ACTOR;
+    if let Err((rc, e)) =
+        w.lc.mending_event(batch, pass, suite, &kind.to_string(), actor)
+    {
+        w.err(format!(
+            "queue: WARNING — {suite} of {batch} does not say why it has no mender (rc={rc}): {e}"
+        ));
     }
 }
 
@@ -865,6 +916,8 @@ fn bind_mender(w: &World, batch: &str, pass: u32, suite: &str, bead: &str) {
         w.err(format!(
             "queue: WARNING — mender bead {bead} was not bound to {suite} of {batch} (rc={rc}): {e}"
         ));
+        let why = format!("mender item {bead} was filed but not bound to the failure: {e}");
+        note_on_row(w, batch, pass, suite, &why);
     }
 }
 
@@ -885,6 +938,7 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
     }
     let (Some(repo_path), false) = (c.r.path.as_ref(), c.r.name.is_empty()) else {
         w.err(format!("queue round open: WARNING — no mender bead filed for {suite} of {batch}: the repo has no path or no name"));
+        note_on_row(w, batch, 0, &suite, "the repo has no path or no name");
         return;
     };
     let marker = mender_marker(&rounds_dir(c), batch, 0, &suite);
@@ -911,6 +965,13 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
     let spec_path = spec_file(&rounds_dir(c), batch, 0, &suite);
     if let Err(e) = write_atomic(&spec_path, &spec.to_string()) {
         w.err(format!("queue round open: WARNING — no mender bead filed for {suite} of {batch}: the spec could not be written: {e}"));
+        note_on_row(
+            w,
+            batch,
+            0,
+            &suite,
+            &format!("the spec could not be written: {e}"),
+        );
         return;
     }
     let body = format!(
@@ -953,6 +1014,14 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
                 report_refused_filing(w, c, &title, &labels, why);
             }
             w.err(format!("queue round open: WARNING — the mender bead for {suite} of {batch} could not be filed; the row waits out its deadline"));
+            let (NotFiled::Refused(why) | NotFiled::Unknown(why)) = &not_filed;
+            note_on_row(
+                w,
+                batch,
+                0,
+                &suite,
+                &format!("its item could not be filed: {why}"),
+            );
         }
     }
 }

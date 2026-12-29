@@ -575,6 +575,12 @@ pub const MENDER_LOST: &str = "its mender ended without a verdict, and no other 
 /// Ends the diagnosis of a failure whose mender was started and never wrote a line.
 pub const SILENT_SINCE: &str = "silent since";
 
+/// The queue files a failure's mender, so it says on a WAITING row why it filed none.
+pub const QUEUE_ACTOR: &str = "queue";
+
+/// Ends the diagnosis of a failure the queue settled because no mender is ever filed for it.
+pub const NO_MENDER: &str = "no mender is called for it";
+
 /// Actors that may record an outcome for a failure no mender picked.
 pub fn may_settle_unpicked(actor: &str) -> bool {
     matches!(actor, "concierge" | "operator")
@@ -646,6 +652,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         }
     };
     let triager = may_settle_unpicked(&ev.actor);
+    let filer = ev.actor == QUEUE_ACTOR;
     match (row.state, kind) {
         (MendingState::Waiting, MendingEventKind::TriageEnded { at })
             if triager && row.triage_ended_at.is_none() =>
@@ -653,7 +660,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.triage_ended_at = Some(*at);
             Outcome::applied(new)
         }
-        (MendingState::Waiting, MendingEventKind::Diagnosis { text }) if triager => {
+        (MendingState::Waiting, MendingEventKind::Diagnosis { text }) if triager || filer => {
             new.diagnosis = Some(text.clone());
             Outcome::applied(new)
         }
@@ -666,7 +673,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         (MendingState::Waiting, MendingEventKind::Flaky { at }) if triager => {
             settle(new, MendingState::Flaky, *at)
         }
-        (MendingState::Waiting, MendingEventKind::Unsure { at }) if triager => {
+        (MendingState::Waiting, MendingEventKind::Unsure { at }) if triager || filer => {
             settle(new, MendingState::Unsure, *at)
         }
         (MendingState::Waiting, MendingEventKind::Unreached { at }) if triager => {
@@ -2008,6 +2015,32 @@ mod tests {
                 Refusal::IllegalTransition { .. }
             ));
         }
+    }
+
+    #[test_id(txdl2dp)]
+    #[test]
+    fn the_queue_notes_why_an_unpicked_failure_has_no_mender_and_settles_it_but_gives_no_verdict() {
+        let r = MendingRow::failed("b1", 1, "s");
+        let by_queue = |row: &MendingRow, kind| {
+            let ev = MendingEvent {
+                expect: row.state,
+                version: row.version,
+                kind,
+                actor: QUEUE_ACTOR.into(),
+            };
+            apply(row, &ev)
+        };
+        let noted = by_queue(&r, MendingEventKind::Diagnosis { text: "why".into() }).row;
+        assert_eq!(
+            (noted.state, noted.diagnosis.as_deref()),
+            (MendingState::Waiting, Some("why"))
+        );
+        let settled = by_queue(&noted, MendingEventKind::Unsure { at: 5 }).row;
+        assert_eq!(settled.state, MendingState::Unsure);
+        assert_eq!(
+            by_queue(&r, MendingEventKind::Flaky { at: 5 }).row.state,
+            MendingState::Waiting
+        );
     }
 
     #[test_id(tt23ug7)]

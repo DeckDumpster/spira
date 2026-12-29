@@ -176,14 +176,16 @@ fn settled_rows<M: Menders>(m: &mut M, deadline_s: i64, pickup_s: i64) -> Result
     Ok(rows)
 }
 
-/// What the scheduler said of not calling the mender rune, read only when a row went unpicked.
+/// What the scheduler said of not calling the mender rune, read only when a filed mender went
+/// unclaimed.
 fn why_unpicked<M: Menders>(m: &mut M, rows: &[Row]) -> String {
-    if !rows.iter().any(|r| unpicked(r) && r.claimed_at.is_none()) {
+    let unclaimed = |r: &Row| unpicked(r) && r.claimed_at.is_none() && r.mender.is_some();
+    if !rows.iter().any(unclaimed) {
         return String::new();
     }
     match m.uncalled(MENDER_RUNE) {
         Ok(Some(why)) => why,
-        Ok(None) => "the scheduler recorded no reason".into(),
+        Ok(None) => "the scheduler refused no mender call, and none claimed its item".into(),
         Err(e) => format!("the scheduler's reason could not be read: {e}"),
     }
 }
@@ -191,7 +193,11 @@ fn why_unpicked<M: Menders>(m: &mut M, rows: &[Row]) -> String {
 /// `queue round return` refuses to name nobody, so a RETURNED row that names nobody was not a
 /// mender's verdict.
 fn lapse(r: &Row) -> Option<Lapse> {
-    if r.state == "UNSURE" && r.diagnosis.ends_with(lifecycle::mending::SILENT_SINCE) {
+    let unworked = [
+        lifecycle::mending::SILENT_SINCE,
+        lifecycle::mending::NO_MENDER,
+    ];
+    if r.state == "UNSURE" && unworked.iter().any(|end| r.diagnosis.ends_with(end)) {
         return Some(Lapse::Unpicked);
     }
     if let Some(p) = r.provisional.as_ref().filter(|_| r.expired) {
@@ -221,8 +227,14 @@ fn failure(r: Row, pickup_s: i64, unpicked_why: &str) -> Failure {
                 lifecycle::mending::SILENT_SINCE
             ),
             None => format!(
-                "no mender picked up {} within {pickup_s} s of its red; {unpicked_why}",
-                r.suite
+                "no mender picked up {} within {pickup_s} s of its red; {}",
+                r.suite,
+                // A row with no item was never the scheduler's to call: its own note says why.
+                match (&r.mender, r.diagnosis.trim()) {
+                    (Some(_), _) => unpicked_why,
+                    (None, "") => "no mender item is bound to it, and no reason was recorded",
+                    (None, said) => said,
+                }
             ),
         };
         return Failure {
@@ -621,6 +633,49 @@ mod tests {
         assert_eq!(m.now, 1900);
         assert_eq!(said[0].outcome, Outcome::Unsure);
         assert_eq!(said[0].lapse, Some(Lapse::Unpicked));
+    }
+
+    #[test_id(t534xc4)]
+    #[test]
+    fn a_red_no_mender_is_called_for_is_answered_at_once_with_the_red_as_its_reason() {
+        let why = format!(
+            "r was refused (IMAGE-ABSENT); {}",
+            lifecycle::mending::NO_MENDER
+        );
+        let listed = format!(r#"[{{"pass":1,"suite":"s","state":"UNSURE","diagnosis":"{why}"}}]"#);
+        let mut m = Unclaimed {
+            now: 1000,
+            rows: parse_rows(&listed).unwrap(),
+        };
+        let said = answer(&mut m, "s", 300, 900).unwrap();
+        assert_eq!(m.now, 1000);
+        assert_eq!(said.lapsed(), Some(why));
+    }
+
+    #[test_id(tv7ehx8)]
+    #[test]
+    fn an_unpicked_row_gives_its_note_when_no_item_was_filed_and_the_schedulers_word_when_one_was()
+    {
+        let said = |row: &str| {
+            let rows = parse_rows(&format!("[{row}]")).unwrap();
+            let mut m = Unclaimed { now: 1000, rows };
+            wait(&mut m, 300, 900).unwrap()[0].diagnosis.clone()
+        };
+        let row = |more: &str| {
+            format!(r#"{{"pass":1,"suite":"s","state":"WAITING","failed_at":1000{more}}}"#)
+        };
+        let noted = said(&row(r#","diagnosis":"the spec could not be written""#));
+        assert!(
+            noted.ends_with("; the spec could not be written"),
+            "{noted}"
+        );
+        let unnoted = said(&row(""));
+        assert!(unnoted.contains("no mender item is bound"), "{unnoted}");
+        let filed = said(&row(r#","mender":"sp-m","diagnosis":"an earlier note""#));
+        assert!(
+            filed.contains("the scheduler refused no mender call"),
+            "{filed}"
+        );
     }
 
     #[test_id(tafyng5)]
