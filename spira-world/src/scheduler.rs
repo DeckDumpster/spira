@@ -4,20 +4,14 @@
 //! on the runtime's control socket (`SPIRA_RUNTIME_SOCKET`, S14). `world status` reads
 //! `scheduler status`: the halt state and each task's last fired, next due and lag.
 //!
-//! What a stop never touches is the keep list: the scheduler itself, the store's socket, the
-//! database, the watchdog that restarts the scheduler when it wedges (S15) and heimdall's resident unit, whose
-//! checks run beside the scheduler.
+//! What a stop never touches is the keep list: the scheduler itself, the store's socket and the
+//! database.
 
 use std::path::Path;
 
 /// Units a world stop never stops, by base name (no instance suffix, no `.service`/`.socket`/
-/// `.timer`): the scheduler, the store, the database and heimdall.
-pub const KEEP: &[&str] = &[
-    "spira-runtime",
-    "lc-serve",
-    "dolt-beads",
-    "spira-heimdall-watch",
-];
+/// `.timer`): the scheduler, the store and the database.
+pub const KEEP: &[&str] = &["spira-runtime", "lc-serve", "dolt-beads"];
 
 /// The unit names the keep list resolves to on an instance, the order `status` prints them.
 pub fn keep_units(sfx: &str) -> Vec<String> {
@@ -25,7 +19,6 @@ pub fn keep_units(sfx: &str) -> Vec<String> {
         format!("spira-runtime{sfx}.service"),
         "lc-serve.service".to_string(),
         "dolt-beads.service".to_string(),
-        format!("spira-heimdall-watch{sfx}.service"),
     ]
 }
 
@@ -852,13 +845,12 @@ mod tests {
 
     #[test_id(tmsgzb5)]
     #[test]
-    fn the_keep_list_holds_the_scheduler_the_store_dolt_and_heimdall() {
+    fn the_keep_list_holds_the_scheduler_the_store_and_dolt() {
         for u in [
             "spira-runtime-prod.service",
             "spira-runtime.service",
             "lc-serve.service",
             "dolt-beads.service",
-            "spira-heimdall-watch-prod.service",
         ] {
             assert!(is_kept(u, "-prod"), "{u}");
         }
@@ -875,8 +867,7 @@ mod tests {
             vec![
                 "spira-runtime-prod.service",
                 "lc-serve.service",
-                "dolt-beads.service",
-                "spira-heimdall-watch-prod.service"
+                "dolt-beads.service"
             ]
         );
     }

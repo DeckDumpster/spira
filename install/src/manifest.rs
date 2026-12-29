@@ -92,9 +92,6 @@ pub fn build(inputs: &Inputs) -> Manifest {
     m.units.push(t("lc-backup-drill.timer", true));
     m.units.push(t("spira-runtime.service", true));
     m.units.push(t(crate::broker::UNIT, true));
-    // heimdall's checks run in `spira-heimdall serve`, a resident unit of its own, so they go on
-    // while the scheduler is down.
-    m.units.push(t("spira-heimdall-watch.service", true));
 
     // spira-lc.service: a SYSTEM unit installed by the root installer's --system-user phase,
     // never by the per-instance flow this manifest drives.
@@ -306,6 +303,20 @@ pub fn timers(instance: &str) -> Vec<String> {
     let mut units = build(&Inputs::default()).enable(instance);
     units.retain(|u| u.ends_with(".timer"));
     units
+}
+
+/// Every service the installer enables, as `(template, installed name)`.
+pub fn services(instance: &str) -> Vec<(String, String)> {
+    let manifest = build(&Inputs::default());
+    let plain = manifest
+        .units
+        .iter()
+        .filter(|u| u.enable && u.name.ends_with(".service"))
+        .map(|u| (u.name.clone(), inst_name(&u.name, instance)));
+    let instanced = manifest
+        .instances()
+        .map(|(t, name)| (t.to_string(), subscriber_unit(name, instance)));
+    plain.chain(instanced).collect()
 }
 
 /// `inst_name` (units.sh): a `spira-*.service`/`.timer` template gets the instance suffix

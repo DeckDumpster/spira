@@ -586,13 +586,9 @@ fn ensure_install_env(
         }
     };
     let out = init::default_out(env)?;
-    if let init::Outcome::Written(p) = init::ensure_from_cli(
-        init::Profile::Home,
-        Some(out.clone()),
-        answers,
-        &Default::default(),
-        &conf_d,
-    )? {
+    if let init::Outcome::Written(p) =
+        init::ensure_from_cli(Some(out.clone()), answers, &Default::default(), &conf_d)?
+    {
         println!("release: wrote {} from the operator's answers", p.display());
     }
     if env.get("SPIRA_TOML").is_none_or(|t| t.is_empty()) {
@@ -731,6 +727,18 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(|r| (r.exit(), r.why))?;
             machine::record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
+        }
+        "verify"
+            if rest
+                .first()
+                .is_some_and(|n| verify::is_named_by_version(&cfg.releases, n)) =>
+        {
+            want(1)?;
+            verify::published_verdict(&cfg, &rest[0])?;
+            println!(
+                "release {} verifies: only its programs were checked, against its MANIFEST",
+                rest[0]
+            );
         }
         "verify" => {
             want(1)?;

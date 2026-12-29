@@ -151,6 +151,19 @@ impl RepairLabels {
 /// key that would not resolve and refuses; the caller (`dispatch`) turns that into
 /// `Outcome::cannot_tell` rather than guessing a value for any of the rest.
 pub fn load_config() -> Result<Config, String> {
+    if let Some(held) = TICK_CONFIG.with(|t| t.borrow().as_ref().and_then(Clone::clone)) {
+        return Ok(held);
+    }
+    let config = read_config()?;
+    TICK_CONFIG.with(|t| {
+        if let Some(held) = t.borrow_mut().as_mut() {
+            *held = Some(config.clone());
+        }
+    });
+    Ok(config)
+}
+
+fn read_config() -> Result<Config, String> {
     let db = spira_config::process::cfg("SPIRA_DB")?;
     Ok(Config {
         db: (!db.is_empty()).then_some(db),
@@ -550,7 +563,7 @@ impl Store {
                 "--status",
                 "True",
                 "--owner",
-                "heimdall",
+                CONDITION_OWNER,
             ],
             &[0],
         )
@@ -572,7 +585,7 @@ impl Store {
                 "--message",
                 "readiness published again",
                 "--owner",
-                "heimdall",
+                CONDITION_OWNER,
             ],
             &[0],
         )?;
@@ -588,7 +601,7 @@ impl Store {
         };
         let what = "spira-lc condition list";
         let reply = views
-            .answer(&["condition", "list", "--owner", "heimdall"])
+            .answer(&["condition", "list", "--owner", CONDITION_OWNER])
             .map_err(|e| format!("{what}: {e}"))?
             .value;
         if reply.code != 0 {
@@ -645,15 +658,17 @@ fn first_reason(r: &Ran) -> &str {
 
 thread_local! {
     static TICK: std::cell::RefCell<Option<Option<ClaimView>>> = const { std::cell::RefCell::new(None) };
+    static TICK_CONFIG: std::cell::RefCell<Option<Option<Config>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Holds the first claim view this thread reads until it is dropped: every verb of one tick
-/// answers from one `claimable` call. Not nestable; a tick is one thread's work.
+/// Holds the first claim view and config this thread reads until it is dropped: every verb of
+/// one tick answers from one `claimable` call and one read of the config. Not nestable; a tick is one thread's work.
 pub struct TickView;
 
 impl TickView {
     pub fn begin() -> TickView {
         TICK.with(|t| *t.borrow_mut() = Some(None));
+        TICK_CONFIG.with(|t| *t.borrow_mut() = Some(None));
         TickView
     }
 
@@ -692,6 +707,7 @@ impl TickView {
 impl Drop for TickView {
     fn drop(&mut self) {
         TICK.with(|t| *t.borrow_mut() = None);
+        TICK_CONFIG.with(|t| *t.borrow_mut() = None);
     }
 }
 
@@ -723,6 +739,7 @@ pub struct ViewRow {
 
 /// The condition key a refused readiness publish raises.
 pub const READINESS_ALERT: &str = "claim-readiness-refused";
+const CONDITION_OWNER: &str = "claim";
 
 /// What a finished child said: its exit code (-1 when killed by a signal) and both streams.
 #[derive(Debug, Clone, Default)]

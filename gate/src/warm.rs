@@ -437,7 +437,7 @@ pub(crate) fn share_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// [`share_tree`] with every file's bytes its own.
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     mirror(from, to, false)
 }
 

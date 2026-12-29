@@ -38,7 +38,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-store-memory-near-limit
-          spira_escalate_after: 1h
         annotations:
           summary: 'The bead store is short of memory: {{ $labels.why }}'
           runbook: sop-store-memory-near-limit
@@ -67,7 +66,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-store-killed-for-memory
-          spira_escalate_after: 1h
         annotations:
           summary: 'The bead store was OOM-killed and restarted'
           runbook: sop-store-killed-for-memory

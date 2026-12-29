@@ -48,6 +48,27 @@ fn cmd_clear_retired(env: &Env) -> ExitCode {
         })
         .and_then(|text| {
             incident::alarm::clear_retired_held(env, &Reporter::new("incident"), &text)
+        })
+        .and_then(|mut cleared| {
+            let lc = |args: &[&str]| {
+                let r = spira_store::lc_call::LcClient::configured()?
+                    .call(args)
+                    .map_err(String::from)?;
+                match r.code {
+                    0 => Ok(r.out),
+                    c => Err(format!(
+                        "spira-lc {}: exit {c}: {}",
+                        args.join(" "),
+                        r.why()
+                    )),
+                }
+            };
+            cleared.extend(incident::alarm::clear_watcher_remains(
+                std::path::Path::new(&env.spira_run),
+                &lc,
+                &Reporter::new("incident"),
+            )?);
+            Ok(cleared)
         });
     match done {
         Ok(cleared) => {

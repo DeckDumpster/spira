@@ -344,7 +344,8 @@ A round on this host takes from the pool in the other direction (`round-vm take-
 build and before its test build): the entry nearest its checkout is shared into a staging directory, each
 `builder-copied` file whose bytes no longer match its hash is removed, and the directory is aged and cleaned
 as a gate's adoption is. It then replaces the round's `debug` and `spawn-tally`, so cargo links only what
-differs. The entry stays pooled, and a builder's folder is never read. With nothing to take (an empty pool,
+differs. The record is copied into the checkout, which may be on another filesystem; a swap that fails part
+way leaves the round neither build. The entry stays pooled, and a builder's folder is never read. With nothing to take (an empty pool,
 a commit the round cannot fetch, a failed clean, a VM or executor round) the round links as without one.
 
 Anything uncertain (an unreadable commit, a path that cannot be resolved, a failed clean) discards the
@@ -542,7 +543,7 @@ with no user manager keeps it in a process group of its own, which survives a ki
 Every container `run` goes through `gate run-guard client`, which holds a lock the watch waits for
 and refuses once the run is over. What it cannot remove it names in `$SPIRA_RUN/run-guard.log`.
 
-A rule passes when its firing notification reaches its ping contact point, or the root policy's for
+A rule passes when its firing notification reaches the contact point its `notification_settings` names, or the root policy's for
 a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. That
 drill keeps listening for `--drill-quiet` (20 s) after its rule fires, and any other notification,
 on any route, is a red: a store outage is one alarm. Silence

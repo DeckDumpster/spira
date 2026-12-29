@@ -378,6 +378,15 @@ fn list<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
     if args.iter().any(|a| a == "--batches") {
         return rounds::list_batches(store, args, call);
     }
+    if args.iter().any(|a| a == "--unexamined") {
+        if let Some(repo) = flag(args, "--repo") {
+            return unexamined_refusal(store, Some(&repo), &[]).unwrap_or((0, String::new()));
+        }
+        return match store.unexamined() {
+            Ok(u) => (0, serde_json::json!(u).to_string()),
+            Err(e) => cannot_tell(e),
+        };
+    }
     let states = csv(flag(args, "--state"));
     let ids = csv(flag(args, "--ids"));
     let hold = flag(args, "--hold");
@@ -581,6 +590,43 @@ fn answer(outcome: state_store::Result<Outcome>) -> (i32, String) {
     }
 }
 
+/// `event restore --kind {"pending":[...],"owed":[...]}`: what of a restore is still to be done.
+fn set_unexamined<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    let Some(u) = flag(args, "--kind").and_then(|k| serde_json::from_str(&k).ok()) else {
+        return (CANNOT_TELL, "event restore: --kind did not parse".into());
+    };
+    let req = Request::new(call.request, "restore-check", "lc.restore");
+    match store.set_unexamined(&u, &req) {
+        Ok(()) => (0, String::new()),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+/// The refusal when `repo`, or the repository of any of `ids`, is still to be looked up.
+fn unexamined_refusal<B: Backend>(
+    store: &Store<B>,
+    repo: Option<&str>,
+    ids: &[&str],
+) -> Option<(i32, String)> {
+    let read = || -> state_store::Result<Option<(i32, String)>> {
+        let u = store.unexamined()?;
+        if u.pending.is_empty() {
+            return Ok(None);
+        }
+        let mut repos: Vec<String> = repo.map(String::from).into_iter().collect();
+        for id in ids {
+            if let Some(r) = store.record(id)? {
+                repos.push(r.value.repo.unwrap_or_default());
+            }
+        }
+        Ok(repos
+            .iter()
+            .find(|r| u.blocks(r))
+            .map(|r| (REFUSED, super::restored::refusal(r))))
+    };
+    read().unwrap_or_else(|e| Some(cannot_tell(e)))
+}
+
 /// `event bead <id> --expect S --version N --actor A --kind <json>`. A claim takes its lock in
 /// the txn that writes the record; a renewal is fenced on that lock; every other event is
 /// unfenced, and one that moves the record out of WORKING gives the lock back.
@@ -589,6 +635,9 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
     let Some(machine) = args.first() else {
         return (CANNOT_TELL, "event: missing <machine>".into());
     };
+    if machine == "restore" {
+        return set_unexamined(store, args, call);
+    }
     let Some(key) = args.get(1) else {
         return (CANNOT_TELL, "event: missing <key>".into());
     };
@@ -662,6 +711,9 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
     let req = Request::new(call.request, &actor, "lc.event");
     let outcome = match &ev.kind {
         BeadEventKind::Claim { .. } => {
+            if let Some(refused) = unexamined_refusal(store, None, &[key]) {
+                return refused;
+            }
             let claimed = store.claim(key, &ev, &req);
             let note = match (&claimed, flag(args, "--attempt")) {
                 (Ok((Outcome::Applied { .. }, Some(fence))), Some(attempt)) => {

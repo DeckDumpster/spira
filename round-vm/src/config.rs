@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use spira_config::process::{cfg, cfg_parse};
+use spira_config::process::{cfg, cfg_parse, parse_declared};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -91,6 +91,8 @@ pub struct Config {
     pub no_output: Duration,
     /// How long the round script waits for the container backend's first answer.
     pub ctr_fit_secs: u64,
+    /// The refusal of the first blank setting only a VM uses; a host round never asks.
+    pub vm_blank: Option<String>,
 }
 
 /// Every value `Config::build` needs, already resolved by the caller — `cfg`/`cfg_parse` for
@@ -154,6 +156,22 @@ where
     T::Err: std::fmt::Display,
 {
     cfg_parse::<T>(key).map_err(|e| format!("round-vm: {e}"))
+}
+
+/// [`must_cfg_parse`] for a setting only a VM uses: blank is kept in `blank` to refuse a VM with.
+fn vm_only<T>(key: &str, blank: &mut Option<String>) -> Result<T, String>
+where
+    T: std::str::FromStr + Default,
+    T::Err: std::fmt::Display,
+{
+    let raw = must_cfg(key)?;
+    match parse_declared(key, &raw).map_err(|e| format!("round-vm: {e}")) {
+        Err(e) if raw.trim().is_empty() => {
+            blank.get_or_insert(e);
+            Ok(T::default())
+        }
+        parsed => parsed,
+    }
 }
 
 /// The directory a round keeps its state in: the configured one, else `round-vm` under the run
@@ -289,13 +307,14 @@ impl Config {
         let vcpus: u32 = must_cfg_parse("SPIRA_ROUND_VM_VCPUS")?;
         let maxpar = maxpar_or_vcpus(&must_cfg("SPIRA_ROUND_VM_MAXPAR")?, vcpus)?;
         let run = must_cfg("SPIRA_RUN")?;
-        Ok(Config::build(Fields {
+        let mut vm_blank = None;
+        let mut config = Config::build(Fields {
             collector_endpoint: gate::real::collector_endpoint(cfg),
             state_dir: state_dir_or_under(&must_cfg("SPIRA_ROUND_VM_STATE_DIR")?, &run)?,
             run,
             pve_env: must_cfg("SPIRA_PVE_ENV")?,
             ssh_user: must_cfg("SPIRA_ROUND_VM_SSH_USER")?,
-            ssh_port: must_cfg_parse("SPIRA_ROUND_VM_SSH_PORT")?,
+            ssh_port: vm_only("SPIRA_ROUND_VM_SSH_PORT", &mut vm_blank)?,
             host_key: must_cfg("SPIRA_ROUND_VM_HOST_KEY")?,
             host_pubkey: must_cfg("SPIRA_ROUND_VM_HOST_PUBKEY")?,
             host_addr,
@@ -303,8 +322,8 @@ impl Config {
             vcpus,
             mem_mib: must_cfg_parse("SPIRA_ROUND_VM_MEM_MIB")?,
             maxpar,
-            max_retries: must_cfg_parse("SPIRA_ROUND_VM_MAX_RETRIES")?,
-            retry_interval_secs: must_cfg_parse("SPIRA_ROUND_VM_RETRY_INTERVAL")?,
+            max_retries: vm_only("SPIRA_ROUND_VM_MAX_RETRIES", &mut vm_blank)?,
+            retry_interval_secs: vm_only("SPIRA_ROUND_VM_RETRY_INTERVAL", &mut vm_blank)?,
             mirror_port: must_cfg_parse("SPIRA_ROUND_VM_MIRROR_PORT")?,
 
             // Not declared in spira/conf.d — round-vm's own per-invocation knobs, read
@@ -337,7 +356,9 @@ impl Config {
             build_budget_secs: num_env("SPIRA_ROUND_VM_PHASE_BUILD_SECS", 600)?,
             no_output_secs: must_cfg_parse("SPIRA_ROUND_VM_NO_OUTPUT_SECS")?,
             ctr_fit_secs: must_cfg_parse("SPIRA_ROUND_VM_CTR_FIT_SECS")?,
-        }))
+        });
+        config.vm_blank = vm_blank;
+        Ok(config)
     }
 
     /// Pure: every parse that can fail already happened in [`Config::load`] (or in a test's
@@ -386,6 +407,7 @@ impl Config {
             build_budget_secs: f.build_budget_secs,
             no_output: Duration::from_secs(f.no_output_secs),
             ctr_fit_secs: f.ctr_fit_secs,
+            vm_blank: None,
         }
     }
 }
@@ -621,6 +643,28 @@ mod tests {
             e.starts_with("round-vm: ") && e.contains("SPIRA_TESTENV_PIDS_LIMIT"),
             "{e}"
         );
+    }
+
+    #[test_id(th2vk8s)]
+    #[test]
+    fn a_blank_vm_only_setting_loads_and_is_kept_to_refuse_a_vm_with() {
+        for key in [
+            "SPIRA_ROUND_VM_SSH_PORT",
+            "SPIRA_ROUND_VM_MAX_RETRIES",
+            "SPIRA_ROUND_VM_RETRY_INTERVAL",
+        ] {
+            let d = TempDir::new();
+            let toml = spira_config::process::fixture_toml(
+                d.path(),
+                &[(key, ""), ("SPIRA_ROUND_VM_HOST_ADDR", "192.0.2.1")],
+            );
+            let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
+            let c = spira_config::process::with_fresh(Config::load)
+                .unwrap()
+                .unwrap();
+            let why = c.vm_blank.expect(key);
+            assert!(why.starts_with("round-vm: ") && why.contains(key), "{why}");
+        }
     }
 
     #[test_id(t4idd1a)]

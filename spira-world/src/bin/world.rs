@@ -5,7 +5,7 @@
 //! continues); `drain` refuses new dwarves and halts nothing. `start` and `resume` are `scheduler resume`, on the control socket
 //! `SPIRA_RUNTIME_SOCKET`; `status` reads `scheduler status`. The `world.halted` stamps are
 //! still written by the same action for every reader not yet converted. The keep list
-//! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt, heimdall) is
+//! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt) is
 //! never stopped. `resume` never lifts a stopped world; `start` does. A `start` of the work
 //! plane is refused while `doctor --needs` fails.
 //!
@@ -601,6 +601,32 @@ fn cmd_stop(args: &[String]) -> i32 {
     0
 }
 
+/// One git call for each live tip and a few store calls for each item started again.
+const RESTORE_SECS: &str = "600";
+
+/// The store refuses claims in a repository this could not look up, so a failure only warns.
+fn look_up_restored() {
+    // FORK-EDGE: the lookup runs git, which lc-serve may not start.
+    let run = spira_config::bounded::bounded_for("spira-lc", RESTORE_SECS)
+        .args(["admin-restore", "check", "--apply"])
+        .output();
+    match run {
+        Ok(out) => {
+            for stream in [&out.stdout, &out.stderr] {
+                for line in String::from_utf8_lossy(stream).lines() {
+                    if !line.is_empty() {
+                        println!("  restore: {line}");
+                    }
+                }
+            }
+            if !out.status.success() {
+                eprintln!("  WARNING: the restored items were not all looked up ({}); rerun: spira-lc admin-restore check --apply", out.status);
+            }
+        }
+        Err(e) => eprintln!("  WARNING: the restored items could not be looked up: {e}"),
+    }
+}
+
 /// `doctor --needs` prints each lack with its command. A doctor that cannot run refuses too.
 fn machine_has_what_it_needs() -> Result<(), String> {
     let doctor = spira_config::release_env::tool("doctor")?;
@@ -688,6 +714,10 @@ fn cmd_start(args: &[String]) -> i32 {
             "world start",
         );
     }
+    // Before the scheduler claims: after a restore, items whose commits are missing start again.
+    if planes.contains(&Plane::Work) {
+        look_up_restored();
+    }
     let mut degraded = Vec::new();
     if planes.contains(&Plane::Work)
         && !say_resumed(scheduler::resume(&scheduler::Socket(
@@ -708,12 +738,19 @@ fn cmd_start(args: &[String]) -> i32 {
             eprintln!("  WARNING: checkpoint hold on {b} not lifted — `spira-lc unhold {b} wait` (it expires on its own)");
         }
     }
+    degraded.extend(start_services(&planes));
     if !degraded.is_empty() {
         eprintln!("spira: RUNNING (DEGRADED: {})", degraded.join("; "));
         return 1;
     }
     println!("spira: RUNNING");
     0
+}
+
+fn suspensions() -> spira_ctrl::CtrlData {
+    spira_config::process::cfg("SPIRA_CTRL")
+        .and_then(|p| spira_ctrl::read(std::path::Path::new(&p)).map_err(|e| e.to_string()))
+        .unwrap_or_else(|_| spira_ctrl::CtrlData::new())
 }
 
 /// Enables and starts every timer the installer enables, so none waits on the scheduler to notice
@@ -723,9 +760,7 @@ fn start_timers() -> Vec<String> {
         Ok(i) => i,
         Err(e) => return vec![format!("the timers were not started: {e}")],
     };
-    let ctrl = spira_config::process::cfg("SPIRA_CTRL")
-        .and_then(|p| spira_ctrl::read(std::path::Path::new(&p)).map_err(|e| e.to_string()))
-        .unwrap_or_else(|_| spira_ctrl::CtrlData::new());
+    let ctrl = suspensions();
     let mut failed = Vec::new();
     for timer in install::manifest::timers(&instance) {
         if spira_ctrl::unit_suspended(&ctrl, &timer, &instance) {
@@ -781,6 +816,64 @@ fn pass_restore_refusal(run: &std::path::Path, accepted: Option<&str>) -> Result
     );
     let path = carried::refusal_path(run);
     std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// How long `start` waits for the services it asked for; a first start may still be pulling.
+const SERVICE_SETTLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Enables and starts every service the installer enables whose shipped unit declares one of
+/// `planes`; a suspended or kept one is left. Returns what is not active.
+fn start_services(planes: &BTreeSet<Plane>) -> Vec<String> {
+    let found = spira_world::instance().and_then(|i| {
+        let home = spira_config::resolve::locate_home_for_process()?;
+        Ok((i, home.join("../systemd")))
+    });
+    let (instance, templates) = match found {
+        Ok(found) => found,
+        Err(e) => return vec![format!("the services were not started: {e}")],
+    };
+    let sfx = sfx_or_die();
+    let ctrl = suspensions();
+    let mut failed = Vec::new();
+    let mut asked = Vec::new();
+    for (template, unit) in install::manifest::services(&instance) {
+        let path = templates.join(&template);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                failed.push(format!("{unit} was not started: {}: {e}", path.display()));
+                continue;
+            }
+        };
+        let in_plane = sysctl::plane_from_unit_text(&text).is_some_and(|p| planes.contains(&p));
+        if !in_plane || scheduler::is_kept(&unit, &sfx) {
+            continue;
+        }
+        if spira_ctrl::unit_suspended(&ctrl, &unit, &instance) {
+            println!("  left suspended {unit}");
+        } else if sysctl::run_ok(&["enable", "--now", "--no-block", &unit]) {
+            asked.push(unit);
+        } else {
+            failed.push(format!(
+                "{unit} was not started; check: systemctl --user status {unit}"
+            ));
+        }
+    }
+    if asked.is_empty() {
+        return failed;
+    }
+    let until = std::time::Instant::now() + SERVICE_SETTLE;
+    let down = sysctl::not_active(&asked, sysctl::service_state, || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::time::Instant::now() < until
+    });
+    for unit in &asked {
+        if !down.iter().any(|d| d.starts_with(&format!("{unit} "))) {
+            println!("  started {unit}");
+        }
+    }
+    failed.extend(down);
+    failed
 }
 
 /// The seconds a drain runs under when no flag gives a limit.

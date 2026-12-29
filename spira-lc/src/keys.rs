@@ -5,6 +5,9 @@ pub const LIFECYCLE: &str = "lifecycle/";
 pub const INCOMING_SWITCH: &str = "incoming-hold";
 /// Each hold the switch placed, `incoming-held/<id>`, until a release settles it.
 pub const INCOMING_HELD: &str = "incoming-held/";
+/// What a restore left to look up: the repositories whose items' commits are not yet known to be
+/// there, and the list still to be sent. Absent in every store but a restored one.
+pub const UNEXAMINED: &str = "restore/unexamined";
 /// The operator's order of groups, one row while a bias is set.
 pub const BIAS_CURRENT: &str = "bias/current";
 pub const READINESS: &str = "readiness/";

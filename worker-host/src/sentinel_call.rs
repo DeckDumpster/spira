@@ -326,6 +326,8 @@ impl Default for Observed {
 
 struct Held {
     pinned: BTreeMap<String, String>,
+    /// The claim view's beads, whose worktrees are watched.
+    beads: Vec<String>,
     run: PathBuf,
     gathered: Gathered,
     waiting: Waiting,
@@ -361,7 +363,12 @@ impl Observed {
     }
 
     /// The held read, while it still stands.
-    fn current(&self, e: &Env, pinned: &BTreeMap<String, String>) -> Option<Gathered> {
+    fn current(
+        &self,
+        e: &Env,
+        pinned: &BTreeMap<String, String>,
+        beads: &[String],
+    ) -> Option<Gathered> {
         let units = dwarves_moved(e);
         let mut held = self.lock();
         let h = held.as_mut()?;
@@ -375,20 +382,25 @@ impl Observed {
             }
         }
         let now = (self.now_ms)();
-        (!h.moved && h.pinned == *pinned && now < h.until_ms).then(|| h.gathered.at(now))
+        (!h.moved && h.pinned == *pinned && h.beads == beads && now < h.until_ms)
+            .then(|| h.gathered.at(now))
     }
 }
 
-fn gather(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
-    if let Some(held) = e.observed.current(e, pinned) {
+fn gather(
+    e: &Env,
+    pinned: &BTreeMap<String, String>,
+    beads: &[String],
+) -> Result<Gathered, String> {
+    if let Some(held) = e.observed.current(e, pinned, beads) {
         return Ok(held);
     }
     *e.observed.lock() = None;
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
-    let (waiting, lease_ends_ms) = arm(&run, &home);
+    let (waiting, lease_ends_ms) = arm(&run, &home, beads);
     let band = arm_band(&run);
-    let gathered = gather_fresh(e, pinned)?;
+    let gathered = gather_fresh(e, pinned, beads)?;
     let until_ms = gathered
         .snap
         .capacity_ends_s
@@ -410,6 +422,7 @@ fn gather(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String
         && (e.unit_changes.is_some() || !gathered.live());
     *e.observed.lock() = holds.then(|| Held {
         pinned: pinned.clone(),
+        beads: beads.to_vec(),
         run,
         gathered: gathered.clone(),
         waiting,
@@ -433,8 +446,9 @@ fn watch_band(run: &Path) -> Waiting {
 }
 
 /// Watches everything else [`gather_fresh`] reads, and when the first lease that decides a dwarf's
-/// life runs out. It lists the folders that hold build directories and worktrees, never inside one.
-fn arm(run: &Path, home: &Path) -> (Waiting, Option<u64>) {
+/// life runs out. It lists the folders that hold build directories, never inside one, and looks
+/// at the worktrees of `beads` only.
+fn arm(run: &Path, home: &Path, beads: &[String]) -> (Waiting, Option<u64>) {
     let mut w = Waiting::default();
     for layer in spira_config::process::spec().unwrap_or_default().split(':') {
         w.file(Path::new(layer));
@@ -468,8 +482,11 @@ fn arm(run: &Path, home: &Path) -> (Waiting, Option<u64>) {
     }
     let trees = run.join("worktree");
     w.dir(&trees, Filter::Any);
-    for tree in subdirs(&trees) {
-        w.dir(&tree, Filter::Named(hel::terminal::KEEP_MARKER.into()));
+    for bead in beads {
+        w.dir(
+            &trees.join(bead),
+            Filter::Named(hel::terminal::KEEP_MARKER.into()),
+        );
     }
     for base in spira_config::build_dir::configured_bases() {
         w.dir(&base, Filter::Visible);
@@ -535,9 +552,7 @@ fn arm_holders(w: &mut Waiting, run: &Path) -> Option<u64> {
 /// Watches the input of each standing refusal, so its mending is heard.
 fn arm_refusals(w: &mut Waiting, run: &Path) {
     use spira_config::start_refusal::{self, Kind};
-    let registry = spira_config::resolve::locate_home_for_process().map(|home| {
-        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home)
-    });
+    let registry = std::cell::LazyCell::new(repo_registry);
     for r in start_refusal::read_all(run) {
         match r.kind {
             Kind::SignIn => w.file(&Path::new(&r.input).join(".credentials.json")),
@@ -559,7 +574,18 @@ fn arm_refusals(w: &mut Waiting, run: &Path) {
     }
 }
 
-fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
+/// Read only when a refusal names a repository: finding it costs the same on every host.
+fn repo_registry() -> Result<spira_config::repos::Registry, String> {
+    spira_config::resolve::locate_home_for_process().map(|home| {
+        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home)
+    })
+}
+
+fn gather_fresh(
+    e: &Env,
+    pinned: &BTreeMap<String, String>,
+    beads: &[String],
+) -> Result<Gathered, String> {
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
     let unitp = e.units.as_deref().ok_or("no unit manager configured")?;
@@ -675,7 +701,7 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
     // The claim verbs read the pinned settings first.
     let local = format!(
         "{}{reactive:?}{pinned:?}",
-        local_inputs(&run, &snap, &express_parts)
+        local_inputs(&run, &snap, &express_parts, beads)
     );
     snap.marker_ends_ms = marker_ends_ms(&run, snap_ms);
     snap.start_refusals = standing_refusals(&run);
@@ -747,9 +773,7 @@ fn sign_in_room(
 /// The refusals to start whose input has not changed since a dwarf recorded them; the rest are
 /// deleted, which ends their episode.
 fn standing_refusals(run: &Path) -> Vec<spira_config::start_refusal::Refusal> {
-    let registry = spira_config::resolve::locate_home_for_process().map(|home| {
-        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home)
-    });
+    let registry = std::cell::LazyCell::new(repo_registry);
     let resolves = |name: &str| registry.as_ref().is_ok_and(|r| r.has_checkout(name));
     spira_config::start_refusal::standing(run, &resolves)
 }
@@ -760,6 +784,11 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
     if let Some(runes) = &req.recheck {
         return recheck(e, runes);
     }
+    let beads = req
+        .claimable
+        .as_deref()
+        .map(claim_fact::beads_of)
+        .unwrap_or_default();
     if let Some(units) = &e.units {
         let attempts = crate::attempts::LcAttempts::socket(e.lc_socket.as_path());
         let adapters = crate::attempts::Adapters {
@@ -769,7 +798,7 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         };
         let now_s = (now_ms() / 1000) as i64;
         // Exit records are listed for sweeping only when something has moved.
-        let sweep = e.observed.current(e, &req.pinned).is_none();
+        let sweep = e.observed.current(e, &req.pinned, &beads).is_none();
         crate::attempts::say(crate::attempts::reconcile_local(
             &attempts, &**units, &adapters, now_s, sweep,
         ));
@@ -781,6 +810,8 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         );
     }
     let pinned = &req.pinned;
+    // One claim view and one read of the config for every verb of the pass.
+    let _one_view = sentinel::claim::TickView::begin();
     let Gathered {
         roster,
         task,
@@ -789,7 +820,7 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         snap_ms,
         local,
         ..
-    } = gather(e, pinned)?;
+    } = gather(e, pinned, &beads)?;
     let local = format!("{local}{:?}", snap.start_refusals);
     let rev = req.claimable.as_deref().and_then(claim_fact::rev_of);
     let now_s = (snap_ms / 1000) as i64;
@@ -806,7 +837,6 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         }
         None => {
             let _held_reads = claim_fact::begin(req.claimable.clone());
-            let _one_view = sentinel::claim::TickView::begin();
             let counted = read_claims(pinned, &roster, &task, express_parts, &mut snap);
             let reusable = answered(counted, &snap);
             snap.read_at = rev.filter(|_| reusable).map(|rev| ReadAt {
@@ -911,13 +941,14 @@ fn read_claims(
 }
 
 /// What the claim reads turn on that no store change reports: the roster and its settings, the
-/// live dwarves (whose end frees a build folder), occupied worktrees, each rune's exclusions
+/// live dwarves (whose end frees a build folder), occupied worktrees of the view's beads, each rune's exclusions
 /// (rune files, full build folders), the scoped stops and the stack-conflict markers still
 /// young enough to block. Snoozes and deferrals are [`ReadAt::until_s`].
 fn local_inputs(
     run: &Path,
     snap: &Snapshot,
     express_parts: &[(String, sentinel::claim::Outcome)],
+    beads: &[String],
 ) -> String {
     let mut stops: Vec<(String, Option<std::time::SystemTime>)> =
         std::fs::read_dir(spira_config::scoped_stop::dir(run))
@@ -949,7 +980,7 @@ fn local_inputs(
             })
             .collect();
     conflicts.sort();
-    let occupied = sentinel::claim::occupied_worktrees(run);
+    let occupied = sentinel::claim::occupied_worktrees(run, beads);
     format!(
         "{:?}",
         (

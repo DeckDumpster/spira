@@ -640,6 +640,22 @@ pub fn ask_concierge(
     send_ask(&concierge_argv(from, subject, default, bead_id), body)
 }
 
+/// A report to the Concierge: it asks nothing.
+pub fn note_concierge(from: &str, subject: &str, body: &str) -> Result<(), String> {
+    let argv = [
+        "send",
+        "concierge",
+        "--from",
+        from,
+        "--subject",
+        subject,
+        "--kind",
+        "note",
+    ]
+    .map(String::from);
+    send_ask(&argv, body).map(drop)
+}
+
 fn operator_argv(
     from: &str,
     subject: &str,

@@ -1553,16 +1553,10 @@ fn occupied(run: &std::path::Path, id: &str) -> bool {
             || std::fs::symlink_metadata(tree.join(hel::terminal::KEEP_MARKER)).is_ok())
 }
 
-/// The ids whose worktree under `run` is occupied (see [`retain_unoccupied`]), for a caller
-/// that must notice it changing.
-pub fn occupied_worktrees(run: &std::path::Path) -> BTreeSet<String> {
-    std::fs::read_dir(run.join("worktree"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|id| !id.starts_with('.') && occupied(run, id))
-        .collect()
+/// Which of `ids` have an occupied worktree under `run` (see [`retain_unoccupied`]), for a
+/// caller that must notice it changing. It looks at no other worktree.
+pub fn occupied_worktrees(run: &std::path::Path, ids: &[String]) -> BTreeSet<String> {
+    ids.iter().filter(|id| occupied(run, id)).cloned().collect()
 }
 
 /// Drops the beads whose worktree is occupied: a live holder record or a keep marker. A claim

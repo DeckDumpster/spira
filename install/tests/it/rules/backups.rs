@@ -112,7 +112,6 @@ fn backups(d: &Drill) {
     }
 
     let missing = [
-        ("spira_escalate_after", "1h"),
         ("spira_liveness", "true"),
         ("spira_page", "true"),
         ("spira_rule", MISSING),

@@ -86,7 +86,7 @@ mod tests {
         assert!(found("spira-lc/src/bd.rs", src).is_empty());
         assert!(found("spira-lc/src/callers/tests.rs", src).is_empty());
         assert!(
-            found("heimdall/src/alerts.rs", src).is_empty(),
+            found("dwarf/src/alerts.rs", src).is_empty(),
             "outside spira-lc, the bd-close-rust rule judges"
         );
     }

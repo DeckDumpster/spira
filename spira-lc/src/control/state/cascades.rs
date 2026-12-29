@@ -171,6 +171,10 @@ fn stage<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
         actor: &actor,
         at: call.now,
     };
+    let ids: Vec<&str> = members.iter().map(|(m, _)| m.as_str()).collect();
+    if let Some(refused) = super::unexamined_refusal(store, Some(&repo), &ids) {
+        return refused;
+    }
     let req = Request::new(call.request, &actor, "lc.stage");
     match store.stage(&spec, &req) {
         Ok(Ran::Done { applied, .. }) if applied.iter().all(|a| *a) => {
@@ -203,6 +207,15 @@ fn promote<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Ok(r) => r,
         Err(e) => return e,
     };
+    match store.batch(id) {
+        Ok(Some((_, b))) => {
+            if let Some(refused) = super::unexamined_refusal(store, Some(&b.value.row.repo), &[]) {
+                return refused;
+            }
+        }
+        Ok(None) => {}
+        Err(e) => return cannot_tell(e),
+    }
     let req = Request::new(call.request, &actor, "lc.promote");
     let staged = match store.batch(id) {
         Ok(b) => b.map(|(_, r)| r.value.members),

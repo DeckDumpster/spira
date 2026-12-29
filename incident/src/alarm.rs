@@ -237,6 +237,55 @@ fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The files the deleted loop watcher kept under the run directory; the first holds what it last
+/// published.
+const WATCHER_FILES: [&str; 2] = ["heimdall.state.json", "heimdall.alerts.json"];
+const WATCHER_OWNER: &str = "heimdall";
+
+/// Clears what the deleted loop watcher left: its retained alarm topics, its conditions and its
+/// files. Its state file stands until all are gone, so a refused step is taken again.
+pub fn clear_watcher_remains(
+    run: &Path,
+    lc: &dyn Fn(&[&str]) -> Result<String, String>,
+    out: &dyn Retain,
+) -> Result<Vec<String>, String> {
+    let state = run.join(WATCHER_FILES[0]);
+    let held: serde_json::Value = match std::fs::read_to_string(&state) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", state.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", state.display())),
+    };
+    let listed = lc(&["condition", "list", "--owner", WATCHER_OWNER])?;
+    let listed: serde_json::Value =
+        serde_json::from_str(&listed).map_err(|e| format!("condition list: {e}"))?;
+    let rows: Vec<&str> = listed["conditions"]
+        .as_array()
+        .ok_or("condition list: no conditions array")?
+        .iter()
+        .filter_map(|c| c["key"].as_str())
+        .collect();
+    let mut keys: std::collections::BTreeSet<&str> = rows.iter().copied().collect();
+    if let Some(alarms) = held["alarms"].as_object() {
+        keys.extend(alarms.keys().map(String::as_str));
+    }
+    for key in &keys {
+        out.retain(&topic(key), None)
+            .map_err(|e| format!("{} not cleared: {e}", topic(key)))?;
+    }
+    for key in &rows {
+        lc(&["condition", "drop", key, "--owner", WATCHER_OWNER])?;
+    }
+    for file in WATCHER_FILES.iter().rev() {
+        match std::fs::remove_file(run.join(file)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {e}", run.join(file).display()))
+            }
+            _ => {}
+        }
+    }
+    Ok(keys.into_iter().map(str::to_string).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +304,49 @@ mod tests {
         ] {
             assert_eq!(retired(list, reference), on, "{reference}");
         }
+    }
+
+    #[derive(Default)]
+    struct Cleared(std::cell::RefCell<Vec<String>>);
+
+    impl Retain for Cleared {
+        fn retain(&self, topic: &str, value: Option<&serde_json::Value>) -> Result<(), String> {
+            assert!(value.is_none());
+            self.0.borrow_mut().push(topic.to_string());
+            Ok(())
+        }
+    }
+
+    #[test_id(twr8clr)]
+    #[test]
+    fn the_watchers_topics_conditions_and_files_are_cleared_once() {
+        let d = testkit::TempDir::new("watcher-remains");
+        for (file, body) in [
+            ("heimdall.state.json", r#"{"alarms":{"only-published":{}}}"#),
+            ("heimdall.alerts.json", "{}"),
+        ] {
+            std::fs::write(d.path().join(file), body).unwrap();
+        }
+        let asked = std::cell::RefCell::new(Vec::new());
+        let lc = |args: &[&str]| {
+            asked.borrow_mut().push(args.join(" "));
+            Ok(r#"{"conditions":[{"key":"only-held"}]}"#.to_string())
+        };
+        let out = Cleared::default();
+        clear_watcher_remains(d.path(), &lc, &out).unwrap();
+        assert_eq!(*out.0.borrow(), ["alarm/only-held", "alarm/only-published"]);
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "condition list --owner heimdall",
+                "condition drop only-held --owner heimdall"
+            ]
+        );
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+        assert!(clear_watcher_remains(d.path(), &lc, &out)
+            .unwrap()
+            .is_empty());
+        assert_eq!(asked.borrow().len(), 2, "nothing left is asked of nobody");
     }
 }
 

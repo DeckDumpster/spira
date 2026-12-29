@@ -199,7 +199,7 @@ whose verification command passes. An ask that stops applying for any other reas
 | To | Command | Effect |
 |---|---|---|
 | Stop everything now | `world stop --why "<text>"` | Writes `<run>/world.halted`, halts the scheduler, stops the work units and slays each live dwarf. The scheduler keeps running, halted, so it can report. `--round-drain` lets a round in flight finish. |
-| Start again | `world start` | Removes the stamp and resumes the scheduler; effects held by the halt run in the order they were requested. |
+| Start again | `world start` | Removes the stamp and resumes the scheduler; effects held by the halt run in the order they were requested. Starts the timers and the services of the work and observability planes, the metrics stack among them, and names any that is not active. |
 | Let running work finish | `world drain [--until T] [--owner O] [--timeout SECS]` | Stops new work and waits for live dwarves. On timeout it prints `NOT DRAINED`, exits 1 and leaves the stamp. `--reboot` marks the drain as preceding a reboot. |
 | End a drain | `world resume` | Lifts the drain. `cockpit.sh resume` does this after a planned reboot. |
 | Stop some lanes of one repository | `world pause --repo R [--lanes L] --reason T --until T` | Undo with `world unpause`. |
@@ -398,12 +398,12 @@ A detector that finds something tells you in one of four ways: an alarm (a retai
 reference), a condition record in the control store, or mail.
 
 **To see what stands:** `incident list` prints open incidents and unfiled intake rows.
-`spira-lc condition list` prints standing conditions. `<run>/watchtower.log` carries one line for each host sweep
+`spira-lc condition list --owner <watcher>` prints a watcher's standing conditions. `<run>/watchtower.log` carries one line for each host sweep
 that was not nominal. `watchd status` prints one row per watched log with its unread count, and
 `watchd peek [name]` prints the unread lines without marking them read.
 
 **To clear or quiet one:** an alarm clears itself when its condition ends. `incident alarm --clear
-<reference>` clears one by hand. `spira-lc condition ack` and `condition silence` acknowledge or silence a
+<reference>` clears one by hand. `spira-lc condition ack` and `condition silence` (each with `--owner`) acknowledge or silence a
 condition without closing it. `incident retry [<reference>]` makes unfiled incidents eligible to file now,
 and `incident collapse <dup> --of <keep>` marks a duplicate.
 
@@ -411,12 +411,6 @@ What the common findings mean:
 
 | Finding | Raised by | Meaning | First thing to read |
 |---|---|---|---|
-| `sentinel-stale` | heimdall | The task that calls dwarves has not fired within its bound. | `world scheduler-status --json` |
-| `gate-red-streak/<repo>` | heimdall | Several different beads failed the gate at one line: the landing ref is probably red. | The gate output of any of them |
-| `gate-noverdict-streak/<repo>` | heimdall | Several beads ended with no verdict for one reason: the gate itself is broken. | The gate's log |
-| `gate-cold-streak/<repo>` | heimdall | The newest gates all compiled in a cold build directory: neither the builder's directory nor the warm pool is reaching them. | `build_dir` and `cold_reason` in `<run>/tsd/gate-run.jsonl`, then [gate](../gate/README.md) "Builds" |
-| `broker-down` | heimdall | The message broker refuses connections; nothing is delivered to sessions. | `systemctl --user status spira-broker-<instance>.service` |
-| `builder-still:<bead>` | heimdall | A live builder has written nothing for too long. | `<run>/<bead>.log` |
 | `incident:failed-unit-<unit>` | watchtower | A unit is in the failed state. | The unit's log under `<run>` |
 | `pressure` | watchtower | A standing host condition. | `<run>/watchtower.log` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |
@@ -562,6 +556,10 @@ snapshot file it chose. It refuses, naming what is wrong, a snapshot whose sum i
 gap between runs, and an `--out` that exists; a refusal leaves no `--out`. It never falls back to an older
 snapshot. A run missing after the newest one downloaded cannot be detected, so compare the revision it
 says it replayed through with what you expect.
+
+A restored store is marked: nothing of a repository with a live item is claimed, put in a round or published
+until `spira-lc admin-restore check --apply` (`world start` runs it) has looked up its items' commits. An item
+whose commit is missing, and every item built on it, starts again; `admin-restore check` alone only reports.
 
 3. Put it in place. Choose a `spira.lc_backup_url` prefix that has never been used: the restored store's
 revisions repeat ones already shipped. `STORE` is `spira.lc_store_path`, `SHIP` is `spira.lc_ship_dir`

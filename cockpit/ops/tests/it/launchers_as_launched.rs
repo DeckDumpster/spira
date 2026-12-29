@@ -332,14 +332,12 @@ fn the_ops_pane_renders_once_from_a_login_environment_and_names_the_missing_runt
 
 /// Runs `command` under `sh -c` on a pseudo-terminal that is its controlling one, as a tmux
 /// pane does, and returns what it drew once `until` appears or the cap is reached.
-// macOS openpty takes the size as *mut.
-#[allow(clippy::unnecessary_mut_passed)]
 fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
     use std::io::Read;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let (mut master, mut slave) = (0, 0);
-    let size = libc::winsize {
+    let mut size = libc::winsize {
         ws_row: 50,
         ws_col: 160,
         ws_xpixel: 0,
@@ -352,7 +350,8 @@ fn on_a_pty(command: &str, env: &[(&str, &Path)], until: &[&str]) -> String {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &size,
+                // macOS takes *mut, Linux *const; a bare `&mut` gets "fixed" by clippy.
+                std::ptr::from_mut(&mut size),
             )
         },
         0

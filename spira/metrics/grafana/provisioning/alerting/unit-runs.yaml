@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-prod-unit-timed-out
-          spira_escalate_after: 1h
         annotations:
           summary: 'a run of {{ $labels.unit }} timed out'
           runbook: sop-fenced-unit-timeout-host-contention
@@ -60,7 +59,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-unit-drift
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $values.A.Value }} installed units or drop-ins are {{ $labels.kind }}: the unit directory differs from what the active release ships'
           runbook: sop-unit-drift-deliberate-local-units
@@ -91,7 +89,6 @@ groups:
           spira_liveness: "true"
           spira_page: "true"
           spira_rule: spira-unit-drift-no-series
-          spira_escalate_after: 1h
         annotations:
           summary: 'spira_unit_drift_files is missing: the unit drift check is giving no verdict, so drift is not being watched'
           runbook: sop-unit-drift-deliberate-local-units
@@ -120,7 +117,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-timer-unarmed
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.unit }} is active with no next trigger: add OnCalendar= or OnActiveSec= to it'
           runbook: sop-timer-onactivesec-rearm

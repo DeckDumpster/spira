@@ -1,8 +1,6 @@
 TYPE=u64
 GROUP=heimdall
-DOC=Seconds a live builder's command tree may show no new process, no descendant output and no transcript line (client tool_progress heartbeats excluded) before Heimdall raises builder-still:<bead>; a sleep N within its N seconds does not count.
+DOC=Two fifths of this is a builder command's silence bound: a command that shows no new process and writes nothing for that long is ended; a sleep N within its N seconds does not count.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # A command tree that has started nothing and written nothing this long is not moving,
-    # however much CPU it burns.
     : "${SPIRA_HEIMDALL_STILL_SECS:=900}"
 SPIRA_CONF_DEFAULT_EOF

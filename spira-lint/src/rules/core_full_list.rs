@@ -138,7 +138,7 @@ mod tests {
             "spira-lc list --state WORKING\n# spira-lc list\n",
         );
         t.write(
-            "heimdall/src/c.rs",
+            "dwarf/src/c.rs",
             "let r = c.call(&[\"list\"]); // not-a-lifecycle-list: conditions\n",
         );
         t.write("strand/src/tests.rs", "let rows = lc_state::list();\n");
@@ -152,7 +152,7 @@ mod tests {
             &[
                 "sentinel/src/a.rs",
                 "dwarf/x.sh",
-                "heimdall/src/c.rs",
+                "dwarf/src/c.rs",
                 "strand/src/model_tests.rs",
                 "strand/src/b.rs",
             ],

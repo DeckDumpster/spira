@@ -1,7 +1,6 @@
 # Grafana gives a rule's own notification_settings one contact point, so alarms are routed through
-# this tree: to the bus, and again to the operator once still firing at their spira_escalate_after
-# label. A rule's own routes are spira/metrics/alert-routes/<uid>.yaml, assembled ahead of those below
-# (alert-routes crate); an escalation time no route here waits for needs a route of its own.
+# this tree, to the bus. A rule's own routes are spira/metrics/alert-routes/<uid>.yaml, assembled ahead
+# of the root (alert-routes crate).
 # A resolution reaches the bus only while the route's notification log entry lives, which is twice its
 # repeat_interval: a silence longer than that swallows it. A route repeating hourly is therefore
 # paired with spira-page-cleared.
@@ -10,11 +9,3 @@ policies:
   - orgId: 1
     receiver: spira-page
     group_by: [grafana_folder, alertname]
-    routes:
-      # One group per label set, so each waits its own time and is posted once.
-      - receiver: spira-escalation
-        object_matchers: [[spira_escalate_after, "=", 1h]]
-        group_by: ["..."]
-        group_wait: 1h
-        group_interval: 5m
-        repeat_interval: 8760h

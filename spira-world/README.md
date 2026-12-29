@@ -77,7 +77,7 @@ section; an undeclared unit is on the work plane. Stop and start act on whole pl
 selects exactly the planes named. With no flag `stop` halts the work plane only, so detectors keep running
 through a halt and read the halt stamp as idle; `start` with no flag starts work and observability.
 `--hard` is work plus observability, and maintenance moves only when named. A keep list
-(`scheduler::KEEP`: the scheduler's service, the two stores' services and heimdall) is never
+(`scheduler::KEEP`: the scheduler's service, the two stores' services) is never
 stopped whatever plane a unit declares, and `status` prints it.
 
 **Stop.** `stop` first reads `round-vm status` and names a round that is using the VM pool. The one signal
@@ -93,9 +93,11 @@ its bead held until the lease expires and charges the attempt. If a unit would n
 not take the halt it prints `stop INCOMPLETE` and exits 1.
 
 **Start.** `start` removes the stamps, asks the scheduler to resume, which releases held effects in order,
-and lifts the checkpoint holds. It starts no unit. If the scheduler does not take the resume it reports the world as running degraded
-and exits 1. It refuses while cutover mode is on. When it would start the work plane it first runs
-`doctor --needs` and refuses, changing nothing, on a lack or a doctor that cannot run
+and lifts the checkpoint holds. It enables and starts every timer the installer enables, and every service whose shipped
+unit declares a plane being started (the metrics stack is on observability), leaving a suspended or kept one alone. It waits
+up to a minute for those services. If the scheduler does not take the resume, or a timer or service is not active, it reports
+the world as running degraded, naming each, and exits 1. It refuses while cutover mode is on. When it would start the work
+plane it first runs `doctor --needs` and refuses, changing nothing, on a lack or a doctor that cannot run
 ([machine needs](../doctor/README.md#machine-needs)).
 
 **Drain.** A drain stops new claims and lets running work finish. `drain` writes the drain stamp, halts the

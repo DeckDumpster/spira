@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-builder-sessions-timing-out
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.bead }} has had {{ printf "%.0f" $values.A.Value }} builder sessions time out in 24 hours'
           runbook: sop-oversized-task-wall-stall
@@ -63,7 +62,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-builder-sessions-not-submitting
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.bead }} has had {{ printf "%.0f" $values.A.Value }} {{ $labels.rune }} sessions in 24 hours and no submit; triage tells the cause apart, the others being sop-policy-blocked-revert and sop-recur-bead-defer-until-checkpoint'
           runbook: sop-escalation-staleness-wall-burn
