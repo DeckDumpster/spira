@@ -41,7 +41,7 @@ pub fn dir(run: &Path) -> PathBuf {
     run.join("scoped-stops")
 }
 
-fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
