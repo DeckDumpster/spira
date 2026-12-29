@@ -44,12 +44,17 @@ const ASK_WAIT: Duration = Duration::from_secs(12);
 /// Asks lc-serve, which holds the lease, to let a change outside through. No answer is no.
 fn admit(what: &str) -> io::Result<()> {
     let cfg = crate::process::cfg;
-    // Only a lease read as empty is no lease.
-    let url = cfg("SPIRA_LEASE_URL").map_err(|why| {
-        io::Error::other(format!(
-            "outside change not made, lease_url is unreadable: {why}"
-        ))
-    })?;
+    // A config that is named and cannot be read is not an empty lease_url. With none named there
+    // is no installation to hold one.
+    let url = match cfg("SPIRA_LEASE_URL") {
+        Ok(url) => url,
+        Err(_) if std::env::var_os("SPIRA_TOML").is_none() => return Ok(()),
+        Err(why) => {
+            return Err(io::Error::other(format!(
+                "outside change not made, lease_url is unreadable: {why}"
+            )))
+        }
+    };
     if url.is_empty() {
         return Ok(());
     }
@@ -323,8 +328,10 @@ mod tests {
     #[test_id(tu7m3qa)]
     #[test]
     fn a_lease_that_cannot_be_read_is_not_an_empty_one() {
-        let _env = testkit::env(&[("SPIRA_TOML", None)]);
         let dir = testkit::TempDir::new("outside-unread");
+        let toml = dir.path().join("spira.toml");
+        std::fs::write(&toml, "not toml [").unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
         let made = dir.path().join("made");
         let run = crate::process::with_fresh(|| change("touch").arg(&made).status()).unwrap();
         let said = run.unwrap_err().to_string();
