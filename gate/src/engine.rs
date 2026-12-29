@@ -1042,7 +1042,7 @@ impl<'w, W: World> Trial<'w, W> {
             // cargo take no compile or test slot of their own (no hold-and-wait, no deadlock).
             e(spira_config::admission::INHERIT_ENV, "gate"),
             // The caller's jobs, for build-fence. Not as CARGO_*: sccache hashes those into keys.
-            e("SPIRA_GATE_JOBS", ctx.var(spira_config::shares::JOBS_ENV)),
+            e("GATE_STEP_JOBS", ctx.var(spira_config::shares::JOBS_ENV)),
             e("HOME", ctx.var("HOME")),
             e("TMPDIR", &tmpdir.to_string_lossy()),
             e("TERM", "dumb"),

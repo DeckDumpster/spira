@@ -1605,7 +1605,7 @@ fn a_step_command_path_holds_the_spira_env_bin_after_the_release_and_before_the_
     let f = Fake::new();
     f.ancestor.set(true);
     assert_eq!(f.run(), PASS);
-    assert_eq!(f.env_of(0, "SPIRA_GATE_JOBS"), "8");
+    assert_eq!(f.env_of(0, "GATE_STEP_JOBS"), "8");
     let path = f.env_of(0, "PATH");
     let env_bin = spira_config::spira_env_bin("fixture-home");
     let dirs: Vec<&str> = path.split(':').collect();
