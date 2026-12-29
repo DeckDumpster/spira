@@ -9,6 +9,7 @@
 # `run` and `drill` end by pushing each store's stamp times to SPIRA_METRICS_ENDPOINT.
 #   lc-backup.sh watch [--interval S] [--ticks N]   watchd daemon: mails the crossing into and out of stale
 #   lc-backup.sh health              exit non-zero when the watch loop has stopped polling
+#   lc-backup.sh complete            exit 0 when every database's last upload holds its newest commit and nothing is uncommitted
 #   lc-backup.sh explain             after a failed run: put the log's last error line on stderr and in the journal
 #   lc-backup.sh explain-drill       after a failed drill: journal each database's drill.verdict and mail it to the operator
 #
@@ -244,6 +245,22 @@ _lcb_run_stores() {
     _lcb_import_drill_stamps
     for db in $(_lcb_dbs); do _lcb_run_db "$db" 8>&- || rc=1; done
     _lcb_run_registry 8>&- || rc=1
+    return "$rc"
+}
+
+cmd_complete() {
+    _lcb_refuse_unconfigured || return 1
+    local db stamped now rc=0
+    for db in $(_lcb_dbs); do
+        _lcb_require_db "$db" || return 1
+        read -r _ stamped _ < "$(_lcb_stamp "$db")" 2>/dev/null \
+            || { echo "lc-backup: $db has never been uploaded" >&2; rc=1; continue; }
+        now="$(_lcb_sql "$db" -r csv -q "SELECT CONCAT(HASHOF('HEAD'), ' ', (SELECT COUNT(*) FROM dolt_status))" 2>&1)" \
+            || { echo "lc-backup: $db cannot be read: $(tr '\n' ' ' <<<"$now")" >&2; return 1; }
+        now="$(sed -n '2p' <<<"$now")"
+        [ "$now" = "$stamped 0" ] \
+            || { echo "lc-backup: $db has changed since its last upload (lc-backup.sh run)" >&2; rc=1; }
+    done
     return "$rc"
 }
 
@@ -719,9 +736,10 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
         restore) shift; cmd_restore "$@"; exit $? ;;
         watch)  shift; cmd_watch "$@" ;;
         health) cmd_health; exit $? ;;
+        complete) cmd_complete; exit $? ;;
         explain) cmd_explain; exit $? ;;
         explain-drill) cmd_explain_drill; exit $? ;;
-        *) echo "usage: lc-backup.sh run | age [--now EPOCH] | drill [--db NAME [--manifest FILE]] | restore --from DIR --db DB --into DATA_DIR | watch [--interval S] [--ticks N] | health | explain | explain-drill" >&2
+        *) echo "usage: lc-backup.sh run | age [--now EPOCH] | drill [--db NAME [--manifest FILE]] | restore --from DIR --db DB --into DATA_DIR | watch [--interval S] [--ticks N] | health | complete | explain | explain-drill" >&2
            exit 2 ;;
     esac
 fi
