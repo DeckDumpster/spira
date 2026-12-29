@@ -99,13 +99,15 @@ ENV LANG=en_US.UTF-8 \
 # ── The flake's tools ──────────────────────────────────────────────────────
 # Before the first RUN that calls one. The store arrives with its database and belongs to
 # spirauser (uid 1001): an install run in here builds the release's flake into it, single-user.
-# Linked into /usr/local/bin, ahead of the distro's copies, except over a program the distro
-# runs setuid or through PAM (mount, su, login): a store copy can be neither.
+# Linked into /usr/local/bin, ahead of the distro's copies, and into /usr/bin where the distro
+# has none (tests run with a bare system PATH), except over a program the distro runs setuid or
+# through PAM (mount, su, login): a store copy can be neither.
 COPY --from=nix-tools --chown=1001:1001 /out/root/nix /nix
 RUN for b in /nix/var/nix/gcroots/*/bin/*; do \
         n="${b##*/}"; \
         if [ -x "$b" ] && ! [ -u "/usr/bin/$n" ] && ! [ -e "/etc/pam.d/$n" ]; then \
             ln -sfn "$b" "/usr/local/bin/$n"; \
+            [ -e "/usr/bin/$n" ] || ln -s "$b" "/usr/bin/$n"; \
         fi; \
     done
 # The test fixtures' embedded-store bd, by the name testdb.sh looks for.
