@@ -10,24 +10,50 @@ pub struct BinWithoutTests;
 const NAME: &str = "bin-without-tests";
 const ROOT: &str = "Cargo.toml";
 
-/// The `src/main.rs` bin cargo declares by itself, when no `[[bin]]` claims it.
-fn discovered(tree: &Tree, dir: &str, manifest: &toml::Table) -> Option<String> {
-    let package = manifest.get("package")?;
-    let name = package.get("name")?.as_str()?;
+/// The `(name, path)` of each bin cargo declares by itself, from `src/main.rs` and `src/bin/`,
+/// that no `[[bin]]` claims.
+fn discovered(tree: &Tree, dir: &str, manifest: &toml::Table) -> Vec<(String, String)> {
+    let Some(package) = manifest.get("package") else {
+        return Vec::new();
+    };
+    let Some(name) = package.get("name").and_then(|n| n.as_str()) else {
+        return Vec::new();
+    };
     if package.get("autobins").and_then(|a| a.as_bool()) == Some(false) {
-        return None;
+        return Vec::new();
     }
-    let claimed = manifest
+    let bins: Vec<&toml::Value> = manifest
         .get("bin")
         .and_then(|b| b.as_array())
         .into_iter()
         .flatten()
-        .any(|b| match b.get("path").and_then(|p| p.as_str()) {
-            Some(path) => path.trim_start_matches("./") == "src/main.rs",
-            None => b.get("name").and_then(|n| n.as_str()) == Some(name),
-        });
-    let present = tree.entry(&format!("{dir}/src/main.rs")).is_some();
-    (!claimed && present).then(|| name.to_string())
+        .collect();
+    let claimed = |bin: &str, rel: &str| {
+        bins.iter()
+            .any(|b| match b.get("path").and_then(|p| p.as_str()) {
+                Some(path) => path.trim_start_matches("./") == rel,
+                None => b.get("name").and_then(|n| n.as_str()) == Some(bin),
+            })
+    };
+    let prefix = format!("{dir}/");
+    let mut out = Vec::new();
+    for rel in tree
+        .entries
+        .iter()
+        .filter_map(|e| e.path.strip_prefix(&prefix))
+    {
+        let bin = if rel == "src/main.rs" {
+            Some(name)
+        } else {
+            rel.strip_prefix("src/bin/")
+                .and_then(|b| b.strip_suffix("/main.rs").or_else(|| b.strip_suffix(".rs")))
+                .filter(|b| !b.contains('/'))
+        };
+        if let Some(bin) = bin.filter(|b| !claimed(b, rel)) {
+            out.push((bin.to_string(), format!("{prefix}{rel}")));
+        }
+    }
+    out
 }
 
 /// The 1-based line of the `nth` table headed `header`.
@@ -88,18 +114,32 @@ impl Rule for BinWithoutTests {
                     continue;
                 }
                 let name = bin.get("name").and_then(|n| n.as_str()).unwrap_or(&dir);
-                if first_test(tree, &source(bin, "src/main.rs"))?.is_none() {
+                let path = source(bin, "src/main.rs");
+                if first_test(tree, &path)?.is_none() {
                     out.push(finding(
                         header_line(&text, "[[bin]]", nth),
-                        format!("bin {name} holds no test and is not `test = false`"),
+                        format!("bin {name} ({path}) holds no test and is not `test = false`"),
                     ));
                 }
             }
-            if let Some(name) = discovered(tree, &dir, &manifest) {
-                if first_test(tree, &format!("{dir}/src/main.rs"))?.is_none() {
+            for (name, path) in discovered(tree, &dir, &manifest) {
+                if first_test(tree, &path)?.is_none() {
                     out.push(finding(
                         None,
-                        format!("bin {name} (src/main.rs, no [[bin]]) holds no test: declare it with `test = false`"),
+                        format!("bin {name} ({path}, no [[bin]]) holds no test: declare it with `test = false`"),
+                    ));
+                }
+            }
+            let tests = manifest
+                .get("test")
+                .and_then(|t| t.as_array())
+                .into_iter()
+                .flatten();
+            for (nth, target) in tests.enumerate() {
+                if skipped(target) {
+                    out.push(finding(
+                        header_line(&text, "[[test]]", nth),
+                        "a [[test]] marked `test = false` never runs".to_string(),
                     ));
                 }
             }
@@ -187,6 +227,26 @@ mod tests {
         let got = run("binnone-auto", manifest, &[("demo/src/main.rs", NONE)]);
         assert!(got.len() == 1 && got[0].contains("bin demo "), "{got:?}");
         assert!(run("binnone-auto-ok", manifest, &[("demo/src/main.rs", A_TEST)]).is_empty());
+    }
+
+    #[test_id(tb0m2xe)]
+    #[test]
+    fn a_bin_under_src_bin_is_judged_and_a_skipped_test_target_is_a_finding() {
+        let manifest = "[package]\nname = \"demo\"\n\n[[test]]\nname = \"it\"\ntest = false\n";
+        let files = [
+            ("demo/src/bin/one.rs", NONE),
+            ("demo/src/bin/two/main.rs", NONE),
+            ("demo/src/bin/two/helper.rs", NONE),
+            ("demo/src/bin/three.rs", A_TEST),
+        ];
+        let got = run("binnone-srcbin", manifest, &files);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(
+            got.iter().any(|f| f.contains("demo/src/bin/one.rs"))
+                && got.iter().any(|f| f.contains("demo/src/bin/two/main.rs"))
+                && got.iter().any(|f| f.contains("[[test]]")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tyk38oz)]

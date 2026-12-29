@@ -38,8 +38,6 @@ const PREBUILD_LOCK: &str = ".prebuild.lock";
 const PREBUILD_TARGET: &str = ".prebuild.target";
 /// How a prebuild's gate tree ends: `.gate.<repository>.prebuild`.
 pub const PREBUILD_TREE: &str = ".prebuild";
-/// The age past which a builder-directory gate puts a fresh copy of its build in the pool.
-const REFRESH_AFTER: Duration = Duration::from_secs(3600);
 const AGED: Duration = Duration::from_secs(1_000_000_000);
 
 fn repo_pool(root: &Path, repo: &str) -> PathBuf {
@@ -299,25 +297,21 @@ pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -
     })
 }
 
-/// The pool's side of a gate that built in its builder's `folder`, which stays where it is: when
-/// the repository has no entry newer than [`REFRESH_AFTER`], a copy of the folder's `debug`,
-/// nested build and record joins the pool with its [`BUILDER_COPIED`] hashes, and the pool is then
-/// held under `cap_mib`. Never a link: the builder can write into what it links.
+/// The pool's side of a gate that built in its builder's `folder`, which stays where it is: a copy
+/// of the folder's `debug`, nested build and record joins the pool, which is then held under
+/// `cap_mib`. Never a link: the builder can write into what it links. `ran` is [`compiled_hashes`]
+/// of the folder as the gate ran it; a copy it does not vouch for is left out.
 pub fn donate_shared(
     root: &Path,
     repo: &str,
     folder: &Path,
     tree: &Path,
+    ran: &str,
     cap_mib: u64,
 ) -> Option<String> {
-    let fresh = entries(root, repo).last().is_some_and(|newest| {
-        fs::metadata(newest)
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < REFRESH_AFTER))
-    });
     let debug = folder.join(BUILD_DIR);
     let commit = head_of(tree);
-    if fresh || commit.is_empty() || !has_compiled(&debug) {
+    if commit.is_empty() || !has_compiled(&debug) {
         return None;
     }
     let mut failed = None;
@@ -328,7 +322,7 @@ pub fn donate_shared(
             .chain([&NESTED])
             .filter(|f| folder.join(f).exists())
             .try_for_each(|f| copy_tree(&folder.join(f), &entry.join(f)))
-            .and_then(|()| record_copied(entry));
+            .and_then(|()| keep_what_ran(entry, ran));
         failed = shared.err();
         failed.is_none()
     })
@@ -487,11 +481,20 @@ fn sha256_of(path: &Path) -> std::io::Result<String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Write [`BUILDER_COPIED`] for every compiled file of the build directories under `entry`.
-fn record_copied(entry: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+/// `<sha256>  <path>` of every compiled file of the build directories under `folder`.
+pub(crate) fn compiled_hashes(folder: &Path) -> std::io::Result<String> {
     let mut lines = String::new();
-    let mut dirs = vec![entry.join(BUILD_DIR), entry.join(NESTED)];
+    for path in compiled_files(folder)? {
+        let rel = path.strip_prefix(folder).unwrap_or(&path).display();
+        lines.push_str(&format!("{}  {rel}\n", sha256_of(&path)?));
+    }
+    Ok(lines)
+}
+
+fn compiled_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut out = Vec::new();
+    let mut dirs = vec![folder.join(BUILD_DIR), folder.join(NESTED)];
     while let Some(dir) = dirs.pop() {
         if !dir.is_dir() {
             continue;
@@ -500,14 +503,32 @@ fn record_copied(entry: &Path) -> std::io::Result<()> {
             let path = e?.path();
             let meta = fs::symlink_metadata(&path)?;
             if meta.is_dir() {
-                dirs.push(path);
+                if path.file_name().is_some_and(|n| n != "incremental") {
+                    dirs.push(path);
+                }
             } else if meta.is_file() && replaced_not_rewritten(&path, meta.permissions().mode()) {
-                let rel = path.strip_prefix(entry).unwrap_or(&path).display();
-                lines.push_str(&format!("{}  {rel}\n", sha256_of(&path)?));
+                out.push(path);
             }
         }
     }
-    fs::write(entry.join(BUILDER_COPIED), lines)
+    Ok(out)
+}
+
+/// Remove each compiled file of `entry` whose bytes `ran` does not name, and record the rest.
+fn keep_what_ran(entry: &Path, ran: &str) -> std::io::Result<()> {
+    let ran: std::collections::HashSet<&str> = ran.lines().collect();
+    let mut kept = String::new();
+    for path in compiled_files(entry)? {
+        let rel = path.strip_prefix(entry).unwrap_or(&path).display();
+        let line = format!("{}  {rel}", sha256_of(&path)?);
+        if ran.contains(line.as_str()) {
+            kept.push_str(&line);
+            kept.push('\n');
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    fs::write(entry.join(BUILDER_COPIED), kept)
 }
 
 /// The recorded `(line, file)`s under `dir`, each with whether the file still holds those bytes.
@@ -1223,12 +1244,19 @@ fn settle(
         for d in [dest.to_path_buf(), beside.join(NESTED).join(BUILD_DIR)] {
             rehome_downloaded_units(&d, &built_in, tree)?;
         }
+        let altered =
+            remove_altered_copies(beside).map_err(|e| format!("{}: {e}", beside.display()))?;
         clean(beside)?;
-        Ok((counts, bound))
+        Ok((counts, bound, altered))
     });
     match aged {
-        Ok(((n, newer), bound)) => {
-            let line = format!("{WARM_FROM}{commit} ({n} unchanged files aged, {bound} units rebuilt for their baked-in path, {newer} changed files made newer)");
+        Ok(((n, newer), bound, altered)) => {
+            let mut line = format!("{WARM_FROM}{commit} ({n} unchanged files aged, {bound} units rebuilt for their baked-in path, {newer} changed files made newer)");
+            if altered > 0 {
+                line.push_str(&format!(
+                    "; {altered} builder-copied files no longer matched their hash and are linked again"
+                ));
+            }
             Some((Adopted::From(commit), line))
         }
         Err(e) => {
@@ -1316,6 +1344,18 @@ pub fn donate_tree(tree: &Path, repo: &str, cap_mib: u64) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// [`donate_shared`] of a folder the gate ran as it now stands.
+    fn donate_as_run(
+        root: &Path,
+        repo: &str,
+        folder: &Path,
+        tree: &Path,
+        cap_mib: u64,
+    ) -> Option<String> {
+        let ran = compiled_hashes(folder).unwrap_or_default();
+        donate_shared(root, repo, folder, tree, &ran, cap_mib)
+    }
+
     fn git(dir: &Path, args: &[&str]) -> String {
         let o = Command::new("git")
             .arg("-C")
@@ -1349,8 +1389,14 @@ mod tests {
         for name in ["a.rlib", "b.rlib"] {
             fs::write(folder.join("debug/deps").join(name), name).unwrap();
         }
-        donate_shared(&root, "r", &folder, &tree, 1 << 20).unwrap();
+        let ran = compiled_hashes(&folder).unwrap();
+        fs::write(folder.join("debug/deps/swapped.rlib"), "after the run").unwrap();
+        donate_shared(&root, "r", &folder, &tree, &ran, 1 << 20).unwrap();
         let entry = entries(&root, "r").pop().unwrap();
+        assert!(
+            !entry.join("debug/deps/swapped.rlib").exists(),
+            "a file the gate did not run never reaches the pool"
+        );
         let listed = |dir: &Path| fs::read_to_string(dir.join(BUILDER_COPIED)).unwrap();
         assert!(
             listed(&entry).contains("  debug/deps/a.rlib")
@@ -1598,7 +1644,7 @@ mod tests {
         let locked = root.join("builder/debug/deps/libx.d");
         fs::write(&locked, "x").unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
-        let said = donate_shared(&root, "r", &root.join("builder"), &tree, 1 << 20).unwrap();
+        let said = donate_as_run(&root, "r", &root.join("builder"), &tree, 1 << 20).unwrap();
         assert!(
             said.contains("did not join") && said.contains("libx.d"),
             "{said}"
@@ -2207,7 +2253,7 @@ mod tests {
         );
         put(&format!("{reg}/run/stdout"), "p=w/.gate.h.a/target/debug\n");
 
-        donate_shared(&root, "r", &folder, &tree, 1 << 20)
+        donate_as_run(&root, "r", &folder, &tree, 1 << 20)
             .expect("a split layout is worth pooling");
         let pooled = entries(&root, "r").pop().unwrap().join("debug");
         let shared = |rel: String| {
@@ -2395,7 +2441,7 @@ mod tests {
             .unwrap()
             .set_modified(released)
             .unwrap();
-        let said = donate_shared(&root, "r", &root.join("builder"), &tree, 1 << 20);
+        let said = donate_as_run(&root, "r", &root.join("builder"), &tree, 1 << 20);
         assert!(said.is_some());
         let dest = empty_dest(&root);
         warm_start(&root, "r", &dest, &tree, &|_| Ok(())).unwrap();

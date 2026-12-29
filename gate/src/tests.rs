@@ -135,6 +135,7 @@ struct Fake {
     removed_trees: Cell<u32>,
     /// Every (profile directory, seconds) `note_first_build` was handed.
     first_builds: RefCell<Vec<(PathBuf, u64)>>,
+    built_notes: Cell<usize>,
     err: RefCell<Vec<String>>,
     clock: Cell<u64>,
     signal: Cell<bool>,
@@ -424,6 +425,7 @@ impl Fake {
             lifecycle: RefCell::new(None),
             removed_trees: Cell::new(0),
             first_builds: RefCell::new(Vec::new()),
+            built_notes: Cell::new(0),
             err: RefCell::new(Vec::new()),
             clock: Cell::new(1_000_000),
             signal: Cell::new(false),
@@ -776,6 +778,9 @@ impl Fake {
 }
 
 impl World for Fake {
+    fn note_built(&self, _tree: &Path) {
+        self.built_notes.set(self.built_notes.get() + 1);
+    }
     fn note_first_build(&self, profile_dir: &Path, secs: u64) {
         self.first_builds
             .borrow_mut()
@@ -3667,6 +3672,7 @@ fn a_unit_gate_with_two_build_commands_notes_their_sum_once() {
     f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert_eq!(build_phase_secs(&f), 14, "{}", meter(&f));
+    assert_eq!(f.built_notes.get(), 1, "once, after the last build");
     assert_eq!(
         *f.first_builds.borrow(),
         [(PathBuf::from(GATE_TREE).join("target/debug"), 14)]
@@ -3683,6 +3689,7 @@ fn a_unit_gate_whose_build_fails_notes_no_first_build() {
         (101, "error: could not compile".into()),
     );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert_eq!(f.built_notes.get(), 0, "nothing built is shared");
     assert!(
         f.first_builds.borrow().is_empty(),
         "{:?}",

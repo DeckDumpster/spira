@@ -5290,6 +5290,7 @@ pub fn run_composed<W: World>(
             built_secs += wall;
             if steps.first().is_none_or(|(next, _)| *next != "build") {
                 w.note_first_build(&tree.join("target").join("debug"), built_secs);
+                w.note_built(tree);
             }
         }
         if w.signalled() {

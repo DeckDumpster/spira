@@ -390,7 +390,6 @@ pub const BASE_RELATIVE: &[&str] = &[
     "workflow-config",
     "otel-binaries",
     "bin-tests-skipped",
-    "bin-without-tests",
     "journal-reads",
     "release-tool-exec",
     "bare-unit-name",

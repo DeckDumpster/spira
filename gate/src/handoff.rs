@@ -139,9 +139,7 @@ fn take_into(
     let named = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let dest = stage.join(warm::BUILD_DIR);
     fs::create_dir_all(&dest).map_err(|e| named(&dest, e))?;
-    let altered = std::cell::Cell::new(0);
     let clean = |beside: &Path| {
-        altered.set(warm::remove_altered_copies(beside).map_err(|e| named(beside, e))?);
         let path = std::env::var("PATH").map_err(|e| format!("PATH: {e}"))?;
         let script = work
             .join("spira")
@@ -151,12 +149,9 @@ fn take_into(
     };
     let usable = |commit: &str| holds(work, from, commit);
     match warm::warm_start_keeping(root, repo, &dest, work, &clean, &usable) {
-        Some((warm::Adopted::From(commit), _)) => {
+        Some((warm::Adopted::From(_), line)) => {
             install(root, work, stage)?;
-            Ok(format!(
-                "took the warm build of {commit} ({} builder-copied files no longer matched their hash and are linked again)",
-                altered.get()
-            ))
+            Ok(line)
         }
         Some((_, why)) => Err(why),
         None => Err("the pool holds no build this checkout can be compared with".into()),
@@ -404,7 +399,8 @@ mod tests {
         fs::create_dir_all(folder.join("debug/deps")).unwrap();
         fs::write(folder.join("debug/deps/kept.rlib"), "kept").unwrap();
         fs::write(folder.join("debug/deps/altered.rlib"), "altered").unwrap();
-        warm::donate_shared(&root, "r", &folder, &repo, 1 << 20).unwrap();
+        let ran = warm::compiled_hashes(&folder).unwrap();
+        warm::donate_shared(&root, "r", &folder, &repo, &ran, 1 << 20).unwrap();
         let pooled = |root: &Path| {
             fs::read_dir(root.join(warm::POOL).join("r"))
                 .unwrap()
@@ -419,7 +415,7 @@ mod tests {
 
         let line = take(&root, "r", &repo, &work).unwrap();
 
-        assert!(line.contains("(1 builder-copied files"), "{line}");
+        assert!(line.contains("; 1 builder-copied files"), "{line}");
         let debug = work.join("target/debug");
         assert_eq!(
             fs::read_to_string(debug.join("deps/kept.rlib")).unwrap(),

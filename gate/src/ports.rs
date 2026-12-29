@@ -542,6 +542,8 @@ pub trait World {
     fn absent_bins(&self, tree: &Path, bins: &[String]) -> Vec<String>;
     /// Records `secs` as the first unit build of the lease `profile_dir` belongs to; the first note wins.
     fn note_first_build(&self, profile_dir: &Path, secs: u64);
+    /// The build of `tree` is done and nothing has run yet: what a shared copy may hold.
+    fn note_built(&self, _tree: &Path) {}
     /// Drop the tmpfs build output of a finished trial (target::release_tree); `keep_release`
     /// spares `release` for a caller that still has to stage it; a trial whose build directory is sound — judged, or cut at a cap — has its
     /// `debug` join the warm pool, which is held under `cap_mib`.

@@ -180,6 +180,8 @@ pub struct Real {
     recorded: RefCell<std::collections::HashMap<PathBuf, String>>,
     /// The target root of each gate tree building in a builder's directory.
     pooled: RefCell<std::collections::HashMap<PathBuf, PathBuf>>,
+    /// [`crate::warm::compiled_hashes`] of each gate tree's builder directory, as it was built.
+    ran: RefCell<std::collections::HashMap<PathBuf, String>>,
     /// The prebuild lock, once claimed: held until the process ends.
     prebuilding: RefCell<Option<spira_config::admission::Mutex>>,
     /// Stands in for the configured build bases.
@@ -372,6 +374,7 @@ impl Real {
             leases: RefCell::new(std::collections::HashMap::new()),
             recorded: RefCell::new(std::collections::HashMap::new()),
             pooled: RefCell::new(std::collections::HashMap::new()),
+            ran: RefCell::new(std::collections::HashMap::new()),
             prebuilding: RefCell::new(None),
             bases: None,
         }
@@ -1725,6 +1728,18 @@ impl World for Real {
     fn note_first_build(&self, profile_dir: &Path, secs: u64) {
         spira_config::build_dir::note_first_build(profile_dir, Duration::from_secs(secs));
     }
+    fn note_built(&self, tree: &Path) {
+        if let Some((lease, _, _)) = self.leases.borrow().get(tree) {
+            match crate::warm::compiled_hashes(lease.dir()) {
+                Ok(ran) => {
+                    self.ran.borrow_mut().insert(tree.to_path_buf(), ran);
+                }
+                Err(e) => self.eprint(&format!(
+                    "gate: the builder's directory will not join the warm pool ({e})"
+                )),
+            }
+        }
+    }
     fn release_target(
         &self,
         tree: &Path,
@@ -1751,6 +1766,7 @@ impl World for Real {
             }
         }
         crate::target::release_tree(tree, keep_release);
+        let ran = self.ran.borrow_mut().remove(tree);
         let pooled = self.pooled.borrow_mut().remove(tree);
         if let Some((mut lease, path, bead)) = self.leases.borrow_mut().remove(tree) {
             lease.note_root(tree);
@@ -1764,9 +1780,11 @@ impl World for Real {
                 Some(repo),
             ) {
                 self.eprint(&format!("gate: could not record the tree {} holds ({e}) — the next lease cleans its workspace crates", lease.dir().display()));
-            } else if let (true, Some(root)) = (hand_on, pooled) {
+            } else if let (true, Some(root), Some(ran)) = (hand_on, pooled, ran) {
                 let dir = lease.dir();
-                if let Some(line) = crate::warm::donate_shared(&root, repo, dir, tree, cap_mib) {
+                if let Some(line) =
+                    crate::warm::donate_shared(&root, repo, dir, tree, &ran, cap_mib)
+                {
                     self.eprint(&line);
                 }
             }
@@ -2757,6 +2775,7 @@ mod tests {
         assert_eq!(prepare(&p, &p.tree, Some(&b)), BuildDir::Builder);
         std::fs::create_dir_all(p.tree.join("target/debug/deps")).unwrap();
         std::fs::write(p.tree.join("target/debug/deps/libx.rlib"), "x").unwrap();
+        p.real.note_built(&p.tree);
         p.real.release_target(&p.tree, false, true, 1 << 20, "r");
         assert!(
             p.slot.join("debug/deps/libx.rlib").is_file(),
