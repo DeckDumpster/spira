@@ -98,6 +98,25 @@ pub fn script(test: &[String]) -> String {
     out
 }
 
+/// How the box ended, in its own words where it gave any.
+fn ended(stop: &Stop, rc: i32, log: &str) -> String {
+    let refused = stop
+        .usage_refusal()
+        .map(|gate| crate::teardown::usage_why(Some(&gate)));
+    if let Some(why) = refused.or_else(|| stop.executor_failure()) {
+        return why;
+    }
+    let mut out = format!("rc={rc}");
+    if let Some(sig) = stop.signalled() {
+        out.push_str(&format!(", the drill got signal {sig}"));
+    }
+    let said = one_line(log);
+    if !log.contains(BEGIN) && !said.is_empty() {
+        out.push_str(&format!("; it had said: {said}"));
+    }
+    out
+}
+
 /// Each command with why it did not run, from the box's output.
 pub fn report(log: &str, ended: &str) -> Vec<(&'static str, Option<String>)> {
     COMMANDS
@@ -197,14 +216,17 @@ fn created(said: &str) -> Option<String> {
 }
 
 /// One host command: program, arguments, stdin.
-type Sh<'a> = &'a dyn Fn(&str, &[&str], Option<&str>) -> Result<String, String>;
+pub type Sh<'a> = &'a dyn Fn(&str, &[&str], Option<&str>) -> Result<String, String>;
 
 /// The scratch item and branch. Cleaning ends the item as won't-do, which lands nothing, and
-/// removes the branch and every file named for it.
-struct Scratch<'a> {
+/// removes every file named for it, and the branch when it holds only what the drill put there.
+pub struct Scratch<'a> {
     sh: Sh<'a>,
     lc: String,
+    hel: String,
     item: String,
+    /// Where the drill left its branch; a branch anywhere else holds work that is not the drill's.
+    tip: Option<String>,
     /// Whether the item has its lifecycle row: without one it is only content, closed as that.
     row: bool,
     repo: PathBuf,
@@ -214,9 +236,10 @@ struct Scratch<'a> {
 }
 
 impl<'a> Scratch<'a> {
-    fn create(
+    pub fn create(
         sh: Sh<'a>,
         lc: &str,
+        hel: &str,
         name: &str,
         repo: &Path,
         run: &Path,
@@ -241,6 +264,8 @@ impl<'a> Scratch<'a> {
         let mut scratch = Scratch {
             sh,
             lc: lc.to_string(),
+            hel: hel.to_string(),
+            tip: None,
             work: run.join("worktree").join(&item),
             item,
             row: false,
@@ -275,8 +300,42 @@ impl<'a> Scratch<'a> {
         .map(drop)
     }
 
+    /// The drill's branch and worktree at `landing`, with the drill's one commit on it.
+    pub fn cut(&mut self, landing: &str) -> Result<(), String> {
+        let repo = self.repo.display().to_string();
+        let work = self.work.display().to_string();
+        let branch = format!("spira/{}", self.item);
+        let git = |args: &[&str]| (self.sh)("git", args, None);
+        let commit = format!("{landing}^{{commit}}");
+        let base = git(&["-C", &repo, "rev-parse", "--verify", &commit])?;
+        let base = base.trim().to_string();
+        self.tip = Some(base.clone());
+        git(&[
+            "-C", &repo, "worktree", "add", "-q", "-b", &branch, &work, &base,
+        ])?;
+        let file = self.work.join("box-drill.txt");
+        std::fs::write(&file, format!("{}\n", self.item))
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        git(&["-C", &work, "add", "box-drill.txt"])?;
+        let message = format!("{}: box drill", self.item);
+        git(&[
+            "-C",
+            &work,
+            "-c",
+            "user.name=box-drill",
+            "-c",
+            "user.email=box-drill@spira.local",
+            "commit",
+            "-q",
+            "-m",
+            &message,
+        ])?;
+        self.tip = Some(git(&["-C", &work, "rev-parse", "HEAD"])?.trim().to_string());
+        Ok(())
+    }
+
     /// What could not be removed.
-    fn clean(&mut self) -> Vec<String> {
+    pub fn clean(&mut self) -> Vec<String> {
         if std::mem::replace(&mut self.cleaned, true) {
             return Vec::new();
         }
@@ -304,10 +363,33 @@ impl<'a> Scratch<'a> {
                 &["-C", &repo, "worktree", "remove", "--force", &work],
             );
         }
-        let listed = run("git", &["-C", &repo, "branch", "--list", &branch]);
-        if listed.is_some_and(|l| !l.trim().is_empty()) {
-            run("git", &["-C", &repo, "branch", "-D", &branch]);
-        }
+        let name = format!("refs/heads/{branch}");
+        let found = run(
+            "git",
+            &["-C", &repo, "for-each-ref", "--format=%(objectname)", &name],
+        );
+        let kept = match found.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(at) if self.tip.as_deref() == Some(at) => {
+                // The caller argument skips the content fence: the drill's commit never lands.
+                run(
+                    &self.hel,
+                    &[
+                        "destroy-branch",
+                        &self.item,
+                        &branch,
+                        &repo,
+                        reason,
+                        "box-drill",
+                    ],
+                );
+                None
+            }
+            Some(at) => Some(format!(
+                "{branch} in {repo} is kept: it is at {at}, which holds commits the drill did not make"
+            )),
+        };
+        left.extend(kept);
         let prefix = format!("{}.", self.item);
         for entry in std::fs::read_dir(&self.run).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().starts_with(&prefix) {
@@ -387,8 +469,9 @@ fn drill(args: &Args, stop: &Stop) -> Result<Ran, String> {
     };
 
     let lc = tool_path("spira-lc")?;
+    let hel = tool_path("hel")?;
     let pid = std::process::id();
-    let mut scratch = Scratch::create(&output, &lc, &name, &repo, &run)?;
+    let mut scratch = Scratch::create(&output, &lc, &hel, &name, &repo, &run)?;
     let (item, work) = (scratch.item.clone(), scratch.work.clone());
     let signin = match sign_in {
         Some(dir) => dir,
@@ -420,29 +503,8 @@ fn drill(args: &Args, stop: &Stop) -> Result<Ran, String> {
         .hold()
         .map_err(|e| format!("cannot hold the scratch item off the landing pool: {e}"))?;
 
-    let (repo_s, work_s) = (repo.display().to_string(), work.display().to_string());
-    let branch = format!("spira/{item}");
-    output(
-        "git",
-        &[
-            "-C", &repo_s, "worktree", "add", "-q", "-b", &branch, &work_s, &landing,
-        ],
-        None,
-    )?;
-    let file = work.join("box-drill.txt");
-    std::fs::write(&file, format!("{item}\n")).map_err(|e| format!("{}: {e}", file.display()))?;
-    output("git", &["-C", &work_s, "add", "box-drill.txt"], None)?;
-    let identity = [
-        "-c",
-        "user.name=box-drill",
-        "-c",
-        "user.email=box-drill@spira.local",
-    ];
-    let mut commit = vec!["-C", work_s.as_str()];
-    commit.extend(identity);
-    let message = format!("{item}: box drill");
-    commit.extend(["commit", "-q", "-m", &message]);
-    output("git", &commit, None)?;
+    scratch.cut(&landing)?;
+    let work_s = work.display().to_string();
 
     let door = {
         let prefix = prefix.clone();
@@ -528,12 +590,7 @@ fn drill(args: &Args, stop: &Stop) -> Result<Ran, String> {
     };
     let rc = RealLauncher.run(&session, stop);
     let said = std::fs::read_to_string(&log).unwrap_or_default();
-    let ended = stop.executor_failure().unwrap_or_else(|| {
-        let signal = stop
-            .signalled()
-            .map(|s| format!(", the drill got signal {s}"));
-        format!("rc={rc}{}", signal.unwrap_or_default())
-    });
+    let ended = ended(stop, rc, &said);
     drop(door);
     Ok((report(&said, &ended), scratch.clean()))
 }
@@ -617,6 +674,25 @@ mod tests {
             .contains("before it ran: rc=137"));
     }
 
+    #[test_id(tdr4u6s)]
+    #[test]
+    fn a_box_that_ends_before_a_command_runs_gives_its_own_reason() {
+        let stop = Stop::default();
+        let said = ended(&stop, 1, "box: cannot listen\n");
+        assert_eq!(said, "rc=1; it had said: box: cannot listen");
+        stop.fail_executor("the box could not be set up: no engine");
+        let said = ended(&stop, 1, "");
+        assert_eq!(said, "the box could not be set up: no engine");
+        stop.refuse_usage(spira_config::tool_usage::Gate::Unreadable(
+            "Please sign in".to_string(),
+        ));
+        let lines = report("", &ended(&stop, crate::boxed::USAGE_REFUSED, ""));
+        assert_eq!(
+            line(lines[0].0, lines[0].1.as_deref()),
+            "work prime: refused: the box ended before it ran: its usage could not be read (Please sign in)"
+        );
+    }
+
     #[test_id(tdr8k4q)]
     #[test]
     fn the_script_runs_the_eight_commands_and_delivers_the_question_to_nobody() {
@@ -650,7 +726,7 @@ mod tests {
             }
             Ok(match line {
                 l if l.starts_with("lc content create") => "Created issue: sp-ab1\n".to_string(),
-                l if l.contains("branch --list") => "  spira/sp-ab1\n".to_string(),
+                l if l.contains("for-each-ref") => "abc123\n".to_string(),
                 _ => String::new(),
             })
         }
@@ -664,15 +740,17 @@ mod tests {
         std::fs::write(dir.path().join("sp-ab10.log"), "").unwrap();
         let ran = std::cell::RefCell::new(Vec::new());
         let sh = host(&ran, "drop-bead");
-        let mut scratch = Scratch::create(&sh, "lc", "r", Path::new("r.git"), dir.path()).unwrap();
+        let mut scratch =
+            Scratch::create(&sh, "lc", "hel", "r", Path::new("r.git"), dir.path()).unwrap();
         scratch.hold().unwrap();
+        scratch.tip = Some("abc123".to_string());
         let left = scratch.clean();
         assert_eq!(left.len(), 1, "{left:?}");
         assert!(left[0].contains("drop-bead sp-ab1"), "{left:?}");
         let said = ran.borrow().join("\n");
         assert!(said.contains("lc hold sp-ab1 manual --reason"), "{said}");
         assert!(
-            said.contains("git -C r.git branch -D spira/sp-ab1"),
+            said.contains("hel destroy-branch sp-ab1 spira/sp-ab1 r.git"),
             "{said}"
         );
         assert!(!dir.path().join("sp-ab1.drill.log").exists());
@@ -685,7 +763,7 @@ mod tests {
         let dir = testkit::TempDir::new("drill");
         let ran = std::cell::RefCell::new(Vec::new());
         let sh = host(&ran, "create-bead");
-        assert!(Scratch::create(&sh, "lc", "r", Path::new("r.git"), dir.path()).is_err());
+        assert!(Scratch::create(&sh, "lc", "hel", "r", Path::new("r.git"), dir.path()).is_err());
         let said = ran.borrow().join("\n");
         assert!(said.contains("lc content close sp-ab1 --reason"), "{said}");
         assert!(!said.contains("drop-bead"), "{said}");
