@@ -1656,6 +1656,37 @@ mod tests {
         );
         assert!(dead, "the unreaped child {pid} was reported alive");
     }
+
+    #[test_id(tq7n4wd)]
+    #[test]
+    fn a_git_started_through_the_script_path_is_the_one_in_spira_env() {
+        let own = std::env::var_os("PATH").unwrap();
+        let pinned = std::env::split_paths(&own)
+            .find(|d| is_spira_env_bin(d))
+            .expect("spira-env/bin on this run's PATH");
+        let out = std::process::Command::new(system_paths::BIN_SH)
+            .args(["-c", "command -v git && git --version"])
+            .env_cleared()
+            .env("PATH", script_path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        assert_eq!(
+            said.lines().next().map(Path::new),
+            Some(pinned.join("git").as_path())
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test_id(tm3k8rv)]
+    #[test]
+    fn the_script_path_takes_spira_env_by_its_store_name_too_and_is_the_system_s_without_one() {
+        let system = system_paths::SYSTEM_PATH_MIN;
+        let linked = script_path_from("a/bin:store/0a-spira-env/bin".as_ref());
+        assert_eq!(linked, format!("store/0a-spira-env/bin:{system}"));
+        assert_eq!(script_path_from("a/bin:b/spira-env".as_ref()), system);
+    }
 }
 
 /// A child's cleared environment.
@@ -1702,19 +1733,38 @@ pub fn pinned_tools_in(home: &Path) {
     }
 }
 
-/// The PATH of a script run as a round would run it: the system's folders. A Mac's own shell and
-/// tools are not the ones the scripts are written for, so there the folder of the pinned ones,
-/// which this process's PATH holds, comes first.
+/// The PATH of a script run as a round would run it: the pinned tools' folder, which this
+/// process's PATH holds, then the system's folders.
 pub fn script_path() -> String {
+    script_path_from(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn script_path_from(path: &std::ffi::OsStr) -> String {
     let system = system_paths::SYSTEM_PATH_MIN;
-    if cfg!(target_os = "linux") {
-        return system.to_string();
+    let mut dirs = std::env::split_paths(path);
+    let pinned = if cfg!(target_os = "linux") {
+        // An image with its tools in the system's folders has no spira-env to name.
+        dirs.find(|d| is_spira_env_bin(d))
+    } else {
+        // A Mac's own shell and tools are not the ones the scripts are written for.
+        Some(
+            dirs.find(|d| d.join("bash").is_file() && d != Path::new(system_paths::BIN))
+                .expect("a bash of the pinned toolchain on PATH"),
+        )
+    };
+    match pinned {
+        Some(dir) => format!("{}:{system}", dir.display()),
+        None => system.to_string(),
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let pinned = std::env::split_paths(&path)
-        .find(|d| d.join("bash").is_file() && d != Path::new(system_paths::BIN))
-        .expect("a bash of the pinned toolchain on PATH");
-    format!("{}:{system}", pinned.display())
+}
+
+/// An installation's or a round's `spira-env/bin`, or the store folder either links to.
+fn is_spira_env_bin(dir: &Path) -> bool {
+    dir.ends_with("bin")
+        && dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n.to_string_lossy().ends_with("spira-env"))
 }
 
 /// Whether the kernel lists a flock request queued behind the one held on the file at `lock`.
