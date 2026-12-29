@@ -313,9 +313,10 @@ downloaded package's: such a package reads nothing of a tree, though its `OUT_DI
 packages the paths their fingerprint, dep-info and build-script record name under the other tree are rewritten to
 the gate's own, so the first compile does not rebuild them for a missing `OUT_DIR` file. The
 repository's last pooled directory is cloned rather than moved, so gates running at once all start warm. A gate
-that built in its builder's directory copies it into the pool when the pool has nothing newer than an hour:
-bytes of its own for every file, since the builder can write into what is only linked, and in `builder-copied`
-the SHA-256 of each compiled file. A gate that links over one drops its line.
+that built in its builder's directory copies it into the pool: bytes of its own for every file, since the
+builder can write into what is only linked. It hashes each compiled file when the build ends; a copy that no
+longer matches, or was not there then, is left out, and the rest are listed in `builder-copied`. An adoption
+removes a listed file whose bytes changed, and a gate that links over one drops its line.
 
 A clone shares the build output instead of copying it. The libraries, metadata and programs, which cargo, rustc
 and the linker only ever replace with new files, are hard links. Whatever they write into (dep-info, split debug
