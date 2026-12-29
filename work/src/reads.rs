@@ -5,19 +5,22 @@ use spira_config::{recipe, round_reads};
 use std::path::Path;
 
 /// The tree paths this binary's release declares it reads; `work` ships with that release.
-pub const DECLARED: [&str; 14] = union();
+const TAGGED: usize = recipe::PATHS.len() + recipe::TAG_INPUTS.len();
+const ALL: usize = TAGGED + round_reads::TREE_READS.len();
+const UNION: ([&str; ALL], usize) = union();
+pub const DECLARED: &[&str] = UNION.0.split_at(UNION.1).0;
 
-const fn union<const N: usize>() -> [&'static str; N] {
-    let mut out = [""; N];
+/// The distinct paths of the three sources, and how many there are.
+const fn union() -> ([&'static str; ALL], usize) {
+    let mut out = [""; ALL];
     let (mut len, mut i) = (0, 0);
-    let tagged = recipe::PATHS.len() + recipe::TAG_INPUTS.len();
-    while i < tagged + round_reads::TREE_READS.len() {
+    while i < ALL {
         let path = if i < recipe::PATHS.len() {
             recipe::PATHS[i]
-        } else if i < tagged {
+        } else if i < TAGGED {
             recipe::TAG_INPUTS[i - recipe::PATHS.len()]
         } else {
-            round_reads::TREE_READS[i - tagged]
+            round_reads::TREE_READS[i - TAGGED]
         };
         let (mut j, mut seen) = (0, false);
         while j < len {
@@ -30,11 +33,7 @@ const fn union<const N: usize>() -> [&'static str; N] {
         }
         i += 1;
     }
-    assert!(
-        len == N,
-        "DECLARED's length is not the number of distinct declared paths"
-    );
-    out
+    (out, len)
 }
 
 const fn same(a: &[u8], b: &[u8]) -> bool {
@@ -127,7 +126,7 @@ pub fn gate(root: &Path, land: &str, release: &str) -> Result<(), String> {
         .filter(|o| o.status.success());
     let paths = refusal(
         out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()),
-        &DECLARED,
+        DECLARED,
         release,
     );
     let keys = ::gate::fixture::drops_keys(root, land).and_then(|drops| match drops {

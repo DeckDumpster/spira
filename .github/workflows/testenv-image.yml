@@ -1,14 +1,14 @@
 # testenv-image.yml — publish the container image the suites run inside.
 #
-# WHY THIS EXISTS. The image is around 1.8 GB and building it downloads a Go
-# toolchain, compiles bd from source and installs a Rust toolchain. A machine that
+# WHY THIS EXISTS. The image is several GB and building it fetches the flake's tools and a
+# Rust toolchain. A machine that
 # keeps the image between runs pays that once. The gate runs on a machine created
 # for one run and destroyed afterwards, which has no layer cache at all, so
 # without a published image every gate pays the full build and it dominates the
 # wall clock.
 #
-# THE TAG IS THE HASH OF THE BUILD CLOSURE — the Containerfile, the bd pin, and
-# doctor.sh's declared program lists — so pulling a tag is exactly as safe as
+# THE TAG IS THE HASH OF THE BUILD CLOSURE — the Containerfile, flake.nix, flake.lock and
+# the Rust channel — so pulling a tag is exactly as safe as
 # building it: an image built from different inputs has a different name, and a
 # stale one is unreachable rather than merely unlikely. Nothing floating is ever
 # published, because a second name for the same image would destroy that property

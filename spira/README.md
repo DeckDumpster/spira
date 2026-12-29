@@ -175,8 +175,7 @@ The smoke installs a release on a clean machine and drives one bead through the 
 | File | What it does | What calls it |
 |---|---|---|
 | `testenv/Containerfile` | Multi-stage definition of the image suites run inside. Its build context is this directory. | `testenv container` |
-| `testenv/doctor-check.sh` | During the image build, checks that every runtime-tier program in `deps.toml` is on `PATH` or waived. | `testenv/Containerfile` |
-| `testenv/doctor-waivers` | Programs deliberately absent from the image, each with a reason. | `doctor-check.sh` |
+| `testenv/doctor-check.sh` | During the image build, checks that every program of the flake's environments is what `PATH` runs. | `testenv/Containerfile` |
 | `testenv/shots-capture.mjs` | Captures page screenshots at given viewport widths and heights, themes and scale with a headless browser. | `testenv` |
 | `test-fixtures/` | Copies of an external provision and teardown action, read by a `spira-lint` workflow rule. | `spira-lint` |
 
@@ -184,7 +183,7 @@ The smoke installs a release on a clean machine and drives one bead through the 
 
 | File | Format | Read by |
 |---|---|---|
-| `deps.toml` | One `[[dep]]` per external program: name, tier (`runtime`, `optional`, `operator`, `dev`, `release`), purpose, minimum version, version probe. | `doctor`, `spira-config`, `testenv`, `doctor-check.sh` |
+| `deps.toml` | One `[[dep]]` per external program: name, tier (`runtime`, `optional`, `operator`, `dev`, `release`), purpose, minimum version, version probe. | `doctor`, `spira-config` |
 | `doors.toml` | One `[[resource]]` per protected resource: the sanctioned tool (its "door") and how a command is recognised as touching the resource. | `statute-check hook`, `spira-lint` |
 | `boundary` | `owner | path | what it is` rows saying which repository owns each path. | `boundary.sh` |
 | `watchers` | `name|kind|target[|health]` rows naming the logs `watchd` follows. | `watchd`, `install` |

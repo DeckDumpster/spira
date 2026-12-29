@@ -203,17 +203,18 @@ fn the_step_run_under_the_path_the_gate_composes_finds_the_pinned_actionlint_and
     let home = TempDir::new("workflow-syntax-home");
     let env_bin = PathBuf::from(spira_config::spira_env_bin(home.path().to_str().unwrap()));
     std::fs::create_dir_all(&env_bin).unwrap();
-    std::os::unix::fs::symlink(on_path("actionlint").unwrap(), env_bin.join("actionlint")).unwrap();
+    let real = on_path("actionlint").unwrap();
+    testkit::write_exe(
+        env_bin.join("actionlint"),
+        &format!(
+            "#!/bin/sh\necho pinned-actionlint >&2\nexec '{}' \"$@\"\n",
+            real.display()
+        ),
+    );
     let release = TempDir::new("workflow-syntax-release");
     let path =
         spira_config::release_env::launcher_path(release.path().to_str(), home.path().to_str(), "")
             .unwrap();
-    assert!(
-        !path
-            .split(':')
-            .any(|d| Path::new(d).join("actionlint").exists() && Path::new(d) != env_bin),
-        "the system dirs must not supply actionlint: {path}"
-    );
     let t = tree_with(
         "broken.yml",
         &format!("{HEAD}    steps:\n      - run: echo\n    bogus: 1\n"),
@@ -221,4 +222,5 @@ fn the_step_run_under_the_path_the_gate_composes_finds_the_pinned_actionlint_and
     let (ok, out) = run_with(&t, std::ffi::OsStr::new(&path), None);
     assert!(!ok, "{out}");
     assert!(out.contains("broken.yml:"), "{out}");
+    assert!(out.contains("pinned-actionlint"), "{out}");
 }

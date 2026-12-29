@@ -2887,10 +2887,8 @@ impl Host for GitHost {
                     "archive",
                     "--format=tar",
                     commit,
-                    "spira/testenv/Containerfile",
-                    "spira/deps.toml",
-                    "rust-toolchain.toml",
                 ])
+                .args(spira_config::recipe::TAG_INPUTS)
                 .stdout(Stdio::piped())
                 .counted()
                 .spawn()

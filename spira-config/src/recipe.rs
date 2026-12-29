@@ -14,9 +14,10 @@ pub const PATHS: [&str; 6] = [
 ];
 
 /// The files whose change moves the testenv image tag a tree needs.
-pub const TAG_INPUTS: [&str; 5] = [
+pub const TAG_INPUTS: [&str; 6] = [
     "spira/testenv/Containerfile",
-    "spira/deps.toml",
+    "flake.nix",
+    "flake.lock",
     "rust-toolchain.toml",
     "testenv/src/container.rs",
     "spira-config/src/recipe.rs",
@@ -218,8 +219,8 @@ mod tests {
     #[test_id(tri2cac)]
     #[test]
     fn a_tag_input_is_detected_among_others() {
-        assert!(touches_tag_input(&["README.md", "spira/deps.toml"]));
-        assert!(!touches_tag_input(&["spira/queue.sh", "flake.lock"]));
+        assert!(touches_tag_input(&["README.md", "flake.lock"]));
+        assert!(!touches_tag_input(&["spira/queue.sh", "spira/deps.toml"]));
         assert!(!touches_tag_input::<&str>(&[]));
     }
 

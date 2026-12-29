@@ -80,7 +80,7 @@ fn ask<'a>(record: Option<&'a Path>) -> Ask<'a> {
 #[test_id(tlzvykh)]
 #[test]
 fn a_build_that_fails_at_a_doctor_check_line_is_the_trees_red_with_its_step() {
-    let f = Fake::new(&["spira/deps.toml"], Probe::Absent).builds_to(1, DOCTOR_RED);
+    let f = Fake::new(&["flake.lock"], Probe::Absent).builds_to(1, DOCTOR_RED);
     let v = run(&f, &ask(None));
     assert_eq!(v.rc, 1, "{v:?}");
     let said = v.lines.join("\n");
@@ -95,7 +95,7 @@ fn a_build_that_fails_at_a_doctor_check_line_is_the_trees_red_with_its_step() {
 #[test]
 fn an_image_the_host_holds_passes_and_starts_no_build() {
     let f = Fake::new(
-        &["spira/deps.toml"],
+        &["flake.lock"],
         Probe::Ready("localhost/spira-testenv:t".into()),
     );
     let v = run(&f, &ask(None));
@@ -130,7 +130,7 @@ fn a_branch_that_changes_no_tag_input_passes_and_asks_the_backend_nothing() {
 #[test]
 fn a_backend_that_cannot_be_reached_is_no_verdict_naming_it_never_a_red() {
     let f = Fake::new(
-        &["spira/deps.toml"],
+        &["flake.lock"],
         Probe::Unreachable("testenv: the docker container backend does not answer".into()),
     );
     let v = run(&f, &ask(None));
@@ -147,7 +147,7 @@ fn a_backend_that_cannot_be_reached_is_no_verdict_naming_it_never_a_red() {
 #[test_id(tf72k60)]
 #[test]
 fn under_a_gate_a_cold_build_is_started_apart_and_the_step_does_not_wait() {
-    let f = Fake::new(&["spira/deps.toml"], Probe::Absent);
+    let f = Fake::new(&["flake.lock"], Probe::Absent);
     let v = run(&f, &ask(Some(Path::new("rec.json"))));
     assert_eq!(v.rc, 0, "{v:?}");
     assert_eq!((f.detached.get(), f.builds.get()), (1, 0));
@@ -157,7 +157,7 @@ fn under_a_gate_a_cold_build_is_started_apart_and_the_step_does_not_wait() {
 #[test_id(tkfec5j)]
 #[test]
 fn under_work_checks_an_absent_image_is_deferred_to_the_round_and_starts_no_build() {
-    let f = Fake::new(&["spira/deps.toml"], Probe::Absent);
+    let f = Fake::new(&["flake.lock"], Probe::Absent);
     let v = run(
         &f,
         &Ask {
@@ -181,7 +181,7 @@ fn under_work_checks_an_absent_image_is_deferred_to_the_round_and_starts_no_buil
 #[test_id(th82quu)]
 #[test]
 fn without_work_checks_or_a_gate_record_the_build_is_waited_for_and_is_the_verdict() {
-    let f = Fake::new(&["spira/deps.toml"], Probe::Absent).builds_to(1, DOCTOR_RED);
+    let f = Fake::new(&["flake.lock"], Probe::Absent).builds_to(1, DOCTOR_RED);
     let v = run(&f, &ask(None));
     assert_eq!((f.builds.get(), f.detached.get()), (1, 0));
     assert_eq!(v.rc, 1, "{v:?}");
@@ -190,8 +190,8 @@ fn without_work_checks_or_a_gate_record_the_build_is_waited_for_and_is_the_verdi
 #[test_id(tkqdtso)]
 #[test]
 fn a_tag_that_cannot_be_hashed_is_the_trees_red_and_a_gate_reports_it_after_the_tests() {
-    let why = "testenv tag: cannot read deps.toml";
-    let f = Fake::new(&["spira/deps.toml"], Probe::Unhashable(why.into()));
+    let why = "testenv tag: cannot read flake.lock";
+    let f = Fake::new(&["flake.lock"], Probe::Unhashable(why.into()));
     let v = run(&f, &ask(None));
     assert_eq!(v.rc, 1, "{v:?}");
     assert!(v.lines.join("\n").contains(why));
