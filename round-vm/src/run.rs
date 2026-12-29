@@ -288,6 +288,10 @@ pub struct BatchJob {
     pub members: Vec<String>,
     /// Every member carries the `upgrade` label, so a lock-only refresh is deliberate.
     pub upgrade_members: Vec<String>,
+    /// The shared compile cache's URL as `ci_entry` reaches it; empty hands it none.
+    pub sccache_endpoint: String,
+    /// The same, as a container that `ci_entry` starts itself reaches it.
+    pub check_sccache_endpoint: String,
     /// The container backend the pass starts its containers on: the declared one on this host,
     /// always Podman in a round VM.
     pub container: Backend,
@@ -602,7 +606,7 @@ ctr_remove_cid() {
 /// the container's own `pids.max`, as observed, not as asked for.
 pub const FOREIGN_SCRIPT: &str = concat!(
     r#"set -euo pipefail
-host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-" ctr_backend="${27}" ctr_endpoint="${28:-}" ctr_fit_secs="${30}"
+host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-" ctr_backend="${27}" ctr_endpoint="${28:-}" ctr_fit_secs="${30}" sccache_endpoint="${36:-}" check_sccache_endpoint="${37:-}"
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export pids_limit
 "#,
@@ -698,14 +702,19 @@ phase entry
 t0=$(date +%s)
 rc=0
 : > "$res/ci.out"
+shared=()
+[ -z "$sccache_endpoint" ] || shared=(-e "SPIRA_SCCACHE_ENDPOINT=$sccache_endpoint")
 if [ "$image" != "$on_host" ]; then
 rec=$(mktemp "$HOME/"#,
     crate::entry_record!(),
     r#"-XXXXXX")
 printf 'SPIRA_CONTAINER_BACKEND=%q\nSPIRA_DOCKER_HOST=%q\n' "$ctr_backend" "$ctr_endpoint" > "$rec"
-timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$rec.cid" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
+timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$rec.cid" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "${shared[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 else
-    ( cd ~/round-work && timeout -k 5 "$9" bash -c ': > "$2/ci.started"; exec bash -c "$1"' round-vm "$entry" "$res" ) 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
+    ( cd ~/round-work || exit
+    [ -z "$sccache_endpoint" ] || export SPIRA_SCCACHE_ENDPOINT="$sccache_endpoint"
+    [ -z "$check_sccache_endpoint" ] || export ROUND_CHECK_SCCACHE_ENDPOINT="$check_sccache_endpoint"
+    timeout -k 5 "$9" bash -c ': > "$2/ci.started"; exec bash -c "$1"' round-vm "$entry" "$res" ) 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 fi
 spent=$(( $(date +%s) - t0 ))
 # The elapsed time tells the cap's cut from an entry killed early with the same status.
@@ -2330,7 +2339,26 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args.push(serde_json::Value::from(job.testenv_security.words()).to_string());
     args.push(job.resume_pass.clone().unwrap_or_default());
     args.push(job.upgrade_members.join(" "));
+    args.push(job.sccache_endpoint.clone());
+    args.push(job.check_sccache_endpoint.clone());
     args
+}
+
+/// [`BatchJob::sccache_endpoint`] and [`BatchJob::check_sccache_endpoint`], by where the entry
+/// runs: one address each, with no fallback from one to the other.
+fn sccache_endpoints(addr: &str, on_this_host: bool, outside_container: bool) -> (String, String) {
+    use spira_config::build::{container_endpoint, lan_endpoint};
+    let check = if on_this_host {
+        container_endpoint(addr)
+    } else {
+        lan_endpoint(addr)
+    };
+    let entry = if outside_container {
+        lan_endpoint(addr)
+    } else {
+        check.clone()
+    };
+    (entry.unwrap_or_default(), check.unwrap_or_default())
 }
 
 /// The backend a pass on `handle` starts its containers on: the declared one on this host, Podman in a VM.
@@ -5501,6 +5529,18 @@ fn on_vm_run(
     }
     let container = pass_container(env.host_plan, &vm.handle);
     progress.enter(&results_dir, "build", Some(format!("VM {}", vm.handle)));
+    // The harness round keeps its own cache settings.
+    let (sccache_endpoint, check_sccache_endpoint) = args
+        .ci_entry
+        .as_ref()
+        .map(|_| {
+            sccache_endpoints(
+                &cfg.sccache_addr,
+                vm.handle == crate::host::HOST_HANDLE,
+                args.ci_image.as_deref() == Some(ON_HOST),
+            )
+        })
+        .unwrap_or_default();
     let job = BatchJob {
         host_addr: host_addr.to_string(),
         mirror_port: cfg.mirror_port,
@@ -5545,6 +5585,8 @@ fn on_vm_run(
         round_batch: args.round_batch.clone().unwrap_or_default(),
         members: lint_members(env, args),
         upgrade_members: lint_upgrade_members(env, args),
+        sccache_endpoint,
+        check_sccache_endpoint,
         container,
         cancel: Default::default(),
     };
@@ -10186,6 +10228,8 @@ mod tests {
             round_batch: String::new(),
             members: Vec::new(),
             upgrade_members: Vec::new(),
+            sccache_endpoint: String::new(),
+            check_sccache_endpoint: String::new(),
             container: Backend::Podman,
             cancel: Default::default(),
         }
@@ -10766,6 +10810,8 @@ sleep() {{ :; }}
             ci_image: Some("registry.example/rust:1".into()),
             ci_workdir: Some("work".into()),
             deny_list: "disabled\ttest:t0aaaaa\tsp-1\t-\n".into(),
+            sccache_endpoint: "http://entry:1".into(),
+            check_sccache_endpoint: "http://check:2".into(),
             ..sample_job()
         };
         assert_reads_match(
@@ -10785,6 +10831,8 @@ sleep() {{ :; }}
                 ("ctr_backend", "podman".into()),
                 ("ctr_endpoint", String::new()),
                 ("ctr_fit_secs", job.ctr_fit_secs.to_string()),
+                ("sccache_endpoint", "http://entry:1".into()),
+                ("check_sccache_endpoint", "http://check:2".into()),
             ],
         );
     }
@@ -10923,7 +10971,7 @@ sleep() {{ :; }}
     #[test_id(t536igw)]
     #[test]
     fn the_foreign_script_runs_the_entry_inside_the_declared_image_unless_told_to_run_on_the_vm() {
-        assert!(FOREIGN_SCRIPT.contains("\"${ctr_argv[@]}\" run --cidfile \"$rec.cid\" --rm -v \"$HOME/round-work:$workdir:Z\" -w \"$workdir\" --pids-limit \"$pids_limit\" \"${cache[@]}\" \"${deny[@]}\" \"$image\" bash -c ': > .runtime/spira/batch-results/ci.started; printf \"round-vm: container pids.max %s\\n\" \"$(cat /sys/fs/cgroup/pids.max 2>&1)\"; exec bash -c \"$1\"' round-vm \"$entry\" 2>&1"));
+        assert!(FOREIGN_SCRIPT.contains("\"${ctr_argv[@]}\" run --cidfile \"$rec.cid\" --rm -v \"$HOME/round-work:$workdir:Z\" -w \"$workdir\" --pids-limit \"$pids_limit\" \"${cache[@]}\" \"${deny[@]}\" \"${shared[@]}\" \"$image\" bash -c ': > .runtime/spira/batch-results/ci.started; printf \"round-vm: container pids.max %s\\n\" \"$(cat /sys/fs/cgroup/pids.max 2>&1)\"; exec bash -c \"$1\"' round-vm \"$entry\" 2>&1"));
         let marker = format!(
             "bash -c ': > {}{CI_STARTED_FILE}; ",
             REMOTE_RESULTS.trim_start_matches("round-work/")
@@ -11543,6 +11591,8 @@ sleep() {{ :; }}
             round_batch: String::new(),
             members: Vec::new(),
             upgrade_members: Vec::new(),
+            sccache_endpoint: String::new(),
+            check_sccache_endpoint: String::new(),
             container: Backend::Podman,
             cancel: Default::default(),
         };
@@ -12338,6 +12388,7 @@ sleep() {{ :; }}
             cap_secs: 1234,
             testenv_limits: "testenv_suite_cap = 600\n".into(),
             pids_limit: 12345,
+            sccache_addr: String::new(),
             testenv_network: Network::Default,
             testenv_security: FixtureSecurity::Builtin,
             tailscale: true,
@@ -13137,7 +13188,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let path = format!("{}:{}", bin.path().display(), testkit::script_path());
         // The entry's `timeout -k` answers as a cut one does; a cap of 0 has already passed.
         let script = format!(
-            "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ if [ \"$1\" = -k ]; then shift 3; \"$@\"; return 124; fi; shift; \"$@\"; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint=unix:///d.sock\nset -- 1 2 3 4 5 6 7 8 0\nimage=img workdir=/work pids_limit=64 on_host=- entry=true cache=() deny=()\nctr_init\n{entry}",
+            "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ if [ \"$1\" = -k ]; then shift 3; \"$@\"; return 124; fi; shift; \"$@\"; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint=unix:///d.sock\nset -- 1 2 3 4 5 6 7 8 0\nimage=img workdir=/work pids_limit=64 on_host=- entry=true cache=() deny=() sccache_endpoint= check_sccache_endpoint=\nctr_init\n{entry}",
             &FOREIGN_SCRIPT[from..to],
         );
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
@@ -14984,6 +15035,43 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                     .all(|j| !j.contains(&template) && !j.contains("foreign-cache")),
             "{jobs:?}"
         );
+    }
+
+    #[test_id(tnoh70f)]
+    #[test]
+    fn a_ci_entry_is_sent_the_shared_cache_address_for_the_place_it_runs_in() {
+        const LAN: &str = "http://192.0.2.5:9431";
+        const NAMED: &str = "http://host.containers.internal:9431";
+        let sent = |addr: &str, on_this_host: bool, args: fn(&Fixture) -> RunArgs| {
+            let mut fx = fixture();
+            fx.cfg.sccache_addr = addr.into();
+            let ran = std::sync::Arc::new(FakeRemote::green());
+            if on_this_host {
+                let mut plan = host_plan(FakeRemote::green(), CALM);
+                plan.foreign_remote = Box::new(SharedRemote(ran.clone()));
+                plan.remote = Box::new(SharedRemote(ran.clone()));
+                go_with_host(&fx, &FakeRemote::green(), &plan, &args(&fx));
+            } else {
+                go(&fx, &ran, &args(&fx));
+            }
+            let jobs = ran.jobs.lock().unwrap();
+            let job = jobs.iter().find(|j| j.starts_with("bash -c ")).unwrap();
+            let mut last: Vec<_> = job.rsplit(' ').take(2).map(str::to_string).collect();
+            last.reverse();
+            last.join(" ")
+        };
+        let both = |a: &str, b: &str| format!("'{a}' '{b}'");
+        let outside = |fx: &Fixture| RunArgs {
+            ci_image: Some(ON_HOST.into()),
+            ..foreign_args(fx)
+        };
+        let addr = "192.0.2.5:9431";
+        assert_eq!(sent(addr, true, foreign_args), both(NAMED, NAMED));
+        assert_eq!(sent(addr, false, foreign_args), both(LAN, LAN));
+        assert_eq!(sent(addr, true, outside), both(LAN, NAMED));
+        assert_eq!(sent("", true, foreign_args), both("", ""));
+        assert_eq!(sent("", false, foreign_args), both("", ""));
+        assert_eq!(sent(addr, false, round_args), both("", ""), "harness round");
     }
 
     fn pinned(fx: &Fixture) -> RunArgs {

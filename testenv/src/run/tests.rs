@@ -281,6 +281,7 @@ mod admission_wait {
                 rounds_keep: num!("SPIRA_ROUNDS_KEEP").unwrap_or(100),
             },
             pids_limit: 32768,
+            sccache_addr: get("SPIRA_SCCACHE_DAV_ADDR").unwrap_or_default(),
             foreign_target_idle_hours: 48,
             warm_slots: num!("SPIRA_TESTENV_WARM_SLOTS").unwrap_or(3),
             setup_share: num!("SPIRA_TESTENV_SETUP_SHARE")
@@ -2638,6 +2639,34 @@ mod admission_wait {
             without.seen
         );
         assert_eq!(handed(&without), ["declared"], "{}", without.seen);
+    }
+
+    #[test_id(tipe6b4)]
+    #[test]
+    fn a_foreign_tier_is_told_of_the_shared_cache_only_when_one_is_configured() {
+        let told = |name: &str, addr: &str, tier_extra: &str| {
+            let more = [("SPIRA_SCCACHE_DAV_ADDR", addr)];
+            let run = foreign_run_env(name, tier_extra, None, &more);
+            run.calls[0]
+                .env
+                .iter()
+                .filter(|(k, _)| k == "SPIRA_SCCACHE_ENDPOINT")
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            told("testenv-tier-cache", "auto:9431", ""),
+            ["http://host.containers.internal:9431"]
+        );
+        assert!(told("testenv-tier-no-cache", "", "").is_empty());
+        assert_eq!(
+            told(
+                "testenv-tier-own-cache",
+                "auto:9431",
+                "env = { SPIRA_SCCACHE_ENDPOINT = \"own\" }\n"
+            ),
+            ["own"]
+        );
     }
 
     #[test_id(tl69ngi)]

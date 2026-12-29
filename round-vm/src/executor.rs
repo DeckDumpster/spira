@@ -840,6 +840,8 @@ mod tests {
             round_batch: "b7".into(),
             members: vec!["m1".into(), "m2".into()],
             upgrade_members: Vec::new(),
+            sccache_endpoint: "http://entry:1".into(),
+            check_sccache_endpoint: "http://check:2".into(),
             container: spira_config::container_backend::Backend::Podman,
             cancel: Default::default(),
         }
@@ -879,6 +881,8 @@ mod tests {
                 round_batch: "b7".into(),
                 members: vec!["m1".into(), "m2".into()],
                 upgrade_members: Vec::new(),
+                sccache_endpoint: "http://entry:1".into(),
+                check_sccache_endpoint: "http://check:2".into(),
                 resume_pass: None,
                 contract: build_contract(),
             }

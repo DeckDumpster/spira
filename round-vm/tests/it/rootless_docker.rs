@@ -1871,6 +1871,8 @@ mod fixture_network {
             round_batch: String::new(),
             members: Vec::new(),
             upgrade_members: Vec::new(),
+            sccache_endpoint: String::new(),
+            check_sccache_endpoint: String::new(),
             container: Backend::parse("docker", &daemon.endpoint).unwrap(),
             cancel: Default::default(),
         };

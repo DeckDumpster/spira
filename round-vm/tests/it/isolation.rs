@@ -223,6 +223,8 @@ fn host_job(p: &Pass, backend: &str, entry: &str, commit: String) -> BatchJob {
         round_batch: String::new(),
         members: vec![],
         upgrade_members: Vec::new(),
+        sccache_endpoint: String::new(),
+        check_sccache_endpoint: String::new(),
         container: Backend::parse(backend, "unix:///synthetic").unwrap(),
         cancel: Default::default(),
     }
