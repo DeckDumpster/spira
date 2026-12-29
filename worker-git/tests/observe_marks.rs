@@ -106,8 +106,6 @@ fn an_observe_answers_the_branch_tip_of_each_owing_member_and_none_for_a_deleted
         land: &|_, _, _| Err("no queue here".into()),
         rounds: &|_| Ok(vec![]),
         send_ask: &none,
-        raise_alarm: &none,
-        clear_alarm: &none,
     };
 
     let answered = worker::observe(&ports, &serde_json::to_string(&asked).unwrap())

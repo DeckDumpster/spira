@@ -98,43 +98,6 @@ fn a_registry_bead_the_lifecycle_reports_landed_is_cleared() {
     assert!(none.effects.is_empty(), "{:?}", names(&none));
 }
 
-#[test_id(th4y85e)]
-#[test]
-fn a_pause_alarm_that_failed_is_marked_undelivered_and_a_cleared_one_is_dropped() {
-    let stopped = Repo {
-        stopped: true,
-        ..pooled(&[])
-    };
-    let raised = observed(&Kept::default(), stopped);
-    let undelivered = reply(&raised, PAUSE_ALARM, failed("no"));
-    assert!(undelivered.effects.is_empty(), "{:?}", names(&undelivered));
-    assert!(
-        rc(&undelivered.carry)
-            .pause_alarm
-            .as_ref()
-            .unwrap()
-            .undelivered
-    );
-    let delivered = reply(&raised, PAUSE_ALARM, Outcome::Succeeded(String::new()));
-    let lifting = observed(&delivered.carry, pooled(&[]));
-    let other = Leg {
-        why: "other".into(),
-        ..leg_asked(&lifting, PAUSE_CLEAR)
-    };
-    let kept = answer(
-        &lifting.carry,
-        PAUSE_CLEAR,
-        &serde_json::to_string(&other).unwrap(),
-        Outcome::Succeeded(String::new()),
-    );
-    assert!(
-        rc(&kept.carry).pause_alarm.is_some(),
-        "a clear of another alarm"
-    );
-    let cleared = reply(&lifting, PAUSE_CLEAR, Outcome::Succeeded(String::new()));
-    assert!(cleared.carry.carry.repos.is_empty(), "{:?}", cleared.carry);
-}
-
 #[test_id(tunnlf2)]
 #[test]
 fn an_outcome_for_a_repo_with_no_round_changes_nothing() {

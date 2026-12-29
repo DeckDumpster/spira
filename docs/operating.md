@@ -411,7 +411,6 @@ What the common findings mean:
 
 | Finding | Raised by | Meaning | First thing to read |
 |---|---|---|---|
-| `alarm/watchdog` | `spira-watchdog` | The scheduler is down or its turns have stopped; restarts were tried. | `<run>/watchdog-incident.json`, `<run>/spira-runtime.log` |
 | `sentinel-stale` | heimdall | The task that calls dwarves has not fired within its bound. | `world scheduler-status --json` |
 | `gate-red-streak/<repo>` | heimdall | Several different beads failed the gate at one line: the landing ref is probably red. | The gate output of any of them |
 | `gate-noverdict-streak/<repo>` | heimdall | Several beads ended with no verdict for one reason: the gate itself is broken. | The gate's log |
@@ -618,7 +617,6 @@ No destination, an unreadable stamp and an age past the limit are all reported a
 |---|---|---|
 | `spira-runtime.log` | the scheduler | A task is not running, or the scheduler restarts. |
 | `world.halted`, `world.draining` | `world` | Nothing is being claimed; the text says when and why. |
-| `watchdog-incident.json` | `spira-watchdog` | The scheduler was restarted from outside. |
 | `dwarf-ledger.log` | `dwarf` | You need what each session did and how it ended. |
 | `<bead>.saga` | `dwarf` | One bead's sessions misbehave: what each did. `dwarf transcript --bead <id>` prints it. |
 | `<bead>.log` | `dwarf` | You need the tool's own raw output. |

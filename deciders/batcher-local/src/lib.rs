@@ -67,8 +67,6 @@ pub const SUPERSEDE_REDS: &str = "batcher.local.supersede_reds";
 pub const CLEAR_LANDED: &str = "batcher.local.clear_landed";
 pub const PAUSE: &str = "batcher.local.pause";
 pub const PAUSE_ASK: &str = "batcher.local.pause_ask";
-pub const PAUSE_ALARM: &str = "batcher.local.pause_alarm";
-pub const PAUSE_CLEAR: &str = "batcher.local.pause_clear";
 pub const KEEP_CERTIFY_OUTPUT: &str = "batcher.local.keep_certify_output";
 pub const STOP_SCOPES: &str = "batcher.local.stop_scopes";
 
@@ -113,8 +111,6 @@ pub const ACTS: &[(&str, u64)] = &[
     (CLEAR_LANDED, 30_000),
     (PAUSE, 5_000),
     (PAUSE_ASK, 15_000),
-    (PAUSE_ALARM, 15_000),
-    (PAUSE_CLEAR, 15_000),
     (KEEP_CERTIFY_OUTPUT, 5_000),
 ];
 pub const EMITS: &[EventKindTag] =
@@ -148,8 +144,6 @@ pub const EFFECTS: &[&str] = &[
     CLEAR_LANDED,
     PAUSE,
     PAUSE_ASK,
-    PAUSE_ALARM,
-    PAUSE_CLEAR,
     KEEP_CERTIFY_OUTPUT,
     STOP_SCOPES,
     IMAGE_BUILD,
@@ -862,15 +856,9 @@ pub struct RepoCarry {
     /// The base the red round was cut on, recorded when its pause is written: a landing past it lifts the pause.
     #[serde(default)]
     pub paused_on: Option<String>,
-    /// The round whose outcome last asked for a hold, until that hold is announced.
-    #[serde(default)]
-    pub pause_cause: Option<PauseCause>,
     /// Attributions that ended with no outcome, kept across the round being forgotten and adopted again.
     #[serde(default)]
     pub no_outcome: Vec<NoOutcome>,
-    /// The hold announced on `alarm/round-pause:<repo>` and not yet cleared.
-    #[serde(default)]
-    pub pause_alarm: Option<PauseAlarm>,
     /// Why this repo's last pass cut nothing while members waited, named
     /// (law-a-failure-carries-its-own-explanation); logged once each time it changes.
     #[serde(default)]
@@ -936,9 +924,6 @@ pub struct RepoCarry {
     /// The identity a cut was last refused for, until a round is cut or the repo lands.
     #[serde(default)]
     pub unjudged_refused: Option<String>,
-    /// The refusal announced on `alarm/round-unjudged:<repo>` and not yet cleared.
-    #[serde(default)]
-    pub unjudged_alarm: Option<UnjudgedAlarm>,
     /// The override the cut now being made uses, spent once its round is open.
     #[serde(default)]
     pub recut: Option<pace::Recut>,
@@ -1045,15 +1030,6 @@ impl Unjudged {
     }
 }
 
-/// One announced refusal.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnjudgedAlarm {
-    /// The identity and its latest round: a change of either is announced again.
-    pub stamp: String,
-    pub key: String,
-    pub undelivered: bool,
-}
-
 /// The identity of a round built on `base` with the members `round_key` names.
 pub fn identity(base: &str, round_key: &str) -> String {
     digest(&format!("{base} {round_key}"))
@@ -1061,11 +1037,6 @@ pub fn identity(base: &str, round_key: &str) -> String {
 
 pub fn recut_said(r: &pace::Recut) -> String {
     format!("recut by {}: {}", r.by, r.reason)
-}
-
-/// The `alarm/<reference>` of `repo`'s refusal to cut an unjudged round again.
-pub fn unjudged_reference(repo: &str) -> String {
-    format!("round-unjudged:{repo}")
 }
 
 /// An attribution that ended with no outcome, by its inputs: another is admitted only by a changed input.
@@ -1084,25 +1055,6 @@ pub struct NoOutcome {
     /// The refusal to attribute again has been logged.
     #[serde(default)]
     pub said: bool,
-}
-
-/// A round and the text its hold was asked to carry: only a hold carrying it is the round's.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PauseCause {
-    pub round: String,
-    pub why: String,
-}
-
-/// One announced hold.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PauseAlarm {
-    /// A scoped stop, which is one hold whatever the pause file beside it says.
-    pub stopped: bool,
-    pub since: u64,
-    pub round: Option<String>,
-    /// The key of the last raise, which names the one whose failure is owed a retry.
-    pub key: String,
-    pub undelivered: bool,
 }
 
 /// One testenv image refused members need.
@@ -1938,44 +1890,6 @@ pub fn pause_reason(text: &str) -> &str {
     }
 }
 
-/// The `alarm/<reference>` of `repo`'s round hold.
-pub fn pause_reference(repo: &str) -> String {
-    format!("round-pause:{repo}")
-}
-
-pub fn pause_title(
-    policy: &Policy,
-    name: &str,
-    repo: &Repo,
-    stopped: bool,
-    round: Option<&str>,
-    lifts: u32,
-) -> String {
-    let reason = if stopped {
-        repo.stop_why.as_deref().unwrap_or("no reason recorded")
-    } else {
-        pause_reason(repo.paused.as_deref().unwrap_or_default())
-    };
-    let evidence = repo
-        .pause_evidence
-        .as_deref()
-        .map(|e| format!(" — {e}"))
-        .unwrap_or_default();
-    let round = round.map_or_else(|| "no round recorded".to_string(), |r| format!("round {r}"));
-    let own_lift = !stopped && lifts < pace::PAUSE_LIFTS_MAX;
-    let ends = if own_lift {
-        format!("lifts itself once at +{}s", policy.pause_lift_s)
-    } else {
-        "lifts only by hand".to_string()
-    };
-    let command = if stopped {
-        format!("queue round start {name} --by <owner> --reason <why>")
-    } else {
-        format!("batcher pause-lift --repo {name} --by concierge --reason \"<why>\"")
-    };
-    pace::one_line(&format!("ROUND PAUSE {name}: {reason}{evidence}, {round}, {} certified waiting — {ends}; lift: {command}", repo.pool.len()))
-}
-
 /// Why a held repo cuts nothing, with how the hold lifts.
 pub fn hold_why(h: &pace::Hold, repo: &str, r: &Repo) -> String {
     match h {
@@ -2310,12 +2224,8 @@ impl Machine<'_> {
     }
 
     /// The hold an advance of `round` asks for.
-    pub fn push_effects(&mut self, fx: &pace::Effects, detail: &str, round: &str) {
+    pub fn push_effects(&mut self, fx: &pace::Effects, detail: &str) {
         if fx.pause || fx.stop {
-            self.rc.pause_cause = (!round.is_empty()).then(|| PauseCause {
-                round: round.to_string(),
-                why: detail.to_string(),
-            });
             let leg = Leg {
                 why: detail.to_string(),
                 key: format!("{}:rounds", self.repo),
@@ -2354,7 +2264,7 @@ impl Machine<'_> {
             };
             self.rc.paused_on = Some(on.clone()).filter(|b| !b.is_empty());
         }
-        self.push_effects(&fx, detail, &batch);
+        self.push_effects(&fx, detail);
         self.go(Trigger::Advanced);
         self.forget_round();
     }
@@ -2459,70 +2369,6 @@ impl Machine<'_> {
         self.rc.unjudged_refused = None;
     }
 
-    /// Raises the standing refusal once per identity and round, and clears it once a round is
-    /// cut, the repo lands or an override is given.
-    pub fn announce_unjudged(&mut self, repo: &Repo) {
-        let refused = self
-            .rc
-            .unjudged_refused
-            .as_deref()
-            .and_then(|id| self.rc.unjudged.iter().find(|u| u.identity() == id));
-        let given = refused.and_then(|u| u.allowed(&repo.recuts)).cloned();
-        let standing = self.rc.unjudged_alarm.clone();
-        let Some(u) = refused.filter(|_| given.is_none()) else {
-            let busy = repo
-                .in_flight
-                .as_ref()
-                .is_some_and(|f| f.iter().any(|e| e == PAUSE_CLEAR || e == PAUSE_ALARM));
-            if let Some(alarm) = standing.filter(|_| !busy) {
-                self.acts.push(
-                    Leg {
-                        key: format!("{}:unjudged-clear:{}", self.repo, self.now_ms),
-                        bead: unjudged_reference(self.repo),
-                        why: alarm.key,
-                        recut: given.as_ref().map(recut_said).unwrap_or_default(),
-                        ..Leg::on(self.repo)
-                    }
-                    .act(PAUSE_CLEAR),
-                );
-            }
-            return;
-        };
-        let stamp = format!("{}@{}", u.identity(), u.latest());
-        if standing
-            .as_ref()
-            .is_some_and(|a| a.stamp == stamp && !a.undelivered)
-        {
-            return;
-        }
-        let why = pace::one_line(&format!(
-            "ROUND UNJUDGED {}: identity {} (base {}, members {}) ended unjudged in {}: {} — it is not cut again; {}",
-            self.repo,
-            u.identity(),
-            u.base,
-            u.members,
-            u.rounds.join(", "),
-            u.why,
-            u.exit(self.repo)
-        ));
-        let key = format!("{}:unjudged-alarm:{}", self.repo, self.now_ms);
-        self.acts.push(
-            Leg {
-                key: key.clone(),
-                bead: unjudged_reference(self.repo),
-                why,
-                replaces: standing.is_some(),
-                ..Leg::on(self.repo)
-            }
-            .act(PAUSE_ALARM),
-        );
-        self.rc.unjudged_alarm = Some(UnjudgedAlarm {
-            stamp,
-            key,
-            undelivered: false,
-        });
-    }
-
     /// A round whose last member was ejected is closed in the store: it ends Quiet, with nothing to abandon or attribute.
     pub fn end_emptied_round(&mut self, why: &str) -> bool {
         if !self.rc.members.is_empty()
@@ -2555,15 +2401,12 @@ impl Machine<'_> {
             conflict_noted: rc.conflict_noted,
             held_keys: rc.held_keys,
             paused_on: rc.paused_on,
-            pause_cause: rc.pause_cause,
-            pause_alarm: rc.pause_alarm,
             no_outcome: rc.no_outcome,
             refused: rc.refused,
             images: rc.images,
             adopted: rc.adopted,
             unjudged: rc.unjudged,
             unjudged_refused: rc.unjudged_refused,
-            unjudged_alarm: rc.unjudged_alarm,
             owing: rc.owing,
             owing_turn: rc.owing_turn,
             ..RepoCarry::default()
@@ -3497,7 +3340,7 @@ impl Machine<'_> {
                 let (after, fx, batch) = self.advance_once(&next, &pace::Outcome::Infra, &open.id);
                 next = after;
                 infra_batch = batch;
-                self.push_effects(&fx, &why, &open.id);
+                self.push_effects(&fx, &why);
             }
         }
         self.rc.pace = Pace {
@@ -3842,82 +3685,6 @@ impl Machine<'_> {
     /// Raises the alarm of a hold of the batcher's own the first time it is observed, and clears
     /// it once observed gone; a person's `hold:` or stop is theirs and is never raised. `lifts` is the
     /// pause's self-lifts as of before this tick's cut. A pause this tick lifts holds nothing.
-    pub fn announce_hold(&mut self, policy: &Policy, repo: &Repo, lifts: u32) {
-        let lifting = self.acts.iter().any(|a| {
-            a.effect == PAUSE
-                && serde_json::from_str::<Leg>(&a.input).is_ok_and(|l| l.bead == "lift")
-        });
-        let paused = repo.paused.as_deref().filter(|p| !p.starts_with("hold:"));
-        let hold = match (repo.stopped && !repo.persons_stop, paused) {
-            (true, _) => Some((true, 0)),
-            (false, Some(_)) => Some((false, repo.paused_since.unwrap_or_default())),
-            (false, None) => None,
-        };
-        let standing = self.rc.pause_alarm.clone();
-        let Some((stopped, since)) = hold else {
-            // A clear that overtook an unanswered raise would leave its alarm standing.
-            let busy = repo
-                .in_flight
-                .as_ref()
-                .is_some_and(|f| f.iter().any(|e| e == PAUSE_CLEAR || e == PAUSE_ALARM));
-            if standing.is_some() && !repo.holds_unread && !busy {
-                let raised = standing.map(|a| a.key).unwrap_or_default();
-                let key = format!("{}:pause-clear:{}", self.repo, self.now_ms);
-                self.acts.push(
-                    Leg {
-                        key,
-                        bead: pause_reference(self.repo),
-                        why: raised,
-                        ..Leg::on(self.repo)
-                    }
-                    .act(PAUSE_CLEAR),
-                );
-            }
-            return;
-        };
-        let same = standing
-            .as_ref()
-            .is_some_and(|a| (a.stopped, a.since) == (stopped, since));
-        let owed = match &standing {
-            Some(a) if same => a.undelivered,
-            Some(_) => !repo.holds_unread,
-            None => true,
-        };
-        if !owed || (lifting && !stopped) {
-            return;
-        }
-        let carries = |c: &PauseCause| match stopped {
-            true => repo.stop_why.as_deref().is_some_and(|w| w.contains(&c.why)),
-            false => paused.is_some_and(|text| text.trim() == c.why.trim()),
-        };
-        let caused = self.rc.pause_cause.take_if(|c| carries(c)).map(|c| c.round);
-        let round = caused.or_else(|| {
-            standing
-                .as_ref()
-                .filter(|_| same)
-                .and_then(|a| a.round.clone())
-        });
-        let why = pause_title(policy, self.repo, repo, stopped, round.as_deref(), lifts);
-        let key = format!("{}:pause-alarm:{}", self.repo, self.now_ms);
-        self.acts.push(
-            Leg {
-                key: key.clone(),
-                bead: pause_reference(self.repo),
-                why,
-                replaces: standing.is_some(),
-                ..Leg::on(self.repo)
-            }
-            .act(PAUSE_ALARM),
-        );
-        self.rc.pause_alarm = Some(PauseAlarm {
-            stopped,
-            since,
-            round,
-            key,
-            undelivered: false,
-        });
-    }
-
     /// Lifts the image-absent refusals of the wants whose tag is present, then forgets every want
     /// no refusal names and whose members' tips have all moved: forgetting one over a moved base
     /// would build its tag again.
@@ -5005,12 +4772,9 @@ pub fn decide_repo(
     // Before the expiry, which cleans its own and leaves the want looking swept.
     m.sweep_image_trees(repo);
     m.expire_image_builds(policy, repo);
-    let lifts = m.rc.pace.pause_lifts;
     if !ended {
         m.cut(policy, repo, &live);
     }
-    m.announce_hold(policy, repo, lifts);
-    m.announce_unjudged(repo);
     if m.rc.live() {
         let at =
             m.rc.batch
@@ -5090,42 +4854,6 @@ pub fn on_outcome(
                 forget_notes(&mut rc.conflict_noted, &leg.why);
             } else {
                 rc.left_noted.clear();
-            }
-        }
-        return (next, vec![]);
-    }
-    if effect == PAUSE_ALARM || effect == PAUSE_CLEAR {
-        let Some(rc) = next.repos.get_mut(&leg.repo) else {
-            return (next, vec![]);
-        };
-        if !ok {
-            eprintln!(
-                "{NAME} {}: {effect} failed, tried again on the next tick: {body}",
-                leg.repo
-            );
-        }
-        if effect == PAUSE_ALARM && !ok {
-            if let Some(alarm) = rc.pause_alarm.as_mut().filter(|a| a.key == leg.key) {
-                alarm.undelivered = true;
-            }
-            if let Some(alarm) = rc.unjudged_alarm.as_mut().filter(|a| a.key == leg.key) {
-                alarm.undelivered = true;
-            }
-        } else if effect == PAUSE_CLEAR
-            && ok
-            && rc.unjudged_alarm.as_ref().is_some_and(|a| a.key == leg.why)
-        {
-            rc.unjudged_alarm = None;
-            if *rc == RepoCarry::default() {
-                next.repos.remove(&leg.repo);
-            }
-        } else if effect == PAUSE_CLEAR
-            && ok
-            && rc.pause_alarm.as_ref().is_some_and(|a| a.key == leg.why)
-        {
-            rc.pause_alarm = None;
-            if *rc == RepoCarry::default() {
-                next.repos.remove(&leg.repo);
             }
         }
         return (next, vec![]);

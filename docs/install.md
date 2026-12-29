@@ -410,7 +410,7 @@ makes a throwaway instance with no session hook or plugin.
 
 The units an instance gets are decided by `install`'s manifest from the configuration: the scheduler
 (`spira-runtime`), the broker, the control store's server (`lc-serve`), the read endpoint (`spira-loom`),
-the metrics stack, the subscriber for the operator's session, the watchdog timer and the backup timers are
+the metrics stack, the subscriber for the operator's session and the backup timers are
 always present; the database units exist when a data directory is configured. `units-install --diff` shows
 how installed unit files differ from what the release renders, and changes nothing. See the
 [install document](../install/README.md) and the [unit templates](../systemd/README.md).

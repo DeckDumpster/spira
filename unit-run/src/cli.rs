@@ -233,7 +233,7 @@ struct Watcher {
     marked_at: u64,
     ends: Ends,
     /// The installed timers whose next elapse is pushed on each run end.
-    timers: [String; 3],
+    timers: [String; 2],
     clock: fn() -> timers::Now,
     /// Whether the ends left retained for units already gone are still to be cleared.
     sweep_due: bool,
@@ -275,7 +275,7 @@ impl Watcher {
             store_unit: store_unit.into(),
             marked_at: spira_config::vtime::now_epoch(),
             ends,
-            timers: spira_config::unit::shipped_timers(instance),
+            timers: spira_config::unit::shipped_timers(),
             clock: timers::now,
             sweep_due: true,
         };
@@ -1070,11 +1070,6 @@ mod tests {
             vec![
                 timer("lc-backup.timer", "active", Some((next, 0))),
                 timer("lc-backup-drill.timer", "active", Some((0, u64::MAX))),
-                timer(
-                    "spira-watchdog-test-instance.timer",
-                    "inactive",
-                    Some((next, 0)),
-                ),
             ],
         );
         w.record_all(vec![ran("done", 5_000_000)]);
@@ -1094,7 +1089,7 @@ mod tests {
         let (mut w, sink) = timing(
             &store,
             vec![timer(
-                "spira-watchdog-test-instance.timer",
+                "lc-backup.timer",
                 "active",
                 Some((0, 620 * 1_000_000)),
             )],
@@ -1106,10 +1101,7 @@ mod tests {
         w.record_all(vec![ran("done", 5_000_000)]);
         assert_eq!(
             elapses(&sink),
-            [(
-                "spira-watchdog-test-instance.timer".to_string(),
-                (NOW_S + 120) as f64
-            )]
+            [("lc-backup.timer".to_string(), (NOW_S + 120) as f64)]
         );
     }
 

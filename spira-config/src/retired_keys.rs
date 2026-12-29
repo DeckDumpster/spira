@@ -392,4 +392,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "transitions_period", bead: "sp-95nmg3" },
     RetiredKey { key: "transitions_heartbeat_bound", bead: "sp-95nmg3" },
     RetiredKey { key: "land_stale", bead: "sp-95nmg3" },
+    RetiredKey { key: "runtime_incident_alarms_secs", bead: "sp-yywqws" },
+    RetiredKey { key: "watchdog_every_secs", bead: "sp-yywqws" },
+    RetiredKey { key: "watchdog_unit", bead: "sp-yywqws" },
+    RetiredKey { key: "watchdog_unit_log", bead: "sp-yywqws" },
 ];

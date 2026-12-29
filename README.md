@@ -126,7 +126,6 @@ has stated are kept as [statutes](docs/glossary.md) and shown to every session w
 flowchart TD
   units["Transient units"] --> broker["Message broker"]
   scheduler["Scheduler"] --> mail["Mail"]
-  watchdog["Watchdog"] -->|"restart"| scheduler
   scheduler -->|"starts"| units
   scheduler --> server["Store server"]
   loom["loom"] --> server
@@ -134,7 +133,6 @@ flowchart TD
   cockpit --> server
   concierge --> mail
   loom --> scheduler
-  watchdog --> broker
   mail --> server
   concierge --> server
   server --> broker
@@ -161,8 +159,9 @@ flowchart TD
 - **The operator's surfaces**: the [cockpit](docs/glossary.md) (a terminal layout), the
   [Concierge](docs/glossary.md) (the operator's own long-lived agent session), maildir mailboxes, and
   `loom`, a read-only web view.
-- **The watchdog**: a small program on a timer, outside the loop, that restarts the scheduler when it is
-  absent or wedged. A metrics and log stack runs beside all of this.
+- **Restarts**: the service manager restarts the scheduler, the stores and the broker without limit, and the
+  `spira-scheduler-not-turning` alert rule pages when the scheduler stops turning. A metrics and log stack
+  runs beside all of this.
 
 [Architecture](docs/architecture.md) describes each process, the two stores and what survives a restart.
 
@@ -271,7 +270,7 @@ fails when such a top-level directory is in no group document's member list, so 
 | [Configuration and releases](docs/components/configuration-and-releases.md) | `spira-config`, `install`, `release`, `skew`, `doctor`, `repo-contract` |
 | [Stores](docs/components/stores.md) | `state-store`, `state-store-sqlite`, `spira-store`, `store-view`, `store-persist`, `loom`, `edda` |
 | [Lifecycle](docs/components/lifecycle.md) | `lifecycle`, `spira-lc`, `lifecycle-guard`, `nonwork-pure` |
-| [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `watchdog`, `spira-ctrl`, `spira-world`, `decider`, `deciders`, `task-declaration`, `task-kernel`, `task-names`, `runtime-host`, `runtime-watchers`, `conditions`, `held-inputs`, `unit-model`, `pressure-topic`, `worker-host`, `worker-housekeeping`, `source-disk` |
+| [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `spira-ctrl`, `spira-world`, `decider`, `deciders`, `task-declaration`, `task-kernel`, `task-names`, `runtime-host`, `runtime-watchers`, `conditions`, `held-inputs`, `unit-model`, `pressure-topic`, `worker-host`, `worker-housekeeping`, `source-disk` |
 | [Runtime tasks](docs/components/runtime-tasks.md) | No member list: the catalogue of the tasks `spira-runtime` hosts |
 | [Dwarves and work](docs/components/dwarves-and-work.md) | `dwarf`, `work`, `spira-claim`, `sentinel`, `bead`, `habits`, `mender`, `pilgrimage`, `pilgrim-login`, `saga`, `saga-claude`, `saga-adapter`, `duty`, `bias-pure`, `examples` |
 | [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-worker`, `gate-diag`, `testenv`, `test-registry`, `test-plan`, `spira-lint`, `source-reads`, `workspace-members` |

@@ -713,12 +713,17 @@ impl<'a> Lib for RealLib<'a> {
             .ok_or_else(|| "the intake filed nothing".into())
     }
     fn close_incident(&self, reference: &str, evidence: &str) -> Result<(), String> {
-        let env = incident::intake::Env::load()?;
-        let reporter = spira_pub::report::Reporter::new("incident");
-        incident::alarm::clear_held(&env, &reporter, reference)?;
+        spira_store::lifecycle_row::close_on(
+            &self.beads.lc()?,
+            reference,
+            &format!("moot: {evidence}"),
+            "landing",
+            &[],
+        )
+        .map_err(|e| format!("close {reference}: {e}"))?;
         self.seam
             .out
-            .log(&format!("cleared {reference}: {evidence}"));
+            .log(&format!("closed {reference}: {evidence}"));
         Ok(())
     }
     fn start_death_diagnosis(

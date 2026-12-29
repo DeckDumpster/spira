@@ -90,10 +90,6 @@ fn tag_of(d: &Decision<Kept>, id: &str) -> String {
         .unwrap_or_default()
 }
 
-fn alarmed(d: &Decision<Kept>) -> bool {
-    names(d).contains(&PAUSE_ALARM.to_string())
-}
-
 fn depending(mut repo: Repo, id: &str, on: &str) -> Repo {
     repo.pool.iter_mut().find(|m| m.id == id).unwrap().deps = vec![on.into()];
     repo.blockers = vec![on.into()];
@@ -117,7 +113,6 @@ fn a_round_judged_environment_owes_no_solo_trial_and_its_members_are_cut_togethe
     let d = observed(&ended.carry, on("base0", &["a", "b", "c"]));
     assert_eq!(cut_of(&d), ["a", "b", "c"]);
     assert!(!names(&d).contains(&NOTE_LEFT_OUT.to_string()), "{:?}", names(&d));
-    assert!(!alarmed(&d), "{:?}", names(&d));
 }
 
 #[test_id(txostra)]
@@ -136,7 +131,6 @@ fn the_cut_after_an_unjudged_round_is_the_owing_one_alone_and_the_free_are_told_
     assert_eq!(cut_of(&d), ["a"]);
     assert!(noted(&d)["b"].contains("a alone"), "{:?}", noted(&d));
     assert_eq!(tag_of(&d, "c"), "solo-round");
-    assert!(!alarmed(&d), "{:?}", names(&d));
 }
 
 #[test_id(tf0jg6j)]
@@ -166,7 +160,6 @@ fn a_refused_solo_cut_blocks_nothing() {
     let free = observed(&free_turn(&["a"]), on("base0", &["a", "b", "c"]));
     let d = observed(&emptied(&free, "B2"), on("base0", &["a", "d"]));
     assert_eq!(cut_of(&d), ["d"]);
-    assert!(!alarmed(&d), "{:?}", names(&d));
 }
 
 #[test_id(tv5wc7w)]
@@ -195,12 +188,11 @@ fn a_free_member_stacked_on_an_owing_one_is_not_in_the_free_cut() {
 
 #[test_id(t8j65zz)]
 #[test]
-fn when_neither_side_can_be_cut_the_alarm_offers_the_recut() {
+fn when_neither_side_can_be_cut_the_refusal_offers_the_recut() {
     let pool = || depending(on("base0", &["a", "e"]), "e", "a");
     let d = observed(&owing(&["a"]), pool());
     assert_eq!(cut_of(&d), Vec::<String>::new());
-    assert!(alarmed(&d), "{:?}", names(&d));
-    let why = leg_asked(&d, PAUSE_ALARM).why;
+    let why = rc(&d.carry).skip_why.clone().unwrap_or_default();
     assert!(why.contains("batcher recut"), "{why}");
     let mut repo = pool();
     repo.recuts = vec![batcher_pure::pace::Recut {

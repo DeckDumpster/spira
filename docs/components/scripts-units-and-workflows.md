@@ -31,9 +31,9 @@ verdict", never as a failure of the work.
 
 **4. The scheduler starts the on-demand units.** `spira-runtime serve` runs as an enabled service and hosts
 the loop's tasks. Two of those tasks start oneshot units when their target has drifted: `cockpit.ensure`
-starts `cockpit-ensure.service` and `concierge.ensure` starts `concierge.service`. Only three timers exist
+starts `cockpit-ensure.service` and `concierge.ensure` starts `concierge.service`. Only two timers exist
 outside the scheduler: `lc-backup.timer` and `lc-backup-drill.timer` for the store backup and its restore
-drill, and `spira-watchdog.timer` for the watchdog that restarts the scheduler itself.
+drill.
 
 **5. A branch is judged by the tree's own gate.** The `gate` binary reads `gate.steps` from the merged tree
 and runs its steps as one `&&` chain. Several steps are shell fences from `spira/`. The same step list

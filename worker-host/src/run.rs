@@ -2,7 +2,6 @@
 //! in-runner refusals it made there.
 
 use deciders::{duties, incident_file, intake_filings};
-use runtime::ports::Clock;
 use runtime::units;
 
 use crate::acts;
@@ -131,15 +130,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (deciders::watch_backup_age::OBSERVE, |_env, _input| {
         crate::backup_age::observe()
-    }),
-    (deciders::incident_alarms::OBSERVE, |env, _input| {
-        crate::incident_alarms::observe(&env.run_dir, crate::ProgramClock.now_ms())
-    }),
-    (deciders::incident_alarms::ATTEMPT, |env, input| {
-        crate::incident_alarms::attempt(&env.run_dir, input)
-    }),
-    (deciders::incident_probe::OBSERVE, |_env, _input| {
-        crate::incident_probe::observe()
     }),
     (deciders::design_asks::OBSERVE, |env, input| {
         crate::design_pages::observe(&env.wiki, &env.mail, &env.run_dir, input)

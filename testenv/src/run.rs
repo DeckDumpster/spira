@@ -2161,9 +2161,6 @@ fn run_recorded(
         args.repeat_reason.as_deref().or(s.repeat_reason.as_deref()),
         args.repeat_reason.is_some(),
     );
-    if !matches!(decision, CacheDecision::RepeatRefused { .. }) {
-        end_repeat_refused(deps, &s, named);
-    }
     match decision {
         CacheDecision::Miss => {}
         CacheDecision::Green { when } => match cached_suite_lines(&results, &active) {
@@ -3968,27 +3965,6 @@ fn build(
     None
 }
 
-/// A run of `br` that is not refused ends the alarm its refusal raised, if the intake holds it.
-fn end_repeat_refused(deps: &Deps, s: &Settings, br: &str) {
-    let reference = format!("repeat-refused:{br}");
-    let held = fs::read_to_string(s.run.join("incident-alarms.tsv")).is_ok_and(|state| {
-        state
-            .lines()
-            .any(|l| l.split('\t').next() == Some(reference.as_str()))
-    });
-    if !held {
-        return;
-    }
-    if let Some(incident) = s.incident_cmd.clone().or_else(|| deps.which("incident.sh")) {
-        let cleared = helper(&incident, &["alarm", "--clear", &reference], &[], None);
-        if !matches!(cleared, Some((0, _))) {
-            deps.log(&format!(
-                "{reference} ended but was not cleared; the next run of {br} asks again"
-            ));
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn refuse_repeat(
     deps: &Deps,
@@ -4067,7 +4043,7 @@ fn refuse_repeat(
             ("SPIRA_INCIDENT_DELIVERS", "action".into()),
         ];
         let title = format!("repeat attempt: no change — {br}");
-        let _ = helper(&incident, &["alarm", &title, "-"], &env, Some(&body));
+        let _ = helper(&incident, &["file", &title, "-"], &env, Some(&body));
     }
 }
 

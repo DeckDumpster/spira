@@ -35,7 +35,6 @@ fn host(instance: &str) -> HostValues {
         repo_map: "".into(),
         lc_password_file: "h/lc.credential".into(),
         lc_store_path: String::new(),
-        watchdog_every_s: "60".into(),
         dolt_mem_limit_mib: "40000".into(),
         dolt_mem_max_mib: "50000".into(),
         unit_user: String::new(),
@@ -107,7 +106,6 @@ fn rendering_names_every_unit_for_its_instance_and_leaves_no_placeholder() {
     let names: Vec<&str> = out.iter().map(|(n, _, _)| n.as_str()).collect();
     for want in [
         "spira-runtime-beta.service",
-        "spira-watchdog-beta.timer",
         "spira-sub-concierge-beta.service",
         "cockpit-ensure.service",
         "concierge.service",
@@ -130,21 +128,12 @@ fn rendering_names_every_unit_for_its_instance_and_leaves_no_placeholder() {
     }
     let enabled = m.enable("beta");
     assert!(
-        enabled.iter().any(|u| u == "spira-watchdog-beta.timer"),
+        enabled.iter().any(|u| u == "spira-runtime-beta.service"),
         "{enabled:?}"
     );
     assert!(
-        !enabled.iter().any(|u| u == "spira-watchdog.timer"),
+        !enabled.iter().any(|u| u == "spira-runtime.service"),
         "{enabled:?}"
-    );
-    let timer = out
-        .iter()
-        .find(|(n, _, _)| n == "spira-watchdog-beta.timer")
-        .expect("a periodic timer is rendered");
-    assert!(
-        timer.2.contains("Unit=spira-watchdog-beta.service"),
-        "a timer fires its suffixed service:\n{}",
-        timer.2
     );
 }
 
@@ -684,7 +673,9 @@ fn limiter_problem(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-const NEVER_GIVE_UP: [&str; 6] = [
+const NEVER_GIVE_UP: [&str; 8] = [
+    "dolt-beads.service",
+    "spira-metrics-vm.service",
     "lc-serve.service",
     "spira-lc.service",
     "spira-runtime.service",
@@ -922,7 +913,7 @@ fn every_release_binary_a_non_optional_unit_runs_is_built_by_the_workspace() {
     );
     let mut referenced = 0;
     for (name, text) in unit_texts() {
-        if !always.units.iter().any(|u| u.name == name) || name == "spira-watchdog.service" {
+        if !always.units.iter().any(|u| u.name == name) {
             continue;
         }
         for l in text.lines().filter(|l| l.starts_with("ExecStart=")) {

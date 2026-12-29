@@ -53,8 +53,6 @@ pub struct Env {
     pub send_amendment: Said,
     /// The mail environment the Concierge's questions are sent under, loaded for each ask.
     pub concierge_mail: Make<mail::env::Env>,
-    pub raise_alarm: Said,
-    pub clear_alarm: Said,
     /// The registry of repositories, read again for each request.
     pub registry: Make<spira_config::repos::Registry>,
     /// One forge verb in a repository.
@@ -132,15 +130,13 @@ impl Env {
             refs: spira_pub::refs::RefBus::configured("ref-moves"),
             round_land: Box::new(io::round_land),
             rounds: Box::new(edge::fresh_rounds),
-            send_ask: ask_delivery(&lc, &run_dir),
+            send_ask: ask_delivery(&run_dir),
             send_amendment: amendment_delivery(),
             concierge_mail: Box::new(|| {
                 mail::env::Env::load()
                     .map(mail::env::Env::for_concierge)
                     .map_err(|e| format!("mail environment: {e}"))
             }),
-            raise_alarm: Box::new(edge::alarm),
-            clear_alarm: Box::new(edge::clear),
             registry: Box::new(crate::queue_step::registry),
             forge: Box::new(crate::queue_step::forge_call),
             batches_on_store,
@@ -166,8 +162,6 @@ impl Env {
             land: &*self.round_land,
             rounds: &*self.rounds,
             send_ask: &*self.send_ask,
-            raise_alarm: &*self.raise_alarm,
-            clear_alarm: &*self.clear_alarm,
         }
     }
 
@@ -199,11 +193,11 @@ impl Env {
 
 /// Files an ask through the alarms delivery, built for each ask over the mail environment as it
 /// is then, so one that could not be loaded is tried again with the next ask.
-fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
-    let (lc, run_dir) = (lc.clone(), run_dir.to_path_buf());
+fn ask_delivery(run_dir: &std::path::Path) -> Said {
+    let run_dir = run_dir.to_path_buf();
     Box::new(move |input| {
         let env = mail::env::Env::load().map_err(|e| format!("mail environment: {e}"))?;
-        let delivery = incident::alarms_pass::Delivery::of(env, lc.clone(), &run_dir)?;
+        let delivery = incident::alarms_pass::Delivery::of(env, &run_dir)?;
         incident::alarms_pass::send(&delivery, input)
     })
 }

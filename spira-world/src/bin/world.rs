@@ -5,7 +5,7 @@
 //! continues); `drain` refuses new dwarves and halts nothing. `start` and `resume` are `scheduler resume`, on the control socket
 //! `SPIRA_RUNTIME_SOCKET`; `status` reads `scheduler status`. The `world.halted` stamps are
 //! still written by the same action for every reader not yet converted. The keep list
-//! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt, the watchdog) is
+//! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt, heimdall) is
 //! never stopped. `resume` never lifts a stopped world; `start` does.
 //!
 //!   world.sh stop [--why "..."] [--work] [--observability] [--maintenance] [--all]

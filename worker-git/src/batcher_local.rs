@@ -49,10 +49,6 @@ pub struct Ports<'a> {
     pub rounds: &'a dyn Fn(&str) -> Result<Vec<io::OpenRound>, String>,
     /// Files an operator ask through the alarms delivery; the input is an [`bl::Ask`].
     pub send_ask: Said<'a>,
-    /// `incident alarm` from a serialised finding.
-    pub raise_alarm: Said<'a>,
-    /// Ends the alarm condition named.
-    pub clear_alarm: Said<'a>,
 }
 
 /// The seam's environment from the pinned config, as the `batcher` binary builds it.
@@ -1746,57 +1742,6 @@ pub fn keep_certify_output(p: &Ports, input: &str) -> Result<String, String> {
 /// Files the unattended-pause ask through the alarms delivery path, as the floor ask is filed.
 pub fn pause_ask(p: &Ports, input: &str) -> Result<String, String> {
     (p.send_ask)(input)
-}
-
-/// `incident alarm` on the hold's reference, as the sweep's escalations raise theirs.
-pub fn pause_alarm(p: &Ports, input: &str) -> Result<String, String> {
-    let db = spira_config::process::cfg("SPIRA_DB")?;
-    raise_pause(
-        &db,
-        leg(bl::PAUSE_ALARM, input)?,
-        p.clear_alarm,
-        p.raise_alarm,
-    )
-}
-
-fn raise_pause(
-    db: &str,
-    leg: Leg,
-    clear: impl FnOnce(&str) -> Result<String, String>,
-    alarm: impl FnOnce(&str) -> Result<String, String>,
-) -> Result<String, String> {
-    if leg.replaces {
-        clear(&leg.bead)?;
-    }
-    let finding = watchtower::incident::Finding {
-        actor: "batcher".into(),
-        ..watchtower::incident::Finding::new(db, &leg.repo, &leg.why, &leg.why)
-    }
-    .reference(leg.bead);
-    alarm(&serde_json::to_string(&finding).map_err(|e| e.to_string())?)
-}
-
-pub use watchtower::incident::{alarm_said as alarm, clear_said as clear};
-
-pub fn pause_clear(p: &Ports, input: &str) -> Result<String, String> {
-    clear_condition(p.run, leg(bl::PAUSE_CLEAR, input)?, p.clear_alarm)
-}
-
-fn clear_condition(
-    run: &Path,
-    leg: Leg,
-    clear: impl FnOnce(&str) -> Result<String, String>,
-) -> Result<String, String> {
-    let said = clear(&leg.bead)?;
-    if !leg.recut.is_empty() {
-        pace::Files::new(run, &leg.repo).record_recut_use(
-            "clear",
-            "",
-            &leg.recut,
-            spira_config::vtime::now_epoch(),
-        );
-    }
-    Ok(said)
 }
 
 /// The pace's hold: the pause file on a red, the scoped stop on repeated infra faults.
