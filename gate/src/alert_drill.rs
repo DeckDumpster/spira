@@ -66,7 +66,7 @@ extern "C" fn interrupt(_: libc::c_int) {
 pub struct Rule {
     pub uid: String,
     pub file: String,
-    /// The env var of the contact point's address: the rule's ping route, or the bus.
+    /// The env var of the address of the contact point the rule reaches.
     pub route: String,
     /// The words of the rule's queries, the metrics it reads among them; `None` when a query
     /// can read a series without naming its metric.
@@ -429,7 +429,7 @@ pub fn read_drill(content: &str) -> Result<Drill, String> {
 }
 
 /// Shortens each `group_wait` under a minute, which only batches a notification with its neighbours.
-/// A longer one is the route's point: an escalation must not post while the drill listens.
+/// A longer one is the route's point and is kept.
 fn hasten_waits(v: &mut Value) {
     match v {
         Value::Mapping(m) => {
@@ -1464,7 +1464,15 @@ pub fn routes_main(argv: &[String]) -> i32 {
 
 fn provision_into(from: &Path, routes: &Path, out: &Path, bounds: Bounds) -> Result<(), String> {
     let policies = alert_routes::assemble_dirs(from, routes)?;
+    let retired = alert_routes::retirements(
+        &yaml_texts(&out.join("alerting"), bounds)?,
+        &yaml_texts(&from.join("alerting"), bounds)?,
+    )?;
     for dir in ["alerting", "dashboards", "datasources"] {
+        match std::fs::remove_dir_all(out.join(dir)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
         std::fs::create_dir_all(out.join(dir)).map_err(|e| e.to_string())?;
         let Ok(entries) = std::fs::read_dir(from.join(dir)) else {
             continue;
@@ -1486,7 +1494,29 @@ fn provision_into(from: &Path, routes: &Path, out: &Path, bounds: Bounds) -> Res
             }
         }
     }
+    if let Some(text) = retired {
+        std::fs::write(out.join("alerting/retired.yaml"), text).map_err(|e| e.to_string())?;
+    }
     Ok(())
+}
+
+/// Each `.yaml` file of `dir` with its bounds filled in; none where `dir` does not exist.
+fn yaml_texts(dir: &Path, bounds: Bounds) -> Result<Vec<String>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut texts = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_some_and(|e| e == "yaml") {
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            texts.push(alert_routes::with_bounds(&text, bounds));
+        }
+    }
+    Ok(texts)
 }
 
 pub fn main(argv: &[String]) -> i32 {
@@ -1564,6 +1594,60 @@ mod tests {
             assert!(rule.contains(&format!("in {secs}s")), "{rule}");
             assert!(!rule.contains("${") && !rule.contains("[10m]"), "{rule}");
         }
+    }
+
+    #[test_id(tgrt4dl)]
+    #[test]
+    fn a_rule_or_contact_point_dropped_since_the_last_staging_is_listed_for_deletion() {
+        let tree = testkit::TempDir::new("alert-routes-retired");
+        let (from, routes, out) = (tree.join("from"), tree.join("routes"), tree.join("out"));
+        std::fs::create_dir_all(from.join("alerting")).unwrap();
+        let write = |name: &str, body: &str| {
+            std::fs::write(from.join("alerting").join(name), body).unwrap();
+        };
+        let start = || {
+            provision_into(&from, &routes, &out, Bounds::read(|_| Ok(1)).unwrap()).unwrap();
+            std::fs::read_to_string(out.join("alerting/retired.yaml"))
+                .ok()
+                .map(|t| serde_yaml::from_str::<Value>(&t).unwrap())
+        };
+        let gone = |doc: &Value, key: &str| {
+            list(doc, key)
+                .map(|e| text_of(e, "uid"))
+                .collect::<Vec<_>>()
+        };
+        write(alert_routes::POLICIES, "policies: [{ receiver: bus }]\n");
+        write(
+            "contacts.yaml",
+            "contactPoints: [{ name: a, receivers: [{ uid: stays }, { uid: leaves-contact }] }]\n",
+        );
+        write(
+            "rules.yaml",
+            "groups: [{ rules: [{ uid: kept }, { uid: leaves-rule }] }]\n",
+        );
+        assert_eq!(start(), None, "a first staging owes nothing");
+
+        write(
+            "contacts.yaml",
+            "contactPoints: [{ name: a, receivers: [{ uid: stays }] }]\n",
+        );
+        write("rules.yaml", "groups: [{ rules: [{ uid: kept }] }]\n");
+        for attempt in ["the start after the removal", "a later start"] {
+            let doc = start().unwrap_or_else(|| panic!("{attempt}: nothing to delete"));
+            assert_eq!(gone(&doc, "deleteRules"), ["leaves-rule"], "{attempt}");
+            assert_eq!(
+                gone(&doc, "deleteContactPoints"),
+                ["leaves-contact"],
+                "{attempt}"
+            );
+        }
+
+        write(
+            "rules.yaml",
+            "groups: [{ rules: [{ uid: kept }, { uid: leaves-rule }] }]\n",
+        );
+        let doc = start().expect("the contact point is still owed");
+        assert_eq!(gone(&doc, "deleteRules"), Vec::<String>::new());
     }
 
     #[test_id(tsq31se)]

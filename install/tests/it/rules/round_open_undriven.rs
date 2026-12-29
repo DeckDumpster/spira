@@ -78,7 +78,6 @@ fn round_open_undriven(d: &Drill) {
         ("spira_liveness", "true"),
         ("spira_page", "true"),
         ("spira_rule", MISSING),
-        ("spira_escalate_after", "1h"),
     ];
     for loaded in [0, EVERY / 2, bound - 1] {
         d.set().loaded(loaded).quiet(

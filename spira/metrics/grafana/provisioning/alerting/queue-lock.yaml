@@ -32,7 +32,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-queue-lock-held-long
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.verb }} has held the queue lock of {{ $labels.repo }} for {{ printf "%.0f" $values.A.Value }}s'
           runbook: sop-sp-hsxk8

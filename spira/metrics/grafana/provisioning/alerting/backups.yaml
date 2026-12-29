@@ -33,7 +33,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-backup-stale
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.store }} has no good off-box backup within SPIRA_LC_BACKUP_MAX_AGE'
           runbook: sop-alarm-backup-stale
@@ -62,7 +61,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-restore-drill-stale
-          spira_escalate_after: 1h
         annotations:
           summary: 'No restore drill of {{ $labels.store }} has passed within eight days, so its backups are unproven'
           runbook: sop-alarm-restore-drill-stale
@@ -92,7 +90,6 @@ groups:
           spira_liveness: "true"
           spira_page: "true"
           spira_rule: spira-backup-stale-no-series
-          spira_escalate_after: 1h
         annotations:
           summary: 'The backup or restore-drill times are missing, and lc-backup.service pushes both on every run'
           runbook: sop-alarm-backup-stale

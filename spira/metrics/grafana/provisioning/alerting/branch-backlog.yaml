@@ -32,7 +32,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-unsent-branch-old
-          spira_escalate_after: 1h
         annotations:
           summary: 'The oldest unsent branch, in {{ $labels.repo }}, is over 24 hours old (the same reading serves sop-sp-kogm-batched-lifecycle-gap and sop-orphaned-branches-blocking-sending)'
           runbook: sop-sp-kogm-sending-age
@@ -61,7 +60,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-closed-branch-stranded
-          spira_escalate_after: 1h
         annotations:
           summary: 'The oldest branch left behind by a closed item is over 24 hours old'
           runbook: sop-closed-branch-cleanup-missed
@@ -90,7 +88,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-batched-branch-stranded
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ printf "%.0f" $values.A.Value }} delivering branches have been in no open batch for 15 minutes'
           runbook: sop-batched-stranded-branch
@@ -119,7 +116,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-unadopted-refs
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ printf "%.0f" $values.A.Value }} branches with no item, already on the base, have stayed for an hour'
           runbook: sop-unadopted-ref-held-by-worktree
@@ -148,7 +144,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-orphan-work
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ printf "%.0f" $values.A.Value }} branches with no item have held unlanded work for 15 minutes'
           runbook: sop-round-branch-orphan-work
@@ -177,7 +172,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-duplicate-refs
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ printf "%.0f" $values.A.Value }} external refs are each held by two or more live items'
           runbook: sop-dedup-meter-toctou-race

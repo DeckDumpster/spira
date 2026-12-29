@@ -550,7 +550,7 @@ impl Store {
                 "--status",
                 "True",
                 "--owner",
-                "heimdall",
+                CONDITION_OWNER,
             ],
             &[0],
         )
@@ -572,7 +572,7 @@ impl Store {
                 "--message",
                 "readiness published again",
                 "--owner",
-                "heimdall",
+                CONDITION_OWNER,
             ],
             &[0],
         )?;
@@ -588,7 +588,7 @@ impl Store {
         };
         let what = "spira-lc condition list";
         let reply = views
-            .answer(&["condition", "list", "--owner", "heimdall"])
+            .answer(&["condition", "list", "--owner", CONDITION_OWNER])
             .map_err(|e| format!("{what}: {e}"))?
             .value;
         if reply.code != 0 {
@@ -723,6 +723,7 @@ pub struct ViewRow {
 
 /// The condition key a refused readiness publish raises.
 pub const READINESS_ALERT: &str = "claim-readiness-refused";
+const CONDITION_OWNER: &str = "claim";
 
 /// What a finished child said: its exit code (-1 when killed by a signal) and both streams.
 #[derive(Debug, Clone, Default)]

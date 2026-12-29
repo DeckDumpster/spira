@@ -21,7 +21,7 @@ are documented in groups under `docs/components/`.
 | Dwarves and work | `dwarf`, `work`, `bead`, claim order, the planner, the tending personas. | [dwarves-and-work](components/dwarves-and-work.md) |
 | Gates and tests | `gate`, `testenv`, `test-registry`, `test-plan`, `spira-lint`. | [gates-and-tests](components/gates-and-tests.md) |
 | Rounds and landing | `queue`, `batcher`, `landing-pass`, `sift`, `round-vm`, `hel`, `forge`. | [rounds-and-landing](components/rounds-and-landing.md) |
-| Detection and repair | Reconcilers, `heimdall`, `strand`, `watchtower`, `incident` and the other detectors. | [detection-and-repair](components/detection-and-repair.md) |
+| Detection and repair | Reconcilers, `strand`, `watchtower`, `incident` and the other detectors. | [detection-and-repair](components/detection-and-repair.md) |
 | Messaging and law | The bus, mail, statutes, runbooks. | [messaging-and-law](components/messaging-and-law.md) |
 | Cockpit | The terminal layout, the ops pane, the collector, review flows. | [cockpit](components/cockpit.md) |
 | Intake | Sources that file work without the operator. | [intake](components/intake.md) |
@@ -56,7 +56,6 @@ Generic mechanism. A colleague clones this and it carries none of the operator's
 | `spira/hooks/commit-msg` | refuses a commit message citing a bead id the store does not hold, by the same rule `work submit` and the gate apply; TRACKED beside pre-commit |
 | `spira-lint/src/rules/inventory.rs` | the fence that keeps one operator's infrastructure out of a repository meant to be cloned — repository names, hosts, paths, people, dates. It scans comments, which is where all of it was. |
 | `spira/inventory-deny` | the tokens that fence refuses beyond the structural ones. Ships EMPTY: a list of somebody else's names is itself the inventory |
-| `heimdall/` | the watchdog over the loop (Rust) — reads timestamps and counters, raises or clears an alert bead. Its only power is speech: it repairs nothing, restarts nothing and calls nothing |
 | `repo-contract/` | what a repository declares about the environment its check rows run in (Rust library and the `repo-contract check` binary) — the flake dev shell `work checks` enters, read by `nix print-dev-env` and cached by the flake's content |
 | `skew/` | is the activated release the latest published (Rust) — the hourly check that the installed release matches the most recent release tag; also the landing gate's fence against work landing in a copy nothing executes |
 | `doctor/` | preflight (Rust), read-only except one reserved probe event — every missing program, unreadable database, unmapped repository and unbuilt program, named in one pass |

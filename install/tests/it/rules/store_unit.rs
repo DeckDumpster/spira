@@ -83,7 +83,6 @@ fn store_unit(d: &Drill) {
     d.set().quiet(STOPPED, "no sample");
 
     let missing = [
-        ("spira_escalate_after", "1h"),
         ("spira_liveness", "true"),
         ("spira_page", "true"),
         ("spira_rule", MISSING),

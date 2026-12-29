@@ -77,21 +77,6 @@ tier = "T1"
 statement = "The census SQL call retries transient failures three times and surfaces the driver error when all of them fail."
 
 [[use_case]]
-id = "UC-ops-detection-remediation-18"
-tier = "T1"
-statement = "The Heimdall classifier: a sentinel task that is unarmed or has not fired within the threshold raises `sentinel-stale` unless the world is halted or draining; a live builder whose command tree has started nothing and written nothing past the threshold, whatever CPU it uses, raises `builder-still` naming its bead, command, running time and silence; a gate no-verdict streak fires at the configured count."
-
-[[use_case]]
-id = "UC-ops-detection-remediation-19"
-tier = "T2"
-statement = "Heimdall reconcile: an alert must be seen twice before it raises and clear twice before it clears; there is one condition per cause, and a return reopens it as one more flap; an operator-closed alert is never reopened; with the store down the firing alerts go to a fallback file, which goes when the store answers."
-
-[use_case.uncovered]
-reason = "the reconcile tasks' tests were deleted to be rewritten beside their logic in a crate with few dependencies"
-date = "2026-12-09"
-bead = "sp-eotbqy"
-
-[[use_case]]
 id = "UC-ops-detection-remediation-20"
 tier = "T1"
 statement = "The strand classifier: ready work with no live dwarf is `starved`; capacity-paused, pool-paused and fleet-saturated each replace `starved` with an info row; a deferred bead with a live blocker or an ask label is exempt, otherwise `deferred-unescalated`; an expired lease with a live holder pidfile is not a ghost; starved rows cite only their own partition's beads and state slots."
@@ -177,16 +162,6 @@ statement = "dwarf.sh's lapse-record write and the watchtower lapse reader agree
 reason = "its suites were deleted with watchtower's tests and are to be rewritten under the new test rules"
 date = "2026-12-08"
 bead = "sp-rtoatn"
-
-[[use_case]]
-id = "UC-ops-detection-remediation-39"
-tier = "T1"
-statement = "Every existing ALERTS fixture that exercises Heimdall's bead label shape uses the exact labels `heimdall.sh` writes after two sightings and a flap (`alert:<key>`, `flaps:<n>`), not a hand-typed approximation — the panel's reader and Heimdall's writer are checked against each other, not independently."
-
-[use_case.uncovered]
-reason = "gap G14: the panel's ALERTS fixtures hand-type the label set today rather than reusing Heimdall's real shape; closing it is sp-fhzib.4's scope, reopened separately and not yet landed"
-date = "2026-09-26"
-bead = "sp-fhzib.4"
 
 [[use_case]]
 id = "UC-ops-detection-remediation-40"

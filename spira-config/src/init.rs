@@ -33,35 +33,7 @@ pub const REQUIRED: &[(&str, &str)] = &[
 
 /// Asked of a fresh install only: an existing config may leave these empty, so the registry
 /// does not require them.
-const METRICS_STACK: [&str; 5] = [
-    "metrics_data",
-    "metrics_grafana_addr",
-    "metrics_alert_path_ping_url",
-    "metrics_concierge_reading_ping_url",
-    "metrics_escalation_url",
-];
-/// `Worker`: a stateless model workspace; the outside-monitor URLs are declared empty, not asked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Profile {
-    #[default]
-    Home,
-    Worker,
-}
-
-impl Profile {
-    pub fn parse(s: &str) -> Result<Profile, String> {
-        match s {
-            "home" => Ok(Profile::Home),
-            "worker" => Ok(Profile::Worker),
-            o => Err(format!("--profile {o:?}: must be home or worker")),
-        }
-    }
-
-    fn outside_monitor(self, key: &str) -> bool {
-        self == Profile::Worker && METRICS_STACK[2..].contains(&key)
-    }
-}
-
+const METRICS_STACK: [&str; 2] = ["metrics_data", "metrics_grafana_addr"];
 /// Strings, so an empty registry default would be written silently; asked by name.
 const BACKEND: (&str, &str) = (
     "container_backend",
@@ -176,16 +148,8 @@ pub fn missing(
     answers: &BTreeMap<String, String>,
     reg: &Registry<'_>,
 ) -> Result<Vec<String>, String> {
-    missing_as(Profile::Home, answers, reg)
-}
-
-pub fn missing_as(
-    profile: Profile,
-    answers: &BTreeMap<String, String>,
-    reg: &Registry<'_>,
-) -> Result<Vec<String>, String> {
     // Where the file goes decides only `repo_map`, which no answer depends on.
-    Ok(draft(profile, answers, Path::new(crate::FILE_NAME), reg)?.gone)
+    Ok(draft(answers, Path::new(crate::FILE_NAME), reg)?.gone)
 }
 
 /// The `[spira]` table `answers` make as far as they go, with what they still lack.
@@ -197,17 +161,11 @@ struct Draft {
 }
 
 fn draft(
-    profile: Profile,
     answers: &BTreeMap<String, String>,
     out: &Path,
     reg: &Registry<'_>,
 ) -> Result<Draft, String> {
     let mut a = answers.clone();
-    for k in METRICS_STACK.iter().filter(|k| profile.outside_monitor(k)) {
-        if answered(answers, k).is_none() {
-            a.insert(k.to_string(), String::new());
-        }
-    }
     if a.get("repo_map").is_none_or(|v| v.is_empty()) {
         let dir = out.parent().unwrap_or(Path::new("."));
         a.insert(
@@ -321,7 +279,7 @@ fn draft(
     gone.extend(
         METRICS_STACK
             .iter()
-            .filter(|k| !profile.outside_monitor(k) && answered(answers, k).is_none())
+            .filter(|k| answered(answers, k).is_none())
             .map(|k| k.to_string()),
     );
     if answered(answers, BACKEND.0).is_none() {
@@ -353,19 +311,8 @@ fn listenable(addr: &str) -> bool {
     })
 }
 
-/// What `metrics-stack.sh` will ping; it refuses the rest at unit start.
-fn pingable(url: &str) -> bool {
-    ["http://", "https://"]
-        .iter()
-        .any(|s| url.strip_prefix(s).is_some_and(|rest| !rest.is_empty()))
-}
-
 /// Refuses, at install, the metrics answers `metrics-stack.sh` would refuse at unit start.
 fn check_metrics_stack(a: &BTreeMap<String, String>) -> Result<(), String> {
-    check_stack(a, &METRICS_STACK[2..])
-}
-
-fn check_stack(a: &BTreeMap<String, String>, urls: &[&str]) -> Result<(), String> {
     let data = &a[METRICS_STACK[0]];
     if !Path::new(data).is_absolute() {
         return Err(format!(
@@ -379,14 +326,6 @@ fn check_stack(a: &BTreeMap<String, String>, urls: &[&str]) -> Result<(), String
             "answer {} = {addr:?}: must be ip:port with a numeric port, never a wildcard",
             METRICS_STACK[1]
         ));
-    }
-    for key in urls {
-        let url = &a[*key];
-        if !pingable(url) {
-            return Err(format!(
-                "answer {key} = {url:?}: must be an http or https URL"
-            ));
-        }
     }
     Ok(())
 }
@@ -420,21 +359,12 @@ pub fn render(
     out: &Path,
     reg: &Registry<'_>,
 ) -> Result<String, String> {
-    render_as(Profile::Home, answers, out, reg)
-}
-
-pub fn render_as(
-    profile: Profile,
-    answers: &BTreeMap<String, String>,
-    out: &Path,
-    reg: &Registry<'_>,
-) -> Result<String, String> {
     let Draft {
         a,
         mut doc,
         gone,
         unset,
-    } = draft(profile, answers, out, reg)?;
+    } = draft(answers, out, reg)?;
     if !gone.is_empty() {
         return Err(format!("missing required input(s): {}", gone.join(", ")));
     }
@@ -442,17 +372,7 @@ pub fn render_as(
         &a[BACKEND.0],
         a.get(DOCKER_HOST.0).map_or("", String::as_str),
     )?;
-    match profile {
-        Profile::Home => check_metrics_stack(&a)?,
-        Profile::Worker => {
-            let given: Vec<&str> = METRICS_STACK[2..]
-                .iter()
-                .copied()
-                .filter(|k| !a[*k].is_empty())
-                .collect();
-            check_stack(&a, &given)?;
-        }
-    }
+    check_metrics_stack(&a)?;
     let home = home_of(&a);
     let repo = home.parent().unwrap_or(Path::new("/")).to_path_buf();
 
@@ -559,16 +479,6 @@ fn describe(key: &str, reg: &Registry<'_>) -> Result<String, String> {
 /// `[repo.<name>]` table and the repo-map row mirroring it.
 pub fn ensure(
     out: &Path,
-    answers: BTreeMap<String, String>,
-    ask: Option<&mut Ask<'_>>,
-    reg: &Registry<'_>,
-) -> Result<Outcome, String> {
-    ensure_as(Profile::Home, out, answers, ask, reg)
-}
-
-pub fn ensure_as(
-    profile: Profile,
-    out: &Path,
     mut answers: BTreeMap<String, String>,
     ask: Option<&mut Ask<'_>>,
     reg: &Registry<'_>,
@@ -596,7 +506,7 @@ pub fn ensure_as(
         let mut asked = Vec::new();
         // Twice: answering `docker` makes its endpoint one more answer.
         for _ in 0..2 {
-            for k in missing_as(profile, &answers, reg)? {
+            for k in missing(&answers, reg)? {
                 if asked.contains(&k) {
                     continue;
                 }
@@ -619,7 +529,7 @@ pub fn ensure_as(
             }
         }
     }
-    let gone = missing_as(profile, &answers, reg)?;
+    let gone = missing(&answers, reg)?;
     if !gone.is_empty() {
         return Err(format!(
             "no config at {} and missing required input(s): {} — answer them (spira-config init --answers FILE, or --<key> VALUE)",
@@ -627,7 +537,7 @@ pub fn ensure_as(
             gone.join(", ")
         ));
     }
-    let text = render_as(profile, &answers, out, reg)?;
+    let text = render(&answers, out, reg)?;
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -677,7 +587,6 @@ fn record_answers(
 /// [`ensure`] for a CLI: answers from `answers_file` (if any) overlaid by `flags`, a prompt on
 /// the terminal when stdin is one, and `out` defaulting to [`default_out`].
 pub fn ensure_from_cli(
-    profile: Profile,
     out: Option<PathBuf>,
     answers_file: Option<&Path>,
     flags: &BTreeMap<String, String>,
@@ -721,7 +630,7 @@ pub fn ensure_from_cli(
     } else {
         None
     };
-    ensure_as(profile, &out, answers, ask, &reg)
+    ensure(&out, answers, ask, &reg)
 }
 
 /// `--<key> VALUE` pairs out of `args` (dashes in a key become underscores); every other
@@ -770,8 +679,6 @@ mod tests {
                 "# a box\ninstance = acc\nid_prefix = sp\nhome_repo = scratch\ndb = b/db\nrun = b/run\nreleases = \"b/rel\"\ncr_tz = UTC\ncr_open_hour = 6\nspira.dolt_data = b/dolt\noperated = 0\n",
                 "spira.metrics_flush_minutes = 60\nspira.gate_target_cap_mib = 81920\nspira.tailscale = true\ncontainer_backend = podman\n",
                 "metrics_data = /b/metrics\nmetrics_grafana_addr = 127.0.0.1:3000\n",
-                "metrics_alert_path_ping_url = https://monitor.example/a\nmetrics_concierge_reading_ping_url = http://monitor.example/b\n",
-                "metrics_escalation_url = https://monitor.example/c\n",
             ),
         )
         .unwrap()
@@ -1121,7 +1028,7 @@ mod tests {
     }
 
     /// The answers a fresh install needs on podman: docker adds `docker_host`.
-    const NEEDED: [&str; 17] = [
+    const NEEDED: [&str; 14] = [
         "instance",
         "id_prefix",
         "home_repo",
@@ -1135,9 +1042,6 @@ mod tests {
         "metrics_flush_minutes",
         "metrics_data",
         "metrics_grafana_addr",
-        "metrics_alert_path_ping_url",
-        "metrics_concierge_reading_ping_url",
-        "metrics_escalation_url",
         "container_backend",
     ];
 
@@ -1211,27 +1115,6 @@ mod tests {
         a.insert("metrics_grafana_addr".into(), "0.0.0.0:3000".into());
         let e = refusal(a);
         assert!(e.contains("metrics_grafana_addr"), "{e}");
-    }
-
-    #[test_id(ttavt7n)]
-    #[test]
-    fn an_outside_monitor_address_the_metrics_stack_would_refuse_is_refused_at_install() {
-        for key in [
-            "metrics_alert_path_ping_url",
-            "metrics_concierge_reading_ping_url",
-            "metrics_escalation_url",
-        ] {
-            for url in ["ftp://x", "monitor.example/a", "http://"] {
-                let mut a = full();
-                a.insert(key.into(), url.into());
-                let e = check_metrics_stack(&a).unwrap_err();
-                assert!(e.contains(key), "{key}={url}: {e}");
-            }
-        }
-        let mut a = full();
-        a.insert("metrics_escalation_url".into(), "ftp://x".into());
-        let e = refusal(a);
-        assert!(e.contains("metrics_escalation_url"), "{e}");
     }
 
     #[test_id(t8lsizc)]
@@ -1348,116 +1231,5 @@ mod tests {
                 "the guide does not list {k}"
             );
         }
-    }
-
-    const URL_KEYS: [&str; 3] = [
-        "metrics_alert_path_ping_url",
-        "metrics_concierge_reading_ping_url",
-        "metrics_escalation_url",
-    ];
-
-    fn worker_answers() -> BTreeMap<String, String> {
-        let mut a = full();
-        for k in URL_KEYS {
-            a.remove(k);
-        }
-        a
-    }
-
-    fn worker_refusal(a: BTreeMap<String, String>) -> String {
-        let d = testkit::TempDir::new("spira-config-init-worker-refused");
-        let out = d.path().join("spira.toml");
-        let e = ensure_as(Profile::Worker, &out, a, None, &reg()).unwrap_err();
-        assert!(!out.exists(), "a refusal writes nothing");
-        e
-    }
-
-    #[test_id(toqqh85)]
-    #[test]
-    fn a_worker_install_declares_the_outside_monitor_urls_empty_and_keeps_every_other_value() {
-        let d = testkit::TempDir::new("spira-config-init-worker");
-        let out = d.path().join("spira.toml");
-        let got = ensure_as(Profile::Worker, &out, worker_answers(), None, &reg()).unwrap();
-        assert_eq!(got, Outcome::Written(out.clone()));
-        let (doc, _) = crate::load_strict(&out).unwrap();
-        let home = crate::validate(&render(&full(), &out, &reg()).unwrap()).unwrap();
-        for k in URL_KEYS {
-            assert_eq!(
-                crate::get_path(&doc, &format!("spira.{k}")).as_deref(),
-                Some(""),
-                "{k}"
-            );
-        }
-        let strip = |d: &crate::SpiraToml| {
-            let mut m = crate::spira_value_map(d, true);
-            for k in URL_KEYS {
-                m.remove(&k.to_ascii_uppercase());
-            }
-            m
-        };
-        let (w, h) = (strip(&doc), strip(&home));
-        let differ: Vec<_> = w.iter().filter(|(k, v)| h.get(*k) != Some(v)).collect();
-        assert!(differ.is_empty() && w.len() == h.len(), "{differ:?}");
-    }
-
-    #[test_id(t8zzch8)]
-    #[test]
-    fn a_worker_install_on_docker_writes_both_keys_and_still_needs_the_daemon_named() {
-        let mut a = worker_answers();
-        a.insert("container_backend".into(), "docker".into());
-        let e = worker_refusal(a.clone());
-        assert!(e.contains("docker_host"), "{e}");
-        let host = "unix:///run/user/1000/docker.sock";
-        a.insert("docker_host".into(), host.into());
-        let d = testkit::TempDir::new("spira-config-init-worker-docker");
-        let out = d.path().join("spira.toml");
-        ensure_as(Profile::Worker, &out, a, None, &reg()).unwrap();
-        let (doc, _) = crate::load_strict(&out).unwrap();
-        let get = |k: &str| crate::get_path(&doc, &format!("spira.{k}"));
-        assert_eq!(get("container_backend").as_deref(), Some("docker"));
-        assert_eq!(get("docker_host").as_deref(), Some(host));
-    }
-
-    #[test_id(tfm8tz8)]
-    #[test]
-    fn a_worker_install_with_no_answers_names_every_answer_but_the_outside_monitor_urls() {
-        let d = testkit::TempDir::new("spira-config-init-worker-none");
-        let out = d.path().join("spira.toml");
-        let e = ensure_as(Profile::Worker, &out, BTreeMap::new(), None, &reg()).unwrap_err();
-        let want: Vec<&str> = NEEDED
-            .iter()
-            .copied()
-            .filter(|k| !URL_KEYS.contains(k))
-            .collect();
-        assert!(e.contains(&want.join(", ")), "{e}");
-        for k in URL_KEYS {
-            assert!(!e.contains(k), "{k}: {e}");
-        }
-    }
-
-    #[test_id(tbf279c)]
-    #[test]
-    fn a_worker_install_still_checks_an_outside_monitor_url_it_is_given() {
-        let mut a = worker_answers();
-        a.insert("metrics_escalation_url".into(), "ftp://x".into());
-        let e = worker_refusal(a);
-        assert!(e.contains("metrics_escalation_url"), "{e}");
-    }
-
-    #[test_id(tbaihx0)]
-    #[test]
-    fn a_profile_that_is_neither_home_nor_worker_is_refused_naming_both() {
-        assert_eq!(Profile::parse("home"), Ok(Profile::Home));
-        assert_eq!(Profile::parse("worker"), Ok(Profile::Worker));
-        let e = Profile::parse("stateless").unwrap_err();
-        assert!(e.contains("home") && e.contains("worker"), "{e}");
-    }
-
-    #[test_id(ti14zcf)]
-    #[test]
-    fn the_profile_flag_is_not_taken_as_an_answer_key_named_profile_by_the_init_command() {
-        let (flags, rest) = split_flags(&["--profile".into(), "worker".into()], &[]).unwrap();
-        assert_eq!(flags.get("profile").map(String::as_str), Some("worker"));
-        assert!(rest.is_empty());
     }
 }

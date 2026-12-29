@@ -66,13 +66,6 @@ alarm_target() {
     case "${addr##*:}" in ''|*[!0-9]*) printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR=%q has no numeric port\n' "$spec" >&2; return 2 ;; esac
     printf '%s\n' "$addr"
 }
-# The outside-monitor address a config key names, refused unless a contact point can post to it.
-ping_target() {
-    local url="${!1:-}"
-    case "$url" in http://?*|https://?*) printf '%s\n' "$url" ;;
-        *) printf 'metrics-stack: %s=%q is not an http or https URL — the outside monitor would hear nothing\n' "$1" "$url" >&2; return 2 ;;
-    esac
-}
 # The token Grafana's posts carry. Linked into place, so of two starting units one wins whole.
 alarm_credential() {
     local cred="$SPIRA_METRICS_DATA/grafana-alarm.credential" tmp
@@ -243,10 +236,6 @@ grafana)
     chmod 600 "$cred" || exit 2
     alarms_at="$(alarm_target)" || exit 2
     alarm_credential || exit 2
-    alert_path_at="$(ping_target SPIRA_METRICS_ALERT_PATH_PING_URL)" || exit 2
-    concierge_at="$(ping_target SPIRA_METRICS_CONCIERGE_READING_PING_URL)" || exit 2
-    escalation_at="$(ping_target SPIRA_METRICS_ESCALATION_URL)" || exit 2
-    rm -rf "$data/grafana-provisioning" || exit 2
     timeout 60 gate alert-routes --provisioning "$HERE/metrics/grafana/provisioning" --routes "$HERE/metrics/alert-routes" --out "$data/grafana-provisioning" || { printf 'metrics-stack: the notification routes do not assemble\n' >&2; exit 2; }
     # A silence that outlasts either retention swallows a resolution, and the alarm's topic stays firing.
     start_container grafana "HTTP Server Listen" "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
@@ -256,8 +245,6 @@ grafana)
         -e GF_DATABASE_WAL=true \
         -e GF_UNIFIED_ALERTING_RESOLVED_ALERT_RETENTION=720h -e GF_UNIFIED_ALERTING_NOTIFICATION_LOG_RETENTION=720h \
         -e "SPIRA_ALARM_URL=http://$alarms_at/grafana" \
-        -e "SPIRA_METRICS_ALERT_PATH_PING_URL=$alert_path_at" -e "SPIRA_METRICS_CONCIERGE_READING_PING_URL=$concierge_at" \
-        -e "SPIRA_METRICS_ESCALATION_URL=$escalation_at" \
         -v "$cred:/run/credential:ro" -v "$data/grafana-alarm.credential:/run/alarm-token:ro" -v "$data/grafana:/var/lib/grafana" \
         -v "$data/grafana-provisioning:/etc/grafana/provisioning:ro" \
         -v "$HERE/metrics/grafana/dashboards:/var/lib/grafana-dashboards:ro" \

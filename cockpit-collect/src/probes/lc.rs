@@ -408,7 +408,7 @@ mod tests {
             "another test in this binary installed the global store view first"
         );
         p.poll().unwrap();
-        let args = ["condition", "list", "--owner", "heimdall"];
+        let args = ["condition", "list", "--owner", "claim"];
         verb_read_on(&fallback, &args).unwrap();
         verb_read_on(&fallback, &args).unwrap();
         assert_eq!(

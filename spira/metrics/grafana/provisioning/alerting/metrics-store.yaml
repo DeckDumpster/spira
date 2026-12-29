@@ -32,7 +32,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-metrics-store-unreachable
-          spira_escalate_after: 1h
         annotations:
           summary: 'Grafana cannot query the metrics store, so no other rule can be evaluated'
           runbook: alarm-metrics-store-unreachable
