@@ -133,7 +133,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `bdq-read` | A new raw read of bead content outside the store's own code. | `spira-lint/bdq-read-allow` (a count of sites); line marker `BDQ_READ_CONSIDERED="<why>"` |
 | `bdq-resolve` | Rust source outside test modules that resolves `bdq` or runs `gh` through it. `spira-lint/` is exempt: its fixtures name what it refuses. | none |
 | `bin-tests-skipped` | A `[[bin]]` marked `test = false` whose source holds tests, which would then never run. | none |
-| `bin-without-tests` | A bin whose source holds no test and is not marked `test = false`, or a `test = false` `[lib]` that holds tests. | count list `spira-lint/bin-without-tests-allow` |
+| `bin-without-tests` | A bin whose source holds no test and is not marked `test = false`, or a `test = false` `[lib]` that holds tests. | — |
 | `chmod-exec-leak` | Test code that writes an executable fixture and sets its mode by hand instead of through `testkit::write_exe`. | `spira-lint/chmod-exec-leak-allow` |
 | `cockpit-no-bd` | Anything under `cockpit/` or `cockpit-collect/` invoking the bead tool; bead state comes through `spira-lc`. | none |
 | `cockpit-no-round-files` | Anything under `cockpit/` or `cockpit-collect/` reading a round's pass from a file instead of the batch row. | none |
