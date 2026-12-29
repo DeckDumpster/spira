@@ -21,8 +21,8 @@ pub use spira_config::config_delta::{
     complete, load, scratch_dir, staged_for_tree, Delta, DELTA_PATH,
 };
 use spira_config::config_delta::{
-    converge, get, is_spira_key, key_path, read_layers, releases_of, remove, set, stage_tree_delta,
-    REGISTRY_DIRS,
+    completion, converge, get, is_spira_key, key_path, read_layers, releases_of, remove, set,
+    stage_tree_delta, REGISTRY_DIRS,
 };
 
 type Table = Map<String, Value>;
@@ -206,6 +206,45 @@ pub fn staged_for_commit(
         .and_then(|()| stage_tree_delta(&files, &original, &tree));
     let _ = fs::remove_dir_all(&tree);
     staged
+}
+
+/// The REQUIRED keys this host leaves unset or empty for the release tree at `tree`: what
+/// `release verify` refuses whatever the tree holds, until the host's config is filled.
+pub fn unfilled_required(
+    spec: &str,
+    releases: Option<&Path>,
+    tree: &Path,
+) -> Result<Vec<String>, String> {
+    let (files, _, original) = read_layers(spec)?;
+    let active = releases_of(&original, releases)
+        .map(|r| r.join(crate::activate::CURRENT))
+        .filter(|a| a.exists());
+    let (mut delta, mut unfilled) = completion(&original, tree, active.as_deref(), load(tree)?)?;
+    if let Some(active) = &active {
+        converge(&files, &original, tree, active, &mut delta)?;
+    }
+    if !delta.is_empty() {
+        let (_, post, _) = apply(&original, &delta, &[], true)?;
+        unfilled.extend(empty_required(&post, tree)?);
+    }
+    Ok(unfilled)
+}
+
+/// [`unfilled_required`] for a commit not yet built.
+pub fn unfilled_required_for_commit(
+    git: &dyn crate::git::Git,
+    spec: &str,
+    releases: Option<&Path>,
+    repo: &Path,
+    commit: &str,
+) -> Result<Vec<String>, String> {
+    let sha = git.resolve(repo, commit)?;
+    let tree = scratch_dir()?;
+    let unfilled = git
+        .archive(repo, &sha, &tree)
+        .and_then(|()| unfilled_required(spec, releases, &tree));
+    let _ = fs::remove_dir_all(&tree);
+    unfilled
 }
 
 /// Whether `rel` carries a registry and `cfg` names the config to resolve it against: such a
@@ -429,8 +468,8 @@ fn prune_empty_parents(t: &mut Table, path: &str, keep: &Table) {
     }
 }
 
-fn refuse_empty_required(post: &[Table], rel: &Path) -> Result<(), String> {
-    let empty: Vec<String> = registry_keys(rel)?
+fn empty_required(post: &[Table], rel: &Path) -> Result<Vec<String>, String> {
+    Ok(registry_keys(rel)?
         .into_iter()
         .filter(|k| k.required)
         .filter_map(|k| {
@@ -443,7 +482,11 @@ fn refuse_empty_required(post: &[Table], rel: &Path) -> Result<(), String> {
                 .is_some_and(|v| v.trim().is_empty());
             blank.then(|| format!("{} (config key {path}): {}", k.name, k.doc))
         })
-        .collect();
+        .collect())
+}
+
+fn refuse_empty_required(post: &[Table], rel: &Path) -> Result<(), String> {
+    let empty = empty_required(post, rel)?;
     if empty.is_empty() {
         return Ok(());
     }

@@ -973,3 +973,5 @@ account_week_cost_pct
 account_five_cost_pct
 account_near_cap_pct
 account_avg_samples
+lease_url
+lease_key_file

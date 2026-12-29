@@ -145,8 +145,15 @@ impl Files {
         );
         Ok(Some(held))
     }
-    /// A person's leave to cut once more the identity round `batch` ended unjudged on.
-    pub fn allow_recut(&self, batch: &str, by: &str, reason: &str, now: u64) -> Result<(), String> {
+    /// A person's order to cut `members`, the round that ended as `batch`, once more.
+    pub fn allow_recut(
+        &self,
+        batch: &str,
+        members: &[(String, String)],
+        by: &str,
+        reason: &str,
+        now: u64,
+    ) -> Result<(), String> {
         let plain = |c: char| c.is_ascii_alphanumeric() || "._-:".contains(c);
         if batch.is_empty() || !batch.chars().all(plain) {
             return Err(format!("{batch:?} is not a round id"));
@@ -154,6 +161,7 @@ impl Files {
         let reason = one_line(reason);
         let record = Recut {
             batch: batch.to_string(),
+            members: members.to_vec(),
             by: by.to_string(),
             reason: reason.clone(),
             at: now,

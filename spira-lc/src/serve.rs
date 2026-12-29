@@ -1400,6 +1400,7 @@ fn serve_received(
     if crate::slow::first_of_verb(&called.verb) {
         log_rss(&format!("after-first-{}", called.verb));
     }
+    crate::lease::served::note_request(&called.argv);
     let logged = Instant::now();
     // Timed apart from the write: it takes the recorder's lock, which the worker also takes.
     let read_ended = called.read_ended();
@@ -1712,7 +1713,7 @@ fn askers_on() -> bool {
 /// Whether the request writes nothing: its statements may end at its deadline, and a re-send runs
 /// again rather than being answered from the ledger. Wider than `is_read`, which says what a client
 /// does with a lost or cut reply.
-fn only_reads(argv: &[String]) -> bool {
+pub(crate) fn only_reads(argv: &[String]) -> bool {
     spira_store::lc_call::is_read(argv)
         || argv
             .split_first()

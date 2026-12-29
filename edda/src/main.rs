@@ -114,6 +114,7 @@ impl World {
             .filter(|p| p.extension().is_some_and(|x| x == "saga"))
             .filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), p)))
             .collect();
+        out.extend(spira_config::history::sagas(&run).map_err(|e| format!("history: {e}"))?);
         out.sort();
         Ok(out)
     }

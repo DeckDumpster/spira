@@ -214,13 +214,23 @@ impl Events for RealEvents {
     ) -> Waited {
         let until = Instant::now() + max;
         let last = |other| if ready() { Waited::Ready } else { other };
-        let Ok(mut watch) = Inotify::init() else {
-            return last(Waited::TimedOut);
+        let mut watch = match Inotify::init() {
+            Ok(watch) => watch,
+            Err(e) => {
+                eprintln!("ensure: cannot watch: inotify: {}", file_watch::explain(&e));
+                return last(Waited::TimedOut);
+            }
         };
         let mask =
             WatchMask::CREATE | WatchMask::MODIFY | WatchMask::MOVED_TO | WatchMask::CLOSE_WRITE;
         for d in dirs {
-            let _ = watch.watches().add(d, mask);
+            match watch.watches().add(d, mask) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    let why = file_watch::explain(&e);
+                    eprintln!("ensure: cannot watch {}: {why}", d.display());
+                }
+                _ => {}
+            }
         }
         let mut exit: Option<OwnedFd> = None;
         let mut buf = [0u8; 4096];

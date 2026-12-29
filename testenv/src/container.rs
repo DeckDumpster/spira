@@ -2217,6 +2217,8 @@ impl Host for RealHost {
     fn sysctl(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
     }
+    // `f_bavail` is 32 bits on a Mac.
+    #[allow(clippy::useless_conversion)]
     fn free_disk(&self, p: &Path) -> String {
         use std::os::unix::ffi::OsStrExt;
         let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {

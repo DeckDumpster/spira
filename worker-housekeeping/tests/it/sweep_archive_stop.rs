@@ -262,6 +262,30 @@ fn the_pass_after_a_start_stores_a_long_idle_transcript_appended_to_while_stoppe
     }
 }
 
+#[test_id(tz8c3g9)]
+#[test]
+fn a_watch_that_lost_events_says_why_it_walks_every_root_and_a_first_pass_says_nothing() {
+    let rig = Rig::new(Root::Default);
+    let mut sweeper = Sweeper::default();
+    let mut pass = |lose: bool| {
+        if lose {
+            sweeper.lose_events();
+        }
+        let mut said = vec![];
+        sweeper
+            .observe_saying(&rig.paths, &mut |line| said.push(line.to_string()))
+            .unwrap();
+        said
+    };
+    assert_eq!(pass(false), Vec::<String>::new());
+    let said = pass(true);
+    assert!(
+        matches!(&said[..], [line] if line.contains("overflowed") && line.ends_with("walking every root")),
+        "{said:?}"
+    );
+    assert_eq!(pass(false), Vec::<String>::new());
+}
+
 #[test_id(tpw4vun)]
 #[test]
 fn the_pass_after_a_start_does_the_same_filesystem_work_over_10_transcripts_and_over_1000() {

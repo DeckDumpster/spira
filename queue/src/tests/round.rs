@@ -16412,8 +16412,54 @@ fn a_release_verify_that_only_got_no_answer_leaves_the_round_to_be_landed_again(
     let rc = t.run(&["round", "land", &batch]);
     assert_eq!(rc, 10, "{}", t.err());
     assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("b0"));
+    let waiting = kv_of(&t, "round");
+    assert!(
+        waiting["host_wait"].contains("no answer within 5s"),
+        "{waiting:?}"
+    );
+    assert!(waiting.contains_key("host_wait_since"), "{waiting:?}");
+    assert_eq!(t.run(&["round", "status"]), 0);
+    assert!(t.out().contains("host_wait="), "{}", t.out());
     t.scripts.release_rc.borrow_mut().clear();
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+}
+
+#[test_id(tkj4o6g)]
+#[test]
+fn no_other_round_lands_ahead_of_one_waiting_on_the_host() {
+    let t = concurrent_world();
+    two_green_stacked_rounds(&t);
+    let mut first = round_record(&t, "r-1");
+    first.push("host_wait", "spira.reaplog is empty");
+    save_round_record(&t, &first);
+    assert_eq!(t.run(&["round", "land", "r-2"]), crate::ops::LAND_STACKED);
+    assert!(
+        t.err()
+            .contains("round r-1 passed and is waiting on this host"),
+        "{}",
+        t.err()
+    );
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"));
+}
+
+#[test_id(tkj4o6h)]
+#[test]
+fn round_open_names_the_unfilled_settings_and_still_opens_the_round() {
+    let mut t = round_world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force(&t);
+    *t.scripts.unfilled.borrow_mut() = "SPIRA_REAPLOG (config key spira.reaplog): the log\n".into();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert!(
+        t.err().contains("spira.reaplog") && t.err().contains("set each in the config"),
+        "{}",
+        t.err()
+    );
 }
 
 #[test_id(tc7ew1v)]

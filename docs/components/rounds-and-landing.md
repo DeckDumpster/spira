@@ -84,6 +84,13 @@ the queued modes.
    pull request's CI; on green with the base unmoved it fast-forwards the base by a push and records the
    landing.
 
+   A land refused for a cause on the host, such as a REQUIRED setting left empty, keeps the round green.
+   The batcher asks again until it lands, no other round of the repository lands first, and the
+   `spira-round-land-waiting` rule pages with the cause. `queue round open` names unfilled settings
+   when the round is cut. Members of a round that passed and did not land are cut alone before anything
+   new joins them. `queue.forge` runs no release step before its base moves (CI judges, and a refused
+   push leaves the batch open to be retried), so it needs none of this.
+
 8. **Publish.** For `queue.local`, `queue publish` opens a pull request that carries the local landings to
    the forge. The verdict pass inside `queue step` settles it: green pushes the head to the forge branch and
    closes the pull request, red files one bead to fix forward. `queue publish-settle` deals with a publish
