@@ -1841,7 +1841,7 @@ mod fixture_network {
             only: String::new(),
             round_batch: String::new(),
             members: Vec::new(),
-            upgrade: false,
+            upgrade_members: Vec::new(),
             container: Backend::parse("docker", &daemon.endpoint).unwrap(),
             cancel: Default::default(),
         };

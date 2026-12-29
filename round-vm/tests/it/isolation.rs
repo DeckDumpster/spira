@@ -222,7 +222,7 @@ fn host_job(p: &Pass, backend: &str, entry: &str, commit: String) -> BatchJob {
         only: String::new(),
         round_batch: String::new(),
         members: vec![],
-        upgrade: false,
+        upgrade_members: Vec::new(),
         container: Backend::parse(backend, "unix:///synthetic").unwrap(),
         cancel: Default::default(),
     }
