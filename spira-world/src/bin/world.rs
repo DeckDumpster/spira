@@ -683,12 +683,19 @@ fn cmd_start(args: &[String]) -> i32 {
             eprintln!("  WARNING: checkpoint hold on {b} not lifted — `spira-lc unhold {b} wait` (it expires on its own)");
         }
     }
+    degraded.extend(start_services(&planes));
     if !degraded.is_empty() {
         eprintln!("spira: RUNNING (DEGRADED: {})", degraded.join("; "));
         return 1;
     }
     println!("spira: RUNNING");
     0
+}
+
+fn suspensions() -> spira_ctrl::CtrlData {
+    spira_config::process::cfg("SPIRA_CTRL")
+        .and_then(|p| spira_ctrl::read(std::path::Path::new(&p)).map_err(|e| e.to_string()))
+        .unwrap_or_else(|_| spira_ctrl::CtrlData::new())
 }
 
 /// Enables and starts every timer the installer enables, so none waits on the scheduler to notice
@@ -698,9 +705,7 @@ fn start_timers() -> Vec<String> {
         Ok(i) => i,
         Err(e) => return vec![format!("the timers were not started: {e}")],
     };
-    let ctrl = spira_config::process::cfg("SPIRA_CTRL")
-        .and_then(|p| spira_ctrl::read(std::path::Path::new(&p)).map_err(|e| e.to_string()))
-        .unwrap_or_else(|_| spira_ctrl::CtrlData::new());
+    let ctrl = suspensions();
     let mut failed = Vec::new();
     for timer in install::manifest::timers(&instance) {
         if spira_ctrl::unit_suspended(&ctrl, &timer, &instance) {
@@ -713,6 +718,64 @@ fn start_timers() -> Vec<String> {
             ));
         }
     }
+    failed
+}
+
+/// How long `start` waits for the services it asked for; a first start may still be pulling.
+const SERVICE_SETTLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Enables and starts every service the installer enables whose shipped unit declares one of
+/// `planes`; a suspended or kept one is left. Returns what is not active.
+fn start_services(planes: &BTreeSet<Plane>) -> Vec<String> {
+    let found = spira_world::instance().and_then(|i| {
+        let home = spira_config::resolve::locate_home_for_process()?;
+        Ok((i, home.join("../systemd")))
+    });
+    let (instance, templates) = match found {
+        Ok(found) => found,
+        Err(e) => return vec![format!("the services were not started: {e}")],
+    };
+    let sfx = sfx_or_die();
+    let ctrl = suspensions();
+    let mut failed = Vec::new();
+    let mut asked = Vec::new();
+    for (template, unit) in install::manifest::services(&instance) {
+        let path = templates.join(&template);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                failed.push(format!("{unit} was not started: {}: {e}", path.display()));
+                continue;
+            }
+        };
+        let in_plane = sysctl::plane_from_unit_text(&text).is_some_and(|p| planes.contains(&p));
+        if !in_plane || scheduler::is_kept(&unit, &sfx) {
+            continue;
+        }
+        if spira_ctrl::unit_suspended(&ctrl, &unit, &instance) {
+            println!("  left suspended {unit}");
+        } else if sysctl::run_ok(&["enable", "--now", "--no-block", &unit]) {
+            asked.push(unit);
+        } else {
+            failed.push(format!(
+                "{unit} was not started; check: systemctl --user status {unit}"
+            ));
+        }
+    }
+    if asked.is_empty() {
+        return failed;
+    }
+    let until = std::time::Instant::now() + SERVICE_SETTLE;
+    let down = sysctl::not_active(&asked, sysctl::service_state, || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::time::Instant::now() < until
+    });
+    for unit in &asked {
+        if !down.iter().any(|d| d.starts_with(&format!("{unit} "))) {
+            println!("  started {unit}");
+        }
+    }
+    failed.extend(down);
     failed
 }
 

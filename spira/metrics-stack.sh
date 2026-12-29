@@ -127,8 +127,10 @@ if [ "$verb" = stop ]; then
     [ -z "$outlived" ] || grace=0
     timeout -k 1 "$bound" "${CTR[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period
     rc=$?
-    [ "$rc" = 124 ] && [ -n "$signalled" ] || exit "$rc"
-    printf 'metrics-stack: the %s stop client did not return in %ss; %s was already signalled\n' "$CTR_BACKEND" "$bound" "$name" >&2
+    [ "$rc" != 0 ] && [ -n "$signalled" ] || exit "$rc"
+    # A signalled service that exited has its data written; the client can then find `--rm` got there first.
+    [ "$rc" = 124 ] || [ -z "$outlived" ] || exit "$rc"
+    printf 'metrics-stack: the %s stop client exited %s within %ss; %s was already signalled\n' "$CTR_BACKEND" "$rc" "$bound" "$name" >&2
     exit 0
 fi
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then

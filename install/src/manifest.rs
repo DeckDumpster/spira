@@ -308,6 +308,20 @@ pub fn timers(instance: &str) -> Vec<String> {
     units
 }
 
+/// Every service the installer enables, as `(template, installed name)`.
+pub fn services(instance: &str) -> Vec<(String, String)> {
+    let manifest = build(&Inputs::default());
+    let plain = manifest
+        .units
+        .iter()
+        .filter(|u| u.enable && u.name.ends_with(".service"))
+        .map(|u| (u.name.clone(), inst_name(&u.name, instance)));
+    let instanced = manifest
+        .instances()
+        .map(|(t, name)| (t.to_string(), subscriber_unit(name, instance)));
+    plain.chain(instanced).collect()
+}
+
 /// `inst_name` (units.sh): a `spira-*.service`/`.timer` template gets the instance suffix
 /// appended before its extension; everything else (shared units, and instanced templates,
 /// which are never installed directly) keeps its plain name.

@@ -93,8 +93,10 @@ its bead held until the lease expires and charges the attempt. If a unit would n
 not take the halt it prints `stop INCOMPLETE` and exits 1.
 
 **Start.** `start` removes the stamps, asks the scheduler to resume, which releases held effects in order,
-and lifts the checkpoint holds. It starts no unit. If the scheduler does not take the resume it reports the world as running degraded
-and exits 1. It refuses while cutover mode is on.
+and lifts the checkpoint holds. It enables and starts every timer the installer enables, and every service whose shipped
+unit declares a plane being started (the metrics stack is on observability), leaving a suspended or kept one alone. It waits
+up to a minute for those services. If the scheduler does not take the resume, or a timer or service is not active, it reports
+the world as running degraded, naming each, and exits 1. It refuses while cutover mode is on.
 
 **Drain.** A drain stops new claims and lets running work finish. `drain` writes the drain stamp, halts the
 scheduler, and polls every 10 seconds until no dwarf is live. At `--deadline` it slays what remains and
