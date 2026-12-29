@@ -3783,7 +3783,7 @@ fn a_machine_with_no_github_repository_is_asked_for_no_sign_in() {
     let f = github_fake(4, "gh auth login");
     f.publish_urls
         .borrow_mut()
-        .insert("app".into(), "/srv/git/app.git".into());
+        .insert("app".into(), "git/app.git".into());
     assert!(check_github(&f).is_empty());
     assert!(f.gh_asked.borrow().is_empty());
     assert_eq!(
