@@ -599,6 +599,7 @@ fn cmd_stop(args: &[String]) -> i32 {
 
 /// The store refuses claims in a repository this could not look up, so a failure only warns.
 fn look_up_restored() {
+    // FORK-EDGE: the lookup runs git, which lc-serve may not start.
     let run = spira_config::bounded::bounded("spira-lc")
         .args(["admin-restore", "check", "--apply"])
         .output();
