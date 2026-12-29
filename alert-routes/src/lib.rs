@@ -97,6 +97,72 @@ pub fn assemble(policies: &str, routes: &[(String, String)]) -> Result<String, S
     serde_yaml::to_string(&doc).map_err(|e| e.to_string())
 }
 
+/// The provisioning file that deletes what `staged`, the files Grafana was last given, hold and
+/// `next` no longer does: Grafana keeps a rule or contact point whose file entry is gone. A deletion
+/// already owed is carried, since the start that was to apply it may have failed.
+pub fn retirements(staged: &[String], next: &[String]) -> Result<Option<String>, String> {
+    let held = uids(staged, true)?;
+    let kept = uids(next, false)?;
+    let mut doc = serde_yaml::Mapping::new();
+    for (key, held, kept) in [
+        ("deleteRules", held.0, kept.0),
+        ("deleteContactPoints", held.1, kept.1),
+    ] {
+        let gone: Vec<Value> = held
+            .difference(&kept)
+            .map(|uid| {
+                let entry = [
+                    ("orgId", Value::from(1)),
+                    ("uid", Value::from(uid.as_str())),
+                ];
+                Value::Mapping(entry.into_iter().map(|(k, v)| (k.into(), v)).collect())
+            })
+            .collect();
+        if !gone.is_empty() {
+            doc.insert(key.into(), gone.into());
+        }
+    }
+    if doc.is_empty() {
+        return Ok(None);
+    }
+    doc.insert("apiVersion".into(), 1.into());
+    serde_yaml::to_string(&doc)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+type Uids = std::collections::BTreeSet<String>;
+
+/// The rule and contact point uids of `files`, with those already owed a deletion when `owed`.
+fn uids(files: &[String], owed: bool) -> Result<(Uids, Uids), String> {
+    fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+        v.get(key)
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+    }
+    let uid = |v: &Value| v.get("uid").and_then(Value::as_str).map(str::to_string);
+    let (mut rules, mut contacts) = (Uids::new(), Uids::new());
+    for text in files {
+        let doc: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+        rules.extend(
+            items(&doc, "groups")
+                .flat_map(|g| items(g, "rules"))
+                .filter_map(uid),
+        );
+        contacts.extend(
+            items(&doc, "contactPoints")
+                .flat_map(|c| items(c, "receivers"))
+                .filter_map(uid),
+        );
+        if owed {
+            rules.extend(items(&doc, "deleteRules").filter_map(uid));
+            contacts.extend(items(&doc, "deleteContactPoints").filter_map(uid));
+        }
+    }
+    Ok((rules, contacts))
+}
+
 fn matches_only(route: &Value, rule: &str) -> bool {
     route
         .get("object_matchers")

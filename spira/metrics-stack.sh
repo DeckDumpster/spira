@@ -246,7 +246,6 @@ grafana)
     alert_path_at="$(ping_target SPIRA_METRICS_ALERT_PATH_PING_URL)" || exit 2
     concierge_at="$(ping_target SPIRA_METRICS_CONCIERGE_READING_PING_URL)" || exit 2
     escalation_at="$(ping_target SPIRA_METRICS_ESCALATION_URL)" || exit 2
-    rm -rf "$data/grafana-provisioning" || exit 2
     timeout 60 gate alert-routes --provisioning "$HERE/metrics/grafana/provisioning" --routes "$HERE/metrics/alert-routes" --out "$data/grafana-provisioning" || { printf 'metrics-stack: the notification routes do not assemble\n' >&2; exit 2; }
     # A silence that outlasts either retention swallows a resolution, and the alarm's topic stays firing.
     start_container grafana "HTTP Server Listen" "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
