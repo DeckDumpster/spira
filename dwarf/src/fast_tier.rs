@@ -454,9 +454,13 @@ mod tests {
                 "reason": "compiler-message",
                 "message": {"level": "error", "message": message, "rendered": message, "children": []},
             });
+            let script = serde_json::json!({
+                "reason": "build-script-executed",
+                "out_dir": w.join("target/debug/build/c-00000000000000aa/out"),
+            });
             testkit::write_exe(
                 w.join("cargo"),
-                &format!("#!/bin/sh\ncat <<'EOF'\n{line}\nEOF\nexit 101\n"),
+                &format!("#!/bin/sh\ncat <<'EOF'\n{script}\n{line}\nEOF\nexit 101\n"),
             );
             red(
                 &G(0),
@@ -481,8 +485,17 @@ mod tests {
             )),
             "{lost:?}"
         );
-        let own = judged("unresolved import `nope`".into());
-        assert!(!certify_anyway(&own) && !own.harness, "{own:?}");
+        let never_generated = w.join("target/debug/build/c-00000000000000aa/out/gen.rs");
+        for message in [
+            "unresolved import `nope`".to_string(),
+            format!(
+                "couldn't read `{}`: No such file or directory",
+                never_generated.display()
+            ),
+        ] {
+            let own = judged(message);
+            assert!(!certify_anyway(&own) && !own.harness, "{own:?}");
+        }
         std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
         std::fs::write(&lib, "").unwrap();
         let there = judged(missing);

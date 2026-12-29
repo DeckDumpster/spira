@@ -2464,7 +2464,7 @@ pub(crate) mod verdict_run {
             ) -> Out {
                 if prog == "spira-lc" && args[0] == "show" {
                     return Out::ok(format!(
-                        r#"{{"bead":{{"bead_id":"{}","state":"SUBMITTED"}}}}"#,
+                        r#"{{"bead":{{"bead_id":"{}","state":"SUBMITTED","since":{T0}}}}}"#,
                         args[1]
                     ));
                 }
@@ -2513,7 +2513,9 @@ pub(crate) mod verdict_run {
         }
         assert_eq!(*exec.kept.lock().unwrap(), [true]);
         // The same pass trims it once the folder is released and the gate's reservation is gone.
-        std::fs::remove_file(base.join("spira/1.gate")).ok();
+        let gate = base.join("spira/1.gate");
+        assert_eq!(std::fs::read_to_string(&gate).unwrap(), "sp-a");
+        std::fs::remove_file(gate).unwrap();
         sweep();
         assert!(!orphan.exists(), "the sweep had nothing it could remove");
     }
