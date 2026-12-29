@@ -44,6 +44,12 @@ from anywhere else.
 Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
 `/nix/store` copy of `bwrap` or `podman` has no profile.
 
+**A kernel setting (Linux).** `fs.inotify.max_user_instances` limits how many file watches one user holds open, across
+every service and test run together. Ubuntu's default of 128 is too low: a full integration run holds up to 88 of its own, beside what the services hold. Set
+it in `/etc/sysctl.d/`, for example `fs.inotify.max_user_instances = 1024`. A program that carries on without its watch for this
+reason says so with `os error 24` and the setting's name, and `doctor` warns when a test run would not fit in what is
+left.
+
 **The container backend.** `SPIRA_CONTAINER_BACKEND` is `podman` or `docker`; `init` asks which. With `docker`,
 `SPIRA_DOCKER_HOST` names the daemon: a `unix://` URL with an absolute path, such as
 `unix:///run/user/1000/docker.sock`. `DOCKER_HOST`, `DOCKER_CONTEXT` and the Docker client's own configuration never

@@ -743,6 +743,10 @@ impl World for Real {
             .collect()
     }
 
+    fn inotify_instances_held(&self) -> usize {
+        inotify_instances_held()
+    }
+
     fn git_daemon_base_paths(&self, port: u16) -> Vec<String> {
         spira_config::proc_table::cmdlines()
             .into_iter()
@@ -1216,6 +1220,31 @@ fn classify_metrics_flag(program: &str, out: std::io::Result<std::process::Outpu
         _ => return MetricsFlag::NotTrue,
     };
     unreadable(cause, &out.stderr)
+}
+
+/// Every process's descriptors that can be read, which without privilege is this user's.
+fn inotify_instances_held() -> usize {
+    use spira_config::proc_table;
+    proc_table::all()
+        .into_iter()
+        .filter_map(|pid| proc_table::open_files(pid).ok())
+        .flatten()
+        .filter(|f| f.as_os_str() == "anon_inode:inotify")
+        .count()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod watch_count_tests {
+    use super::inotify_instances_held;
+
+    #[test_id(t7vun1l)]
+    #[test]
+    fn an_instance_this_process_opens_is_counted() {
+        let _held: Vec<_> = (0..3)
+            .map(|_| file_watch::Inotify::init().expect("inotify"))
+            .collect();
+        assert!(inotify_instances_held() >= 3);
+    }
 }
 
 #[cfg(test)]

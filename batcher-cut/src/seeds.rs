@@ -387,6 +387,17 @@ pub fn verdict_file(run: &Path, batch: &str) -> PathBuf {
     run.join("rounds").join(format!("{batch}.seeds"))
 }
 
+fn verdict_watch(dir: &Path) -> Result<file_watch::Inotify, String> {
+    let ino = file_watch::Inotify::init().map_err(|e| file_watch::explain(&e))?;
+    ino.watches()
+        .add(
+            dir,
+            file_watch::WatchMask::MOVED_TO | file_watch::WatchMask::CLOSE_WRITE,
+        )
+        .map_err(|e| file_watch::explain(&e))?;
+    Ok(ino)
+}
+
 /// The first line of the verdict file, once it no longer says the seeds are playing `head`: woken
 /// by the file's directory, not by a clock; `None` when `within` ends first.
 pub fn await_verdict(file: &Path, head: &str, within: std::time::Duration) -> Option<String> {
@@ -398,12 +409,8 @@ pub fn await_verdict(file: &Path, head: &str, within: std::time::Duration) -> Op
             .and_then(|t| t.lines().next().map(str::to_string))
     };
     let dir = file.parent().unwrap_or(file);
-    let mut ino = file_watch::Inotify::init().ok()?;
-    ino.watches()
-        .add(
-            dir,
-            file_watch::WatchMask::MOVED_TO | file_watch::WatchMask::CLOSE_WRITE,
-        )
+    let mut ino = verdict_watch(dir)
+        .map_err(|why| eprintln!("batcher: seeds-gate: cannot watch {}: {why}", dir.display()))
         .ok()?;
     let deadline = std::time::Instant::now() + within;
     let mut buf = [0u8; 4096];
