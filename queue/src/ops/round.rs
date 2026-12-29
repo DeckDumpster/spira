@@ -1202,7 +1202,11 @@ fn with_kept_evidence(
         .env
         .config("SPIRA_SENDBACK_KEEP_DAYS")
         .and_then(|d| d.trim().parse::<u32>().map_err(|e| e.to_string()))
-        .and_then(|days| spira_config::sendback::keep(&c.s.run, "eject", &outs, days, now))
+        .and_then(|days| {
+            spira_config::sendback::keep(&c.s.run, "eject", &outs, days, now, &|| {
+                spira_config::sendback::held_by_open_items(&spira_config::ejection::cli)
+            })
+        })
         .map(|id| {
             let file = spira_config::sendback::root(&c.s.run)
                 .join(&id)

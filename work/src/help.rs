@@ -207,7 +207,7 @@ pub static ENTRIES: &[Entry] = &[
         does: "Why it came back, if it did.",
         when: "Your bead was sent back and the brief's digest is not enough: the gate, a round or sift kept the whole output.",
         args: &["[<entry> <file>]   (no argument lists the entries and their files)"],
-        checks: &["the entry is one your own bead's `send-back-logs` facts name", "an entry is kept SPIRA_SENDBACK_KEEP_DAYS days"],
+        checks: &["the entry is one your own bead's `send-back-logs` facts name", "an entry is kept SPIRA_SENDBACK_KEEP_DAYS days, and longer while an item naming it is open"],
         refusals: &[],
     },
     lane("read", "Prints another bead.", "You need a bead your own names (a dependency, a parent).", &["<bead-id>"]),
