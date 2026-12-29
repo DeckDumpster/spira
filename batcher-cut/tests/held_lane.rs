@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use batcher_cut::io::{self, Land, Repo};
+use batcher_cut::seeds::Mistake;
 use testkit::held_lane::HeldLane;
 
 #[macro_use]
@@ -10,7 +11,7 @@ extern crate spira_test_id;
 
 #[test_id(tgnc8gp)]
 #[test]
-fn a_local_red_and_an_unverified_land_file_beads_and_hold_no_alarm() {
+fn a_local_red_an_unverified_land_and_a_sim_mistake_file_beads_and_hold_no_alarm() {
     let lane = HeldLane::serving("held-batcher");
     let dir = lane.store.dir();
     let bin = dir.join("stub-bin");
@@ -50,7 +51,24 @@ fn a_local_red_and_an_unverified_land_file_beads_and_hold_no_alarm() {
         "unattributed",
     )
     .unwrap();
+    let mistake = |seed, detail: &str| Mistake {
+        scenario: "world-a".into(),
+        seed,
+        promise: "nothing lands twice".into(),
+        detail: detail.into(),
+    };
+    let first = io::file_sim_mistake(&env, &repo, &[mistake(41, "landed twice at t=3")]).unwrap();
+    let again = io::file_sim_mistake(&env, &repo, &[mistake(43, "landed twice at t=9")]).unwrap();
+    assert_eq!(first, again);
     assert!(lane.alarms().is_empty(), "{:?}", lane.alarms());
     let beads: Vec<serde_json::Value> = serde_json::from_str(&lane.beads()).unwrap();
-    assert_eq!(beads.len(), 2, "{beads:?}");
+    assert_eq!(beads.len(), 3, "{beads:?}");
+    let item = lane.store.ok(&["content", "show", &first, "--json"]);
+    for said in [
+        "seed 41: landed twice at t=3",
+        "seed 43: landed twice at t=9",
+        "sim run spira/sim/scenarios/world-a.toml --seed 43",
+    ] {
+        assert!(item.contains(said), "{said}: {item}");
+    }
 }
