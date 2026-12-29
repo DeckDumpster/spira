@@ -597,10 +597,13 @@ fn cmd_stop(args: &[String]) -> i32 {
     0
 }
 
+/// One git call for each live tip and a few store calls for each item started again.
+const RESTORE_SECS: &str = "600";
+
 /// The store refuses claims in a repository this could not look up, so a failure only warns.
 fn look_up_restored() {
     // FORK-EDGE: the lookup runs git, which lc-serve may not start.
-    let run = spira_config::bounded::bounded("spira-lc")
+    let run = spira_config::bounded::bounded_for("spira-lc", RESTORE_SECS)
         .args(["admin-restore", "check", "--apply"])
         .output();
     match run {
@@ -611,6 +614,9 @@ fn look_up_restored() {
                         println!("  restore: {line}");
                     }
                 }
+            }
+            if !out.status.success() {
+                eprintln!("  WARNING: the restored items were not all looked up ({}); rerun: spira-lc admin-restore check --apply", out.status);
             }
         }
         Err(e) => eprintln!("  WARNING: the restored items could not be looked up: {e}"),

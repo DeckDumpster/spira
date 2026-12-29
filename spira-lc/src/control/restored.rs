@@ -1,7 +1,6 @@
 //! The record a restore leaves in the store. While it names a repository, nothing of that
 //! repository is claimed or put in a round: `admin-restore check --apply` looks its items up.
 
-use lifecycle::bead::BeadState;
 use serde::{Deserialize, Serialize};
 use state_store::{Backend, Object, Request, Result, Txn};
 
@@ -14,6 +13,9 @@ pub struct Unexamined {
     /// Repository names as the records hold them; empty for a record that names none.
     #[serde(default)]
     pub pending: Vec<String>,
+    /// Repositories the Concierge has already been told cannot be read.
+    #[serde(default)]
+    pub told: Vec<String>,
     /// Lines of the list not yet sent.
     #[serde(default)]
     pub owed: Vec<String>,
@@ -65,25 +67,16 @@ impl<B: Backend> Store<B> {
 
     /// Marks every repository with a live item as not yet looked up.
     pub fn mark_restored(&self, req: &Request) -> Result<()> {
-        let live: Vec<BeadState> = [
-            BeadState::Open,
-            BeadState::Ready,
-            BeadState::Working,
-            BeadState::Submitted,
-            BeadState::Certified,
-            BeadState::InDelivery,
-            BeadState::Rework,
-        ]
-        .into();
         let head = self.contract().head()?;
-        let records = self.records_page(head, Some(&live), None, None, None, |_| true)?;
+        let records =
+            self.records_page(head, Some(&crate::ops::LIVE), None, None, None, |_| true)?;
         let pending: std::collections::BTreeSet<String> = records
             .into_iter()
             .map(|r| r.value.repo.unwrap_or_default())
             .collect();
         let u = Unexamined {
             pending: pending.into_iter().collect(),
-            owed: self.unexamined()?.owed,
+            ..self.unexamined()?
         };
         self.set_unexamined(&u, req)
     }

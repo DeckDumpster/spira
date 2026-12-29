@@ -63,6 +63,7 @@ impl Rig {
                 spira_config::resolve::locate_home_for_process().unwrap(),
             )
             .env("SPIRA_SYSTEMCTL", d.join("systemctl"))
+            .env("PATH", format!("{}:/usr/bin:/bin", d.display()))
             .args(args)
             .output()
             .unwrap();
@@ -94,6 +95,23 @@ impl Rig {
     fn stops(&self) -> Vec<String> {
         self.held("stop/#").into_keys().collect()
     }
+}
+
+#[test_id(t3hd7qw)]
+#[test]
+fn world_start_looks_up_restored_items_before_it_resumes_the_scheduler() {
+    let r = Rig::new("standing-restore");
+    testkit::write_exe(
+        r.d.path().join("spira-lc"),
+        "#!/bin/sh\necho \"looked up: $*\" >&2\nexit 3\n",
+    );
+    let said = r.call("world", &["start"]);
+    let at = |needle: &str| {
+        said.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?}: {said}"))
+    };
+    assert!(at("looked up: admin-restore check --apply") < at("scheduler resume not journaled"));
+    assert!(said.contains("were not all looked up"), "{said}");
 }
 
 #[test_id(tevfda1)]

@@ -2964,14 +2964,10 @@ mod tests {
     #[test]
     fn starting_over_returns_live_work_to_ready_keeping_holds_and_charging_nothing() {
         let why = || BeadEventKind::StartOver { why: "gone".into() };
-        for state in [
-            BeadState::Ready,
-            BeadState::Working,
-            BeadState::Submitted,
-            BeadState::Certified,
-            BeadState::InDelivery,
-            BeadState::Rework,
-        ] {
+        for state in ALL_STATES.into_iter().filter(|s| !s.is_terminal()) {
+            if state == BeadState::Open {
+                continue;
+            }
             let mut r = row(state);
             r.tip = Some(TIP.into());
             r.holds.insert(HoldKind::Manual);
@@ -2990,12 +2986,14 @@ mod tests {
             assert_eq!(out.row.builder_claims, charged, "{state:?}");
             assert!(out.row.session_ends.is_empty(), "{state:?}");
         }
-        for state in [BeadState::Open, BeadState::Landed, BeadState::Dropped] {
+        for state in ALL_STATES.into_iter().filter(|s| s.is_terminal()) {
             assert!(
                 !apply(&row(state), &ev(state, 0, why())).applied,
                 "{state:?}"
             );
         }
+        let open = ev(BeadState::Open, 0, why());
+        assert!(!apply(&row(BeadState::Open), &open).applied);
     }
 
     // Every (state, event-kind) pair, exhaustively, so a variant added to either enum

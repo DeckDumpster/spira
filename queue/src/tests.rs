@@ -7233,6 +7233,19 @@ fn settle_starts_ci_once_for_a_publish_with_no_run_past_the_bound() {
     assert_eq!(pages, 1);
 }
 
+#[test_id(t9pm4ux)]
+#[test]
+fn a_repository_a_restore_has_not_looked_up_is_neither_published_nor_settled() {
+    for verb in ["publish", "publish-settle"] {
+        let t = T::new(LandMode::QueueLocal);
+        stale_publish(&t, "red\n");
+        *t.lc.fresh_refused.borrow_mut() = Some(("list --unexamined", "not looked up".to_string()));
+        assert_ne!(t.run(&[verb]), 0, "{verb}: {}", t.out());
+        assert!(t.err().contains("not looked up"), "{verb}: {}", t.err());
+        assert!(t.forge.calls.borrow().is_empty(), "{verb}");
+    }
+}
+
 #[test_id(tkky3le)]
 #[test]
 fn settle_refused_dispatch_fails_and_writes_nothing() {

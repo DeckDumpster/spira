@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lifecycle::batch::BatchState;
 use lifecycle::bead::{BeadEventKind, BeadState};
 use serde_json::{json, Value};
 
@@ -160,7 +161,7 @@ fn abandon_rounds(m: &mut dyn Machine, id: &str) -> Result<(), String> {
         ) else {
             return Err(format!("batches-of {id}: {r}"));
         };
-        if ["LANDED", "SETTLED", "ABANDONED", "DISCARDED"].contains(&state) {
+        if BatchState::from_str(state).is_some_and(BatchState::is_terminal) {
             continue;
         }
         call(
@@ -232,8 +233,13 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
-fn keep(m: &mut dyn Machine, pending: &[String], owed: &[String]) -> Result<(), String> {
-    let kind = json!({ "pending": pending, "owed": owed }).to_string();
+fn keep(
+    m: &mut dyn Machine,
+    pending: &[String],
+    told: &[String],
+    owed: &[String],
+) -> Result<(), String> {
+    let kind = json!({ "pending": pending, "told": told, "owed": owed }).to_string();
     call(m, &["event", "restore", "--kind", &kind]).map(drop)
 }
 
@@ -257,6 +263,7 @@ fn report(m: &mut dyn Machine, g: &dyn Ground) -> Result<(i32, String), String> 
 fn apply(m: &mut dyn Machine, g: &mut dyn Ground) -> Result<(i32, String), String> {
     let left = read(m, &["list", "--unexamined"])?;
     let (recorded, mut owed) = (strings(&left["pending"]), strings(&left["owed"]));
+    let told = strings(&left["told"]);
     if recorded.is_empty() && owed.is_empty() {
         return Ok((0, String::new()));
     }
@@ -278,21 +285,22 @@ fn apply(m: &mut dyn Machine, g: &mut dyn Ground) -> Result<(i32, String), Strin
             owed.push(line);
         }
     }
-    keep(m, &recorded, &owed)?;
+    keep(m, &recorded, &told, &owed)?;
     start_again(m, &found.again)?;
     let pending: Vec<String> = found.unreadable.keys().cloned().collect();
-    keep(m, &pending, &owed)?;
+    keep(m, &pending, &told, &owed)?;
 
     let mut body = owed.clone();
     body.extend(found.unreadable_lines());
-    if !body.is_empty() {
+    // Said once: a repository still unreadable is no news at the next start.
+    if !owed.is_empty() || pending.iter().any(|r| !told.contains(r)) {
         let subject = format!(
             "Restore: {} item(s) started again, {} repository(ies) unreadable",
             owed.len(),
             pending.len()
         );
-        g.tell(&subject, &body.join("\n"))?;
-        keep(m, &pending, &[])?;
+        g.tell(&subject, &format!("## Note\n\n{}", body.join("\n")))?;
+        keep(m, &pending, &pending, &[])?;
     }
     let code = if pending.is_empty() { 0 } else { REFUSED };
     if body.is_empty() {
@@ -381,6 +389,20 @@ mod tests {
             Live.missing(repo, tips)
         }
         fn tell(&mut self, subject: &str, body: &str) -> Result<(), String> {
+            let kinds = testkit::manifest_dir().join("../spira/mail/kinds");
+            mail::lint::lint_check(
+                &mail::lint::LintInput {
+                    from: "Restore <restore@spira>",
+                    subject,
+                    kind: "note",
+                    default: "",
+                    urgent: false,
+                    body,
+                    digest: false,
+                },
+                &kinds,
+                "sp",
+            )?;
             self.0.push((subject.into(), body.into()));
             Ok(())
         }
@@ -563,9 +585,22 @@ mod tests {
         .unwrap();
         let mut new = OnHost(open(restored));
 
-        let (rc, why) = event(&mut new, "sp-new", &claim());
-        assert_eq!(rc, REFUSED, "{why}");
-        assert!(why.contains("have not been looked up"), "{why}");
+        let shut = |(rc, why): (i32, String)| {
+            assert_eq!(rc, REFUSED, "{why}");
+            assert!(why.contains("have not been looked up"), "{why}");
+        };
+        shut(event(&mut new, "sp-new", &claim()));
+        let member = format!("sp-there:{here}");
+        let round = |verb: &str, id: &str, repo: &str, member: &str| {
+            let mut a = s(&[verb, id, "--repo", repo, "--head", &here, "--base", &here]);
+            a.extend(s(&["--members", member, "--parent", "r1", "--actor", "t"]));
+            a
+        };
+        shut(new.call(&round("cut", "r2", "spira", &member)));
+        shut(new.call(&round("stage", "r3", "spira", &member)));
+        shut(new.call(&s(&[
+            "promote", "r1", "--head", &here, "--base", &here, "--actor", "t",
+        ])));
 
         let mut told = Told::default();
         let before = ok(&mut new, &["list", "--live", "--bare"]);
@@ -614,6 +649,10 @@ mod tests {
 
         // The other repository goes on; the unread one stays shut.
         applied(&mut new, "sp-new", claim());
+        shut(event(&mut new, "sp-away", &claim()));
+        let (rc, said) = run(&s(&["--apply"]), &mut new, &mut told);
+        assert_eq!(rc, REFUSED, "{said}");
+        assert_eq!(told.0.len(), 1, "nothing new to tell: {:?}", told.0);
         let (rc, why) = new.call(&s(&["list", "--unexamined", "--repo", "dumpstar"]));
         assert_eq!(rc, REFUSED, "{why}");
         assert_eq!(
