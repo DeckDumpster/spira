@@ -10727,7 +10727,7 @@ sleep() {{ :; }}
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' '' '' ''", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -11075,14 +11075,14 @@ sleep() {{ :; }}
         };
         let cmd = remote_command(&job);
         let tail = format!(
-            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''",
+            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' '' '' ''",
             text,
             deny.config_filter_line()
         );
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
         assert!(remote_command(&job).ends_with(
-            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"
+            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' '' '' ''"
         ));
     }
 
@@ -11114,7 +11114,7 @@ sleep() {{ :; }}
             ..sample_job()
         };
         assert!(remote_command(&job).ends_with(
-            " 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"
+            " 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' '' '' ''"
         ));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
@@ -11597,7 +11597,7 @@ sleep() {{ :; }}
             cancel: Default::default(),
         };
         assert!(remote_command(&job).ends_with(
-            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default' 'true' '[\"builtin\"]' '' ''"
+            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default' 'true' '[\"builtin\"]' '' '' '' ''"
         ));
         assert!(
             !REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"),
@@ -14289,7 +14289,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert_eq!(job.container, Backend::Podman);
         let cmd = remote_command(&job);
         assert!(
-            cmd.ends_with(" 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"),
+            cmd.ends_with(" 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' '' '' ''"),
             "{cmd}"
         );
         assert!(!cmd.contains("docker"), "{cmd}");
@@ -14307,7 +14307,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let cmd = remote_command(&job);
         assert!(
             cmd.ends_with(&format!(
-                " 'docker' '{DOCKER}' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"
+                " 'docker' '{DOCKER}' '' '120' 'default' 'true' '[\"builtin\"]' '' '' '' ''"
             )),
             "{cmd}"
         );
@@ -14918,7 +14918,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert!(
             jobs.iter().any(|j| j.starts_with("bash -c ")
                 && j.ends_with(
-                    " '12345' 'r-1' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' ''"
+                    " '12345' 'r-1' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' '' '' '' ''"
                 )),
             "{jobs:?}"
         );
