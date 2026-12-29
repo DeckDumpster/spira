@@ -5961,7 +5961,11 @@ fn a_landing_made_during_an_activation_is_activated_when_it_ends() {
     assert_eq!(land_h1(&t, &wt), 0, "{}", t.err());
     assert_eq!(activated(&t), ["h1", "h2"]);
     assert_eq!(in_force(&t), "h2", "nothing is left behind local/main");
-    assert!(t.s().run.join("release-activate-h2.log").exists());
+    assert!(t
+        .s()
+        .run
+        .join("release-logs/release-activate-h2.log")
+        .exists());
     assert!(t.out().contains("activating it next"), "{}", t.out());
 }
 
@@ -6119,7 +6123,9 @@ fn detached_activation_from_a_unit_the_release_restarts(
     };
     let r = t.with_world(|w| crate::ops::deploy::activate(w, &plan, sha));
     let exit_file = fs::read_to_string(crate::real::exit_record_path(
-        &t.s().run.join("release-activate-0ed1c65f3aaa.log"),
+        &t.s()
+            .run
+            .join("release-logs/release-activate-0ed1c65f3aaa.log"),
     ))
     .ok();
     (

@@ -2130,8 +2130,12 @@ impl<'a> Run<'a> {
             let _ = std::fs::remove_file(strand::probe::session_file(&pidfile));
         }
         strand::probe::write_lease(&pidfile, self.now() + self.rune.lease_seconds());
-        let _ = std::fs::write(pidfile.with_extension("name"), &self.s.dwarf);
+        crate::naming::claim_name(&pidfile, &self.s.dwarf);
         let _ = std::fs::write(&pidfile, format!("{}\n", self.pid));
+        // After the pidfile, so ship-pass sees a holder and does not move them straight back.
+        if let Err(e) = spira_config::history::restore(self.run_dir(), bead) {
+            self.log(&format!("{}: {bead}: history not restored: {e}", self.f()));
+        }
         let mark =
             ledger::trace_mark_line(&logf, &self.s.dwarf, &self.conf.trace_mark(), self.now());
         append(&logf, &format!("{mark}\n"));

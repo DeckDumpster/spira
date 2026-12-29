@@ -98,6 +98,12 @@ fn sums(run: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     v
 }
 
+/// Where a finished item's file went.
+fn past(run: &Path, name: &str) -> PathBuf {
+    let id = name.split('.').next().unwrap();
+    spira_config::history::dir(run).join(id).join(name)
+}
+
 fn fixture(name: &str) -> (TempDir, PathBuf, PathBuf) {
     let d = TempDir::new(name);
     let (run, bucket) = (d.join("run"), d.join("bucket"));
@@ -369,14 +375,18 @@ fn old_logs_are_converted_once_and_shipped_in_bounded_batches_the_unconvertible_
     assert!(bad_files[0].contains("date=2026-09-17") && bad_files[1].contains("date=2026-09-18"));
     assert_eq!(scan(&h, &show_of("LANDED"), &mut err), 0);
     assert_eq!(objects(&bucket), got);
-    let end = sums(&run);
-    assert!(
-        before
-            .iter()
-            .filter(|(p, _)| p.extension().is_some_and(|e| e != "log"))
-            .all(|b| end.contains(b)),
-        "nothing local changed but raw logs"
-    );
+    for (path, bytes) in before
+        .iter()
+        .filter(|(p, _)| p.extension().is_some_and(|e| e != "log"))
+    {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let now = if path.exists() {
+            path.clone()
+        } else {
+            past(&run, name)
+        };
+        assert_eq!(&std::fs::read(now).unwrap(), bytes, "{name}");
+    }
 }
 
 #[test_id(t7spas9)]
@@ -498,7 +508,8 @@ fn a_settled_jobs_raw_log_is_removed_once_every_attempt_is_read_back_and_nothing
     let mut err = Vec::new();
     assert_eq!(scan(&host(&run, &bucket), &show_of("LANDED"), &mut err), 6);
     assert!(!run.join("zz-a.log").exists());
-    assert_eq!(std::fs::read(run.join("zz-a.saga")).unwrap(), saga);
+    assert!(!run.join("zz-a.saga").exists(), "it left the run folder");
+    assert_eq!(std::fs::read(past(&run, "zz-a.saga")).unwrap(), saga);
     assert!(dwarf::ship_remove::has_log(&run, "zz-a"));
     let said = String::from_utf8(err.clone()).unwrap();
     let last = said.lines().last().unwrap();
