@@ -61,7 +61,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
     }
     if let Some(stop) = spira_config::scoped_stop::stop_for(&c.s.run, &name, "publish") {
         w.out(format!(
-            "queue publish: {name} publish lane stopped on purpose by {} ({}) — no publish PR opened; lift with: world.sh unpause --repo {name} --lanes publish",
+            "queue publish: {name} publish lane stopped on purpose by {} ({}) — no publish PR opened; lift with: world unpause --repo {name} --lanes publish",
             stop.owner, stop.reason
         ));
         return OK;
@@ -498,7 +498,7 @@ fn publish_direct(w: &World, ground: &OnWorld, plan: &Plan, base: &str) -> i32 {
             OK
         }
         Ok(Outcome::Held(Hold::Stopped(why))) => {
-            w.out(format!("queue publish: {name} publish lane stopped on purpose by {why} — nothing pushed; lift with: world.sh unpause --repo {name} --lanes publish"));
+            w.out(format!("queue publish: {name} publish lane stopped on purpose by {why} — nothing pushed; lift with: world unpause --repo {name} --lanes publish"));
             OK
         }
         Ok(Outcome::Held(Hold::Record(pr))) => {

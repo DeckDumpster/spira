@@ -269,6 +269,12 @@ for c in data.get("compat", []):
 _COMPAT_PY
 )
 
+    # A Mac answers to systemd's names through unitctl; its own code makes them.
+    if [ "$(uname)" = Darwin ] && [ -x "$stage/bin/unitctl" ]; then
+        "$stage/bin/unitctl" link-systemd-names "$stage" || {
+            printf 'build-tarball.sh: unitctl link-systemd-names failed\n' >&2; exit 1; }
+    fi
+
     # MODEL-BIN (sp-zf4q3): the one release directory the model's restricted PATH names
     # (dwarf/src/restrict.rs) — only the binaries a model may run, each linked to ../bin/,
     # so no tool in bin/ that calls bd is reachable by name from inside a dwarf's session.

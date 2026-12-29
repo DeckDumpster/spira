@@ -83,7 +83,7 @@ impl Drain {
                 &self.owner
             },
             if self.until.is_empty() {
-                "world.sh resume"
+                "world resume"
             } else {
                 &self.until
             },
@@ -115,7 +115,7 @@ mod tests {
     #[test_id(tdr4a1k)]
     #[test]
     fn the_drain_stamp_says_new_dwarves_are_refused_and_never_that_effects_are_held() {
-        let text = stamp_text("t", "world.sh", "holds until resume", &drain());
+        let text = stamp_text("t", "world", "holds until resume", &drain());
         assert!(text.contains("new dwarves are refused"), "{text}");
         assert!(text.contains("the scheduler runs"), "{text}");
         assert!(!text.contains("holds its effects"), "{text}");

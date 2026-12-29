@@ -324,7 +324,7 @@ statement = "`world stop` halts the active work services of the halted planes an
 [[use_case]]
 id = "UC-instance-lifecycle-42"
 tier = "T1"
-statement = "`world.sh start` starts timers except those ctrl-suspended or systemd-disabled, revives non-oneshot watchers stopped by `--hard`, and leaves active ones alone"
+statement = "`world start` starts timers except those ctrl-suspended or systemd-disabled, revives non-oneshot watchers stopped by `--hard`, and leaves active ones alone"
 
 [use_case.uncovered]
 reason = "the `_start_action` decision table moved to `spira_world::sysctl::start_action`'s cargo unit tests (sp-6onps); test-world-decide.sh, its one T1 home, sourced world.sh/ctrl.sh as bash libraries and cannot survive both becoming compiled binaries. Its T2 coverage, test-world.sh, was deleted by sp-jqp0m0 (2026-10-31 test review)."
@@ -334,7 +334,7 @@ bead = "sp-6onps"
 [[use_case]]
 id = "UC-instance-lifecycle-43"
 tier = "T0"
-statement = "`world.sh drain` touches no unit and writes a stamp with a resume hint; `--timeout` exits 1 NOT DRAINED/REMAIN GATED, `--deadline` slays with `--keep-work --reopen`, `resume` clears the stamp, and every dwarf door carries both drain and halt gates"
+statement = "`world drain` touches no unit and writes a stamp with a resume hint; `--timeout` exits 1 NOT DRAINED/REMAIN GATED, `--deadline` slays with `--keep-work --reopen`, `resume` clears the stamp, and every dwarf door carries both drain and halt gates"
 
 [use_case.uncovered]
 reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"

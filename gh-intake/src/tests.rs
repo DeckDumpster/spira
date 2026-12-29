@@ -1,5 +1,5 @@
 //! Unit tests over `logic::run`, driven entirely through the `ports` traits — no network,
-//! no real `bd`, no real `mail.sh`. Replaces the `GH_INTAKE_LIB=1` seam test-gh-intake.sh
+//! no real `bd`, no real `mail`. Replaces the `GH_INTAKE_LIB=1` seam test-gh-intake.sh
 //! used to source the bash functions directly (dispatch.md row "GitHub triage/dedup").
 
 use crate::logic::{backfill, backfill_args, run, BackfillArgs, Config, Report};

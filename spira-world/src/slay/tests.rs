@@ -838,7 +838,7 @@ fn a_bead_id_no_bead_carries_exits_2_and_touches_nothing() {
     assert_eq!(r.code, 2);
     assert_eq!(
         r.err,
-        vec!["slay.sh: no bead sp-s1 in the-store — refusing to act".to_string()]
+        vec!["slay: no bead sp-s1 in the-store — refusing to act".to_string()]
     );
     assert!(!r.out.iter().any(|l| l.starts_with("slain:")));
     assert!(

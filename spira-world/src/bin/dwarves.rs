@@ -1,14 +1,14 @@
-//! dwarves.sh — how many dwarves may run at once, and how many are running. Replaces
+//! dwarves — how many dwarves may run at once, and how many are running. Replaces
 //! spira/dwarves.sh (bash).
 //!
-//!   dwarves.sh                  what the ceiling is, what is live, what the real ceiling is
-//!   dwarves.sh set <n>          allow at most <n> dwarves at once, across every persona
-//!   dwarves.sh unset            remove the fleet ceiling (back to pool + one per reactive rune)
-//!   dwarves.sh pool <n>         set the TASK pool (SPIRA_MAX_DWARVES) — the older, narrower knob
-//!   dwarves.sh holds            every standing overload hold (slots a slay for overload keeps empty)
-//!   dwarves.sh lift <hold>      lift one overload hold by hand
-//!   dwarves.sh usage            each live dwarf's CPU, IO per disk, memory and disk, now
-//!   dwarves.sh usage bead <id>  a bead's sessions and totals, from the metrics store
+//!   dwarves                  what the ceiling is, what is live, what the real ceiling is
+//!   dwarves set <n>          allow at most <n> dwarves at once, across every persona
+//!   dwarves unset            remove the fleet ceiling (back to pool + one per reactive rune)
+//!   dwarves pool <n>         set the TASK pool (SPIRA_MAX_DWARVES) — the older, narrower knob
+//!   dwarves holds            every standing overload hold (slots a slay for overload keeps empty)
+//!   dwarves lift <hold>      lift one overload hold by hand
+//!   dwarves usage            each live dwarf's CPU, IO per disk, memory and disk, now
+//!   dwarves usage bead <id>  a bead's sessions and totals, from the metrics store
 //!
 //! `status` always prints BOTH the task pool and the fleet ceiling and the sum they imply
 //! — the whole reason this tool exists rather than a line in a file (bash's own header:
@@ -33,7 +33,7 @@ fn toml_path() -> Option<PathBuf> {
 
 fn config_path() -> Result<PathBuf, String> {
     toml_path().ok_or_else(|| {
-        "dwarves.sh: no config file found — SPIRA_TOML_FILE is unset and nothing on the \
+        "dwarves: no config file found — SPIRA_TOML_FILE is unset and nothing on the \
             standard search path exists. Legacy spira.conf auto-conversion (conf.sh's \
             spira_toml_write_target) is out of this wave's scope; if this box genuinely predates \
             the toml cutover, run any conf.sh-sourcing tool once to convert it first."
@@ -43,7 +43,7 @@ fn config_path() -> Result<PathBuf, String> {
 
 fn load_doc() -> Result<(PathBuf, SpiraToml), String> {
     let path = config_path()?;
-    let doc = spira_config::load(&path).map_err(|e| format!("dwarves.sh: {e}"))?;
+    let doc = spira_config::load(&path).map_err(|e| format!("dwarves: {e}"))?;
     Ok((path, doc))
 }
 
@@ -94,7 +94,7 @@ fn live_split() -> Result<unit_model::fleet::Split, String> {
 }
 
 fn die(msg: &str) -> ! {
-    eprintln!("dwarves.sh: {msg}");
+    eprintln!("dwarves: {msg}");
     spira_otel::metrics::process::finish_and_exit(1);
 }
 
@@ -166,7 +166,7 @@ fn cmd_status() -> i32 {
         );
     } else {
         println!(
-            "  ---\n  at most {} dwarf(s) at once ({pool_n} pool + {lt} reactive). `dwarves.sh set <n>` to cap the total.",
+            "  ---\n  at most {} dwarf(s) at once ({pool_n} pool + {lt} reactive). `dwarves set <n>` to cap the total.",
             pool_n + lt
         );
     }
@@ -193,7 +193,7 @@ fn cmd_holds() -> i32 {
 
 fn cmd_lift(args: &[String]) -> i32 {
     let [id] = args else {
-        die("usage: dwarves.sh lift <hold>   (an id from `dwarves.sh holds`)")
+        die("usage: dwarves lift <hold>   (an id from `dwarves holds`)")
     };
     let run = spira_world::spira_run().unwrap_or_else(|e| die(&e.to_string()));
     let by = spira_config::holds::actor().unwrap_or_else(|e| die(&e));
@@ -236,7 +236,7 @@ fn tell_scheduler(key: &str) -> i32 {
 fn cmd_set(args: &[String]) -> i32 {
     let n = parse_n(
         args.first(),
-        "usage: dwarves.sh set <n>   (a whole number; 0 stops calling entirely)",
+        "usage: dwarves set <n>   (a whole number; 0 stops calling entirely)",
     );
     let path = config_path().unwrap_or_else(|e| die(&e));
     if let Err(e) = spira_config::set_paths_in_file(
@@ -248,7 +248,7 @@ fn cmd_set(args: &[String]) -> i32 {
     }
     let told = tell_scheduler("SPIRA_MAX_LIVE_DWARVES");
     if n == 0 {
-        println!("NOTE: 0 stops every call. `dwarves.sh unset` or `set <n>` to resume; live dwarves are untouched.");
+        println!("NOTE: 0 stops every call. `dwarves unset` or `set <n>` to resume; live dwarves are untouched.");
     }
     if told != 0 {
         return told;
@@ -265,7 +265,7 @@ fn cmd_unset() -> i32 {
 }
 
 fn cmd_pool(args: &[String]) -> i32 {
-    let n = parse_n(args.first(), "usage: dwarves.sh pool <n>");
+    let n = parse_n(args.first(), "usage: dwarves pool <n>");
     let path = config_path().unwrap_or_else(|e| die(&e));
     if let Err(e) = spira_config::set_paths_in_file(
         &path,
@@ -275,7 +275,9 @@ fn cmd_pool(args: &[String]) -> i32 {
         die(&format!("could not write the task pool: {e}"));
     }
     let told = tell_scheduler("SPIRA_MAX_DWARVES");
-    println!("NOTE: reactive runes are planned ahead of the task pool — `dwarves.sh set <n>` is the total.");
+    println!(
+        "NOTE: reactive runes are planned ahead of the task pool — `dwarves set <n>` is the total."
+    );
     told
 }
 
@@ -299,7 +301,7 @@ fn cmd_usage(args: &[String]) -> i32 {
                 && b.chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
         }) else {
-            die("usage: dwarves.sh usage bead <id> [--days <n>]")
+            die("usage: dwarves usage bead <id> [--days <n>]")
         };
         let days = flag("--days", 30.0);
         let store =
@@ -367,15 +369,15 @@ fn main() {
         "holds" => cmd_holds(),
         "lift" => cmd_lift(&rest),
         "-h" | "--help" | "help" => {
-            println!("dwarves.sh — how many dwarves may run at once, and how many are running.\n");
-            println!("  dwarves.sh                  what the ceiling is, what is live, what the real ceiling is");
-            println!("  dwarves.sh set <n>          allow at most <n> dwarves at once, across every persona");
-            println!("  dwarves.sh unset            remove the fleet ceiling (back to pool + one per reactive rune)");
-            println!("  dwarves.sh pool <n>         set the TASK pool (SPIRA_MAX_DWARVES) — the older, narrower knob");
-            println!("  dwarves.sh holds            every standing overload hold");
-            println!("  dwarves.sh lift <hold>      lift one overload hold by hand");
-            println!("  dwarves.sh usage            each live dwarf's CPU, IO per disk, memory and disk, now");
-            println!("  dwarves.sh usage bead <id>  a bead's sessions and totals, from the metrics store");
+            println!("dwarves — how many dwarves may run at once, and how many are running.\n");
+            println!("  dwarves                  what the ceiling is, what is live, what the real ceiling is");
+            println!("  dwarves set <n>          allow at most <n> dwarves at once, across every persona");
+            println!("  dwarves unset            remove the fleet ceiling (back to pool + one per reactive rune)");
+            println!("  dwarves pool <n>         set the TASK pool (SPIRA_MAX_DWARVES) — the older, narrower knob");
+            println!("  dwarves holds            every standing overload hold");
+            println!("  dwarves lift <hold>      lift one overload hold by hand");
+            println!("  dwarves usage            each live dwarf's CPU, IO per disk, memory and disk, now");
+            println!("  dwarves usage bead <id>  a bead's sessions and totals, from the metrics store");
             0
         }
         other => die(&format!("unknown command '{other}' — try: status | set <n> | unset | pool <n> | holds | lift <hold> | usage")),

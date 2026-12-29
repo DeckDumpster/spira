@@ -77,7 +77,7 @@ fn a_submit_under_a_halt_is_refused_naming_the_halt_who_since_when_and_the_exit(
             "world drain: planted",
             "since 20",
             "`work note`",
-            "world.sh start",
+            "world start",
         ],
     );
 }

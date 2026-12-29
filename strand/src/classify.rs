@@ -288,7 +288,7 @@ impl<'a> Partition<'a> {
                 "-",
                 Disposition::Info,
                 format!("world is {state} by the operator — {n} bead(s) ready and deliberately not being called: {head}"),
-                "none — world.sh start resumes calling".into(),
+                "none — world start resumes calling".into(),
             )
         } else if let Some(detail) = &f.capacity_paused {
             Row::new(
@@ -304,7 +304,7 @@ impl<'a> Partition<'a> {
                 "-",
                 Disposition::Info,
                 format!("{n} bead(s) ready but the task pool is set to zero — no dwarf can be called: {head}"),
-                "none — raise the task pool (dwarves.sh pool <n>) when ready to resume".into(),
+                "none — raise the task pool (dwarves pool <n>) when ready to resume".into(),
             )
         } else if let Throttle::Shut(d) = &f.throttle {
             Row::new(

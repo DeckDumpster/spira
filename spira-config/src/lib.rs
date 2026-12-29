@@ -2408,7 +2408,7 @@ pub fn set_path_with(
 }
 
 /// Removes one dotted path's value from `doc`, for `spira-config unset` — the writer side of
-/// retiring a key (`dwarves.sh unset`'s fleet ceiling) without leaving an empty string behind.
+/// retiring a key (`dwarves unset`'s fleet ceiling) without leaving an empty string behind.
 /// A JSON null deserializes to `None` for every `Option<T>` field this schema has, and `toml`
 /// omits a `None` field entirely on serialization, so the key simply stops appearing in the
 /// document — never a leftover `key = ""` a reader would have to know means "unset".

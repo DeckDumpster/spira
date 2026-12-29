@@ -2,7 +2,7 @@
 
 Part of [[test-plan-2026-09-23]], section 5. Area id `instance-lifecycle`; use-case ids are `UC-instance-lifecycle-NN`.
 
-Scope: getting a Spira instance onto a box and switching it on and off. That covers build and release tarballs, deploy, activate and rollback, root `install.sh` phases and `systemd/install.sh` unit and timer rendering, the owned-artifact inventory (`owned.sh`), drift and skew detection (`skew.sh`, `install.sh --diff`), `uninstall.sh`, and `world.sh stop|start|drain|resume|status`. It also covers `ctrl.sh` suspensions, because both `install.sh` and `world.sh` honour them.
+Scope: getting a Spira instance onto a box and switching it on and off. That covers build and release tarballs, deploy, activate and rollback, root `install.sh` phases and `systemd/install.sh` unit and timer rendering, the owned-artifact inventory (`owned.sh`), drift and skew detection (`skew.sh`, `install.sh --diff`), `uninstall.sh`, and `world stop|start|drain|resume|status`. It also covers `ctrl.sh` suspensions, because both `install.sh` and `world` honour them.
 
 Inputs: 62 primary files plus 1 secondary (the retired pr-notify suite, unit-render section only), from taxonomy.json and map/*.jsonl. Costs come from signals.tsv, main-push run 35947142904. Four primary files have no timing because they did not run there (NA): `test-cadence.sh`, the retired cadence-tool suite, the retired install-rehearsal suite, `test-host-unit-names.sh`.
 
@@ -34,7 +34,7 @@ A Spira instance is built into an immutable, timestamped release tarball, and th
 
 The installer renders one instance-qualified unit set from templates. It refuses early, before writing anything, on any condition that would damage another instance or live work: a foreign harness, live dwarves, a landing in flight, a stale landref, a path collision, or a non-executable ExecStart. It is idempotent: it changes, restarts and daemon-reloads only what differs. It respects operator state (masked, disabled, ctrl-suspended, world halted).
 
-Drift between installed units and templates, and between the activated release and the newest tag, is reported with a 0/1/3 exit contract. Exit 3 means "cannot check" and is never read as a pass. `uninstall.sh` removes exactly what `owned.sh` says the instance owns and reports strays without deleting them. `world.sh` stops, drains, resumes and starts the loop honestly: it never claims STOPPED when a stop failed, never touches cockpit or Loom, and never starts what the operator suspended.
+Drift between installed units and templates, and between the activated release and the newest tag, is reported with a 0/1/3 exit contract. Exit 3 means "cannot check" and is never read as a pass. `uninstall.sh` removes exactly what `owned.sh` says the instance owns and reports strays without deleting them. `world` stops, drains, resumes and starts the loop honestly: it never claims STOPPED when a stop failed, never touches cockpit or Loom, and never starts what the operator suspended.
 
 ---
 
@@ -101,8 +101,8 @@ Where they run: **cert** = certification (every commit, local and gate), **batch
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
 | UC-instance-lifecycle-41 | `world stop` halts the active work services of the halted planes and never Loom, a watcher or a kept unit. It attempts every stop even after one fails, and reports the failed ones so STOPPED is not printed. | COR, OBS, FC | T1: `spira-world::sysctl::stoppable_work_units` / `stop_all` unit tests |
-| UC-instance-lifecycle-42 | `world.sh start` starts timers except those ctrl-suspended (with the reason printed) or systemd-disabled. It revives non-oneshot watchers stopped by `--hard` and leaves active ones alone. | COR, IDEM | T1: `spira-world::sysctl::start_action` unit tests (sp-6onps) + T2 / cert. `test-world-decide.sh` retired — it sourced `world.sh`/`ctrl.sh` as bash libraries (`WORLD_LIB=1`/`CTRL_LIB=1`), which stopped being possible once both became Rust binaries; the same decision table now lives as native Rust tests next to the code it decides for. |
-| UC-instance-lifecycle-43 | `world.sh drain` touches no unit and writes a stamp with a resume hint. `--timeout` exits 1 with NOT DRAINED / REMAIN GATED. `--deadline` slays with `--keep-work --reopen`. `resume` clears the stamp. Every dwarf door carries both the drain and halt gates. | CONC, FC | T2 / cert; door coverage T0 |
+| UC-instance-lifecycle-42 | `world start` starts timers except those ctrl-suspended (with the reason printed) or systemd-disabled. It revives non-oneshot watchers stopped by `--hard` and leaves active ones alone. | COR, IDEM | T1: `spira-world::sysctl::start_action` unit tests (sp-6onps) + T2 / cert. `test-world-decide.sh` retired — it sourced `world.sh`/`ctrl.sh` as bash libraries (`WORLD_LIB=1`/`CTRL_LIB=1`), which stopped being possible once both became Rust binaries; the same decision table now lives as native Rust tests next to the code it decides for. |
+| UC-instance-lifecycle-43 | `world drain` touches no unit and writes a stamp with a resume hint. `--timeout` exits 1 with NOT DRAINED / REMAIN GATED. `--deadline` slays with `--keep-work --reopen`. `resume` clears the stamp. Every dwarf door carries both the drain and halt gates. | CONC, FC | T2 / cert; door coverage T0 |
 | UC-instance-lifecycle-44 | `world status` annotates a kept timer's row with its service's last result when that was not success, and shows nothing extra for a success or no recorded result. | OBS | T1: `spira-world::scheduler::keep_row` unit tests |
 | UC-instance-lifecycle-45 | `ctrl`: a suspension needs a reason and an owner, and divergence reports suspended-but-running and masked-but-undeclared units. | FC, OBS | T1: `spira-ctrl` lib unit tests (`divergences`, `missing_suspension_field`) |
 
@@ -193,7 +193,7 @@ The cost column is ci_secs from the main-push run; NA means not run there.
 
 6. **ctrl suspension honoured on (re)enable or start.**
    - Files: test-ctrl install tier, test-world-start-honours-ctrl, test-install-halt (adjacent), deploy P20.
-   - **Keep:** one predicate `(suspended?, enabled?)` shared by world.sh and install.sh, tested in test-install-decide (install) and the world-start T1 table (world). P20 stays in deploy because it tests deploy's rollback path.
+   - **Keep:** one predicate `(suspended?, enabled?)` shared by world and install.sh, tested in test-install-decide (install) and the world-start T1 table (world). P20 stays in deploy because it tests deploy's rollback path.
 
 7. **Optional-unit gating by prerequisite.**
    - Files: test-install-loom-broker, test-install-mail-deliver, test-install-self-test A/B.
@@ -226,7 +226,7 @@ The cost column is ci_secs from the main-push run; NA means not run there.
 | Unit renderer | Python heredoc inside `systemd/install.sh`, awk-extracted by test-install-dolt | test-install-dolt; every `--render` | Move to `systemd/render.py` with named argparse flags (11 positional args break silently today). |
 | Conf seeding (append-if-absent) | `systemd/install.sh` | the retired conf-seed suite (30 s, 5 full installs) | `_seed_instance_conf <file> <inst>`. |
 | ExecStart executability | `systemd/install.sh`, and separately `unit-ensure.sh:_ue_execstart_ok` | the install-exec suite (29 s), test-install-unit-ensure (a copy) | One shared `_execstart_ok <unitfile>` in `units.sh`, used by both; T1 table. |
-| World start skip decision | `world.sh start` loop calls `ctrl.sh check` then `ctrl.sh reason` per timer | test-world-start-honours-ctrl (71 s) | **Root cause of the 71 s:** `ctrl.sh` sources `conf.sh` and spawns `python3` on every call. world start makes 2 calls per timer (units.sh lists 44 timer mentions), over 4 runs, so hundreds of conf.sh + python start-ups. Fix: `ctrl.sh list --json` once, then decide in-process. That is also a production win on every `world.sh start`. Then T1 on `_start_action <timer> <suspended-set> <is-enabled>`. |
+| World start skip decision | `world start` loop calls `ctrl.sh check` then `ctrl.sh reason` per timer | test-world-start-honours-ctrl (71 s) | **Root cause of the 71 s:** `ctrl.sh` sources `conf.sh` and spawns `python3` on every call. world start makes 2 calls per timer (units.sh lists 44 timer mentions), over 4 runs, so hundreds of conf.sh + python start-ups. Fix: `ctrl.sh list --json` once, then decide in-process. That is also a production win on every `world start`. Then T1 on `_start_action <timer> <suspended-set> <is-enabled>`. |
 | work_services filter, timer-name resolution, status row | `world.sh` (`work_services`, the `_timer_seen` resolver, status printf) | test-work-services-exclusion, test-world-timer-names, test-world-timer-service-result (33 s together) | Add a `WORLD_LIB=1` source guard in world.sh, then pure functions over a unit list plus canned `systemctl show` output. |
 | ctrl divergence | `ctrl.sh divergence` (python over ctrl JSON + systemctl output) | test-ctrl (27 s incl. install tier) | Already near-T1 with a fake systemctl. Just drop the install tier. |
 | Activate prune selection | `activate.sh` lines 205–224 | test-activate::prune (does not exercise the protect-current case) | `_prune_candidates <releases-dir> <keep> <current-target>`. |
@@ -306,7 +306,7 @@ Out of the corpus container: the loom cargo-build + live-serve leg stays in acce
 
 **Excluding the 5 misfiled files:** now 1,034 s → projected 221 s.
 
-Largest single lever: extracting a sourceable `systemd/install.sh` library (`_unit_action`, `_check_path_collisions`, `_seed_instance_conf`, `_execstart_ok`) plus one cached render fixture. Together they remove about 330 s across 10 suites. Second: `world.sh start` reading ctrl state once, which removes about 85 s in CI and a per-timer conf.sh + python start-up on every production `world.sh start`.
+Largest single lever: extracting a sourceable `systemd/install.sh` library (`_unit_action`, `_check_path_collisions`, `_seed_instance_conf`, `_execstart_ok`) plus one cached render fixture. Together they remove about 330 s across 10 suites. Second: `world start` reading ctrl state once, which removes about 85 s in CI and a per-timer conf.sh + python start-up on every production `world start`.
 
 ## Deleted suites
 

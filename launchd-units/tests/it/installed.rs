@@ -413,3 +413,33 @@ fn a_command_given_no_file_runs_as_told_and_what_it_leaves_stays_until_stopped()
     h.units.stop(&name).unwrap();
     assert_eq!(h.units.state(&name).unwrap(), State::Inactive);
 }
+
+#[test_id(t8cgngz)]
+#[test]
+fn each_name_the_setup_makes_runs_unitctl_as_that_program() {
+    let release = testkit::TempDir::new("lu-names");
+    std::fs::create_dir_all(release.join("bin")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("unitctl"), release.join("bin/unitctl")).unwrap();
+    launchd_units::make_systemd_links(&release).unwrap();
+    for dir in ["bin", "spira"] {
+        for (name, said) in [
+            ("systemctl", "unrecognized option '--no-such'"),
+            (
+                "systemd-run",
+                "systemd-run: unrecognized option '--no-such'",
+            ),
+            (
+                "systemd-notify",
+                "systemd-notify: unrecognized option '--no-such'",
+            ),
+        ] {
+            let out = Command::new(release.join(dir).join(name))
+                .env("HOME", &*release)
+                .arg("--no-such")
+                .output()
+                .unwrap();
+            let err = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(err.trim(), said, "{dir}/{name}");
+        }
+    }
+}

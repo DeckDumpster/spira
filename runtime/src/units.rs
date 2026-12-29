@@ -974,7 +974,7 @@ pub fn is_dwarf_unit(name: &str) -> bool {
 }
 
 /// Whether a unit in `state` is a live dwarf: the one rule the fleet ceiling
-/// (`SPIRA_MAX_LIVE_DWARVES`), dwarves.sh and world.sh's drain count by. A dwarf still
+/// (`SPIRA_MAX_LIVE_DWARVES`), dwarves and world's drain count by. A dwarf still
 /// deactivating holds its slot until it is gone.
 pub fn is_live_dwarf(name: &str, state: UnitState) -> bool {
     is_dwarf_unit(name)

@@ -146,7 +146,7 @@ pub fn is_suspended(data: &CtrlData, subject: &str) -> bool {
 }
 
 /// load_suspended -> subject -> reason, for every currently suspended subject, in one pass.
-/// This is the one call world.sh's `start` and `status` need instead of a `check`/`reason`
+/// This is the one call world's `start` and `status` need instead of a `check`/`reason`
 /// per timer (ctrl.sh's own `ctrl_load_suspended`); as a Rust library function it costs no
 /// process spawn at all, where the bash version still cost one python3 read.
 pub fn load_suspended(data: &CtrlData) -> BTreeMap<String, String> {

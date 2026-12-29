@@ -1,4 +1,4 @@
-//! `dwarves.sh usage`: what each dwarf uses, live and per bead.
+//! `dwarves usage`: what each dwarf uses, live and per bead.
 //!
 //! Live, two reads of the same sampler `watch.dwarf_usage` pushes from
 //! (`runtime::usage::sample`), a second apart, give each dwarf's totals and its current CPU%

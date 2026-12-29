@@ -130,4 +130,4 @@ An idle tick (no trigger, held, or driven round) emits only its probe: no Emit, 
 
 ## Reverse
 
-Release rollback restores `spira-rounds-prod`. Per task, `Observe` mode (S4) journals every effect above as `effect.shadowed`. The repo-level stop (`world.sh unpause --repo <r> --lanes rounds`) keeps working in both.
+Release rollback restores `spira-rounds-prod`. Per task, `Observe` mode (S4) journals every effect above as `effect.shadowed`. The repo-level stop (`world unpause --repo <r> --lanes rounds`) keeps working in both.

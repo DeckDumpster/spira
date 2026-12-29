@@ -301,7 +301,7 @@ const VERBS: [&str; 17] = [
 
 fn usage_of(verb: &str) -> &'static str {
     match verb {
-        "thaw-store" => "usage: world.sh thaw-store",
+        "thaw-store" => "usage: world thaw-store",
         "store-maintenance" => "usage: world store-maintenance",
         "scheduler-look" => "usage: world scheduler-look",
         _ => "drain [--until WHAT]",

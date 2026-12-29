@@ -154,12 +154,12 @@ pub fn world_gate<S: AsRef<str>>(
 ) -> Option<String> {
     if run.join("world.halted").is_file() {
         return Some(format!(
-            "{prefix} {rune}: halted — not calling (world.sh start to lift)"
+            "{prefix} {rune}: halted — not calling (world start to lift)"
         ));
     }
     if run.join("world.draining").is_file() {
         return Some(format!(
-            "{prefix} {rune}: draining — not calling (world.sh resume to lift)"
+            "{prefix} {rune}: draining — not calling (world resume to lift)"
         ));
     }
     spira_config::scoped_stop::skip_if_stopped(run, repos, rune, "claims")

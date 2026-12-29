@@ -249,7 +249,7 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
                 Ok(BeadEventKind::HolderDead)
             })
         }
-        // DropReason is a closed enum: the one caller (slay.sh --close) is always the
+        // DropReason is a closed enum: the one caller (slay --close) is always the
         // operator's own policy call. The caller's prose stays in its own bd note.
         "drop" => {
             if !need(2) {

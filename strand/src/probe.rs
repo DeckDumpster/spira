@@ -297,7 +297,7 @@ pub fn holder_alive(run: &Path, id: &str) -> bool {
     hel::reap::holder_alive(run, id)
 }
 
-/// Every live dwarf unit, by the globs and liveness rule `dwarves.sh` and the fleet ceiling count
+/// Every live dwarf unit, by the globs and liveness rule `dwarves` and the fleet ceiling count
 /// by. Err when systemd cannot answer: an unreadable list is not an empty fleet.
 pub fn live_units(cfg: &Config) -> Result<Vec<String>, String> {
     all_live_units(cfg)

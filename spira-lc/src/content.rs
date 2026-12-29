@@ -1405,19 +1405,14 @@ mod tests {
             (&["note", "sp-a", "t", "--writer", "bead.sh"], None),
             (
                 &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
-                Some("world.sh stop"),
+                Some("world stop"),
             ),
             (&["comments", "add", "sp-a", "t"], None),
             (&["create", "T", "--type", "task"], None),
             (&["create", "T", "--labels", "repo:deck"], None),
             (&["create", "T", "--labels", "repo:nowhere"], None),
             (
-                &[
-                    "create",
-                    "Stop it",
-                    "--description",
-                    "run world.sh stop first",
-                ],
+                &["create", "Stop it", "--description", "run world stop first"],
                 None,
             ),
             (
@@ -1427,7 +1422,7 @@ mod tests {
                     "--labels",
                     ASK,
                     "--description",
-                    "run world.sh stop first",
+                    "run world stop first",
                 ],
                 None,
             ),
@@ -1451,7 +1446,7 @@ mod tests {
             ),
             (
                 &["create", "Body", "--body-file", "-"],
-                Some("run world.sh stop first"),
+                Some("run world stop first"),
             ),
             (
                 &[

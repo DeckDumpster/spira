@@ -2,7 +2,7 @@
 
 Part of [[test-plan-2026-09-23]], section 5. Area id `landed-audit-reaping`; use-case ids are `UC-landed-audit-reaping-NN`.
 
-Scope: 31 primary suites (459 CI suite-seconds on main-push run 35947142904) and 1 secondary suite (`test-cockpit-unlanded.sh`, 15 s, owned by cockpit-observability). Subjects: `sentinel.sh` CHECK 5 (lines 605–945), `lib.sh` `landed` / `content_landed` / `spira_destroy_branch` / `spira_destroy_worktree` / `mark_queue_waiters` / `check2_protect_waiting`, `hel.sh`, the epic check, `slay.sh` parking, and `cockpit-metrics.py:hel_metrics`.
+Scope: 31 primary suites (459 CI suite-seconds on main-push run 35947142904) and 1 secondary suite (`test-cockpit-unlanded.sh`, 15 s, owned by cockpit-observability). Subjects: `sentinel.sh` CHECK 5 (lines 605–945), `lib.sh` `landed` / `content_landed` / `spira_destroy_branch` / `spira_destroy_worktree` / `mark_queue_waiters` / `check2_protect_waiting`, `hel.sh`, the epic check, `slay` parking, and `cockpit-metrics.py:hel_metrics`.
 
 **Boundary correction.** Two primaries do not belong here: `test-check2-reclaim.sh` tests CHECK 2's ask protection, which belongs to dispatch/reclaim, and `test-dependents.sh` tests queue-wait holding, which belongs to landing-merge-queue. Their verdicts are still given below, and their seconds are counted, so the totals reconcile with the taxonomy.
 

@@ -328,7 +328,7 @@ fn export_sh_quotes_and_uppercases() {
 #[test_id(tg0rhrh)]
 #[test]
 fn export_sh_renders_a_toml_bool_as_the_word_true_not_1() {
-    // sp-9hwim: a caller reading a bool key off export --sh (mail.sh's SPIRA_MAIL_MUTE)
+    // sp-9hwim: a caller reading a bool key off export --sh (`mail`'s SPIRA_MAIL_MUTE)
     // must match on "1|true", the same spelling every other [spira] bool key already
     // uses — never a bare `= "1"`, which a TOML `true` would silently fail.
     let doc = validate("[spira]\nid_prefix = \"sp\"\nmail_mute = true\n").unwrap();

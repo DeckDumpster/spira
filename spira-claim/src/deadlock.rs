@@ -124,7 +124,7 @@ fn one(o: &Opts, w: &mut dyn World, c: &Candidate, out: &mut String) -> Outcome 
     let held = lc.as_ref().and_then(LcRow::working_holder);
     if let Some(h) = held {
         out.push_str(&format!(
-            "FAIL {}: held by {h} — live work is never touched: let that dwarf finish (or stop it: spira/slay.sh --bead {}), then re-run\n",
+            "FAIL {}: held by {h} — live work is never touched: let that dwarf finish (or stop it: slay --bead {}), then re-run\n",
             c.id, c.id
         ));
         return Outcome::Failed;

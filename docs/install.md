@@ -95,7 +95,7 @@ A new `spira.toml` leaves some required settings empty, such as `spira.reaplog` 
 ### On a Mac
 
 `unitctl`, released under the names `systemctl`, `systemd-run` and `systemd-notify`, reads the same unit files
-and has launchd run them. Units run while the account is signed in to the desktop. What differs:
+and has launchd run them. A release built or packed on a Mac links those names to it. Units run while the account is signed in to the desktop. What differs:
 
 - The runtime directory is `~/.local/run`.
 - launchd holds no cgroup, so `CPUQuota`, `MemoryMax` and their like are not enforced. `unitctl` names the ones it

@@ -85,7 +85,7 @@ case "$_sched_rc" in
         ;;
     2)
         FAIL "scheduler status — HALTED (effects held)" \
-             "The scheduler holds every task's effects. Resume: world.sh start"
+             "The scheduler holds every task's effects. Resume: world start"
         ;;
     *)
         UNKN "scheduler status — not answering: $(printf '%s' "$_sched_out" | head -1)" \
@@ -103,7 +103,7 @@ ready_timers "$HOME/.config/systemd/user" "${SPIRA_INSTANCE:-prod}"
 echo ""
 echo "world"
 # =============================================================================
-# $SPIRA_RUN/world.halted is the stamp file world.sh stop writes. uninstall KEEPS
+# $SPIRA_RUN/world.halted is the stamp file world stop writes. uninstall KEEPS
 # $SPIRA_RUN, so a reinstall can carry a halt that predates it: compare the stamp's
 # mtime to the scheduler unit file's to distinguish the two cases. The scheduler's own halt
 # is the scheduler row above.
@@ -124,10 +124,10 @@ else
     if [ -n "$_predates" ]; then
         FAIL "world halted — $STAMP (mtime $_halt_h) PREDATES this install" \
              "The halt in $SPIRA_RUN survived uninstall/reinstall; the loop will not call.
-    Clear it: world.sh start"
+    Clear it: world start"
     else
         FAIL "world halted — $STAMP (mtime $_halt_h)" \
-             "The loop was stopped. Resume: world.sh start"
+             "The loop was stopped. Resume: world start"
     fi
 fi
 
