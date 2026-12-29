@@ -108,7 +108,7 @@ pub fn tracked(kind: &str) -> bool {
     matches!(kind, "question" | "decision" | "suit")
 }
 
-/// A revision copy carries `In-Reply-To` but answers nothing: no pass applies it.
+/// A copy revising the recommendation.
 pub fn is_revision(text: &str) -> bool {
     message::header_ci_before_blank(text, "x-spira-kind") == "revision"
 }
@@ -183,7 +183,7 @@ fn pending_with(
     for sub in ["new", "cur"] {
         for mbox in &mailboxes {
             let folder = match (mbox.as_str(), sub) {
-                ("archive", "new") => continue,
+                ("archive", "new") | (crate::thread::MAILBOX, _) => continue,
                 ("archive", _) => crate::tidy::RECENT_REPLIES,
                 _ => sub,
             };
@@ -198,7 +198,9 @@ fn pending_with(
         let Some(text) = text_of(f, true, &mut cache, read) else {
             continue;
         };
-        if message::header_ci_before_blank(&text, "in-reply-to").is_empty() || is_revision(&text) {
+        if message::header_ci_before_blank(&text, "in-reply-to").is_empty()
+            || crate::thread::answers_nothing(&text)
+        {
             continue;
         }
         let own = strip_angle_brackets(&message::header_ci_before_blank(&text, "message-id"));

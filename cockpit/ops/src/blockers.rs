@@ -234,6 +234,7 @@ mod tests {
             title: "which way".into(),
             class: "design".into(),
             work_bead: "sp-a".into(),
+            asked_back: false,
         });
         s.asks.push(AskRow {
             id: "sp-c".into(),

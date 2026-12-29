@@ -44,6 +44,10 @@ pub fn observe(env: &Env, input: &str) -> Result<String, String> {
     let replies = if asked.mail_only {
         vec![]
     } else {
+        // A forward that fails is retried next pass; it must not hold up his answers.
+        if let Err(why) = mail::thread::carry(&env.mail_root, &env.run_dir) {
+            eprintln!("{OBSERVE}: {why}");
+        }
         mail::reconcile::pending(&env.mail_root, &ledger_under(&env.run_dir), now)
     };
     let snapshot = json!({ "replies": replies, "unread": unread(&asked.readers, &env.mail_root) });

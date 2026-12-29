@@ -245,12 +245,16 @@ pub fn prune(
             bead::bd_failure_detail(&out)
         ));
     }
-    let old: Vec<std::path::PathBuf> = ["cur", "new"]
-        .iter()
-        .flat_map(|sub| maildir::sorted_entries(&mail_root.join("archive").join(sub)))
-        .filter(|p| now.saturating_sub(maildir::mtime_secs(p)) > keep_s)
-        .take(PRUNE_BATCH)
-        .collect();
+    let old: Vec<std::path::PathBuf> = [
+        ("archive", "cur"),
+        ("archive", "new"),
+        (crate::thread::MAILBOX, "cur"),
+    ]
+    .iter()
+    .flat_map(|(mbox, sub)| maildir::sorted_entries(&mail_root.join(mbox).join(sub)))
+    .filter(|p| now.saturating_sub(maildir::mtime_secs(p)) > keep_s)
+    .take(PRUNE_BATCH)
+    .collect();
     if old.is_empty() {
         return Ok(0);
     }
@@ -275,7 +279,7 @@ pub fn prune(
             .as_deref()
             .and_then(|n| n.split(':').next())
             .unwrap_or_default();
-        let mut named: Vec<String> = ["X-Spira-Bead", "X-Spira-Work-Bead"]
+        let mut named: Vec<String> = ["X-Spira-Bead", "X-Spira-Work-Bead", "X-Spira-Thread"]
             .iter()
             .map(|h| message::header_line_sed(&text, h))
             .collect();

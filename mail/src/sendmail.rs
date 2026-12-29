@@ -11,6 +11,7 @@ use regex::Regex;
 use crate::maildir;
 use crate::message;
 use crate::reconcile::{self, Orig};
+use crate::thread;
 
 /// The first paragraph of the body: mail.sh's own awk skips the header/body blank line,
 /// then any further leading blank lines, then collects lines up to the next blank line.
@@ -136,7 +137,7 @@ pub fn find_message_by_id(mail_root: &Path, msgid: &str) -> Option<PathBuf> {
     })
 }
 
-fn from_localpart(from: &str) -> String {
+pub(crate) fn from_localpart(from: &str) -> String {
     let angled = Regex::new(r"<([^@>]+)@").unwrap();
     let bare = Regex::new(r"^([^@\s]+)@").unwrap();
     angled
@@ -167,6 +168,7 @@ pub struct SendmailOutcome {
     pub delivered_path: PathBuf,
     pub answered: Option<Answered>,
     pub revision: bool,
+    pub answers_nothing: bool,
 }
 
 /// What a message's `In-Reply-To` named; `original` is `None` when no mail carries that id.
@@ -205,6 +207,7 @@ impl SendmailOutcome {
         let next = "the next mail.answers pass";
         let effect = match (work_bead.as_str(), bead.as_str()) {
             _ if self.revision => "a revision copy, no bead changes".to_string(),
+            _ if self.answers_nothing => "the question stays open, no bead changes".to_string(),
             ("", "") => "no bead changes".to_string(),
             (_, "") => format!("{next} notes the answer and lifts its ask hold"),
             // No work-bead header, so there is no ask hold the pass knows to lift.
@@ -247,6 +250,7 @@ pub fn sendmail_to(
     let mut dest_mailbox = "concierge".to_string();
     let mut orig_file: Option<PathBuf> = None;
     let mut original: Option<Orig> = None;
+    let mut threaded: Option<(String, String)> = None;
 
     if !in_reply_to.is_empty() {
         if let Some(path) = find_message_by_id(mail_root, &in_reply_to) {
@@ -254,6 +258,7 @@ pub fn sendmail_to(
             let orig_from = message::header_ci_before_blank(&text, "from");
             dest_mailbox = reply_mailbox(&orig_from, home, mail_root);
             original = Some(Orig::read(&text));
+            threaded = thread::of(mail_root, &text, &in_reply_to).map(|ask| (ask, text));
             if to.is_none() {
                 orig_file = Some(path);
             }
@@ -266,6 +271,10 @@ pub fn sendmail_to(
     if let Some(path) = &orig_file {
         mark_replied(path);
     }
+    let marked = threaded
+        .as_ref()
+        .and_then(|(ask, text)| thread::marked(mail_root, home, ask, text, raw));
+    let raw = marked.as_deref().unwrap_or(raw);
 
     let dir = mail_root.join(&dest_mailbox);
     maildir::mail_ensure(&dir).map_err(|e| format!("cannot ensure mailbox {dest_mailbox}: {e}"))?;
@@ -287,7 +296,12 @@ pub fn sendmail_to(
     let delivered_path = maildir::mail_deliver(&dir, &msgid, mute || own_mailbox)
         .map_err(|e| format!("cannot deliver message: {e}"))?;
 
+    if let Some((ask, _)) = &threaded {
+        thread::keep(mail_root, ask, raw)?;
+    }
+
     let revision = reconcile::is_revision(raw);
+    let answers_nothing = thread::answers_nothing(raw);
     let answered = (!in_reply_to.is_empty()).then_some(Answered {
         in_reply_to,
         original,
@@ -298,6 +312,7 @@ pub fn sendmail_to(
         delivered_path,
         answered,
         revision,
+        answers_nothing,
     })
 }
 

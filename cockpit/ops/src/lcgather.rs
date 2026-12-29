@@ -63,6 +63,8 @@ struct ConfigRead {
     digest: u64,
     release: String,
     ask_label: String,
+    /// The mail root, where what was said on each question is kept.
+    mail: Option<String>,
     operator: String,
     trace_mark: String,
     forge_base: String,
@@ -818,11 +820,17 @@ fn gather_landings(env: &Env, s: &mut Snapshot) {
     }
 }
 
-fn gather_asks(env: &Env, s: &mut Snapshot) {
+fn gather_asks(env: &Env, s: &mut Snapshot, mail: Option<&str>) {
     s.unrecorded_trees = hel::refused::unrecorded(env.run_dir);
     match (env.lc)(&["list-asks"]).and_then(|t| crate::lcview::ask_rows(&t).map_err(LcError::Fault))
     {
-        Ok(asks) => {
+        Ok(mut asks) => {
+            if let Some(mail) = mail {
+                let back = mail::thread::asked_back(Path::new(mail));
+                for a in &mut asks {
+                    a.asked_back = back.contains(&a.id);
+                }
+            }
             let label = s.ask_label.clone();
             if !label.is_empty() {
                 for a in &asks {
@@ -1019,6 +1027,7 @@ fn read_config(env: &Env) -> ConfigRead {
         digest: env.config_digest.unwrap_or_default(),
         release,
         ask_label: cfg("SPIRA_ASK_LABEL").unwrap_or_default(),
+        mail: cfg("SPIRA_MAIL").ok().filter(|m| !m.is_empty()),
         operator: cfg("SPIRA_OPERATOR_ACTOR").unwrap_or_default(),
         trace_mark: cfg("SPIRA_TRACE_MARK")
             .ok()
@@ -1092,7 +1101,8 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
         .filter(|r| !r.is_empty())
         .collect();
     let phases = gather_rows(env, &mut s);
-    gather_asks(env, &mut s);
+    let mail = held.config.as_ref().and_then(|c| c.mail.as_deref());
+    gather_asks(env, &mut s, mail);
     gather_duties(env, &mut s);
     let socket = held.config.as_ref().map_or_else(
         || Err("the config was not read".to_string()),
@@ -2035,6 +2045,46 @@ mod tests {
             .map(|l| ansi.replace_all(l, "").into_owned())
             .collect();
         lines.join("\n")
+    }
+
+    // covers: UC-operator-channel-15
+    #[test_id(t5hw8qd)]
+    #[test]
+    fn the_pane_says_a_question_was_asked_back_until_someone_replies() {
+        let dir = testkit::TempDir::new("lcgather-asked-back");
+        let thread = dir.path().join("mail/thread/cur");
+        std::fs::create_dir_all(&thread).unwrap();
+        let said = |name: &str, kind: &str| {
+            let raw = format!("X-Spira-Thread: sp-ask\n{kind}\nwords\n");
+            std::fs::write(thread.join(name), raw).unwrap();
+        };
+        let mail = dir.path().join("mail").to_string_lossy().into_owned();
+        let cfg = |key: &str| match key {
+            "SPIRA_MAIL" => Ok(mail.clone()),
+            _ => Err("unset".to_string()),
+        };
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list-asks"] => r#"[{"ask_id":"sp-ask","title":"which world?"}]"#.into(),
+                _ => "[]".into(),
+            })
+        };
+        let note = || {
+            let mut held = Held::default();
+            let e = Env {
+                cfg: &cfg,
+                ..env(dir.path(), &lc)
+            };
+            gather_fast(&e, 1_000, &mut held);
+            crate::lcview::view(held.fast().unwrap()).decide[0]
+                .note
+                .clone()
+        };
+        said("m1", "X-Spira-Kind: ask-back\n");
+        assert_eq!(note(), "you asked something back");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        said("m2", "");
+        assert_eq!(note(), "");
     }
 
     #[test_id(tlw4q7m)]

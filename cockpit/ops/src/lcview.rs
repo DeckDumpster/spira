@@ -435,6 +435,9 @@ pub struct AskRow {
     pub class: String,
     #[serde(default)]
     pub work_bead: String,
+    /// The operator's question back is the last word on it.
+    #[serde(default)]
+    pub asked_back: bool,
 }
 
 /// Oldest first; an ask with no open time goes ahead of every dated one, by id.
@@ -452,6 +455,7 @@ pub fn ask_rows(list_asks_out: &str) -> Result<Vec<AskRow>, String> {
             title: a.title,
             class: a.class,
             work_bead: a.work_bead,
+            asked_back: false,
         })
         .collect();
     rows.sort_by(ask_order);
@@ -2997,11 +3001,12 @@ pub fn view(s: &Snapshot) -> View {
                 work_bead: a.work_bead.clone(),
                 note: {
                     let held = crate::blockers::held_by(s, &a.id);
-                    if held.is_empty() {
-                        String::new()
-                    } else {
-                        format!("holds {}", held.join(" "))
-                    }
+                    let back = a.asked_back.then(|| "you asked something back".to_string());
+                    let holds = (!held.is_empty()).then(|| format!("holds {}", held.join(" ")));
+                    back.into_iter()
+                        .chain(holds)
+                        .collect::<Vec<_>>()
+                        .join(" · ")
                 },
                 law: Lookup::read(labels, &titled),
                 title: titled,
@@ -4217,6 +4222,7 @@ mod tests {
             title: "carried question".into(),
             class: "design".into(),
             work_bead: String::new(),
+            asked_back: false,
         });
         let mut new = Snapshot {
             now: last.now + 14,

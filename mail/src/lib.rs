@@ -21,6 +21,7 @@ pub mod rfc822;
 #[cfg(test)]
 mod scale_tests;
 pub mod sendmail;
+pub mod thread;
 pub mod tidy;
 #[cfg(test)]
 mod verdict_tests;

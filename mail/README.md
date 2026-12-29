@@ -53,6 +53,7 @@ added context, so a dwarf receives mail without asking for it.
 |---|---|
 | `<mail>/<mailbox>/{tmp,new,cur}` | maildir; a file in `new/` is unread, in `cur/` with flags `:2,S` seen and `R` replied |
 | `<mail>/archive/cur` | archived messages |
+| `<mail>/thread/{cur,asked,carried}` | the replies on each question; which asks were asked back on; which ask-backs were forwarded |
 | kind files under `spira/mail/kinds/` | one per kind (`question`, `suit`, `note`, `report`, `alert`, `event`, `decision`): required headers and required body sections |
 | the index (`SPIRA_MAIL_INDEX`) | tab-separated: mailbox, message id, tracking bead, kind, default, work bead |
 | `<run>/mail-repeat/<fingerprint>` with `.lock` and `.refused` | repeat guard records |
@@ -116,6 +117,18 @@ first line starting with the header's name, case-sensitively. `sendmail` reads o
 to the first empty line, and ignores case, so a body line that happens to start with `Subject:` or
 `In-Reply-To:` is never taken for a header of the reply.
 
+**Asking back.** A question can be asked back on without closing it (`thread.rs`). The message has
+`X-Spira-Kind: ask-back`, is threaded to the question, and answers nothing. It goes to the asker's live
+dwarf mailbox, else where a reply to the question would go, which for a persona is `concierge`. If that
+dwarf session ends before anyone replies, the next `mail.answers` pass sends it to `concierge`. An agent
+replies with `mail sendmail --in-reply-to "<ask-back id>"`, and may carry `X-Spira-Default` to revise the
+recommendation. Such a reply, and any reply under an agent's name (a persona, or `claude`) on a question
+that has been asked back on, is delivered as `X-Spira-Kind: said` and closes nothing. The operator's reply
+to the question is still his answer.
+
+Every reply on a question is also copied into `<mail>/thread/cur`, headed `X-Spira-Thread: <ask>`, so
+that a teardown or a tidy of the mailbox it reached takes nothing from the conversation.
+
 **Reconciling.** The runtime's `mail.answers` task connects replies to beads. `reconcile::pending` lists
 every reply younger than three days whose ledger is not complete, with what its ledger already records, and
 `reconcile::mark` appends to that ledger, so a rerun resumes rather than repeats. The task decides and runs
@@ -137,7 +150,7 @@ open ask, while it is a read alarm whose condition is still raised (asked of the
 fresh and its bead is not closed. If the store cannot be read, nothing is archived.
 
 After archiving, `tidy::prune` deletes archived mail older than `SPIRA_MAIL_ARCHIVE_KEEP` seconds (default 90 days,
-`0` keeps everything), at most 500 a pass. Mail whose `X-Spira-Bead` or `X-Spira-Work-Bead` header, or whose index
+`0` keeps everything), and thread copies as old, at most 500 a pass. Mail whose `X-Spira-Bead` or `X-Spira-Work-Bead` header, or whose index
 line, names a bead not known closed is kept; if the store cannot be read, nothing is deleted.
 
 Deleting an ask's mail does not close the ask.
