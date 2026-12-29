@@ -10,6 +10,6 @@ Before the release:
 - **Restore commands.** The old download commands no longer fetch new snapshots; use
   [the new ones](../operating.md#restoring-the-control-store-from-its-off-box-backup).
 
-Retention is `infra/backup-retention/`, applied by the bucket's owner. A bucket has one lifecycle
+Retention is `tools/backup-retention/`, applied by the bucket's owner. A bucket has one lifecycle
 configuration: applying it replaces every rule there, so compare the plan first. `old_prefixes` names the
 prefixes used before this change; name one only after a `latest/` snapshot covers it.

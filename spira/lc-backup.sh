@@ -44,7 +44,7 @@
 #
 # The control store is not shipped here: lc-serve stages it and lc.ship uploads it to the same
 # bucket, its kind ahead of the URL's prefix, and the drill restores its local copies with
-# `spira-lc admin-drill`. Retention is the bucket's lifecycle rule (infra/backup-retention/),
+# `spira-lc admin-drill`. Retention is the bucket's lifecycle rule (tools/backup-retention/),
 # which must never reach <db>/files/: a file is uploaded once and every later manifest may name it.
 #
 # The stamp's third field is bd's planning watermark when it was synced (`-` when unstamped).

@@ -524,7 +524,7 @@ the prefix. In a `file://<dir>/` destination they are `<dir>/<kind>/...`.
 | `daily-chain/<prefix>/sum/<rev>` | its SHA-256 | 91 days |
 | `latest/<prefix>/snapshot` | a copy of the newest daily one, its SHA-256 in its first line | never |
 
-The bucket's lifecycle rule does the expiring (`infra/backup-retention/`, applied by the bucket's owner);
+The bucket's lifecycle rule does the expiring (`tools/backup-retention/`, applied by the bucket's owner);
 nothing in the harness deletes. A version that expired or was replaced is kept 7 more days. `latest` is the
 one object ever overwritten, once a day, so it can be up to a day older than the newest hourly snapshot,
 and it stays when uploads stop. A store that commits nothing takes no new snapshot, so a quiet day has no
