@@ -135,7 +135,20 @@ rules (`scan`, `keeps`, `open_asks`, `archive`). It keeps the first message of a
 open ask, while it is a read alarm whose condition is still raised (asked of the owning tool), or while it is
 fresh and its bead is not closed. If the store cannot be read, nothing is archived.
 
+After archiving, `tidy::prune` deletes archived mail older than `SPIRA_MAIL_ARCHIVE_KEEP` seconds (default 90 days,
+`0` keeps everything), at most 500 a pass. Mail whose `X-Spira-Bead` or `X-Spira-Work-Bead` header, or whose index
+line, names a bead not known closed is kept; if the store cannot be read, nothing is deleted.
+
 Deleting an ask's mail does not close the ask.
+
+**Finding a message by id.** A message is delivered under a filename derived from its Message-ID: the local part of
+an `@spira` id this program minted, otherwise a digest of the id (`maildir::name_of_id`). `find_message_by_id`
+looks that name up in each mailbox's `new/` then `cur/`, and opens nothing. Mail not stored under its id's name
+(delivered by an earlier version) is not found: an answer to it is delivered as an answer to an unknown id.
+No mail verb opens every file of a mailbox: `list` and `read` open the mail they show, `tidy::scan` the one
+mailbox it tidies, `reconcile::pending` the replies inside its window and their originals, and `prune` the
+archived mail past its keep time. `prune` alone lists the archive. A reply archived inside the window is also
+linked into `archive/replies/`, which is all `pending` reads of the archive.
 
 ## How it fails
 

@@ -134,7 +134,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (mail_tidy::STATUS, |env, input| {
         mail_tidy::status(env, input)
     }),
-    (mail_tidy::ARCHIVE, |_env, input| mail_tidy::archive(input)),
+    (mail_tidy::ARCHIVE, |env, input| {
+        mail_tidy::archive(env, input)
+    }),
     (deciders::sweep_pool::RUN, |env, _input| {
         sweep_pool::run(env)
     }),
@@ -255,8 +257,13 @@ mod tests {
         let message = inbox.join("1.eml");
         std::fs::write(&message, "m").unwrap();
         let input = serde_json::json!({ "mail": root.path(), "paths": [message] }).to_string();
-        let said = run(&env(root.path(), &[]), mail_tidy::ARCHIVE, &input).unwrap();
-        assert_eq!(said, "archived 1");
+        let index = root.path().join("index").display().to_string();
+        let pins = [
+            ("SPIRA_MAIL_ARCHIVE_KEEP", "3600"),
+            ("SPIRA_MAIL_INDEX", index.as_str()),
+        ];
+        let said = run(&env(root.path(), &pins), mail_tidy::ARCHIVE, &input).unwrap();
+        assert!(said.starts_with("archived 1"), "{said}");
         assert!(!message.exists());
     }
 
