@@ -59,6 +59,7 @@ pub struct Reply {
     pub para: String,
     pub body: String,
     pub orig: Option<Orig>,
+    pub channel: String,
     /// The ledger's done steps and failure counts for this message.
     pub done: BTreeSet<String>,
     pub fails: BTreeMap<String, u32>,
@@ -141,6 +142,8 @@ pub struct Job {
     pub para: String,
     pub body: String,
     pub subject: String,
+    /// How the reply arrived, where it says.
+    pub channel: String,
     /// A note's text, or an inbox row's body.
     pub text: String,
     pub conn_retries: u32,
@@ -190,6 +193,7 @@ fn job(r: &Reply, step: &str, text: String, retries: u32) -> Job {
         para: r.para.clone(),
         body: r.body.clone(),
         subject: o.subject,
+        channel: r.channel.clone(),
         text,
         conn_retries: retries,
     }

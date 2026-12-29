@@ -158,7 +158,8 @@ flowchart TD
   sessions a fact when it becomes true; one subscriber process, `spira-sub`, per subscribing session.
 - **The operator's surfaces**: the [cockpit](docs/glossary.md) (a terminal layout), the
   [Concierge](docs/glossary.md) (the operator's own long-lived agent session), maildir mailboxes, and
-  `loom`, a read-only web view.
+  `loom`, a web view whose one write is
+  the operator's answer to a question.
 - **Restarts**: the service manager restarts the scheduler, the stores and the broker without limit, and the
   `spira-scheduler-not-turning` alert rule pages when the scheduler stops turning. A metrics and log stack
   runs beside all of this.

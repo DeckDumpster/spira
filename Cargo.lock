@@ -1848,6 +1848,8 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "cockpit-ops",
+ "form_urlencoded",
+ "mail",
  "release",
  "runtime",
  "serde",

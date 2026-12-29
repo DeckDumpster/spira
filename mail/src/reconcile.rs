@@ -125,6 +125,8 @@ pub struct Pending {
     /// The whole reply body; `para` when the body is empty.
     pub body: String,
     pub orig: Option<Orig>,
+    /// `X-Spira-Channel`; empty for a reply that names none.
+    pub channel: String,
     /// The ledger's lines other than `fail:*`.
     pub done: std::collections::BTreeSet<String>,
     /// How often each step has failed.
@@ -258,11 +260,28 @@ fn pending_with(
             para,
             body,
             orig,
+            channel: message::header_ci_before_blank(&text, "x-spira-channel"),
             done: lines,
             fails,
         });
     }
     out
+}
+
+/// The reply ledger: one line per step taken, which a reply resumes from.
+pub fn ledger_under(run_dir: &Path) -> PathBuf {
+    run_dir.join("mail-reconcile")
+}
+
+/// What `key`'s ledger says: whether nothing more will be done for the reply, and each failed step.
+pub fn progress(state_dir: &Path, key: &str) -> (bool, Vec<String>) {
+    let done = Done::load(state_dir, key);
+    let failed = done
+        .failures
+        .iter()
+        .map(|l| l.trim_start_matches("fail:").to_string())
+        .collect();
+    (done.has("complete"), failed)
 }
 
 /// Appends `line` (a step, `fail:<step>` or `complete`) to `key`'s ledger under `state_dir`.

@@ -142,6 +142,9 @@ fn a_reply_to_mail_that_is_no_question_is_noted_on_its_bead_only() {
 fn a_reply_to_a_question_closes_the_bead_lifts_the_work_and_answers_in_that_order() {
     assert_eq!(names(&asks_for(&reply(orig("b1", "question", "w1")))), [CLOSE, LIFT, ANSWER]);
     assert_eq!(names(&asks_for(&reply(orig("b1", "suit", "")))), [CLOSE]);
+    let mut r = reply(orig("b1", "question", "w1"));
+    r.channel = "loom".into();
+    assert_eq!(job(&asks_for(&r)[2]).channel, "loom", "the ask records how it was answered");
 }
 
 #[test_id(tfus7rg)]

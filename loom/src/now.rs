@@ -13,11 +13,18 @@ pub fn dwarves(snap: &Snapshot) -> usize {
     )
 }
 
+/// The count the ops pane heads WAITING ON YOU with: the same view of the same document.
+pub fn waiting(s: &Snapshot) -> Option<usize> {
+    let v = cockpit_ops::lcview::view(s);
+    v.decide_error.is_none().then_some(v.decide.len())
+}
+
 pub fn bar(snap: Option<&Snapshot>, now: i64) -> Bar {
     snap.map_or_else(Bar::default, |s| Bar {
         release: s.release.clone(),
         world: s.world.clone(),
         dwarves: Some((dwarves(s), s.ceiling)),
+        waiting: waiting(s),
         age_s: Some(now - s.now),
     })
 }
