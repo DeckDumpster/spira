@@ -146,7 +146,8 @@ pub fn cfg(key: &str) -> Result<String, String> {
     if let Some(r) = FRESH.with(|c| c.borrow().as_ref().map(|r| r.values.get(key).cloned())) {
         return r.ok_or_else(|| format!("{key} is not a registered config key — refusing"));
     }
-    if let Some(v) = declared_fast(key) {
+    // An empty model is one the release supplies, which only a resolve reads.
+    if let Some(v) = declared_fast(key).filter(|v| !v.is_empty() || !key.ends_with("_MODEL")) {
         if crate::registry::declares_key(&crate::resolve::locate_home_for_process()?, key) {
             return Ok(v);
         }

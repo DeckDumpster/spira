@@ -1805,13 +1805,18 @@ fn cmd_rune(args: &[String]) -> ExitCode {
             }
         },
         Some("model") => match args.get(1) {
-            Some(rune) => {
-                let def = args.get(2).map(String::as_str);
-                print!("{}", runes::persona_model(rune, def));
-                ExitCode::SUCCESS
-            }
+            Some(rune) => match runes::persona_model(rune) {
+                Ok(m) => {
+                    print!("{m}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("spira-config rune model: {e}");
+                    ExitCode::FAILURE
+                }
+            },
             None => {
-                eprintln!("usage: spira-config rune model <rune> [default]");
+                eprintln!("usage: spira-config rune model <rune>");
                 ExitCode::FAILURE
             }
         },
@@ -1826,7 +1831,7 @@ fn cmd_rune(args: &[String]) -> ExitCode {
                  \x20 reactive                          spira_reactive_runes: the reactive runes\n\
                  \x20 partitions                       rune_partitions: labels\\texclude-labels, one per line\n\
                  \x20 for-labels <labels>              runes_for_labels: personas whose partition IS <labels>\n\
-                 \x20 model <rune> [default]          persona_model: the model this persona launches under"
+                 \x20 model <rune>                     persona_model: the model this persona launches under"
             );
             ExitCode::FAILURE
         }

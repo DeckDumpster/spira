@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod amendment;
 pub mod batcher_condition;
+pub mod models;
 mod retired_keys;
 pub use retired_keys::RETIRED_SPIRA_KEYS;
 pub mod admission;
@@ -320,15 +321,13 @@ pub fn load_strict(path: &Path) -> Result<(SpiraToml, Vec<String>), String> {
 }
 
 /// Every strict refusal of a loaded config, one per rule: [`require_id_prefix`] and the persona
-/// roster rules, the latter judged on the layers merged, so a model in one layer satisfies a
-/// roster in another.
+/// roster rules, the latter judged on the layers merged.
 pub fn file_strict_refusals(path: &Path, doc: &SpiraToml) -> Vec<String> {
     let mut refusals: Vec<String> = require_id_prefix(doc).err().into_iter().collect();
     match merge_layers(&path.to_string_lossy()) {
         Ok(root) => {
             let root = toml::Value::Table(root);
             refusals.extend(require_roster_covers_partitions(&root).err());
-            refusals.extend(require_roster_declares_models(&root).err());
             refusals.extend(require_listed_tools_read_usage(&root).err());
         }
         Err(e) => refusals.push(e),
@@ -1077,7 +1076,8 @@ pub struct Lease {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PersonaSection {
-    #[serde(default)]
+    /// Empty: the release's ([`models`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(default)]
     pub tools: Vec<String>,
@@ -1342,13 +1342,10 @@ pub fn validate_strict(text: &str) -> Result<(SpiraToml, Vec<String>), String> {
     require_id_prefix(&doc)?;
     let root: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     require_roster_covers_partitions(&root)?;
-    require_roster_declares_models(&root)?;
     require_listed_tools_read_usage(&root)?;
     Ok((doc, warnings))
 }
 
-/// A rostered persona with no `persona.<name>.model` is called and dies before its session
-/// starts: refused here, naming the key, rather than at every call.
 /// A tool on a persona's `sign_ins` with no `usage_command` gets no builder, since its usage is
 /// never read: refused here, naming the tool and the command that sets it.
 fn require_listed_tools_read_usage(root: &toml::Value) -> Result<(), String> {
@@ -1374,30 +1371,6 @@ fn require_listed_tools_read_usage(root: &toml::Value) -> Result<(), String> {
                     tool = entry.tool
                 ));
             }
-        }
-    }
-    Ok(())
-}
-
-fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
-    let Some(spira) = root.get("spira").and_then(|v| v.as_table()) else {
-        return Ok(());
-    };
-    let roster: Vec<&str> = match spira.get("runes") {
-        Some(toml::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect(),
-        Some(toml::Value::String(s)) => s.split_whitespace().collect(),
-        _ => return Ok(()),
-    };
-    for p in roster {
-        let model = root
-            .get("persona")
-            .and_then(|v| v.get(p))
-            .and_then(|v| v.get("model"))
-            .and_then(|v| v.as_str());
-        if model.is_none_or(str::is_empty) {
-            return Err(format!(
-                "spira.runes rosters {p:?} but persona.{p}.model is not declared — every call of it would die before its session starts; run `spira-config set persona.{p}.model <model>`"
-            ));
         }
     }
     Ok(())

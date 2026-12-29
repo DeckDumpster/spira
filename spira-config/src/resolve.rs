@@ -666,6 +666,33 @@ pub fn resolve_with_defaults(input: ResolveInput<'_>) -> Result<Resolved, Resolv
     r
 }
 
+/// A key with this default takes the release's model when spira.toml gives it none.
+pub(crate) const RELEASE_MODEL_DEFAULT: &str = "$RELEASE_MODEL";
+
+fn release_model(
+    key: &str,
+    toml_map: &BTreeMap<String, String>,
+    conf_d: &Path,
+) -> Result<String, String> {
+    if let Some(v) = seed(key, toml_map).filter(|v| !v.is_empty()) {
+        return Ok(v);
+    }
+    // No registry directory: a walk for what spira.toml must declare, which this key need not.
+    if conf_d.as_os_str().is_empty() {
+        return Ok(String::new());
+    }
+    let home = conf_d.parent().unwrap_or(conf_d);
+    let shipped = crate::models::Models::load(home)?.others;
+    match shipped.is_empty() {
+        false => Ok(shipped),
+        true => Err(format!(
+            "{}, and the release's {} gives none",
+            undeclared(key),
+            crate::models::FILE
+        )),
+    }
+}
+
 /// The `=` (no-colon) rule: an explicitly empty seed is itself an answer and the default is
 /// never consulted.
 fn resolve_eq(
@@ -1224,8 +1251,12 @@ fn resolve_unchecked(
         let expr = rk
             .default_expr()
             .expect("topo_order only names defaulted keys");
-        let value = resolve_colon(key, &toml_map, || crate::eval::eval_expr(expr, &known))
-            .map_err(|e| ResolveError::Registry(format!("{key}: {e}")))?;
+        let value = if expr == RELEASE_MODEL_DEFAULT {
+            release_model(key, &toml_map, input.conf_d)
+        } else {
+            resolve_colon(key, &toml_map, || crate::eval::eval_expr(expr, &known))
+        }
+        .map_err(|e| ResolveError::Registry(format!("{key}: {e}")))?;
         set!(key.as_str(), value);
     }
     // Every other registered key — a PROCEDURAL stub already covered above, or a genuine

@@ -2,5 +2,5 @@ TYPE=string
 GROUP=gate
 DOC=SPIRA_TEST_REVIEW_MODEL — The model the test code reviewer's session runs on when `gate test-review` reads the tests an item adds or changes. A wrong send-back costs more than the defect it would have caught.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_TEST_REVIEW_MODEL:=claude-opus-5-5}"
+    : "${SPIRA_TEST_REVIEW_MODEL:=$RELEASE_MODEL}"
 SPIRA_CONF_DEFAULT_EOF
