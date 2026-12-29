@@ -188,13 +188,18 @@ impl Alerted {
     /// landed on its landing ref by hour, the round record files, and the hold releases asked for.
     pub fn throughput_snapshot(&self, input: &str) -> Result<String, String> {
         let bounded = self.within((self.time.now(), THROUGHPUT_STORE_BOUND));
-        bounded.throughput_observed(input, || spira_config::process::cfg("SPIRA_ID_PREFIX"))
+        bounded.throughput_observed(
+            input,
+            || spira_config::process::cfg("SPIRA_ID_PREFIX"),
+            || bounded.lc_named(&["mending", "list", "--live"]),
+        )
     }
 
     fn throughput_observed(
         &self,
         input: &str,
         id_prefix: impl FnOnce() -> Result<String, String>,
+        live_mendings: impl FnOnce() -> Result<String, String>,
     ) -> Result<String, String> {
         let p: ThroughputParams =
             serde_json::from_str(input).map_err(|e| format!("throughput params unparsed: {e}"))?;
@@ -258,6 +263,12 @@ impl Alerted {
             Ok(r) => r,
             Err(e) => return to_json(&store_down(format!("hold releases: {e}"))),
         };
+        let mendings = match live_mendings()
+            .and_then(|printed| serde_json::from_str(&printed).map_err(|e| e.to_string()))
+        {
+            Ok(m) => m,
+            Err(e) => return to_json(&store_down(format!("mending rows: {e}"))),
+        };
         let parts = self.round_record_partition();
         let records = Records {
             clear: parts
@@ -273,6 +284,7 @@ impl Alerted {
             stopped: landing_stopped(&self.run_dir),
             runs: self.forge_activity(&p.runs),
             slot_waiting: slot_waiting(&self.run_dir),
+            mendings,
             landings,
             records,
             halt,
@@ -595,13 +607,15 @@ mod tests {
             ..Default::default()
         };
         let asked = r#"{"now":100,"runs":[{"batch":"bt","repo":"nowhere","branch":"queue/b"}]}"#;
+        let row = r#"[{"batch_id":"bt","pass":1,"suite":"unit-tests","state":"Waiting","picked_at":null,"deadline":null,"triage_ended_at":null,"diagnosis":null,"version":1}]"#;
         let said = Alerted::new(world)
-            .throughput_observed(asked, || Ok("sp".into()))
+            .throughput_observed(asked, || Ok("sp".into()), || Ok(row.into()))
             .unwrap();
         let snap: ThroughputSnapshot = serde_json::from_str(&said).unwrap();
         assert!(snap.readable, "{}", snap.why);
         assert!(snap.reserved.contains("sp-held"));
         assert!(snap.stopped.contains("a"));
         assert_eq!(snap.runs, BTreeMap::from([("bt".to_string(), None)]));
+        assert_eq!(snap.mendings[0].suite, "unit-tests");
     }
 }

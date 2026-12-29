@@ -908,7 +908,6 @@ fn reads(
         (LIVE_ROWS, live),
         (PREREQUISITES, prerequisites),
         (ROUNDS, rounds),
-        (MENDINGS, vec![]),
     ]
     .into_iter()
     .map(|(fact, rows)| (fact.to_string(), serde_json::Value::Array(rows).to_string()))
@@ -1660,8 +1659,7 @@ fn repair_look(
 ) -> Turn {
     let mut r = open_round("bt", state, "", false);
     r["progress"] = serde_json::json!({"phase": "done", "step": "end"});
-    let mut reads = reads(vec![row("b1", "SUBMITTED", "r", 9_000)], vec![], vec![r]);
-    reads.insert(MENDINGS.to_string(), serde_json::to_string(rows).unwrap());
+    let reads = reads(vec![row("b1", "SUBMITTED", "r", 9_000)], vec![], vec![r]);
     let carries = leg
         .map(|(unit, head)| {
             let carry = serde_json::json!({"repos": {"r": {"batch": "bt", "leg": unit, "leg_head": head}}});
@@ -1676,6 +1674,7 @@ fn repair_look(
     };
     let snap = Snapshot {
         released: BTreeMap::from([("b1".to_string(), None)]),
+        mendings: rows.to_vec(),
         ..readable(vec![RepoLanding {
             repo: "r".into(),
             last_landing: 9_000,

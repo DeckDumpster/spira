@@ -92,7 +92,6 @@ pub const CLOSE: &str = "watch.throughput.close";
 pub const LIVE_ROWS: &str = "live";
 pub const PREREQUISITES: &str = "prerequisites";
 pub const ROUNDS: &str = "rounds";
-pub const MENDINGS: &str = "mendings";
 /// Stands for no id until the carry holds the prerequisites to read.
 pub const NO_IDS: &str = "none";
 pub const EFFECTS: &[&str] = &[OBSERVE, FILE, CLEAR, CLOSE, PUBLISH];
@@ -310,6 +309,9 @@ pub struct Snapshot {
     /// Forge batch → its CI run's last activity, for each batch the observe was asked for.
     #[serde(default)]
     pub runs: BTreeMap<String, Option<u64>>,
+    /// The store's live mending rows.
+    #[serde(default)]
+    pub mendings: Vec<MendingRow>,
     /// The batches whose pass is waiting for the host round slot.
     #[serde(default)]
     pub slot_waiting: BTreeSet<String>,
@@ -1118,13 +1120,6 @@ fn complete(
         Ok(b) => b,
         Err(e) => return down(snap, e),
     };
-    let mendings: Vec<MendingRow> = match facts
-        .read(MENDINGS)
-        .and_then(|printed| serde_json::from_str(printed).map_err(|e| e.to_string()))
-    {
-        Ok(rows) => rows,
-        Err(e) => return down(snap, format!("mending rows: {e}")),
-    };
     let now = now_ms / 1000;
     let mut landings = snap.landings.clone();
     rows::stamp_landings(&mut landings, &batches);
@@ -1159,7 +1154,7 @@ fn complete(
         return Completion::Runs(runs);
     }
     let mut rounds = rows::open_rounds(&batches, &snap.runs);
-    rows::repairs(&mut rounds, &batches, &mendings, now);
+    rows::repairs(&mut rounds, &batches, &snap.mendings, now);
     let mut legs = BTreeMap::new();
     certify_legs(&batcher_repos(Ok(facts)), &mut legs);
     for r in &mut rounds {
@@ -1227,7 +1222,6 @@ impl Default for Decide {
                 text(&["list", "--state", &dependency::LIVE.join(",")]),
             ),
             Ask::read(PREREQUISITES, ids),
-            Ask::read(MENDINGS, text(&["mending", "list", "--live"])),
             Ask::read(
                 ROUNDS,
                 text(&["list", "--batches", "--window", ROUNDS_WINDOW_S]),
