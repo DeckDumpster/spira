@@ -712,6 +712,9 @@ mod tests {
         let text = render(&full(), &d.path().join("spira.toml"), &reg()).unwrap();
         let doc = crate::validate(&text).unwrap();
         assert!(doc.persona.values().all(|p| p.model.is_empty()), "{text}");
+        let registry = crate::registry::load(reg().conf_d).unwrap();
+        let refused = crate::resolve::undeclared_refusals(&doc, &registry).unwrap();
+        assert!(!refused.iter().any(|r| r.contains("_MODEL")), "{refused:?}");
         let env = reg().env;
         let resolve = |conf_d: &Path| {
             let home = d.path();
