@@ -168,7 +168,7 @@ The commands you will use:
 
 | Command | What it does |
 |---|---|
-| `spira-config init [--profile home\|worker] [--out F] [--answers F] [--<key> V]...` | Writes a first document. An existing file is validated and left alone. `--profile home` (the default) asks for the three outside-monitor URLs (`metrics_alert_path_ping_url`, `metrics_concierge_reading_ping_url`, `metrics_escalation_url`); `--profile worker`, for a stateless model workspace that never starts the metrics stack, leaves them out and writes each declared `""` (an answered one is still checked). |
+| `spira-config init [--out F] [--answers F] [--<key> V]...` | Writes a first document. An existing file is validated and left alone. |
 | `spira-config validate [file]` | Strict validation, including that every required key is declared; prints `ok`, with warnings on stderr. |
 | `spira-config get <path> [file]` | Prints one value by dotted path, for example `spira.run` or `repo.<name>.mode`. |
 | `spira-config get --running <KEY>` | Asks the running scheduler which value it holds. |
@@ -178,7 +178,7 @@ The commands you will use:
 | `spira-config schema` | Prints the JSON Schema the document is validated against. |
 | `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
 
-`init` needs 17 answers and derives the rest. No value stands in for one you leave out:
+`init` needs 14 answers and derives the rest. No value stands in for one you leave out:
 
 - `instance`: the installation's name, `prod` for the only one on a machine.
 - `id_prefix`: the prefix of bead ids, without the hyphen.
@@ -195,11 +195,6 @@ The commands you will use:
   `container_backend` on the machine.
 - `metrics_grafana_addr`: the `ip:port` Grafana listens on; `127.0.0.1:3000` serves this machine only, and a
   wildcard is refused.
-- `metrics_alert_path_ping_url`: the outside monitor's `http` or `https` address Grafana pings while the alert
-  path is alive. Grafana does not start without it.
-- `metrics_concierge_reading_ping_url`: the same for the check that the Concierge is reading.
-- `metrics_escalation_url`: the outside monitor's address a post to which pages you. Grafana posts to it
-  once when an alarm is still firing, unsilenced, past its escalation time.
 - `container_backend`: `podman` or `docker` (see the container backend above).
 
 With `container_backend = docker` there is one more, `docker_host`: the rootless daemon's `unix://` URL.
@@ -223,9 +218,6 @@ gate_target_cap_mib = 81920
 metrics_flush_minutes = 60
 metrics_data = /srv/spira/metrics
 metrics_grafana_addr = 127.0.0.1:3000
-metrics_alert_path_ping_url = https://hc-ping.com/<uuid-of-the-alert-path-check>
-metrics_concierge_reading_ping_url = https://hc-ping.com/<uuid-of-the-concierge-check>
-metrics_escalation_url = https://hc-ping.com/<uuid-of-the-escalation-check>/fail
 container_backend = podman
 ```
 

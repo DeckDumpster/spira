@@ -62,9 +62,8 @@ fn declared(set: &Set, read: &str, ago: u64) {
 }
 
 /// The labels a series-missing rule fires with.
-fn on_no_data(uid: &str) -> [(&str, &str); 4] {
+fn on_no_data(uid: &str) -> [(&str, &str); 3] {
     [
-        ("spira_escalate_after", "1h"),
         ("spira_liveness", "true"),
         ("spira_page", "true"),
         ("spira_rule", uid),

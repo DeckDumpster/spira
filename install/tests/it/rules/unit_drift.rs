@@ -48,7 +48,6 @@ fn unit_drift(d: &Drill) {
         ("spira_liveness", "true"),
         ("spira_page", "true"),
         ("spira_rule", MISSING),
-        ("spira_escalate_after", "1h"),
     ];
     let runbook = "sop-unit-drift-deliberate-local-units";
     // A probe with no verdict pushes nothing.

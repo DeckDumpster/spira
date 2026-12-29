@@ -49,7 +49,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-lc-requests-over-limit
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.caller }} {{ $labels.verb }} requests keep going over the answer limit, {{ printf "%.0f" $values.A.Value }} of them in 15 minutes'
           runbook: '{{ $labels.runbook }}'
@@ -84,7 +83,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-lc-requests-mostly-over-limit
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.caller }} {{ $labels.verb }} calls of task {{ $labels.task }} have been mostly over the answer limit for 15 minutes, {{ humanizePercentage $values.A.Value }} of them in the last 15'
           runbook: sop-slow-query-lc-request-verbs
@@ -132,7 +130,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-lc-slow-statement
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.shape }} was slow {{ printf "%.0f" $values.A.Value }} times in an hour{{ if eq $labels.runbook "sop-slow-query-bead-point-lookup" }}, and sop-slow-query-lc-bead-lookup names a shorter match of it{{ end }}{{ if eq $labels.runbook "sop-slow-query-lc-delivery-list" }}, and sop-slow-query-lc-delivery-list-load names a shorter match of it{{ end }}{{ if eq $labels.runbook "sop-slow-query-batch-list-ejected" }}, and sop-slow-query-batch-list-ejected-evidence names a shorter match of it{{ end }}'
           runbook: '{{ $labels.runbook }}'
@@ -161,7 +158,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-lc-connect-slow
-          spira_escalate_after: 1h
         annotations:
           summary: 'The longest Dolt connect in 15 minutes took {{ printf "%.1f" $values.A.Value }} seconds'
           runbook: sop-slow-query-connect-host-load

@@ -32,7 +32,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-rowless-items
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ printf "%.0f" $values.A.Value }} open items have no lifecycle row and cannot be claimed (triage chooses between sop-bead-missing-lifecycle-row-audit and sop-rowless-beads-lifecycle-enforce-off)'
           runbook: sop-lifecycle-rowless-beads

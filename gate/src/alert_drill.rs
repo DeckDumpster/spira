@@ -66,7 +66,7 @@ extern "C" fn interrupt(_: libc::c_int) {
 pub struct Rule {
     pub uid: String,
     pub file: String,
-    /// The env var of the contact point's address: the rule's ping route, or the bus.
+    /// The env var of the address of the contact point the rule reaches.
     pub route: String,
     /// The words of the rule's queries, the metrics it reads among them; `None` when a query
     /// can read a series without naming its metric.
@@ -429,7 +429,7 @@ pub fn read_drill(content: &str) -> Result<Drill, String> {
 }
 
 /// Shortens each `group_wait` under a minute, which only batches a notification with its neighbours.
-/// A longer one is the route's point: an escalation must not post while the drill listens.
+/// A longer one is the route's point and is kept.
 fn hasten_waits(v: &mut Value) {
     match v {
         Value::Mapping(m) => {

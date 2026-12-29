@@ -196,13 +196,6 @@ fn unit_grace(part: &str) -> String {
     after.chars().take_while(char::is_ascii_digit).collect()
 }
 
-const ALERT_PATH_KEY: &str = "SPIRA_METRICS_ALERT_PATH_PING_URL";
-const CONCIERGE_KEY: &str = "SPIRA_METRICS_CONCIERGE_READING_PING_URL";
-const ALERT_PATH_URL: &str = "https://monitor.example/ping/alert-path";
-const CONCIERGE_URL: &str = "http://192.0.2.8:8000/ping/concierge";
-const ESCALATION_KEY: &str = "SPIRA_METRICS_ESCALATION_URL";
-const ESCALATION_URL: &str = "https://monitor.example/ping/operator/fail";
-
 /// A scripted client of `backend` and nothing of the other one, with a `systemd-notify` that
 /// records its arguments and runs the unit's `ExecStop` against the process that called it.
 struct Unit {
@@ -297,9 +290,6 @@ exit 0
             .env("SPIRA_OTEL_KEEP_DAYS", "7")
             .env("SPIRA_METRICS_GRAFANA_ADDR", "127.0.0.1:3000")
             .env("SPIRA_METRICS_ALARM_ADDR", "192.0.2.7:9433")
-            .env(ALERT_PATH_KEY, ALERT_PATH_URL)
-            .env(CONCIERGE_KEY, CONCIERGE_URL)
-            .env(ESCALATION_KEY, ESCALATION_URL)
             .env("XDG_RUNTIME_DIR", self.dir.join("xdg"))
             .stdin(Stdio::null());
         c
@@ -885,67 +875,6 @@ fn grafana_is_not_started_without_a_target_its_alerts_can_reach() {
     }
 }
 
-#[test_id(tkiel0k)]
-#[test]
-fn grafana_is_not_started_without_the_operators_escalation_address() {
-    for value in [None, Some(""), Some("ftp://x")] {
-        let u = Unit::new("podman", "exit 0");
-        let mut command = u.command(&["grafana"]);
-        match value {
-            Some(v) => command.env(ESCALATION_KEY, v),
-            None => command.env_remove(ESCALATION_KEY),
-        };
-
-        let out = command.output().unwrap();
-
-        assert_eq!(out.status.code(), Some(2), "{value:?}: {}", stderr(&out));
-        assert!(
-            stderr(&out).contains(ESCALATION_KEY),
-            "{value:?}: {}",
-            stderr(&out)
-        );
-        assert!(
-            !u.log("client.log").iter().any(|c| c.contains("run --rm ")),
-            "{value:?}: {:?}",
-            u.log("client.log")
-        );
-    }
-}
-
-#[test_id(ttnxmbf)]
-#[test]
-fn grafana_is_not_started_without_both_outside_monitor_addresses() {
-    for key in [ALERT_PATH_KEY, CONCIERGE_KEY] {
-        for value in [None, Some(""), Some("ftp://x")] {
-            let u = Unit::new("podman", "exit 0");
-            let mut command = u.command(&["grafana"]);
-            match value {
-                Some(v) => command.env(key, v),
-                None => command.env_remove(key),
-            };
-
-            let out = command.output().unwrap();
-
-            assert_eq!(
-                out.status.code(),
-                Some(2),
-                "{key}={value:?}: {}",
-                stderr(&out)
-            );
-            assert!(
-                stderr(&out).contains(key),
-                "{key}={value:?}: {}",
-                stderr(&out)
-            );
-            assert!(
-                !u.log("client.log").iter().any(|c| c.contains("run --rm ")),
-                "{key}={value:?}: {:?}",
-                u.log("client.log")
-            );
-        }
-    }
-}
-
 #[test_id(tbyqwk0)]
 #[test]
 fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
@@ -1021,44 +950,6 @@ fn grafana_keeps_a_resolution_deliverable_for_longer_than_a_silence_lasts() {
     }
 }
 
-#[test_id(ts65aw3)]
-#[test]
-fn grafanas_outside_monitor_contact_points_post_to_exactly_the_configured_addresses() {
-    let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
-
-    let out = u.run(&["grafana"]);
-
-    let calls = u.log("client.log");
-    let run = calls
-        .iter()
-        .find(|c| c.contains("run --rm "))
-        .unwrap_or_else(|| panic!("no run: {calls:?} {}", stderr(&out)));
-    let contacts = contact_points();
-    let posted: Vec<String> = [ALERT_PATH_CONTACT, CONCIERGE_CONTACT]
-        .iter()
-        .map(|name| {
-            let url = field(contact(&contacts, name), "url:");
-            let var = url
-                .strip_prefix("$__env{")
-                .and_then(|v| v.strip_suffix('}'))
-                .unwrap_or_else(|| panic!("{name} posts to {url:?}"));
-            let given: Vec<&str> = run
-                .split_whitespace()
-                .filter_map(|w| w.strip_prefix(&format!("{var}=")))
-                .collect();
-            assert_eq!(given.len(), 1, "{name}: {var} in {run}");
-            given[0].to_string()
-        })
-        .collect();
-    assert_eq!(posted, [ALERT_PATH_URL, CONCIERGE_URL]);
-    let escalation = field(contact(&contacts, ESCALATION_CONTACT), "url:");
-    assert_eq!(escalation, format!("$__env{{{ESCALATION_KEY}}}"));
-    assert!(
-        run.contains(&format!("-e {ESCALATION_KEY}={ESCALATION_URL} ")),
-        "{run}"
-    );
-}
-
 #[test_id(t27b0gv)]
 #[test]
 fn the_alarms_unit_runs_the_receiver_only_on_an_address_a_container_can_reach() {
@@ -1112,13 +1003,6 @@ fn an_auto_address_reaches_grafana_as_the_receiver_resolves_it() {
 const BUS_CONTACT: &str = "spira-page";
 /// The same bus, on a repeat long enough that its notification log outlives a silence.
 const CLEARED_CONTACT: &str = "spira-page-cleared";
-const ALERT_PATH_CONTACT: &str = "spira-alert-path-ping";
-const CONCIERGE_CONTACT: &str = "spira-concierge-reading-ping";
-const ESCALATION_CONTACT: &str = "spira-escalation";
-/// The rule label that is each alarm's escalation time.
-const ESCALATE_AFTER: &str = "spira_escalate_after";
-const ALERT_PATH_RULE: &str = "spira-alert-path-alive";
-const CONCIERGE_RULE: &str = "spira-concierge-reading";
 /// The one bus rule that fires when its query cannot be evaluated: a store outage is one alarm.
 const STORE_RULE: &str = "spira-metrics-store-unreachable";
 
@@ -1260,7 +1144,7 @@ fn held_seconds(said: &str) -> Option<u64> {
 const LIVENESS_MIN_FOR_S: u64 = 300;
 
 /// Every fault of every rule in the provisioning files `(name, text)` against the rule format:
-/// the fields it must state, the states a liveness or ping rule must read, one rule per runbook.
+/// the fields it must state, the states a liveness rule must read, one rule per runbook.
 fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
     let said = |v: &serde_yaml::Value| v.as_str().unwrap_or_default().trim().to_string();
     let (mut uids, mut faults) = (Vec::new(), Vec::new());
@@ -1309,14 +1193,8 @@ fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
                     owners.push(owner.clone());
                 }
             }
-            let ping = [ALERT_PATH_CONTACT, CONCIERGE_CONTACT]
-                .contains(&said(&rule["notification_settings"]["receiver"]).as_str());
             let liveness = said(&rule["labels"][LIVENESS_LABEL]) == "true";
             let (no_data, error) = (said(&rule["noDataState"]), said(&rule["execErrState"]));
-            if ping && (no_data != "OK" || error != "OK") {
-                wrong
-                    .push("is a ping rule and must read noDataState and execErrState as OK".into());
-            }
             if liveness && no_data != "Alerting" {
                 wrong.push("is a liveness rule and must have noDataState: Alerting".into());
             }
@@ -1330,13 +1208,13 @@ fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
                         .into(),
                 );
             }
-            if (ping || liveness) && error == "KeepLast" {
+            if liveness && error == "KeepLast" {
                 wrong.push("must not have execErrState: KeepLast".into());
             }
             if uid == STORE_RULE && error != "Alerting" {
                 wrong.push("must have execErrState: Alerting".into());
             }
-            if uid != STORE_RULE && !ping && error != "OK" {
+            if uid != STORE_RULE && error != "OK" {
                 wrong.push("must have execErrState: OK, so a store outage is one alarm".into());
             }
             if !wrong.is_empty() {
@@ -1375,7 +1253,7 @@ fn alerting_files() -> Vec<(String, String)> {
 fn every_provisioned_rule_states_every_field_of_the_rule_format() {
     let (uids, faults) = format_faults(&alerting_files());
     let read = |uid: &str| uids.iter().any(|u| u == uid);
-    assert!(read(ALERT_PATH_RULE), "the rules were not found: {uids:?}");
+    assert!(read(STORE_RULE), "the rules were not found: {uids:?}");
     assert!(faults.is_empty(), "{}", faults.join("\n"));
     for uid in [
         "spira-forge-calls-without-a-cause",
@@ -1383,8 +1261,6 @@ fn every_provisioned_rule_states_every_field_of_the_rule_format() {
         "spira-gate-unit-test-recompiled",
         "spira-restart-downtime-over-bound",
         "spira-restart-downtime-without-bound",
-        ALERT_PATH_RULE,
-        CONCIERGE_RULE,
     ] {
         assert!(read(uid), "{uid} was not read: {uids:?}");
     }
@@ -1464,15 +1340,6 @@ fn the_rule_format_check_reports_each_planted_fault() {
         )]),
         Vec::<String>::new()
     );
-    let ping = format!("        notification_settings: {{ receiver: {ALERT_PATH_CONTACT} }}\n");
-    let pinging = rule("c", &[("execErrState: OK", "execErrState: KeepLast")]) + &ping;
-    assert_eq!(
-        found(&[pinging]),
-        [
-            "c (planted.yaml): is a ping rule and must read noDataState and execErrState as OK, \
-          must not have execErrState: KeepLast"
-        ]
-    );
     assert_eq!(
         found(&[rule("d", &[]), rule("e", &[("alarm-e", "alarm-d")])]),
         ["runbook alarm-d is named by d and e"]
@@ -1499,7 +1366,7 @@ fn the_rule_format_check_reports_each_planted_fault() {
 #[test]
 fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus() {
     let contacts = contact_points();
-    assert_eq!(contacts.len(), 5, "{contacts:?}");
+    assert_eq!(contacts.len(), 2, "{contacts:?}");
     let bus = contact(&contacts, BUS_CONTACT);
     assert!(bus.contains("url: $__env{SPIRA_ALARM_URL}"), "{bus}");
     assert!(
@@ -1514,42 +1381,23 @@ fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus(
     assert_eq!(settings(CLEARED_CONTACT), settings(BUS_CONTACT));
 
     let mut bus_uids = Vec::new();
-    let mut pinging = Vec::new();
     for (uid, rule) in provisioned_rules() {
         let receivers: Vec<String> = deliveries(&rule).into_iter().map(|r| r.receiver).collect();
-        if receivers.iter().any(|r| r == BUS_CONTACT) {
-            assert_eq!(text(&rule["labels"]["spira_rule"]), uid, "{uid}");
-            assert!(
-                receivers == [BUS_CONTACT, ESCALATION_CONTACT]
-                    || receivers == [BUS_CONTACT, CLEARED_CONTACT, ESCALATION_CONTACT],
-                "{uid}: {receivers:?}"
-            );
-            bus_uids.push(uid);
-        } else {
-            pinging.push((uid, receivers));
-        }
+        assert_eq!(text(&rule["labels"]["spira_rule"]), uid, "{uid}");
+        assert!(
+            receivers == [BUS_CONTACT] || receivers == [BUS_CONTACT, CLEARED_CONTACT],
+            "{uid}: {receivers:?}"
+        );
+        bus_uids.push(uid);
     }
     let mut expected: Vec<&str> = declared().map(|r| r.uid).collect();
     expected.sort_unstable();
     assert_eq!(bus_uids, expected);
-    assert_eq!(
-        pinging,
-        [
-            (
-                ALERT_PATH_RULE.to_string(),
-                vec![ALERT_PATH_CONTACT.to_string()]
-            ),
-            (
-                CONCIERGE_RULE.to_string(),
-                vec![CONCIERGE_CONTACT.to_string()]
-            ),
-        ]
-    );
 }
 
 #[test_id(tsrg3dv)]
 #[test]
-fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_time() {
+fn every_alarm_reaches_the_bus_on_its_own_timing() {
     let route = |receiver: &str, by: &[&str], wait: &str, repeat: &str| Route {
         receiver: receiver.into(),
         group_by: by.iter().map(|s| s.to_string()).collect(),
@@ -1561,31 +1409,16 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
     let by = |more: &[&'static str]| [&["grafana_folder", "alertname"][..], more].concat();
     let rules = provisioned_rules();
     for (uid, rule) in &rules {
-        let after = text(&rule["labels"][ESCALATE_AFTER]);
-        if [ALERT_PATH_RULE, CONCIERGE_RULE].contains(&uid.as_str()) {
-            assert_eq!(after, "", "{uid}");
-            assert!(
-                deliveries(rule)
-                    .iter()
-                    .all(|r| r.receiver != BUS_CONTACT && r.receiver != ESCALATION_CONTACT),
-                "{uid}"
-            );
-            continue;
-        }
-        assert!(!after.is_empty(), "{uid} carries no {ESCALATE_AFTER}");
         let sent = deliveries(rule);
-        // One group per label set, so each waits its own time and is posted once.
-        let escalation = route(ESCALATION_CONTACT, &["..."], &after, "8760h");
-        assert_eq!(sent.last(), Some(&escalation), "{uid}");
         assert_eq!(sent[0].receiver, BUS_CONTACT, "{uid}");
         // The log entry that carries a resolution past a silence lives twice the repeat.
         let kept: Vec<&Route> = sent
             .iter()
-            .filter(|r| r.receiver != ESCALATION_CONTACT && r.repeat_interval == "8760h")
+            .filter(|r| r.repeat_interval == "8760h")
             .collect();
         assert_eq!(kept.len(), 1, "{uid}: {sent:?}");
         let extra = usize::from(sent[0].repeat_interval != "8760h");
-        assert_eq!(sent.len(), 2 + extra, "{uid}: {sent:?}");
+        assert_eq!(sent.len(), 1 + extra, "{uid}: {sent:?}");
         if extra == 1 {
             assert_eq!(sent[1].receiver, CLEARED_CONTACT, "{uid}");
             assert_eq!(sent[1].group_by, sent[0].group_by, "{uid}");
@@ -1598,27 +1431,7 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
             "{}",
             r.uid
         );
-        assert_eq!(
-            text(&rules[r.uid]["labels"][ESCALATE_AFTER]),
-            "1h",
-            "{}",
-            r.uid
-        );
     }
-
-    let contacts = list(&provisioned("contact-points.yaml")["contactPoints"]);
-    let escalation = contacts
-        .iter()
-        .find(|c| text(&c["name"]) == ESCALATION_CONTACT)
-        .expect("the escalation contact point");
-    let receivers = list(&escalation["receivers"]);
-    assert_eq!(receivers.len(), 1);
-    // A post to the address pages, so a resolved notification must never be one.
-    assert_eq!(receivers[0]["disableResolveMessage"].as_bool(), Some(true));
-    assert_eq!(
-        text(&receivers[0]["settings"]["url"]),
-        format!("$__env{{{ESCALATION_KEY}}}")
-    );
 }
 
 /// What a runbook rule lacks of what its responder needs, given the rules the policy tree pages.
@@ -1638,9 +1451,6 @@ fn responder_faults(uid: &str, rule: &serde_yaml::Value, paged: &[String]) -> Ve
     };
     if text(&rule["noDataState"]) != no_data {
         wrong.push(format!("{uid}: must have noDataState: {no_data}"));
-    }
-    if text(&rule["labels"][ESCALATE_AFTER]) != "1h" {
-        wrong.push(format!("{uid}: must have {ESCALATE_AFTER}: 1h"));
     }
     if !paged.iter().any(|p| p == uid) {
         wrong.push(format!("{uid}: no page route: {paged:?}"));
@@ -1674,7 +1484,7 @@ fn a_responder_check_wants_alerting_on_no_data_from_a_liveness_rule_alone() {
     let faults = |labels: &str, no_data: &str| {
         let yaml = format!(
             "for: 0s\nnoDataState: {no_data}\n\
-             labels: {{ {ESCALATE_AFTER}: 1h{labels} }}\n\
+             labels: {{ spira_rule: r{labels} }}\n\
              annotations: {{ summary: s, runbook: b }}\n"
         );
         responder_faults("r", &serde_yaml::from_str(&yaml).unwrap(), &paged)
@@ -1699,65 +1509,6 @@ fn the_mostly_over_limit_summary_states_the_share_and_names_the_task() {
         "{{ $labels.task }}",
     ] {
         assert!(summary.contains(needed), "{needed}: {summary}");
-    }
-}
-
-#[test_id(tfo43a9)]
-#[test]
-fn the_outside_monitor_checks_ping_only_while_their_reading_is_good() {
-    let rules = provisioned_rules();
-    let rule = |uid: &str| rules.get(uid).unwrap_or_else(|| panic!("no rule {uid}"));
-    let alert_path = rule(ALERT_PATH_RULE);
-    let concierge = rule(CONCIERGE_RULE);
-
-    let groups = list(&provisioned("outside-monitor.yaml")["groups"]);
-    assert_eq!(groups.len(), 1, "{groups:?}");
-    assert_eq!(text(&groups[0]["interval"]), "5m");
-
-    for (r, contact_name) in [
-        (alert_path, ALERT_PATH_CONTACT),
-        (concierge, CONCIERGE_CONTACT),
-    ] {
-        let settings = &r["notification_settings"];
-        assert_eq!(text(&settings["receiver"]), contact_name, "{r:?}");
-        assert_eq!(text(&r["data"][0]["datasourceUid"]), "spira-vm", "{r:?}");
-        assert_eq!(text(&r["noDataState"]), "OK", "{r:?}");
-        assert_eq!(text(&r["execErrState"]), "OK", "{r:?}");
-        // A repeat shorter than the group's interval sends at every flush.
-        assert_eq!(text(&settings["group_interval"]), "5m", "{r:?}");
-        assert_eq!(text(&settings["repeat_interval"]), "1m", "{r:?}");
-        let evaluator = &r["data"][1]["model"]["conditions"][0]["evaluator"];
-        assert_eq!(text(&evaluator["type"]), "gt", "{r:?}");
-        assert_eq!(evaluator["params"][0].as_i64(), Some(0), "{r:?}");
-        assert!(r["labels"].is_null(), "{r:?}");
-    }
-
-    let expression = |r: &serde_yaml::Value| text(&r["data"][0]["model"]["expr"]);
-    assert_eq!(expression(alert_path), "vector(1)");
-
-    let expr = expression(concierge);
-    // The names spira-sub pushes: a rename there must turn this red, not silence the check.
-    let read = |series: &str| {
-        format!(
-            "last_over_time({series}{{subscriber=\"{}\"}}[3m])",
-            spira_sub::cli::DEFAULT_NAME
-        )
-    };
-    let acking = read(spira_sub::run::ACKING_READER);
-    let oldest = read(spira_sub::run::OLDEST_UNACKED_SENT);
-    assert_eq!(
-        expr,
-        format!(
-            "count({acking} == 1 and on (subscriber) ({oldest} == 0 or (time() - {oldest}) < 900)) or vector(0)"
-        )
-    );
-
-    let contacts = contact_points();
-    for name in [ALERT_PATH_CONTACT, CONCIERGE_CONTACT] {
-        let c = contact(&contacts, name);
-        assert_eq!(field(c, "disableResolveMessage:"), "true", "{c}");
-        assert_eq!(field(c, "httpMethod:"), "POST", "{c}");
-        assert_eq!(c.matches("type: ").count(), 1, "{c}");
     }
 }
 

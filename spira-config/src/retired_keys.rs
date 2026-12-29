@@ -410,4 +410,7 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "heimdall_red_streak", bead: "sp-9vj2h7" },
     RetiredKey { key: "heimdall_refresh", bead: "sp-9vj2h7" },
     RetiredKey { key: "heimdall_sight_secs", bead: "sp-9vj2h7" },
+    RetiredKey { key: "metrics_alert_path_ping_url", bead: "sp-9vj2h7" },
+    RetiredKey { key: "metrics_concierge_reading_ping_url", bead: "sp-9vj2h7" },
+    RetiredKey { key: "metrics_escalation_url", bead: "sp-9vj2h7" },
 ];

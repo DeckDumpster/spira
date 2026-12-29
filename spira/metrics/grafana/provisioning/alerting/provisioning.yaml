@@ -33,7 +33,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-ci-provision-failed
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.repo }} CI provisioning failed ({{ $labels.reason }}), {{ printf "%.0f" $values.A.Value }} times in the last hour'
           runbook: '{{ $labels.runbook }}'
@@ -64,7 +63,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-round-vm-clones-not-up
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ printf "%.0f" $values.A.Value }} round VM clones did not come up on the network in 30 minutes and none came up'
           runbook: sop-round-vm-dhcp-exhausted

@@ -41,7 +41,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-lifecycle-refusal-repeats
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.event }}{{ if $labels.from_state }} from {{ $labels.from_state }}{{ end }}{{ if $labels.actor }} by {{ $labels.actor }}{{ end }} was refused {{ printf "%.0f" $values.A.Value }} times with {{ $labels.refusal }} in an hour{{ if $labels.key }} on {{ $labels.key }}{{ end }}'
           runbook: '{{ $labels.runbook }}'

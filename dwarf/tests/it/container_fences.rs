@@ -108,7 +108,7 @@ while read -r uid address metric threshold; do
     if [ -n "$unreachable" ]; then
         grep -qx -- "$uid" <<<"$errs" || continue
         [ "$uid" = spira-metrics-store-unreachable ] || name=DatasourceError
-    elif [ "$metric" != - ]; then
+    else
         over=""
         while read -r series value _; do
             case "$series" in "$metric"|"$metric{"*) [ "$value" -le "$threshold" ] || over=1 ;; esac
@@ -119,7 +119,7 @@ while read -r uid address metric threshold; do
     if [ "$uid" = "${STUB_LOST:-}" ] && { [ -n "${STUB_LOST_ALWAYS:-}" ] || ! [ -e "$STUB_DRILL/lost-$uid" ]; }; then
         : > "$STUB_DRILL/lost-$uid"
         echo "stand-in: the connection for /$path was reset" >> "$STUB_DRILL/$store.heard"
-        echo 'logger=ngalert.notifier.alertmanager org=1 level=error component=dispatcher msg="Notify for alerts failed" num_alerts=1 err="spira-ping/webhook[0]: notify retry canceled due to unrecoverable error after 1 attempts: Post \"<redacted>\": read tcp 127.0.0.1:41000->127.0.0.1:9999: read: connection reset by peer"' >> "$STUB_DRILL/${store%-v*}-g${store##*-v}.log"
+        echo 'logger=ngalert.notifier.alertmanager org=1 level=error component=dispatcher msg="Notify for alerts failed" num_alerts=1 err="spira-page/webhook[0]: notify retry canceled due to unrecoverable error after 1 attempts: Post \"<redacted>\": read tcp 127.0.0.1:41000->127.0.0.1:9999: read: connection reset by peer"' >> "$STUB_DRILL/${store%-v*}-g${store##*-v}.log"
         continue
     fi
     printf '/%s {"alerts":[{"status":"firing","labels":{"alertname":"%s"},"generatorURL":"http://g/alerting/grafana/%s/view?orgId=1"}]}\n' \
@@ -134,8 +134,6 @@ spira-forge-delivery-over-bound SPIRA_ALARM_URL spira_runtime_forge_delivery_to_
 spira-gate-unit-test-recompiled SPIRA_ALARM_URL spira_gate_unit_test_recompiled_total 0
 spira-restart-downtime-over-bound SPIRA_ALARM_URL spira_release_restart_downtime_seconds 0
 spira-restart-downtime-without-bound SPIRA_ALARM_URL spira_release_restart_downtime_seconds 0
-spira-alert-path-alive SPIRA_METRICS_ALERT_PATH_PING_URL - 0
-spira-concierge-reading SPIRA_METRICS_CONCIERGE_READING_PING_URL spira_sub_acking_reader 0
 spira-bead-store-error-burst SPIRA_ALARM_URL spira_bead_store_calls 9
 spira-bead-store-all-failing SPIRA_ALARM_URL spira_bead_store_calls 0
 spira-builder-sessions-timing-out SPIRA_ALARM_URL spira_tsd_value -1
@@ -758,9 +756,6 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
         "GF_UNIFIED_ALERTING_RESOLVED_ALERT_RETENTION=720h",
         "GF_UNIFIED_ALERTING_NOTIFICATION_LOG_RETENTION=720h",
         "SPIRA_ALARM_URL=http://192.0.2.1:9433/grafana",
-        "SPIRA_METRICS_ALERT_PATH_PING_URL=http://192.0.2.1:9",
-        "SPIRA_METRICS_CONCIERGE_READING_PING_URL=http://192.0.2.1:9",
-        "SPIRA_METRICS_ESCALATION_URL=http://192.0.2.1:9",
     ]
     .map(|e| format!("-e {e}"))
     .join(" ");
@@ -2013,47 +2008,28 @@ fn a_changed_rule_file_drills_its_rules_on_unpublished_containers_and_they_fire(
 }
 
 // covers: UC-safety-fences-36
-#[test_id(tam1g1z)]
-#[test]
-fn a_changed_ping_rule_file_passes_each_of_its_rules_by_its_own_ping() {
-    for b in BOTH {
-        let rig = drill_rig(b);
-        rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
-        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
-        assert_eq!(rc, 0, "{out}");
-        let line = drilled(&out);
-        assert!(
-            line.contains("checked 2 rules: spira-alert-path-alive "),
-            "{line}"
-        );
-        assert!(line.contains(", spira-concierge-reading "), "{line}");
-        rig.assert_nothing_left();
-    }
-}
-
-// covers: UC-safety-fences-36
 #[test_id(t7kzyrk)]
 #[test]
 fn a_silent_rule_is_red_by_name_beside_one_that_fires_on_the_same_stack() {
     let rig = drill_rig(Backend::Podman);
     amend(
         &rig,
-        "spira/metrics/alert-drills/spira-concierge-reading.toml",
-        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 1,",
-        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 0,",
+        "spira/metrics/alert-drills/spira-forge-delivery-over-bound.toml",
+        "value = 30,",
+        "value = 5,",
     );
-    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    rig.commit(&format!("{ALERTING}/forge-wakes.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
     assert_eq!(rc, 1, "{out}");
     assert!(
-        out.contains("red: spira-concierge-reading: did not fire within 3s")
-            && !out.contains("red: spira-alert-path-alive"),
+        out.contains("red: spira-forge-delivery-over-bound: did not fire within 3s")
+            && !out.contains("red: spira-forge-calls-without-a-cause"),
         "{out}"
     );
     let line = drilled(&out);
     assert!(
-        line.contains("checked 2 rules: spira-alert-path-alive ")
-            && line.ends_with(", spira-concierge-reading red"),
+        line.contains("checked 2 rules: spira-forge-calls-without-a-cause ")
+            && line.ends_with(", spira-forge-delivery-over-bound red"),
         "{line}"
     );
     let stores = rig
@@ -2070,8 +2046,8 @@ fn a_silent_rule_is_red_by_name_beside_one_that_fires_on_the_same_stack() {
 #[test]
 fn a_post_the_stand_in_lost_is_heard_again_on_a_fresh_stack_and_the_rule_passes() {
     let mut rig = drill_rig(Backend::Podman);
-    rig.set("STUB_LOST", "spira-concierge-reading");
-    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    rig.set("STUB_LOST", "spira-forge-delivery-over-bound");
+    rig.commit(&format!("{ALERTING}/forge-wakes.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
     assert_eq!(rc, 0, "{out}");
     assert!(
@@ -2080,8 +2056,8 @@ fn a_post_the_stand_in_lost_is_heard_again_on_a_fresh_stack_and_the_rule_passes(
     );
     let line = drilled(&out);
     assert!(
-        line.contains("checked 2 rules: spira-alert-path-alive ")
-            && line.contains(", spira-concierge-reading ")
+        line.contains("checked 2 rules: spira-forge-calls-without-a-cause ")
+            && line.contains(", spira-forge-delivery-over-bound ")
             && !line.contains("not run"),
         "{line}"
     );
@@ -2101,24 +2077,24 @@ fn a_silent_rule_beside_one_whose_post_the_stand_in_lost_is_still_red_by_name() 
     let mut rig = drill_rig(Backend::Podman);
     amend(
         &rig,
-        "spira/metrics/alert-drills/spira-concierge-reading.toml",
-        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 1,",
-        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 0,",
+        "spira/metrics/alert-drills/spira-forge-delivery-over-bound.toml",
+        "value = 30,",
+        "value = 5,",
     );
-    rig.set("STUB_LOST", "spira-alert-path-alive");
-    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    rig.set("STUB_LOST", "spira-forge-calls-without-a-cause");
+    rig.commit(&format!("{ALERTING}/forge-wakes.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "5"]);
     assert_eq!(rc, 1, "{out}");
     assert!(
-        out.contains("red: spira-concierge-reading: did not fire within 5s")
+        out.contains("red: spira-forge-delivery-over-bound: did not fire within 5s")
             && !out.contains("could not run"),
         "{out}"
     );
     let line = drilled(&out);
     assert!(
-        line.starts_with("fence: alert-drill checked 2 rules: spira-alert-path-alive ")
-            && !line.contains("spira-alert-path-alive red")
-            && line.ends_with(", spira-concierge-reading red"),
+        line.starts_with("fence: alert-drill checked 2 rules: spira-forge-calls-without-a-cause ")
+            && !line.contains("spira-forge-calls-without-a-cause red")
+            && line.ends_with(", spira-forge-delivery-over-bound red"),
         "{line}"
     );
     rig.assert_nothing_left();
@@ -2131,16 +2107,16 @@ fn a_silent_rule_whose_grafana_log_cannot_be_read_could_not_run_and_is_not_calle
     let mut rig = drill_rig(Backend::Podman);
     amend(
         &rig,
-        "spira/metrics/alert-drills/spira-concierge-reading.toml",
-        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 1,",
-        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 0,",
+        "spira/metrics/alert-drills/spira-forge-delivery-over-bound.toml",
+        "value = 30,",
+        "value = 5,",
     );
     rig.set("STUB_DRILL_LOG_FAILS", "1");
-    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    rig.commit(&format!("{ALERTING}/forge-wakes.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
     assert_eq!(rc, 75, "{out}");
     assert!(
-        out.contains("could not run: spira-concierge-reading:")
+        out.contains("could not run: spira-forge-delivery-over-bound:")
             && out.contains("Grafana's log could not be read")
             && !out.contains("did not fire")
             && !out.contains("red:"),
@@ -2154,9 +2130,9 @@ fn a_silent_rule_whose_grafana_log_cannot_be_read_could_not_run_and_is_not_calle
 #[test]
 fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_are_quoted() {
     let mut rig = drill_rig(Backend::Podman);
-    rig.set("STUB_LOST", "spira-concierge-reading");
+    rig.set("STUB_LOST", "spira-forge-delivery-over-bound");
     rig.set("STUB_LOST_ALWAYS", "1");
-    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    rig.commit(&format!("{ALERTING}/forge-wakes.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
     assert_eq!(rc, 0, "{out}");
     assert!(
@@ -2167,12 +2143,12 @@ fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_a
     );
     let verdict = out
         .lines()
-        .find(|l| l.starts_with("alert-drill: spira-concierge-reading: fired, its post was lost:"))
+        .find(|l| {
+            l.starts_with("alert-drill: spira-forge-delivery-over-bound: fired, its post was lost:")
+        })
         .unwrap_or_else(|| panic!("{out}"));
     assert!(
-        verdict.contains(
-            "stand-in: the connection for /SPIRA_METRICS_CONCIERGE_READING_PING_URL was reset"
-        ),
+        verdict.contains("stand-in: the connection for /SPIRA_ALARM_URL was reset"),
         "{verdict}"
     );
     assert!(
@@ -2181,8 +2157,8 @@ fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_a
     );
     let line = drilled(&out);
     assert!(
-        line.starts_with("fence: alert-drill checked 2 rules: spira-alert-path-alive ")
-            && line.ends_with(", spira-concierge-reading fired, post lost"),
+        line.starts_with("fence: alert-drill checked 2 rules: spira-forge-calls-without-a-cause ")
+            && line.ends_with(", spira-forge-delivery-over-bound fired, post lost"),
         "{line}"
     );
     rig.assert_nothing_left();
@@ -2193,13 +2169,13 @@ fn a_rule_whose_post_is_lost_twice_is_neither_red_nor_unjudged_and_both_errors_a
 #[test]
 fn a_rule_whose_post_was_lost_and_cannot_be_fired_again_could_not_run_and_does_not_pass() {
     let mut rig = drill_rig(Backend::Podman);
-    rig.set("STUB_LOST", "spira-concierge-reading");
+    rig.set("STUB_LOST", "spira-forge-delivery-over-bound");
     rig.set("STUB_NO_SECOND_STACK", "1");
-    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    rig.commit(&format!("{ALERTING}/forge-wakes.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "10"]);
     assert_eq!(rc, 75, "{out}");
     assert!(
-        out.contains("could not run: spira-concierge-reading: it could not be fired again"),
+        out.contains("could not run: spira-forge-delivery-over-bound: it could not be fired again"),
         "{out}"
     );
     rig.assert_nothing_left();
@@ -2211,7 +2187,7 @@ fn a_rule_whose_post_was_lost_and_cannot_be_fired_again_could_not_run_and_does_n
 fn a_drills_time_limit_starts_when_grafana_does_not_when_its_setup_does() {
     let mut rig = drill_rig(Backend::Podman);
     rig.set("STUB_DETACHED_SLEEP", "2");
-    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    rig.commit(&format!("{ALERTING}/forge-wakes.yaml"));
     let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
     assert_eq!(rc, 0, "{out}");
     assert!(!out.contains("did not fire"), "{out}");

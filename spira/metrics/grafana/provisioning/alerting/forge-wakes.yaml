@@ -30,7 +30,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-forge-calls-without-a-cause
-          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.task }} made {{ printf "%.0f" $values.A.Value }} GitHub calls in an hour in which no delivery woke it and no other cause armed a run (harness cost dashboard)'
           runbook: alarm-forge-calls-without-a-cause
@@ -73,7 +72,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-forge-delivery-over-bound
-          spira_escalate_after: 1h
         annotations:
           summary: 'a {{ $labels.kind }} delivery took {{ printf "%.1f" $values.A.Value }}s to reach {{ $labels.task }}''s act: {{ $values.B.Labels.parts }} (harness cost dashboard)'
           runbook: alarm-forge-delivery-over-bound

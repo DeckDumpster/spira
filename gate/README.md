@@ -514,7 +514,7 @@ with no user manager keeps it in a process group of its own, which survives a ki
 Every container `run` goes through `gate run-guard client`, which holds a lock the watch waits for
 and refuses once the run is over. What it cannot remove it names in `$SPIRA_RUN/run-guard.log`.
 
-A rule passes when its firing notification reaches its ping contact point, or the root policy's for
+A rule passes when its firing notification reaches the contact point its `notification_settings` names, or the root policy's for
 a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. That
 drill keeps listening for `--drill-quiet` (20 s) after its rule fires, and any other notification,
 on any route, is a red: a store outage is one alarm. Silence

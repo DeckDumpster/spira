@@ -33,7 +33,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-activation-lagging
-          spira_escalate_after: 1h
         annotations:
           summary: 'main has been ahead of the active release for {{ printf "%.0f" $values.A.Value }}s'
           runbook: sop-main-health-activation-rolled-back
@@ -62,7 +61,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-main-health-unanswered
-          spira_escalate_after: 1h
         annotations:
           summary: 'main-health row {{ $labels.row }} has given no judged answer for {{ printf "%.0f" $values.A.Value }}s'
           runbook: sop-main-health-lint-unanswered
@@ -93,7 +91,6 @@ groups:
           spira_liveness: "true"
           spira_page: "true"
           spira_rule: spira-main-health-unanswered-no-series
-          spira_escalate_after: 1h
         annotations:
           summary: 'spira_main_health_answered_at is missing, and the reconciler pushes it'
           runbook: sop-main-health-lint-unanswered
@@ -123,7 +120,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-source-host-unanswered
-          spira_escalate_after: 1h
         annotations:
           summary: 'source-host read {{ $labels.read }} has answered nothing for {{ printf "%.0f" $values.A.Value }}s'
           runbook: sop-reconciler-source-host-read-unanswered
@@ -154,7 +150,6 @@ groups:
           spira_liveness: "true"
           spira_page: "true"
           spira_rule: spira-source-host-unanswered-no-series
-          spira_escalate_after: 1h
         annotations:
           summary: 'spira_source_host_answered_at is missing, and source-host pushes it'
           runbook: sop-reconciler-source-host-read-unanswered

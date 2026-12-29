@@ -212,7 +212,7 @@ pub fn assemble_tree(tree: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    const ROOT: &str = "policies:\n  - receiver: bus\n    routes:\n      - receiver: escalate\n        object_matchers: [[spira_escalate_after, \"=\", 1h]]\n";
+    const ROOT: &str = "policies:\n  - receiver: bus\n    routes:\n      - receiver: shared\n        object_matchers: [[spira_shared, \"=\", yes]]\n";
     #[test_id(tkkygeb)]
     #[test]
     fn every_placeholder_takes_its_own_seconds_and_other_text_is_left_alone() {
@@ -262,7 +262,7 @@ mod tests {
         let one = assemble(ROOT, &[a.clone(), b.clone()]).unwrap();
         let other = assemble(ROOT, &[b, a]).unwrap();
         assert_eq!(one, other);
-        assert_eq!(receivers(&one), ["a", "b", "1h"]);
+        assert_eq!(receivers(&one), ["a", "b", "yes"]);
     }
 
     #[test_id(tux3x09)]

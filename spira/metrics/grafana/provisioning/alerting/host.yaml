@@ -33,7 +33,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-root-disk-filling
-          spira_escalate_after: 1h
         annotations:
           summary: 'The root filesystem is {{ humanizePercentage $values.A.Value }} used'
           runbook: sop-disk-full-container-image-accumulation
@@ -63,7 +62,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-host-io-pressure
-          spira_escalate_after: 1h
         annotations:
           summary: 'io full avg60 is {{ printf "%.1f" $values.A.Value }}, at or over 10 for five minutes'
           runbook: sop-pressure-psi-io-recurring
@@ -97,7 +95,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-build-pool-disk-filling
-          spira_escalate_after: 1h
         annotations:
           summary: 'The build pool is filling: {{ $labels.branch }}'
           runbook: sop-build-pool-disk-filling
