@@ -3963,6 +3963,7 @@ fn a_container_run_leaves_the_script_the_nextest_tiers_under_the_configured_dead
     let up = fixture_start(kept.path());
     assert!(!up.contains("--nested-containers"), "{up}");
     let run = fs::read_to_string(kept.path().join("unit-tests.run")).unwrap();
+    assert!(run.starts_with("cargo fetch --locked "), "{run}");
     assert!(
         !run.contains("SPIRA_VM_CONTAINER_TEST") && run.contains(gate::compose::AROUND),
         "{run}"

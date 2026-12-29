@@ -584,7 +584,8 @@ pub fn write_test_step(
         &deny,
         &format!(r#"{ignored} --no-tests=pass --test-threads={threads} -- "$@""#),
     );
-    let mut setup = "";
+    // The test sandbox is offline and nextest reads the metadata of every crate in the lock.
+    let mut setup = "cargo fetch --locked --quiet >&2 || :\n";
     if nested {
         // The container is the isolation: the test sandbox has no network and one uid, and a
         // container needs both.
