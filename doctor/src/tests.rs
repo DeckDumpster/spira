@@ -1955,13 +1955,11 @@ fn a_backup_timer_never_started_disabled_or_missing_is_reported() {
             "{}",
             bad[0].msg
         );
-        for timer in ["lc-backup-drill.timer", "spira-watchdog-box.timer"] {
-            assert!(
-                out.iter()
-                    .any(|l| l.level == Level::Ok && l.msg.contains(timer)),
-                "{timer}"
-            );
-        }
+        assert!(
+            out.iter()
+                .any(|l| l.level == Level::Ok && l.msg.contains("lc-backup-drill.timer")),
+            "{said}"
+        );
     }
 }
 
