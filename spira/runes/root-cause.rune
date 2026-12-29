@@ -12,9 +12,6 @@ RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL"
 RUNE_MEMORY_PREFIXES="law-"
 RUNE_STATUTE_CORE="law-never-read-a-cause-from-failure-path-output,law-bisect-by-time-first,law-absence-needs-a-positive-control,law-write-only-inside-your-worktree,law-nothing-reads-the-journal"
 
-# SEED ONLY: the live value is persona.root-cause.model, resolved by lib.sh's persona_model.
-RUNE_MODEL=claude-opus-5-5
-
 # Reactive: the fault is live, so it does not queue behind builders.
 RUNE_REACTIVE=1
 

@@ -96,17 +96,7 @@ pub fn agent_argv(model: &str) -> Vec<String> {
     a
 }
 
-pub fn persona_model(persona: &str, spec: &str) -> Result<String, String> {
-    if spec.is_empty() {
-        return Err("SPIRA_TOML is not set — it names the one source of config".into());
-    }
-    spira_config::load(Path::new(spec))?
-        .persona
-        .get(persona)
-        .map(|p| p.model.clone())
-        .filter(|m| !m.is_empty())
-        .ok_or_else(|| format!("persona.{persona}.model is not declared in {spec}"))
-}
+pub use spira_config::models::persona_model;
 
 #[derive(Debug)]
 pub enum AgentErr {

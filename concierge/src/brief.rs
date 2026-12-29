@@ -20,8 +20,9 @@ fn rune(args: &[&str]) -> Option<String> {
     (!said.is_empty()).then_some(said)
 }
 
-pub fn persona_model(s: &Site) -> Option<String> {
-    rune(&["model", &s.rune, ""])
+/// `spira-config` has said why on stderr when this refuses.
+pub fn persona_model(s: &Site) -> Said<String> {
+    rune(&["model", &s.rune]).ok_or_else(|| stop(1, format!("no model for persona {}", s.rune)))
 }
 
 fn statutes(s: &Site, release: &str, core: &str) -> Said<String> {

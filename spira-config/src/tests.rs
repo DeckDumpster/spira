@@ -1382,17 +1382,6 @@ fn a_repository_is_left_out_of_a_tool_by_its_name_or_a_list() {
     }
 }
 
-#[test_id(t9dk5t2)]
-#[test]
-fn a_file_with_a_rostered_persona_and_no_model_is_refused_by_the_strict_load() {
-    let d = testkit::TempDir::new("spira-config-roster-model");
-    let head = "[spira]\nid_prefix = \"sp\"\nrunes = [\"ops\", \"mender\"]\n[persona.ops]\nmodel = \"m\"\n";
-    let e = strict_file(d.path(), "a.toml", head).unwrap_err();
-    assert!(e.contains("persona.mender.model"), "{e}");
-    let fixed = format!("{head}[persona.mender]\nmodel = \"m\"\n");
-    strict_file(d.path(), "b.toml", &fixed).unwrap();
-}
-
 #[test_id(t4ox3z4)]
 #[test]
 fn a_file_with_a_partition_label_for_an_unrostered_persona_is_refused_by_the_strict_load() {
@@ -1402,36 +1391,6 @@ fn a_file_with_a_partition_label_for_an_unrostered_persona_is_refused_by_the_str
     assert!(
         e.contains("spira.mender_label") && e.contains("spira.runes"),
         "{e}"
-    );
-}
-
-#[test_id(tr0fxva)]
-#[test]
-fn a_model_in_the_override_layer_satisfies_a_roster_in_the_base() {
-    let d = testkit::TempDir::new("spira-config-roster-layers");
-    let base = layer(
-        d.path(),
-        "base.toml",
-        "[spira]\nid_prefix = \"sp\"\nrunes = [\"mender\"]\n",
-    );
-    let over = layer(d.path(), "o.toml", "[persona.mender]\nmodel = \"m\"\n");
-    load_strict(std::path::Path::new(&format!("{base}:{over}"))).unwrap();
-    let e = load_strict(std::path::Path::new(&base)).unwrap_err();
-    assert!(e.contains("persona.mender.model"), "{e}");
-}
-
-#[test_id(tc6v1ha)]
-#[test]
-fn the_file_refusals_name_a_missing_id_prefix_and_a_missing_model_together() {
-    let d = testkit::TempDir::new("spira-config-roster-both");
-    let p = layer(d.path(), "a.toml", "[spira]\nrunes = [\"mender\"]\n");
-    let path = std::path::Path::new(&p);
-    let (doc, _) = load_with_warnings(path).unwrap();
-    let lines = file_strict_refusals(path, &doc);
-    assert!(lines.iter().any(|l| l.contains("id_prefix")), "{lines:?}");
-    assert!(
-        lines.iter().any(|l| l.contains("persona.mender.model")),
-        "{lines:?}"
     );
 }
 

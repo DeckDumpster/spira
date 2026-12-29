@@ -33,8 +33,8 @@ format = "cargo fmt --all"
 lanes = ["plan"]
 
 [persona.builder]
-model = "claude-sonnet-5"
-escalation_model = "claude-opus-5-5"
+# Unset, model is the release's (spira/conf.toml.d/models.toml). escalation_model is unset too:
+# set one to run a twice-rejected bead on a stronger model.
 tools = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite"]
 labels = ["myproject", "plan"]
 system_prompt = "append"

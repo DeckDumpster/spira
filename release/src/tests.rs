@@ -3379,7 +3379,7 @@ fn completion_takes_a_retired_persona_off_an_explicit_roster() {
 
 #[test_id(t3g74g0)]
 #[test]
-fn a_release_shipping_root_cause_over_one_that_does_not_rosters_it_and_gives_it_a_model() {
+fn a_release_shipping_root_cause_over_one_that_does_not_rosters_it_and_the_config_loads() {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
     let tmp = TempDir::new("complete-root-cause");
     let active = tree_declaring(&tmp.path().join("old"), &[]);
@@ -3394,11 +3394,6 @@ fn a_release_shipping_root_cause_over_one_that_does_not_rosters_it_and_gives_it_
     assert!(
         roster.contains("root-cause") && roster.contains("builder"),
         "{roster}"
-    );
-    assert!(
-        d.added.contains_key("persona.root-cause.model")
-            || d.replaced.contains_key("persona.root-cause.model"),
-        "{d:?}"
     );
     let text = fs::read_to_string(root.join("spira/testlib/complete.toml")).unwrap();
     let mut doc: toml::Table = text.parse().unwrap();

@@ -234,9 +234,10 @@ when omitted). Any other registered `[spira]` key may be given as an answer and 
 `metrics_alarm_addr`, is where Grafana posts its alerts: `auto:9433` (the default) is this host's routed
 address. A container cannot reach loopback, so Grafana does not start on a loopback or wildcard value.
 
-A persona's table, `[persona.<name>]`, carries `model` (required: a persona with no model is refused),
+A persona's table, `[persona.<name>]`, carries `model` (unset, the release's model from
+`spira/conf.toml.d/models.toml`; a new `spira.toml` leaves it unset),
 `tools`, `labels`, `reactive`, `uses`, `single_flight`, `system_prompt`, `escalation_model`, `agent` and a `lease`
-sub-table. The model a running dwarf uses is the one in this table, not the one in the rune file. `agent` names the
+sub-table. A model set in this table wins over the release's. `agent` names the
 program that persona's sessions run (an absolute path, or a bare name found on `PATH`); unset, the persona runs
 `SPIRA_AGENT`. It is called with Claude Code's arguments, and writes either Claude Code's JSON event lines, which
 the [adapter](../saga-claude/README.md) reads into the session's saga, or a [saga](../saga/README.md) of this

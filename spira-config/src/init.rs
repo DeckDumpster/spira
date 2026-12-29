@@ -233,13 +233,20 @@ fn draft(
     let repo = home.parent().unwrap_or(Path::new("/")).to_path_buf();
     let all = crate::resolve::resolve_with_defaults(input(reg, &home, &repo, Some(&doc)))
         .map_err(|e| format!("cannot compute the registered defaults: {e}"))?;
+    let registry = crate::registry::load(reg.conf_d)?;
+    let takes_release_model = |key: &str| {
+        registry
+            .get(key)
+            .is_some_and(|k| k.default_expr() == Some(crate::resolve::RELEASE_MODEL_DEFAULT))
+    };
     let declared = crate::spira_value_map(&doc, true);
     let mut unset = Vec::new();
     let mut no_default = Vec::new();
     for (key, v) in &all.values {
         let path = key_path(key);
         let field = path.trim_start_matches("spira.").to_ascii_uppercase();
-        if declared.contains_key(&field) {
+        // A model left to the release is not copied into the file, so a later release moves it.
+        if declared.contains_key(&field) || takes_release_model(key) {
             continue;
         }
         // A list key resolves to its words; a key that is not a [spira] field (a fixed gate
@@ -696,6 +703,42 @@ mod tests {
         a.insert("tailscale".into(), "false".into());
         let text = render(&a, &out, &reg()).unwrap();
         assert!(text.contains("tailscale = false"), "{text}");
+    }
+
+    #[test_id(tqm4v7b)]
+    #[test]
+    fn a_fresh_config_copies_no_model_and_its_model_settings_resolve_to_the_releases() {
+        let d = testkit::TempDir::new("spira-config-init-models");
+        let text = render(&full(), &d.path().join("spira.toml"), &reg()).unwrap();
+        let doc = crate::validate(&text).unwrap();
+        assert!(doc.persona.values().all(|p| p.model.is_empty()), "{text}");
+        let env = reg().env;
+        let resolve = |conf_d: &Path| {
+            let home = d.path();
+            crate::resolve::resolve(crate::resolve::ResolveInput {
+                env,
+                home,
+                repo: home,
+                toml: Some(&doc),
+                conf_d,
+            })
+        };
+        let shipped = crate::models::Models::load(&crate::process::fixture_home()).unwrap();
+        let resolved = resolve(reg().conf_d).unwrap();
+        for key in [
+            "SPIRA_GATE_JUDGE_MODEL",
+            "SPIRA_REFLECT_MODEL",
+            "SPIRA_TEST_REVIEW_MODEL",
+        ] {
+            assert_eq!(resolved.get(key), shipped.others, "{key}");
+        }
+        let bare = d.path().join("conf.d");
+        std::fs::create_dir_all(&bare).unwrap();
+        for e in std::fs::read_dir(reg().conf_d).unwrap().flatten() {
+            std::fs::copy(e.path(), bare.join(e.file_name())).unwrap();
+        }
+        let e = resolve(&bare).unwrap_err().to_string();
+        assert!(e.contains("spira.gate_judge_model"), "{e}");
     }
 
     #[test_id(tsbl36w)]

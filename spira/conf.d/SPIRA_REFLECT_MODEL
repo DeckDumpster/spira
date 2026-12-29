@@ -2,5 +2,5 @@ TYPE=string
 GROUP=reflect
 DOC=SPIRA_REFLECT_MODEL (see spira/conf.sh history for rationale)
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_REFLECT_MODEL:=claude-opus-5}"
+    : "${SPIRA_REFLECT_MODEL:=$RELEASE_MODEL}"
 SPIRA_CONF_DEFAULT_EOF

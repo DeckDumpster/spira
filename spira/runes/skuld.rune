@@ -12,9 +12,6 @@ RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL"
 # The prompt is runes/skuld.md and nothing else: no statutes, no session blocks.
 RUNE_STATIC_PROMPT=1
 
-# SEED ONLY: the live value is persona.skuld.model, resolved by lib.sh's persona_model.
-RUNE_MODEL=claude-opus-5-5
-
 RUNE_REACTIVE=1
 
 RUNE_LEASE_MINUTES=45
