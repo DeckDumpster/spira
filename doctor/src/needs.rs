@@ -7,9 +7,6 @@ use std::path::{Path, PathBuf};
 
 pub const TITLE: &str = "machine needs";
 
-/// A branch no repository has, so asking to open a pull request from it opens none.
-const NO_SUCH_BRANCH: &str = "spira-doctor-permission-probe-no-such-branch";
-
 pub fn check_needs(w: &dyn World) -> Vec<Line> {
     let mut lines = check_settings(w);
     lines.extend(check_github(w));
@@ -29,10 +26,10 @@ fn lack(w: &dyn World, msg: impl Into<String>, fix: impl Into<String>) -> Line {
 }
 
 fn config_file(w: &dyn World) -> String {
-    w.env("SPIRA_TOML")
+    w.env(spira_config::process::TOML_ENV)
         .and_then(|spec| spec.rsplit(':').next().map(str::to_string))
         .filter(|f| !f.is_empty())
-        .unwrap_or_else(|| "\"$SPIRA_TOML\"".to_string())
+        .unwrap_or_else(|| "<config file>".to_string())
 }
 
 pub fn check_settings(w: &dyn World) -> Vec<Line> {
@@ -100,24 +97,7 @@ pub fn check_github(w: &dyn World) -> Vec<Line> {
             continue;
         };
         let dir = PathBuf::from(w.repo_field(&name, "path").unwrap_or_default());
-        let (head, base) = (
-            format!("head={NO_SUCH_BRANCH}"),
-            format!("base={NO_SUCH_BRANCH}"),
-        );
-        let endpoint = format!("repos/{slug}/pulls");
-        let args = [
-            "api",
-            "-X",
-            "POST",
-            endpoint.as_str(),
-            "-f",
-            "title=probe",
-            "-f",
-            head.as_str(),
-            "-f",
-            base.as_str(),
-        ];
-        lines.push(match w.gh(&dir, &args) {
+        lines.push(match w.pr_probe(&dir, &slug) {
             Err(e) => lack(
                 w,
                 format!("{name}: {e}"),

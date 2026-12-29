@@ -387,8 +387,8 @@ impl World for Fake {
     fn publish_url(&self, name: &str) -> Result<Option<String>, String> {
         Ok(self.publish_urls.borrow().get(name).cloned())
     }
-    fn gh(&self, _dir: &Path, args: &[&str]) -> Result<(i32, String), String> {
-        self.gh_asked.borrow_mut().push(args.join(" "));
+    fn pr_probe(&self, _dir: &Path, slug: &str) -> Result<(i32, String), String> {
+        self.gh_asked.borrow_mut().push(slug.to_string());
         Ok(self.gh_reply.borrow().clone())
     }
     fn sandbox(&self) -> Result<(), String> {
@@ -3769,14 +3769,10 @@ fn a_gh_that_is_not_signed_in_or_not_permitted_is_a_lack() {
 
 #[test_id(t8g1d72)]
 #[test]
-fn a_permitted_sign_in_is_asked_about_a_branch_that_cannot_exist() {
+fn a_validation_refusal_is_a_permitted_sign_in_and_an_unreachable_github_only_warns() {
     let f = github_fake(1, "gh: Validation Failed (HTTP 422)");
     assert_eq!(levels(&check_github(&f)), vec![Level::Ok]);
-    let asked = f.gh_asked.borrow()[0].clone();
-    assert!(
-        asked.contains("repos/someone/app/pulls") && asked.contains("permission-probe-no-such"),
-        "{asked}"
-    );
+    assert_eq!(*f.gh_asked.borrow(), ["someone/app"]);
     let down = github_fake(1, "error connecting to api.github.com");
     assert_eq!(levels(&check_github(&down)), vec![Level::Warn]);
 }

@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+/// A branch no repository has, so asking to open a pull request from it opens none.
+pub(crate) const NO_SUCH_BRANCH: &str = "spira-doctor-permission-probe-no-such-branch";
+
 pub struct Real {
     pub home: PathBuf, // the spira/ directory conf.sh and lib.sh live in
     pub env: BTreeMap<String, String>,
@@ -920,13 +923,23 @@ impl World for Real {
         }
     }
 
-    fn gh(&self, dir: &Path, args: &[&str]) -> Result<(i32, String), String> {
+    fn pr_probe(&self, dir: &Path, slug: &str) -> Result<(i32, String), String> {
         let declared = spira_config::process::cfg("SPIRA_GH")?;
         let gh = if declared.is_empty() { "gh" } else { &declared };
-        let out = spira_config::bounded::bounded_for(gh, "30s")
-            .args(args)
+        let out = spira_config::outside::change_within(gh, Duration::from_secs(30))
+            .args([
+                "api",
+                "-X",
+                "POST",
+                &format!("repos/{slug}/pulls"),
+                "-f",
+                "title=probe",
+                "-f",
+                &format!("head={NO_SUCH_BRANCH}"),
+                "-f",
+                &format!("base={NO_SUCH_BRANCH}"),
+            ])
             .current_dir(dir)
-            .envs(self.child_env.iter().cloned())
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("cannot run {gh}: {e}"))?;

@@ -89,6 +89,8 @@ pub fn cli<W: World>(
     }
 }
 
+const HEADING: &str = "spira doctor";
+
 /// One named section of the report, in the fixed order doctor.sh printed them.
 pub struct Section {
     pub title: &'static str,
@@ -99,7 +101,7 @@ pub struct Section {
 /// headers, `  FAIL/warn/ok  ` lines, an indented detail line, the closing tally), via
 /// `World::out`. Returns the process exit code (1 if any FAIL, else 0).
 pub fn run(w: &dyn World) -> i32 {
-    w.out("spira doctor");
+    w.out(HEADING);
 
     let mut sections: Vec<Section> = vec![
         Section {
@@ -266,7 +268,7 @@ pub fn run(w: &dyn World) -> i32 {
 
 /// The report of [`needs::check_needs`] alone.
 pub fn run_needs(w: &dyn World) -> i32 {
-    w.out("spira doctor");
+    w.out(HEADING);
     report(
         w,
         &[Section {

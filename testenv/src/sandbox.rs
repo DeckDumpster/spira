@@ -12,7 +12,7 @@
 
 use spira_config::bounded::Counted as _;
 use std::fs;
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;

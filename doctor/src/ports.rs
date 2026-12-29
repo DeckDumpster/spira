@@ -208,8 +208,9 @@ pub trait World {
     fn required_settings(&self) -> Result<Vec<(String, String)>, String>;
     /// The URL `name` publishes to; `None` when it publishes nowhere or has no remote.
     fn publish_url(&self, name: &str) -> Result<Option<String>, String>;
-    /// `SPIRA_GH <args>` run in `dir`: its exit code and stderr.
-    fn gh(&self, dir: &Path, args: &[&str]) -> Result<(i32, String), String>;
+    /// Asks GitHub, through `SPIRA_GH` in `dir`, to open a pull request in `slug` from a branch
+    /// that does not exist: its exit code and stderr. Nothing is opened.
+    fn pr_probe(&self, dir: &Path, slug: &str) -> Result<(i32, String), String>;
     /// Starts the builders' sandbox as this user.
     fn sandbox(&self) -> Result<(), String>;
     /// Whether `rev` of the checkout at `repo` carries `file`.

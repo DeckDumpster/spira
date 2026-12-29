@@ -99,6 +99,23 @@ impl Rig {
     }
 }
 
+#[test_id(t98aonc)]
+#[test]
+fn start_is_refused_and_the_world_stays_halted_while_the_machine_lacks_something() {
+    let r = Rig::new("start-lacking");
+    r.world(&["stop", "--why", "moved"]);
+    testkit::write_exe(
+        r.d.path().join("release/bin/doctor"),
+        "#!/bin/sh\necho \"  FAIL  lacking $1\"\nexit 1\n",
+    );
+    let (v, said) = r.world(&["start"]);
+    assert_eq!(v["state"].as_str(), Some("halted"), "{said}");
+    assert!(
+        said.contains("lacking --needs") && said.contains("REFUSING to start"),
+        "{said}"
+    );
+}
+
 #[test_id(tevfda1)]
 #[test]
 fn each_world_verb_publishes_the_state_it_leaves_with_who_and_why() {
@@ -200,21 +217,4 @@ fn lifting_a_hold_publishes_empty_on_its_topic() {
     );
     let said = r.call("dwarves", &["lift", &hold.id]);
     assert!(r.stops().is_empty(), "{said}");
-}
-
-#[test_id(t98aonc)]
-#[test]
-fn start_is_refused_and_the_world_stays_halted_while_the_machine_lacks_something() {
-    let r = Rig::new("start-lacking");
-    r.world(&["stop", "--why", "moved"]);
-    testkit::write_exe(
-        r.d.path().join("release/bin/doctor"),
-        "#!/bin/sh\necho \"  FAIL  lacking $1\"\nexit 1\n",
-    );
-    let (v, said) = r.world(&["start"]);
-    assert_eq!(v["state"].as_str(), Some("halted"), "{said}");
-    assert!(
-        said.contains("lacking --needs") && said.contains("REFUSING to start"),
-        "{said}"
-    );
 }
