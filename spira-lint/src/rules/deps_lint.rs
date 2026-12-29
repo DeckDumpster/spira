@@ -2,15 +2,17 @@
 //! spira-env, or in the test image.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use regex::Regex;
 
-use crate::deps_sources::{Real, Run, Sources};
+use crate::deps_sources::{kept_dir, Real, Run, Sources};
 use crate::{direct_child, Entry, Finding, LintError, Rule, Tree};
 
 pub struct DepsLint {
     run: Box<Run>,
+    kept: Option<PathBuf>,
 }
 
 const NAME: &str = "deps-lint";
@@ -91,7 +93,7 @@ impl Rule for DepsLint {
             );
         }
         let wanted: BTreeSet<String> = hits.iter().map(|h| h.3.clone()).collect();
-        let missing = Sources::new(tree, &*self.run).missing(wanted)?;
+        let missing = Sources::new(tree, &*self.run, self.kept.as_deref()).missing(wanted)?;
         Ok(hits
             .into_iter()
             .filter(|h| missing.contains(&h.3))
@@ -114,6 +116,7 @@ impl Rule for DepsLint {
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
     vec![Box::new(DepsLint {
         run: Box::new(Real::run),
+        kept: kept_dir(),
     })]
 }
 
@@ -167,14 +170,26 @@ mod tests {
     }
 
     fn check(t: &TempDir, run: Box<Run>, file: &str, text: &str) -> Result<Vec<String>, LintError> {
-        for (p, body) in TREE {
+        judge(t, run, None, &[], file, text)
+    }
+
+    /// `check`, keeping answers in `kept` and with `changed` written over the fixture.
+    fn judge(
+        t: &TempDir,
+        run: Box<Run>,
+        kept: Option<PathBuf>,
+        changed: &[(&str, &str)],
+        file: &str,
+        text: &str,
+    ) -> Result<Vec<String>, LintError> {
+        for (p, body) in TREE.iter().chain(changed) {
             t.write(p, body);
         }
         t.write(file, text);
         t.write("spira/in-scope.sh", "true\n");
         let paths = TREE.iter().map(|f| f.0).chain(["spira/in-scope.sh", file]);
         let tree = Tree::from_paths(t.path(), paths, std::iter::empty::<&str>());
-        DepsLint { run }
+        DepsLint { run, kept }
             .check(&tree)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
@@ -253,6 +268,40 @@ mod tests {
             };
             assert!(why.contains(&format!("cannot read {said}")), "{why}");
         }
+    }
+
+    #[test_id(tkw3n8d)]
+    #[test]
+    fn a_source_is_read_again_only_when_its_inputs_or_its_kept_answer_change() {
+        let t = TempDir::new("deps-kept");
+        let kept = t.path().join("kept");
+        let text = spawns(&["envtool", "imgtool", "fartool", PLANT]);
+        let read = |changed: &[(&str, &str)], broken: &'static str| {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let run = fake(&t, broken, calls.clone());
+            let kept = Some(kept.clone());
+            let got = judge(&t, run, kept, changed, "src/main.rs", &text);
+            let calls = calls.lock().unwrap().clone();
+            (got, calls)
+        };
+        let (first, calls) = read(&[], "");
+        assert_eq!(first.as_ref().unwrap().len(), 1, "{first:?}");
+        assert!(!calls.is_empty());
+
+        let (again, calls) = read(&[], "");
+        assert_eq!(again.unwrap(), first.unwrap());
+        assert!(calls.is_empty(), "{calls:?}");
+
+        let (_, calls) = read(&[(crate::deps_sources::CONTAINERFILE, "FROM y\n")], "");
+        assert!(!calls.is_empty());
+        assert!(calls.iter().all(|c| c.starts_with("Engine")), "{calls:?}");
+
+        for answer in std::fs::read_dir(&kept).unwrap() {
+            std::fs::write(answer.unwrap().path(), "[\"cut").unwrap();
+        }
+        let (got, calls) = read(&[], "build -q");
+        assert!(matches!(got, Err(LintError::Refused(_))), "{got:?}");
+        assert!(calls.iter().any(|c| c.contains(" build ")), "{calls:?}");
     }
 
     #[test_id(twvnly7)]

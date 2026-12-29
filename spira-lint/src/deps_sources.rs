@@ -1,11 +1,13 @@
 //! Where `deps-lint` learns which programs exist: the tree's own workspace, flake and
-//! Containerfile. Nothing here is a list of names.
+//! Containerfile. Nothing here is a list of names. Each source's answer is kept outside the
+//! tree and reused while its input files are unchanged.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::{LintError, Tree};
 
@@ -112,14 +114,51 @@ fn json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| format!("unreadable answer: {e}"))
 }
 
+/// The per-user directory answers are kept in. Not a config key: the gate lints under a fixture
+/// config, whose paths do not exist.
+pub(crate) fn kept_dir() -> Option<PathBuf> {
+    let set = |k| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    set("XDG_CACHE_HOME")
+        .or_else(|| set("HOME").map(|h| h.join(".cache")))
+        .map(|c| c.join("spira-lint/deps-lint"))
+}
+
+/// A kept answer, or `None` for one that is missing, unreadable or empty.
+fn recall(file: &Path) -> Option<BTreeSet<String>> {
+    let names: BTreeSet<String> = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    (!names.is_empty()).then_some(names)
+}
+
+fn keep(file: &Path, names: &BTreeSet<String>) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let part = file.with_extension(format!("part{}", std::process::id()));
+    std::fs::write(&part, serde_json::to_vec(names)?)?;
+    std::fs::rename(&part, file)
+}
+
+struct Source<'a> {
+    what: &'static str,
+    id: &'static str,
+    /// The files of the tree the answer depends on.
+    inputs: &'static [&'static str],
+    read: fn(&Sources<'a>) -> Result<BTreeSet<String>, String>,
+}
+
 pub(crate) struct Sources<'a> {
     tree: &'a Tree,
     run: &'a Run,
+    kept: Option<&'a Path>,
 }
 
 impl<'a> Sources<'a> {
-    pub(crate) fn new(tree: &'a Tree, run: &'a Run) -> Self {
-        Sources { tree, run }
+    pub(crate) fn new(tree: &'a Tree, run: &'a Run, kept: Option<&'a Path>) -> Self {
+        Sources { tree, run, kept }
     }
 
     /// Those of `wanted` found in no source. A source is read only while something is still
@@ -133,26 +172,64 @@ impl<'a> Sources<'a> {
         }
         let release = crate::shipped::shipped(self.tree)?;
         wanted.retain(|p| !release.contains_key(p));
-        let refused = |what: &'static str| {
-            move |e: String| LintError::Refused(format!("cannot read {what}: {e}"))
-        };
-        type Read<'s> = fn(&Sources<'s>) -> Result<BTreeSet<String>, String>;
-        let reads: [(&'static str, Read<'a>); 3] = [
-            ("spira-env", Sources::environment),
-            ("the test image", Sources::image),
-            ("the flake's other systems", Sources::elsewhere),
+        let sources: [Source<'a>; 3] = [
+            Source {
+                what: "spira-env",
+                id: "env",
+                inputs: &["flake.nix", "flake.lock"],
+                read: Sources::environment,
+            },
+            Source {
+                what: "the test image",
+                id: "image",
+                inputs: &[CONTAINERFILE, "rust-toolchain.toml"],
+                read: Sources::image,
+            },
+            Source {
+                what: "the flake's other systems",
+                id: "elsewhere",
+                inputs: &["flake.nix", "flake.lock"],
+                read: Sources::elsewhere,
+            },
         ];
-        for (what, read) in reads {
+        for source in sources {
             if wanted.is_empty() {
                 break;
             }
-            let found = read(self).map_err(refused(what))?;
-            if found.is_empty() {
-                return Err(refused(what)("it holds no program".into()));
-            }
+            let found = self
+                .answer(&source)
+                .map_err(|e| LintError::Refused(format!("cannot read {}: {e}", source.what)))?;
             wanted.retain(|p| !found.contains(p));
         }
         Ok(wanted)
+    }
+
+    fn answer(&self, source: &Source<'a>) -> Result<BTreeSet<String>, String> {
+        let mut hash = Sha256::new();
+        let mut feed = |part: &str| {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part.as_bytes());
+        };
+        feed(&system());
+        feed(LIST_PATH);
+        for path in source.inputs {
+            feed(&self.text(path)?);
+        }
+        let key: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let file = self
+            .kept
+            .map(|d| d.join(format!("{}-{key}.json", source.id)));
+        if let Some(names) = file.as_deref().and_then(recall) {
+            return Ok(names);
+        }
+        let names = (source.read)(self)?;
+        if names.is_empty() {
+            return Err("it holds no program".into());
+        }
+        if let Some(Err(e)) = file.as_deref().map(|f| keep(f, &names)) {
+            eprintln!("deps-lint: cannot keep {}'s answer: {e}", source.what);
+        }
+        Ok(names)
     }
 
     fn text(&self, path: &str) -> Result<String, String> {
