@@ -683,7 +683,7 @@ mod admission_wait {
         );
     }
 
-    #[test_id()]
+    #[test_id(tyam2dp)]
     #[test]
     fn the_unit_script_is_handed_the_jobs_testenv_was_handed() {
         let jobs_given = |keys: &[(&str, &str)]| {
@@ -2640,7 +2640,7 @@ mod admission_wait {
         assert_eq!(handed(&without), ["declared"], "{}", without.seen);
     }
 
-    #[test_id()]
+    #[test_id(tl69ngi)]
     #[test]
     fn a_foreign_tier_takes_the_jobs_handed_to_a_gate_trial_and_refuses_without_any() {
         let gate = [("CARGO_BUILD_JOBS", ""), ("GATE_STEP_JOBS", "3")];

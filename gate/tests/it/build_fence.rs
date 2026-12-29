@@ -21,7 +21,7 @@ fn fence(handed: &[(&str, &str)]) -> Output {
         .unwrap()
 }
 
-#[test_id()]
+#[test_id(tmmg65k)]
 #[test]
 fn the_build_fence_takes_the_handed_jobs_and_refuses_without_them() {
     for (name, jobs) in [("GATE_STEP_JOBS", "3"), ("CARGO_BUILD_JOBS", "5")] {

@@ -296,7 +296,7 @@ mod tests {
         }
     }
 
-    #[test_id()]
+    #[test_id(t88ac1h)]
     #[test]
     fn the_run_ceiling_is_a_stated_number_and_an_empty_one_is_refused_by_name() {
         assert_eq!(max_runs("4"), Ok(4));
