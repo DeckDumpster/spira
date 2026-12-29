@@ -8,6 +8,20 @@ thread_local! {
     static VIEW: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Every read refused on this thread, for a test to see that none was asked.
+#[cfg(test)]
+pub(crate) mod refused {
+    thread_local! {
+        static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    pub(crate) fn record(read: String) {
+        LOG.with_borrow_mut(|l| l.push(read));
+    }
+    pub(crate) fn take() -> Vec<String> {
+        LOG.take()
+    }
+}
+
 pub struct Held {
     _reads: ThreadReads,
 }
@@ -39,6 +53,8 @@ fn answer(argv: &[String]) -> Option<Result<Reply, LcError>> {
             )),
         });
     }
+    #[cfg(test)]
+    refused::record(argv.join(" "));
     Some(Err(LcError::Refused(format!(
         "`{}`: the observe reads the control store only through the facts it is handed",
         argv.join(" ")

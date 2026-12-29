@@ -12,3 +12,9 @@ claim view arrives as a declared store read; the observe and every other read ou
 store stay requests its runners answer. `src/plan.rs` is the pure plan of who is called: slots
 go one at a time to the highest-ranked waiting bead of any rune (express, REWORK, repair, then
 priority), then to the rune that has waited longest; the mender goes first and is never held.
+
+The observe publishes no readiness: it cannot read what a publish reads. A claim view that marks
+items `republish` (a planning write's `rejudge` mark, or claimable by the rule and published as
+not claimable) has them judged and published again by a `store.call` of `republish-dependents`:
+one call at a time, at most 100 items, each judgement asked about once. A failed call is noted
+when its reason changes and asked again.
