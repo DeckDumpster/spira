@@ -2075,9 +2075,7 @@ impl<'a> Run<'a> {
                 if base_fq.is_empty() {
                     base_fq = base.clone();
                 }
-                if let Err(rc) = self.build_claim_base(&c.id, &base_fq, &who) {
-                    return Err(rc);
-                }
+                self.build_claim_base(&c.id, &base_fq, &who)?;
             }
         }
 
