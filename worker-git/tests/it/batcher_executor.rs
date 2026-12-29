@@ -1,20 +1,23 @@
 //! `batcher.local`'s edge when a refused member's image is awaited on a round executor.
 
-use worker_git::batcher_local::{image_check_says_present, opened_refusing};
+use worker_git::batcher_local::{image_check_answer, opened_refusing};
 
 #[test_id(tjma26m)]
 #[test]
-fn only_a_clean_present_answer_is_a_yes() {
-    assert!(image_check_says_present(true, b"present\n"));
-    for (ok, said) in [
-        (true, "absent t1 executor=a"),
-        (true, ""),
-        (false, "present"),
+fn only_a_clean_answer_is_a_yes_or_a_no() {
+    assert_eq!(image_check_answer(Some(0), b"present\n"), Ok(true));
+    assert_eq!(
+        image_check_answer(Some(0), b"absent t1 executor=a\n"),
+        Ok(false)
+    );
+    for (code, said) in [
+        (Some(0), ""),
+        (Some(2), "present"),
+        (Some(124), ""),
+        (None, ""),
     ] {
-        assert!(
-            !image_check_says_present(ok, said.as_bytes()),
-            "{ok} {said:?}"
-        );
+        let answer = image_check_answer(code, said.as_bytes());
+        assert!(answer.is_err(), "{code:?} {said:?}: {answer:?}");
     }
 }
 

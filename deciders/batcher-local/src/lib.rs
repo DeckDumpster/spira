@@ -79,6 +79,8 @@ pub const STOP_SCOPES: &str = "batcher.local.stop_scopes";
 pub const STOP_SCOPES_DEADLINE_MS: u64 = 60_000;
 pub const CADENCE_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
+/// How long a reading waits on the container stores; the rest of the deadline is its other reads.
+pub const IMAGE_CHECK_MS: u64 = OBSERVE_DEADLINE_MS / 2;
 /// The unit legs (`corpus`, `stage`, `stage_test`, `certify`) are started under this deadline;
 /// a corpus or attribution leg runs under `SPIRA_BATCHER_WALL_SECS` ([`Policy::wall_ms`]), the
 /// certify leg under `queue round certify`'s own caps; each ends on its `unit.ran`.
@@ -475,6 +477,9 @@ pub struct Repo {
     /// The carried image wants whose tag the host's container store holds.
     #[serde(default)]
     pub images_present: Vec<String>,
+    /// The carried image wants whose store gave no answer: neither present nor absent.
+    #[serde(default)]
+    pub images_unknown: Vec<String>,
     /// The image tags that have a build checkout on disk.
     #[serde(default)]
     pub image_trees: Vec<String>,
@@ -1101,15 +1106,6 @@ pub fn image_unit_key(repo: &str, tag: &str) -> String {
 
 pub fn image_of_key(key: &str) -> Option<(&str, &str)> {
     key.split_once(IMAGE_KEY)
-}
-
-/// The wanted tags `held` finds in the place each is wanted; with nothing wanted it is never asked.
-pub fn images_held(rc: &RepoCarry, held: &dyn Fn(&str, &ImageWant) -> bool) -> Vec<String> {
-    rc.images
-        .iter()
-        .filter(|(tag, want)| held(tag, want))
-        .map(|(tag, _)| tag.clone())
-        .collect()
 }
 
 pub fn image_leg(repo: &str, tag: &str, want: &ImageWant) -> Leg {
@@ -3846,7 +3842,7 @@ impl Machine<'_> {
     }
 
     /// A build with no result past the wall is stopped and failed, and so is a green one whose
-    /// tag the store still does not hold a wall later.
+    /// tag the store says it still does not hold a wall later.
     pub fn expire_image_builds(&mut self, policy: &Policy, repo: &Repo) {
         let overdue: Vec<(String, Option<String>)> = self
             .rc
@@ -3856,6 +3852,7 @@ impl Machine<'_> {
                 !w.failed
                     && w.executor.is_none()
                     && !repo.images_present.contains(tag)
+                    && !(w.unit.is_none() && repo.images_unknown.contains(tag))
                     && self.now_ms.saturating_sub(w.at_ms) > policy.wall_ms + LEG_GRACE_MS
             })
             .map(|(tag, w)| (tag.clone(), w.unit.clone()))

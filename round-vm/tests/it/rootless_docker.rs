@@ -343,6 +343,10 @@ fn a_daemon_that_accepts_and_never_answers_faults_at_the_probe_deadline() {
     let client = Client::at(&backend, docker.to_str().unwrap()).fit_within("0.2");
     let line = client.fit(dir.path()).unwrap_err();
     assert!(line.contains("does not answer"), "{line}");
+    let client = Client::at(&backend, docker.to_str().unwrap())
+        .within(std::time::Duration::from_millis(200));
+    let line = client.holds(dir.path(), "image").unwrap_err();
+    assert!(line.contains("does not answer"), "{line}");
 }
 
 /// A daemon on a socket that accepts every connection and answers none.
