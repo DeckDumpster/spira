@@ -253,7 +253,7 @@ pub(crate) fn produce(host: &Host, bead: &str, dest: &Path) -> Produced {
             }],
         };
     }
-    let run = &host.run;
+    let run = &spira_config::history::home(&host.run, bead);
     // An `@` in an output name stands for the attempt number.
     let mut sessions = vec![(bead.to_string(), format!("{bead}.attempt-@"), "log")];
     for r in reviews(run, bead) {

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-pub const CURRENT: &str = "current";
+pub use spira_config::config_delta::CURRENT;
 const HISTORY: &str = "history";
 const HOTFIX: &str = "hotfix";
 /// History is a rollback stack, not an audit log: the oldest entries go past this depth.
@@ -2073,6 +2073,12 @@ fn switch_with_config(
     Ok((out, late))
 }
 
+/// The bound on a step of the new release that waits for nothing of systemd's.
+const RELEASE_STEP: Duration = Duration::from_secs(120);
+
+/// Tells `unit-ensure` to wait out a slow systemd.
+pub const WAIT_FOR_SYSTEMD: &str = "--wait-for-systemd";
+
 /// Install and enable the units the release at `sha` ships that the box does not have yet,
 /// through the release's own `unit-ensure` (which owns the manifest: gates, enable flags,
 /// watchers). `switch` only rewrites units already on disk. A release with no `unit-ensure`
@@ -2082,7 +2088,10 @@ pub fn ensure_new_units(cfg: &Config, sha: &str) -> Result<(), String> {
     if !fsutil::is_executable(&rel.join("bin/unit-ensure")) {
         return Ok(());
     }
-    let status = run_new_release(cfg, &rel, "unit-ensure", "--retire")?;
+    // Only the activation waits long for systemd; the landing pass runs unit-ensure without this.
+    let args = ["--retire", WAIT_FOR_SYSTEMD];
+    // No limit on the whole step: each of its calls to systemd has its own.
+    let status = run_new_release(cfg, &rel, "unit-ensure", &args, Duration::ZERO)?;
     if status.success() {
         return Ok(());
     }
@@ -2095,7 +2104,13 @@ pub fn ensure_new_units(cfg: &Config, sha: &str) -> Result<(), String> {
 /// crate cannot link: `install` depends on it.
 pub fn install_channel_plugin(cfg: &Config, sha: &str) -> Result<(), String> {
     let rel = verify::release_dir(cfg, sha)?;
-    let status = run_new_release(cfg, &rel, "spira-install", "--channel-plugin")?;
+    let status = run_new_release(
+        cfg,
+        &rel,
+        "spira-install",
+        &["--channel-plugin"],
+        RELEASE_STEP,
+    )?;
     if status.success() {
         return Ok(());
     }
@@ -2119,12 +2134,17 @@ fn run_new_release(
     cfg: &Config,
     rel: &Path,
     tool: &str,
-    arg: &str,
+    args: &[&str],
+    bound: Duration,
 ) -> Result<std::process::ExitStatus, String> {
     let bin = rel.join("bin").join(tool);
-    // batch-job: one step of the new release's own, bounded at 120 s by timeout(1)
+    // batch-job: one step of the new release's own; a zero bound is none to timeout(1)
     let mut cmd = spira_config::bounded::timeout();
-    cmd.arg("120").arg(&bin).arg(arg);
+    cmd.arg(bound.as_secs().to_string()).arg(&bin).args(args);
+    if args.contains(&WAIT_FOR_SYSTEMD) {
+        // Live, so that what the step is waiting on is seen while it waits.
+        cmd.stderr(std::process::Stdio::inherit());
+    }
     in_release(&mut cmd, cfg, rel)?;
     let out = cmd
         .counted()
@@ -2428,7 +2448,7 @@ fn clear_retired_alarms(ctx: &Ctx, sha: &str) {
         if !rel.join("spira/retired-alarms").is_file() {
             return Ok(());
         }
-        let status = run_new_release(ctx.cfg, &rel, "incident", "clear-retired")?;
+        let status = run_new_release(ctx.cfg, &rel, "incident", &["clear-retired"], RELEASE_STEP)?;
         status
             .success()
             .then_some(())

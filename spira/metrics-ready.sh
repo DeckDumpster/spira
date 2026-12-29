@@ -72,7 +72,7 @@ STUB
 # The launcher's own `gate alert-routes` is stubbed; Grafana loads the tree's provisioning as the tree's gate assembles it, with the key's resolved value in the rules.
 if [ ${#GATE[@]} = 0 ]; then
     # batch-job: compiles the tree's own gate, which a release older than this step lacks the subcommand of
-    GATE=(timeout 600 cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+    GATE=(timeout 600 cargo run --manifest-path "$TREE/Cargo.toml" -p gate --)
 fi
 "${GATE[@]}" alert-routes --provisioning "$TREE/spira/metrics/grafana/provisioning" --routes "$TREE/spira/metrics/alert-routes" --out "$work/provisioning" </dev/null || { echo "metrics-ready: the tree's provisioning does not assemble" >&2; exit 1; }
 chmod -R a+rX "$work/provisioning"

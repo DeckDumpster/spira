@@ -194,6 +194,10 @@ pub trait RoundOps {
         self.eject_returned(member, &[], why)
     }
     fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String>;
+    /// Ejects the member a seeded run was tied to, `why` as its reason.
+    fn eject_seeded(&mut self, member: &Member, why: &str) -> Result<(), String> {
+        self.eject_returned(member, &[SEEDS.to_string()], why)
+    }
     /// Keeps the failing test ids of a returned member's red, which its resubmit is held to.
     fn record_failing(&mut self, member: &Member, check: &str, ids: &[String]);
     fn base_moved(&mut self, members: &[Member]) -> Result<Option<(String, Vec<Member>)>, String>;
@@ -314,6 +318,9 @@ pub const WORKSPACE_BUILD: &str = "workspace-build";
 
 /// The check a merged tree's unappliable config delta is red under.
 pub const CONFIG_DELTA: &str = "config-delta";
+
+/// The round step a seeded-run red is charged under.
+pub const SEEDS: &str = "sim-seeds";
 
 /// The incident kind of an attribution leg that made no progress for its stall bound.
 pub const ATTRIBUTION_STALLED: &str = "attribution-stalled";
@@ -1278,6 +1285,65 @@ pub fn attribute_round<R: RoundRunner, O: RoundOps>(
             None => Err(e),
         },
         ok => ok,
+    }
+}
+
+/// A seeded-run red, which no pass ran and no mender judges: the member `culprit` ties it to leaves
+/// with its dependents, and the run is played again on the rebuilt tree until it passes (`None`).
+/// Untied, the round is held unjudged.
+pub fn return_for_seeds<O: RoundOps>(
+    ops: &mut O,
+    mut members: Vec<Member>,
+    said: &str,
+    mut culprit: impl FnMut(&[Member]) -> Result<Option<Id>, String>,
+) -> Result<RoundEnd, String> {
+    let mut returned = false;
+    loop {
+        let untied = match culprit(&members) {
+            Ok(Some(id)) if members.iter().any(|m| m.id == id) => Ok(id),
+            Ok(None) if returned => {
+                return Ok(RoundEnd::Land {
+                    members,
+                    attribution_secs: None,
+                })
+            }
+            Ok(Some(id)) => Err(format!("{id} is no member of the round")),
+            Ok(None) => Err("the run passes on the round tree".to_string()),
+            Err(why) => Err(why),
+        };
+        let culprit = match untied {
+            Ok(id) => id,
+            Err(why) => {
+                let why = format!("{said}; no member could be tied to it: {why}");
+                return Ok(held(ops, &members, &why, Some(&[SEEDS.to_string()]), false));
+            }
+        };
+        let mut out = BTreeMap::from([(culprit.clone(), vec![SEEDS.to_string()])]);
+        with_dependents(&members, &mut out);
+        for m in members.iter().filter(|m| out.contains_key(&m.id)) {
+            let ejected = if m.id == culprit {
+                let why = format!(
+                    "Returned by the seeded runs: spira/{} broke what the base without the round's members keeps.\n{said}",
+                    m.id
+                );
+                ops.eject_seeded(m, &why)
+            } else {
+                ops.eject(m, &out[&m.id], false)
+            };
+            if let Err(e) = ejected {
+                return Ok(RoundEnd::EjectRefused(e));
+            }
+        }
+        returned = true;
+        members.retain(|m| !out.contains_key(&m.id));
+        if !members.is_empty() {
+            members = ops.rebuild(&members)?;
+        }
+        if members.is_empty() {
+            return Ok(RoundEnd::Emptied(
+                "every member left over the seeded runs".into(),
+            ));
+        }
     }
 }
 

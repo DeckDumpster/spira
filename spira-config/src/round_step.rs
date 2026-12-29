@@ -20,13 +20,14 @@ pub const PHASES: [&str; 15] = [
 ];
 
 /// The reds a round attributes to a member; an older installed runner can still report any of them.
-pub const REDS: [&str; 6] = [
+pub const REDS: [&str; 7] = [
     "workspace-build",
     "spira-lint",
     "unit-tests",
     "bare-suites",
     "config-delta",
     "release-verify",
+    "sim-seeds",
 ];
 
 const FENCE_PREFIX: &str = "fence-";
@@ -86,7 +87,7 @@ mod tests {
     #[test]
     fn names_lists_each_step_once_with_reds_first() {
         let n = names();
-        assert_eq!(&n[..6], &REDS);
+        assert_eq!(&n[..7], &REDS);
         let mut sorted = n.clone();
         sorted.sort();
         sorted.dedup();
@@ -103,7 +104,13 @@ mod tests {
     #[test_id(tyucs8j)]
     #[test]
     fn only_steps_without_a_host_runner_are_proven_by_the_round() {
-        for n in ["bare-suites", "image", "config-delta", "release-verify"] {
+        for n in [
+            "bare-suites",
+            "image",
+            "config-delta",
+            "release-verify",
+            "sim-seeds",
+        ] {
             assert!(proven_by_round(n), "{n}");
         }
         for n in [

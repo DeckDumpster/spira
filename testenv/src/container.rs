@@ -887,6 +887,7 @@ impl Driver<'_> {
             return 1;
         }
         self.err(&format!("testenv: pushing {remote}"));
+        // outside-door: an image publish, run only by workflows on GitHub's runners.
         if self.host.engine(&sv(&["push", &remote]), Io::ToStderr).0 != 0 {
             self.err("testenv publish: push failed");
             return 1;
@@ -2216,6 +2217,8 @@ impl Host for RealHost {
     fn sysctl(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
     }
+    // `f_bavail` is 32 bits on a Mac.
+    #[allow(clippy::useless_conversion)]
     fn free_disk(&self, p: &Path) -> String {
         use std::os::unix::ffi::OsStrExt;
         let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
@@ -2226,7 +2229,8 @@ impl Host for RealHost {
         if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
             return "?".into();
         }
-        human(st.f_bavail.saturating_mul(st.f_frsize))
+        #[allow(clippy::useless_conversion)] // f_bavail is u32 on macOS
+        human(u64::from(st.f_bavail).saturating_mul(st.f_frsize))
     }
     fn free_mem(&self) -> String {
         spira_config::proc_table::memory_available_kib()

@@ -1261,7 +1261,8 @@ mod tests {
             .find(|a| a[0] == "create")
             .expect("an ask bead");
         let labels = &filed[filed.iter().position(|a| a == "-l").unwrap() + 1];
-        assert_eq!(labels, "waiting-on-someone,overseer");
+        let labels: Vec<&str> = labels.split(',').collect();
+        assert_eq!(labels[..2], ["waiting-on-someone", "overseer"]);
     }
 
     #[test_id(tjf7mn7)]

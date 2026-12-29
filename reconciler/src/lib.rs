@@ -4,11 +4,13 @@
 use reconciler_engine::core::RawStatus;
 use reconciler_engine::{clock, mail, paths};
 use spira_config::git_refs::{first_arrival, ARRIVAL_REFLOG};
+use spira_config::scratch_tree;
 pub mod asked;
 pub mod hold_sweep;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -797,20 +799,18 @@ fn fresh_main_health_tree(
     deadline_secs: u64,
 ) -> Result<(), String> {
     clear_main_health_tree(git, repo, tree, deadline_secs)?;
-    // batch-job: a full checkout of the spira tree, bounded by SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS
-    run_cmd_err(
-        git,
-        &[
-            "-C",
-            repo,
-            "worktree",
-            "add",
-            "--detach",
-            &tree.to_string_lossy(),
-            sha,
-        ],
-        deadline_secs,
-    )
+    let mut git_at = |args: &[&OsStr]| {
+        // batch-job: a full checkout of the spira tree, bounded by SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS
+        scratch_tree::answer(
+            spira_config::bounded::bounded_for(git, &deadline_secs.to_string())
+                .args(["-C", repo])
+                .args(args)
+                .stdin(Stdio::null())
+                .output(),
+        )
+    };
+    scratch_tree::add(&mut git_at, &["--detach"], tree, sha)
+        .map_err(|why| format!("{git} -C {repo} worktree add: {why}"))
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

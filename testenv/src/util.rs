@@ -1,6 +1,7 @@
 //! Small host readers: UTC timestamps, /proc/meminfo, /proc/stat, memory PSI, git.
 
 use spira_config::bounded::Counted as _;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -108,6 +109,10 @@ pub fn nproc() -> u32 {
 
 /// `git -C <dir> <args>`: trimmed stdout on success. Never inherits a caller's GIT_DIR.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_os(dir, &args.iter().map(OsStr::new).collect::<Vec<_>>())
+}
+
+pub fn git_os(dir: &Path, args: &[&OsStr]) -> Result<String, String> {
     // batch-job: part of a testenv trial, which is bounded by the trial deadline, not per call
     let o = Command::new("git")
         .arg("-C")

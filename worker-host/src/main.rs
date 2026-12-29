@@ -9,13 +9,12 @@ use std::sync::Arc;
 fn serve() -> Result<(), String> {
     spira_config::process::config()?;
     let clock: Arc<dyn runtime::ports::AlarmClock> = Arc::new(runtime::ports::WallClock);
-    let units = spira_config::process::cfg(runtime::units::UNITS_KEY)
+    let backend = spira_config::process::cfg(runtime::units::UNITS_KEY)
         .and_then(|v| {
             runtime::units::from_value_for_start(clock, Some(&v)).map_err(|e| e.to_string())
         })
-        .map(|b| b.units())
         .ok();
-    let env = worker_host::Env::pinned(units)?;
+    let env = worker_host::Env::pinned(backend)?;
     // SAFETY: the scheduler starts this program with its end of the socket as descriptor 0.
     let socket = UnixStream::from(unsafe { OwnedFd::from_raw_fd(0) });
     let to = socket

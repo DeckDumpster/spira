@@ -2130,8 +2130,12 @@ impl<'a> Run<'a> {
             let _ = std::fs::remove_file(strand::probe::session_file(&pidfile));
         }
         strand::probe::write_lease(&pidfile, self.now() + self.rune.lease_seconds());
-        let _ = std::fs::write(pidfile.with_extension("name"), &self.s.dwarf);
+        crate::naming::claim_name(&pidfile, &self.s.dwarf);
         let _ = std::fs::write(&pidfile, format!("{}\n", self.pid));
+        // After the pidfile, so ship-pass sees a holder and does not move them straight back.
+        if let Err(e) = spira_config::history::restore(self.run_dir(), bead) {
+            self.log(&format!("{}: {bead}: history not restored: {e}", self.f()));
+        }
         let mark =
             ledger::trace_mark_line(&logf, &self.s.dwarf, &self.conf.trace_mark(), self.now());
         append(&logf, &format!("{mark}\n"));
@@ -3213,6 +3217,9 @@ impl<'a> Run<'a> {
         // the most recently idled one, selectively cleaned for this tree, never one another
         // session holds. Nothing trims it while it builds, and no build of this session goes
         // anywhere else. A rune that does not compile leases nothing and builds nowhere warm.
+        for (k, v) in spira_config::build::base_dirs(work, None) {
+            env.set(&k, &v);
+        }
         if self.rune.builds {
             self.lease_build_dir(work)?;
             for (k, v) in spira_config::build::session_env() {
@@ -3652,6 +3659,9 @@ impl<'a> Run<'a> {
             self.d
                 .env
                 .set("CARGO_TARGET_DIR", &l.dir().display().to_string());
+            for (k, v) in spira_config::build::base_dirs(work, Some(l.dir())) {
+                self.d.env.set(&k, &v);
+            }
         }
         Ok(())
     }

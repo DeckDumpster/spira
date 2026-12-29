@@ -23,6 +23,7 @@ struct Owed {
     claims: BTreeSet<String>,
     only_if_unset: BTreeSet<String>,
     stamp: bool,
+    stamp_refs: bool,
     closes: BTreeMap<String, String>,
     reopens: BTreeSet<String>,
     close_tries: BTreeMap<String, u32>,
@@ -119,9 +120,13 @@ pub fn sync_claims(
 }
 
 /// Queues one watermark advance; `false` when no settler is installed.
-pub fn owe_stamp() -> bool {
+pub fn owe_stamp(refs: bool) -> bool {
     let Some(s) = current() else { return false };
-    s.owed.lock().unwrap_or_else(|e| e.into_inner()).stamp = true;
+    {
+        let mut g = s.owed.lock().unwrap_or_else(|e| e.into_inner());
+        g.stamp = true;
+        g.stamp_refs |= refs;
+    }
     s.wake.notify_one();
     true
 }
@@ -215,7 +220,7 @@ impl Settler {
         &self,
         m: &mut dyn Machine,
         bd: &mut dyn Bd,
-        stamp: &mut dyn FnMut() -> Result<u64, String>,
+        stamp: &mut dyn FnMut(bool) -> Result<u64, String>,
     ) {
         let taken = std::mem::take(&mut *self.owed.lock().unwrap_or_else(|e| e.into_inner()));
         let mut back = Owed::default();
@@ -261,9 +266,10 @@ impl Settler {
         }
         if taken.stamp {
             let _deadline = fresh_deadline();
-            if stamp().is_err() {
+            if stamp(taken.stamp_refs).is_err() {
                 count_refused("watermark");
                 back.stamp = true;
+                back.stamp_refs = taken.stamp_refs;
             }
         }
         let mut tries = taken.close_tries;
@@ -320,6 +326,7 @@ impl Settler {
         g.claims.extend(back.claims);
         g.only_if_unset.extend(back.only_if_unset);
         g.stamp |= back.stamp;
+        g.stamp_refs |= back.stamp_refs;
     }
 
     fn wait_owed(&self) {
@@ -359,7 +366,7 @@ pub(crate) fn run(host: Host) {
         s.pass(
             &mut crate::bd::StoreMachine(host.clone()),
             &mut crate::bd::LiveBd(host.clone()),
-            &mut || crate::plan::stamp_served(&host),
+            &mut |refs| crate::plan::stamp_served(&host, refs),
         );
         if s.owes() {
             std::thread::sleep(RETRY_AFTER);
@@ -460,7 +467,7 @@ mod tests {
             serde_json::Value::Null,
             "owed, not yet written"
         );
-        settler.pass(&mut &w, &mut &w, &mut || Ok(1));
+        settler.pass(&mut &w, &mut &w, &mut |_| Ok(1));
         assert_eq!(
             claim_of(&w, "sp-new"),
             serde_json::json!({"blocks": [], "parent": "sp-e", "labels": ["incident"]})
@@ -481,7 +488,7 @@ mod tests {
         let report = crate::content::after(&args, "", &mut m, &mut b, 0);
         assert_eq!(report, "");
         assert_eq!(claim_of(&w, "sp-a"), serde_json::Value::Null);
-        settler.pass(&mut &w, &mut &w, &mut || Ok(1));
+        settler.pass(&mut &w, &mut &w, &mut |_| Ok(1));
         assert_eq!(claim_of(&w, "sp-a")["labels"], serde_json::json!(["x"]));
     }
 
@@ -561,8 +568,8 @@ mod tests {
         let ans = sync_claims(&["sp-a".to_string()], false, &mut m, &mut &w);
         assert_eq!((ans.code, ans.stderr.as_str()), (0, ""), "owed, not lost");
         assert!(settler.owes() && claim_of(&w, "sp-a") == serde_json::Value::Null);
-        settler.pass(&mut m, &mut &w, &mut || Ok(1));
-        settler.pass(&mut m, &mut &w, &mut || Ok(1));
+        settler.pass(&mut m, &mut &w, &mut |_| Ok(1));
+        settler.pass(&mut m, &mut &w, &mut |_| Ok(1));
         assert!(!settler.owes());
         assert_eq!(claim_of(&w, "sp-a")["parent"], "sp-e");
     }
@@ -581,7 +588,7 @@ mod tests {
         assert_eq!(report, "");
         assert!(settler.owes());
         assert!(claim_of_opt(&w, "sp-new").is_none(), "no row yet");
-        settler.pass(&mut &w, &mut &w, &mut || Ok(1));
+        settler.pass(&mut &w, &mut &w, &mut |_| Ok(1));
         assert_eq!(claim_of(&w, "sp-new")["parent"], "sp-e");
         assert!(!settler.owes());
     }
@@ -624,7 +631,7 @@ mod tests {
         two_ready(&w);
         let settler = owed_edge_after_deadline(&w, "add");
         assert!(blocked_by(&w).is_empty());
-        settler.pass(&mut &w, &mut &w, &mut || Ok(1));
+        settler.pass(&mut &w, &mut &w, &mut |_| Ok(1));
         assert_eq!(blocked_by(&w), ["sp-b"]);
         assert!(!settler.owes());
     }
@@ -638,7 +645,7 @@ mod tests {
         assert_eq!(blocked_by(&w), ["sp-b"]);
         let settler = owed_edge_after_deadline(&w, "remove");
         assert_eq!(blocked_by(&w), ["sp-b"]);
-        settler.pass(&mut &w, &mut &w, &mut || Ok(1));
+        settler.pass(&mut &w, &mut &w, &mut |_| Ok(1));
         assert!(blocked_by(&w).is_empty());
         assert!(!settler.owes());
     }
@@ -661,9 +668,9 @@ mod tests {
             }
         }
         let mut m = Refuses(&w, true);
-        settler.pass(&mut m, &mut &w, &mut || Ok(1));
+        settler.pass(&mut m, &mut &w, &mut |_| Ok(1));
         assert!(settler.owes() && blocked_by(&w).is_empty());
-        settler.pass(&mut m, &mut &w, &mut || Ok(1));
+        settler.pass(&mut m, &mut &w, &mut |_| Ok(1));
         assert!(!settler.owes());
         assert_eq!(blocked_by(&w), ["sp-b"]);
     }
@@ -686,9 +693,9 @@ mod tests {
             }
         }
         let mut m = Refuses(&w, true);
-        settler.pass(&mut m, &mut &w, &mut || Ok(1));
+        settler.pass(&mut m, &mut &w, &mut |_| Ok(1));
         assert!(settler.owes() && claim_of_opt(&w, "sp-new").is_none());
-        settler.pass(&mut m, &mut &w, &mut || Ok(1));
+        settler.pass(&mut m, &mut &w, &mut |_| Ok(1));
         assert!(!settler.owes());
         assert_eq!(claim_of(&w, "sp-new")["parent"], "sp-e");
     }
@@ -698,11 +705,11 @@ mod tests {
     fn stamps_owed_together_advance_the_watermark_once_and_a_refused_one_stays_owed() {
         let settler = installed();
         for _ in 0..3 {
-            assert!(owe_stamp());
+            assert!(owe_stamp(false));
         }
         let mut stamps = 0;
         let mut fail = true;
-        let mut stamp = || {
+        let mut stamp = |_| {
             stamps += 1;
             if std::mem::take(&mut fail) {
                 Err("cannot tell: plan stamp: Deadline".to_string())
@@ -751,16 +758,38 @@ mod tests {
         };
         let settler = installed();
         let expired = state_store::phases::deadline_scoped(Instant::now());
-        crate::plan::stamp_after_write(&crate::control::served::process());
+        crate::plan::stamp_after_write(&crate::control::served::process(), false);
         assert!(
-            crate::plan::stamp_control(&store).is_err(),
+            crate::plan::stamp_control(&store, false).is_err(),
             "inline, the stamp is refused past the deadline"
         );
         drop(expired);
         assert_eq!(seq(), 7);
         let w = World::new();
-        settler.pass(&mut &w, &mut &w, &mut || crate::plan::stamp_control(&store));
+        settler.pass(&mut &w, &mut &w, &mut |refs| {
+            crate::plan::stamp_control(&store, refs)
+        });
         assert_eq!(seq(), 8);
+        let refs = crate::control::keys::GITHUB_REFS_WATERMARK;
+        assert!(
+            store.contract().get(refs).unwrap().is_none(),
+            "no reference moved"
+        );
+        let written = crate::bd::stamped::<_, String>(
+            &crate::control::served::process(),
+            &["update", "sp-a", "--external-ref", "github:o/r#1"],
+            Ok(String::new()),
+        );
+        assert!(written.is_ok() && crate::settle::owe_stamp(false));
+        settler.pass(&mut &w, &mut &w, &mut |refs| {
+            crate::plan::stamp_control(&store, refs)
+        });
+        let moved = store
+            .contract()
+            .get(refs)
+            .unwrap()
+            .expect("the references moved");
+        assert_eq!((seq(), moved.value.data["seq"].as_u64()), (9, Some(1)));
     }
 
     struct ReopenBd {
@@ -817,9 +846,9 @@ mod tests {
             fail: true,
             reopened: Vec::new(),
         };
-        settler.pass(&mut &w, &mut bd, &mut || Ok(1));
+        settler.pass(&mut &w, &mut bd, &mut |_| Ok(1));
         assert!(settler.owes() && bd.reopened.is_empty());
-        settler.pass(&mut &w, &mut bd, &mut || Ok(1));
+        settler.pass(&mut &w, &mut bd, &mut |_| Ok(1));
         assert!(!settler.owes());
         assert_eq!(bd.reopened, ["sp-a"]);
     }
@@ -861,7 +890,7 @@ mod tests {
             fail: false,
             reopened: Vec::new(),
         };
-        settler.pass(&mut &w, &mut bd, &mut || Ok(1));
+        settler.pass(&mut &w, &mut bd, &mut |_| Ok(1));
         assert!(!settler.owes() && bd.reopened.is_empty());
     }
 
@@ -890,7 +919,7 @@ mod tests {
             fail: false,
             reopened: Vec::new(),
         };
-        settler.pass(&mut &w, &mut bd, &mut || Ok(1));
+        settler.pass(&mut &w, &mut bd, &mut |_| Ok(1));
         assert!(!settler.owes() && bd.reopened.is_empty());
     }
 }

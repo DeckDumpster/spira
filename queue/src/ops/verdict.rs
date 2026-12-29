@@ -2103,7 +2103,13 @@ fn base_moved(w: &World, c: &Ctx, b: &Batch, remote: &str, current: Option<Strin
             w.env.pid()
         ));
         w.git.worktree_remove(b.path, &wt);
-        if w.git.worktree_add_detached(b.path, &wt, cur) {
+        let added = w.git.worktree_add_detached(b.path, &wt, cur);
+        if let Err(why) = &added {
+            w.err(format!(
+                "verdict {name}: PR {pr} cannot be rebuilt on {cur}: {why}"
+            ));
+        }
+        if added.is_ok() {
             let mut conflict = None;
             for m in &b.members {
                 if !super::round::merge_member(w, c, &wt, &m.id, &m.tip) {

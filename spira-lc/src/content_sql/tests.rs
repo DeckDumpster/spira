@@ -1571,12 +1571,35 @@ fn a_ref_read_is_one_exact_match_on_external_ref_and_never_a_scan() {
     let sql = first_sql(&f);
     assert!(sql.contains("external_ref = 'github:o/r#1'"), "{sql}");
     assert!(!sql.contains("LOCATE") && !sql.contains("LIMIT 0"), "{sql}");
+    let every = f.seen.lock().unwrap().join(" ");
+    assert!(
+        !every.contains("description") && !every.contains("notes"),
+        "{every}"
+    );
     let none = Fake::default();
     assert_eq!(
         answer(&none, DB, &v(&["ref", "github:o/r#2"])).unwrap(),
         "[]"
     );
     assert!(parse(&v(&["ref"])).is_err() && parse(&v(&["ref", "a", "b"])).is_err());
+}
+
+#[test_id(tm5c8rv)]
+#[test]
+fn an_items_reference_is_read_as_that_one_column() {
+    let f = Fake {
+        issues: vec![json!({ "id": "sp-a", "external_ref": "github:o/r#1" })],
+        ..Fake::default()
+    };
+    assert_eq!(
+        external_ref(&f, DB, "sp-a").unwrap().as_deref(),
+        Some("github:o/r#1")
+    );
+    assert!(
+        first_sql(&f).starts_with("SELECT external_ref FROM"),
+        "{}",
+        first_sql(&f)
+    );
 }
 
 #[test_id(tq5l9sz)]

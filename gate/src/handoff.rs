@@ -116,7 +116,7 @@ fn keep_entry(root: &Path, work: &Path, commit: &str, tree: &str) -> Result<(), 
     fs::create_dir_all(&at).map_err(named)?;
     for d in SHARED {
         let from = root.join(DIR).join(d);
-        if d == warm::BUILD_DIR && !from.join("deps").is_dir() {
+        if d == warm::BUILD_DIR && !warm::has_compiled(&from) {
             return Err(format!("the round built nothing in {}", from.display()));
         }
         if from.is_dir() {

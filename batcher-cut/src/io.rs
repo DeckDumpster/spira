@@ -8,6 +8,7 @@
 //! same bd/event-log side effects a second time in Rust.
 
 use lifecycle::reason::{GateRedReason, ReturnedReason};
+use spira_config::round_ended::{HOST_WAIT, HOST_WAIT_SINCE};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -33,6 +34,7 @@ use spira_config::red_tip_record::batch_red_at;
 use spira_config::results_retention::RoundsScope;
 use spira_config::round_ended::ROUND_UNJUDGED;
 use spira_config::round_reads;
+use spira_config::scratch_tree;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
 /// to `Forge`; `queue.local` is `Local`. Carried on `Repo` so a caller never has to re-derive
@@ -2041,6 +2043,14 @@ pub fn worktree_reset_with(
             .args(["worktree", "prune"]),
         "git worktree prune",
     );
+    let mut git = |args: &[&OsStr]| {
+        scratch_tree::answer(crate::gitport::output(
+            Command::new("git").arg("-C").arg(&repo.path).args(args),
+        ))
+    };
+    if scratch_tree::half_made(wt) {
+        scratch_tree::clear_broken(&mut git, wt)?;
+    }
     let cleared = clear_unregistered(repo, wt, live_units)?;
     if let Some(c) = &cleared {
         eprintln!("batcher {}: {c}", repo.name);
@@ -2064,23 +2074,18 @@ pub fn worktree_reset_with(
         if let Some(parent) = wt.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        run(
-            Command::new("git")
-                .arg("-C")
-                .arg(&repo.path)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(wt)
-                .arg(at_sha),
-            "git worktree add",
-        )?;
+        scratch_tree::add(&mut git, &["-q", "--detach"], wt, at_sha)
+            .map_err(|why| format!("git worktree add: {why}"))?;
     }
     Ok(cleared)
 }
 
 fn live_round_units(repo: &Repo) -> Result<Vec<String>, String> {
-    let units =
-        runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)?;
-    runtime::units::live_repo_round_units(&*units, &repo.name)
+    runtime::units::asked_again(|| {
+        let units = runtime::units::session(std::sync::Arc::new(runtime::ports::WallClock))
+            .map_err(|e| e.0)?;
+        runtime::units::live_repo_round_units(&*units, &repo.name)
+    })
 }
 
 fn clear_unregistered(
@@ -5062,6 +5067,12 @@ pub struct OpenRound {
     /// Who ejected each bead of `ejected`, in the same order, from the record's `ejected_by` key.
     pub ejected_by: Vec<String>,
     pub age_secs: u64,
+    /// Since when (epoch seconds) and why the green round has waited on this host to land.
+    pub host_wait: Option<(u64, String)>,
+}
+
+pub(crate) fn host_wait_of(why: &str, since: &str) -> Option<(u64, String)> {
+    (!why.is_empty()).then(|| (since.parse().unwrap_or(0), why.to_string()))
 }
 
 /// The suite names of a round record's `red` value.
@@ -5140,6 +5151,7 @@ pub fn open_round_of(r: &store_view::Round, now: u64) -> OpenRound {
         age_secs: get("opened")
             .parse()
             .map_or(0, |t: u64| now.saturating_sub(t)),
+        host_wait: host_wait_of(get(HOST_WAIT), get(HOST_WAIT_SINCE)),
     }
 }
 
@@ -5168,6 +5180,7 @@ fn open_rounds_of(out: &str) -> Vec<OpenRound> {
                 ejected: ejected_of(&get("ejected")),
                 ejected_by: ejected_of(&get("ejected_by")),
                 age_secs: get("wall_secs").parse().unwrap_or(0),
+                host_wait: host_wait_of(&get(HOST_WAIT), &get(HOST_WAIT_SINCE)),
             })
         })
         .collect()

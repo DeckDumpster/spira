@@ -141,7 +141,7 @@ and warns about when it is on a memory filesystem.
 `build` module is the one place that decides the wrapper, the cargo home and whether cargo's incremental
 cache is used (a one-shot build turns it off); no other tool spells those out. When
 `spira.sccache_dav_addr` is set, the cache is the shared WebDAV store that `sccache-dav` serves, so a
-round, a gate and a dwarf reuse each other's objects. `doctor` fails when `sccache` is absent or built
+round, a gate and a dwarf reuse each other's objects, whichever folder each builds in. `doctor` fails when `sccache` is absent or built
 without that backend.
 
 ## Tests

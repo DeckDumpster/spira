@@ -7,9 +7,11 @@ use crate::recording::Called;
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
 use spira_config::bounded::Counted as _;
 use spira_config::fact_kind;
+use spira_config::scratch_tree;
 use spira_config::GateMode;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::io::{AsRawFd, OwnedFd};
@@ -254,6 +256,7 @@ impl Real {
             std::sync::Arc::new(std::sync::Mutex::new(crate::stall::Compiles::default()));
         let reader_compiles = compiles.clone();
         let mut r = r;
+        let began = Instant::now();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let mut chunk = [0u8; 8192];
@@ -262,10 +265,10 @@ impl Real {
                     break;
                 }
                 buf.extend_from_slice(&chunk[..n]);
-                reader_compiles
-                    .lock()
-                    .unwrap()
-                    .feed(&String::from_utf8_lossy(&chunk[..n]));
+                reader_compiles.lock().unwrap().feed(
+                    began.elapsed().as_secs_f64(),
+                    &String::from_utf8_lossy(&chunk[..n]),
+                );
                 if let Some(line) = String::from_utf8_lossy(&chunk[..n])
                     .lines()
                     .rev()
@@ -276,7 +279,6 @@ impl Real {
             }
             let _ = tx.send(buf);
         });
-        let began = Instant::now();
         let mut watch = stall_ms.map(|b| crate::stall::Watch::new(b, 0));
         let mut stalled = false;
         let mut cut = false;
@@ -296,7 +298,7 @@ impl Real {
             }
             let (compiling, compiled_secs) = {
                 let c = compiles.lock().unwrap();
-                (c.compiling, c.finished_secs)
+                (c.compiling(), c.finished_secs)
             };
             if let Some(limit) = deadline.filter(|_| !cut && !compiling) {
                 let ran = began.elapsed().as_secs_f64() - compiled_secs;
@@ -341,6 +343,15 @@ impl Real {
         let mut out = trim_nl(String::from_utf8_lossy(&buf).into_owned());
         if cpu_unreadable {
             out = format!("gate: CPU progress cannot be read (no cgroup v2); only compiler output counts as progress\n{out}");
+        }
+        if deadline.is_some() {
+            let mut c = compiles.lock().unwrap();
+            c.close(began.elapsed().as_secs_f64());
+            // Truncated, so a phase cut at its deadline never reads as under it.
+            let secs = c.finished_secs as u64;
+            if secs > 0 {
+                out = format!("{out}\n{}{secs}", crate::stall::COMPILE_MARK);
+            }
         }
         if cut && !stalled {
             return (124, out);
@@ -1435,21 +1446,23 @@ impl World for Real {
         let _ = fs::write(p, format!("{} {}\n", std::process::id(), pgid));
     }
     fn checkout(&self, repo: &Path, tree: &Path, rev: &str, want: &str) -> Result<(), String> {
-        let add = || {
+        let mut git =
+            |args: &[&OsStr]| scratch_tree::answer(self.git(repo).args(args).counted().output());
+        let cannot = |why: String| {
+            format!(
+                "gate: cannot create a gate worktree at {}: {why}",
+                tree.display()
+            )
+        };
+        if scratch_tree::half_made(tree) {
+            scratch_tree::clear_broken(&mut git, tree).map_err(cannot)?;
+        }
+        let mut add = || {
             self.lib(
                 r#"spira_prune_worktrees "$1" >/dev/null 2>&1"#,
                 &[&repo.to_string_lossy()],
             );
-            self.git(repo)
-                .args(["worktree", "add", "-q", "--detach"])
-                .arg(tree)
-                .arg(rev)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .counted()
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+            scratch_tree::add(&mut git, &["-q", "--detach"], tree, rev).map_err(cannot)
         };
         let quiet = |c: &mut Command| {
             c.stdout(Stdio::null())
@@ -1460,12 +1473,7 @@ impl World for Real {
                 .unwrap_or(false)
         };
         if !tree.join(".git").exists() {
-            if !add() {
-                return Err(format!(
-                    "gate: cannot create a gate worktree at {}",
-                    tree.display()
-                ));
-            }
+            add()?;
         } else {
             if !quiet(
                 self.git(tree)
@@ -1477,12 +1485,7 @@ impl World for Real {
                         .args(["worktree", "remove", "--force"])
                         .arg(tree),
                 );
-                if !add() {
-                    return Err(format!(
-                        "gate: cannot create a gate worktree at {}",
-                        tree.display()
-                    ));
-                }
+                add()?;
             }
             quiet(self.git(tree).args(["clean", "-xdff", "-e", "target"]));
             let _ = File::open(tree).and_then(|d| d.set_modified(SystemTime::now()));
@@ -1827,7 +1830,7 @@ impl World for Real {
         )
     }
 
-    fn run_tests(
+    fn run_clocked(
         &self,
         tree: &Path,
         env: &[(String, String)],
@@ -2073,6 +2076,38 @@ mod tests {
             w.tree_lock_try(),
             "the reopened file is the one at the path"
         );
+    }
+
+    #[test_id(tk7p3wd)]
+    #[test]
+    fn a_gate_tree_a_killed_worktree_add_left_locked_is_replaced_and_a_refused_one_says_why() {
+        use crate::ports::World;
+        let d = testkit::TempDir::new("gate-real-killed-add");
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let head = testkit::git(&repo, &["rev-parse", "HEAD"]);
+        let head = head.trim();
+        let tree = d.path().join("trees/.gate.r.b");
+        let w = crate::real::Real::new(d.path().to_path_buf());
+
+        for keep_dir in [false, true] {
+            w.checkout(&repo, &tree, head, head).unwrap();
+            let link = std::fs::read_to_string(tree.join(".git")).unwrap();
+            let admin = std::path::PathBuf::from(link.trim().strip_prefix("gitdir: ").unwrap());
+            std::fs::write(admin.join("locked"), "initializing").unwrap();
+            if !keep_dir {
+                std::fs::remove_dir_all(&tree).unwrap();
+            }
+            w.checkout(&repo, &tree, head, head).unwrap();
+            assert!(!admin.join("locked").exists(), "keep_dir {keep_dir}");
+            std::fs::remove_dir_all(&tree).unwrap();
+            testkit::git(&repo, &["worktree", "prune"]);
+        }
+
+        let said = w.checkout(&repo, &tree, "no-such-rev", head).unwrap_err();
+        assert!(said.contains("invalid reference: no-such-rev"), "{said}");
     }
 
     #[test_id(t0db818)]
@@ -2849,6 +2884,10 @@ mod tests {
     }
 
     fn tested_for(deadline: u64, cmd: &str) -> (i32, String) {
+        clocked(30_000, deadline, cmd)
+    }
+
+    fn clocked(stall_ms: u64, deadline: u64, cmd: &str) -> (i32, String) {
         let t = testkit::TempDir::new("gate-test-deadline");
         let tmp = t.path().to_path_buf();
         super::Real::new(tmp.clone()).run_watched(
@@ -2856,7 +2895,7 @@ mod tests {
             &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())],
             "60",
             Some(super::StallWatch {
-                bound_ms: 30_000,
+                bound_ms: stall_ms,
                 sample_ms: 20,
                 cpu: &|| Some(1),
             }),
@@ -2889,6 +2928,32 @@ mod tests {
     fn a_compile_in_progress_is_not_cut_at_the_deadline() {
         let (rc, out) = tested_for(1, "echo '   Compiling a v0.1'; sleep 2; echo built");
         assert_eq!(rc, 0, "{out}");
+    }
+
+    #[test_id(tn8k4qs)]
+    #[test]
+    fn a_step_that_checks_past_its_deadline_after_a_failed_compile_is_cut() {
+        let (rc, out) = tested_for(
+            1,
+            "echo '   Compiling a v0.1'; echo 'gate-step RED rc=1 :: a'; exec sleep 30",
+        );
+        assert_eq!(rc, 124, "{out}");
+    }
+
+    #[test_id(tj2p9xe)]
+    #[test]
+    fn a_clocked_phase_says_how_long_it_compiled() {
+        let (rc, out) = tested_for(5, "echo '   Checking a v0.1'; sleep 2");
+        assert_eq!(rc, 0, "{out}");
+        let secs = crate::parse::step_compile_secs(&out, 60);
+        assert!(secs >= 2, "{out}");
+    }
+
+    #[test_id(tw5r1hd)]
+    #[test]
+    fn a_compile_in_a_clocked_phase_that_makes_no_progress_is_a_stall() {
+        let (rc, out) = clocked(1_000, 30, "echo '   Compiling a v0.1'; exec sleep 30");
+        assert!(crate::stall::is_stall(rc, &out), "{rc} {out}");
     }
 
     fn watched(stall: Option<super::StallWatch>, cmd: &str) -> (i32, String) {

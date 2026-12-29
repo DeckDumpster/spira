@@ -364,8 +364,9 @@ on a VM or an executor keeps only the reason there is none.
 
 The home is kept bounded while the slot is held. Before and after the pass, `host::reclaim` removes
 `round-scratch`, `attr`, `attr-results` and `attr-target`; the warm `round-work/target`, `round-resume` and
-`round-releases` stay. After the unit-test build the script deletes from `target/debug/deps` every
-artifact the build no longer names, because cargo never removes a superseded artifact itself; a listing
+`round-releases` stay. After the unit-test build the script deletes from `target/debug` every
+artifact the build no longer names (files in `deps/`; since cargo 1.100, whole units under `build/`,
+build scripts' excepted), because cargo never removes a superseded artifact itself; a listing
 that fails or is empty deletes nothing and never changes the verdict.
 
 A foreign repository's pass uses `<run>/host-round-foreign`, because its script removes `~/round-work`.

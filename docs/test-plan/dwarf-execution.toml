@@ -231,3 +231,8 @@ bead = "sp-4oahof"
 id = "UC-dwarf-execution-28"
 tier = "T1"
 statement = "a builder's session is read back with every credential blanked, to stdout only"
+
+[[use_case]]
+id = "UC-dwarf-execution-29"
+tier = "T2"
+statement = "a finished item's files leave the run folder for its history folder, so finding what is live lists no file of finished work; they are still read there and come back if the item is worked again"

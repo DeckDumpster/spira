@@ -3,6 +3,7 @@
 //! modules (`sendmail.rs`, `tidy.rs`); everything else lives here. Every function takes its
 //! inputs explicitly (no reads of `std::env` below `main.rs`) so each is a plain unit test.
 
+use spira_store::asks::Lookup;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -418,25 +419,32 @@ pub fn send_with(
             body = format!("{line}\n\n{body}");
         }
     }
-    let mut found: Vec<String> = Vec::new();
+    let mut lookup: Option<Lookup> = None;
     if (mailbox == "operator" || mailbox == "concierge")
         && matches!(args.kind, "question" | "decision")
     {
         match find_rulings(env, args.subject, args.default, &body) {
             Ok(hits) if !hits.is_empty() => {
-                found = hits.iter().map(|h| h.statute.slug.clone()).collect();
+                let found: Vec<String> = hits.iter().map(|h| h.statute.slug.clone()).collect();
                 eprintln!(
                     "mail: these rulings may already answer this question. If one does, withdraw it, quoting the ruling:\n\n{}",
                     statute_check::render(&hits)
                 );
-                let line = format!("Rulings found that may already answer this: {}", found.join(", "));
+                let line = format!(
+                    "Rulings found that may already answer this: {}",
+                    found.join(", ")
+                );
                 steps.push(line.clone());
                 body = format!("{line}\n\n{body}");
+                lookup = Some(Lookup::Found(found));
             }
-            Ok(_) => {}
-            Err(e) => eprintln!(
-                "mail: the ruling lookup failed ({e}); the question is delivered without it, so this is not \"no ruling found\""
-            ),
+            Ok(_) => lookup = Some(Lookup::NoneFound),
+            Err(e) => {
+                eprintln!(
+                    "mail: the ruling lookup failed ({e}); the question is delivered without it, so this is not \"no ruling found\""
+                );
+                lookup = Some(Lookup::Failed);
+            }
         }
     }
     steps.push(match mailbox.as_str() {
@@ -612,13 +620,18 @@ pub fn send_with(
                 decision.push_str(&format!("\n{key}: {value}"));
             }
         }
+        let found = match &lookup {
+            Some(Lookup::Found(slugs)) => slugs.as_slice(),
+            _ => &[],
+        };
         let created = match bead::create_tracking_bead(
             bd,
             true,
-            &bead::titled_with_rulings(args.subject, &found),
+            &bead::titled_with_rulings(args.subject, found),
             &decision,
             &env.ask_label,
             work_bead,
+            lookup.as_ref(),
         ) {
             Ok(c) => c,
             Err(e) => {
