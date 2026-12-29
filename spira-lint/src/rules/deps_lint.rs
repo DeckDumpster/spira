@@ -157,11 +157,11 @@ mod tests {
                 Tool::Nix if line.contains("attrNames") => format!("[\"{here}\",\"other\"]"),
                 Tool::Nix if line.contains(" build ") => format!("{env}\n"),
                 Tool::Nix if line.contains("#packages.other.") => {
-                    r#"[{"name":"a","out":"/s/a"},{"name":"far","out":"/s/far"}]"#.into()
+                    r#"[{"name":"a","out":"s/a"},{"name":"far","out":"s/far"}]"#.into()
                 }
-                Tool::Nix if line.contains(".paths") => r#"[{"name":"a","out":"/s/a"}]"#.into(),
+                Tool::Nix if line.contains(".paths") => r#"[{"name":"a","out":"s/a"}]"#.into(),
                 Tool::Nix if line.contains("substituters") => "https://cache.invalid\n".into(),
-                Tool::Nix if line.ends_with("/s/far/bin") => {
+                Tool::Nix if line.ends_with("s/far/bin") => {
                     r#"{"entries":{"fartool":{}},"type":"directory"}"#.into()
                 }
                 _ => return Err(format!("unexpected call: {line}")),
@@ -246,7 +246,7 @@ mod tests {
             ("build -q", "the test image"),
             ("run --rm", "the test image"),
             ("attrNames", "the flake's other systems"),
-            ("/s/far/bin", "the flake's other systems"),
+            ("s/far/bin", "the flake's other systems"),
         ] {
             let run = fake(&t, broken, Arc::default());
             let got = check(&t, run, "src/main.rs", &spawns(&[PLANT]));
