@@ -603,7 +603,7 @@ impl<'a> Run<'a> {
     }
 
     /// The last `n` `done` lines this bead has in the ledger, a held worktree, a refused
-    /// build folder lease and an activation's stop excluded: none says anything about the bead.
+    /// build folder lease, an unbuildable stack and an activation's stop excluded: none says anything about the bead.
     pub(crate) fn recent_done_lines(&self, id: &str, n: usize) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(self.conf.ledger()) else {
             return vec![];
@@ -614,9 +614,14 @@ impl<'a> Run<'a> {
             .filter(|l| {
                 needle.is_match(l)
                     && !decide::stopped_by_activation(l)
-                    && ![" status=worktree-held ", " status=lease-refused "]
-                        .iter()
-                        .any(|s| l.contains(s))
+                    && ![
+                        " status=worktree-held ",
+                        " status=lease-refused ",
+                        " status=stack-conflict ",
+                        " status=stack-missing ",
+                    ]
+                    .iter()
+                    .any(|s| l.contains(s))
             })
             .collect();
         matches[matches.len().saturating_sub(n)..]
@@ -2070,34 +2075,7 @@ impl<'a> Run<'a> {
                 if base_fq.is_empty() {
                     base_fq = base.clone();
                 }
-                match stack::build_stacked_base(self.d.git, &self.s.repo, &base_fq, &self.s.stack) {
-                    Ok(merged) => self.s.base_fq = merged,
-                    Err(conflict) => {
-                        self.release();
-                        let note = conflict.note();
-                        self.bump_requeue("stack-conflict");
-                        for prereq in [&conflict.a, &conflict.b] {
-                            if let Some(tip) = self.s.stack.get(prereq) {
-                                spira_config::stack_conflict::record(self.run_dir(), prereq, tip);
-                                bd::note(
-                                    self.d.bd,
-                                    prereq,
-                                    &format!(
-                                        "{note} — a dependent's claim of {} could not merge this prerequisite's tip with another's cleanly, and was refused. The stack stays held until one of the two conflicting prerequisites changes.",
-                                        c.id
-                                    ),
-                                );
-                            }
-                        }
-                        self.log(&format!(
-                            "{who}: {} — {note} — claim refused, stack stays held",
-                            c.id
-                        ));
-                        self.note(&format!("Released by dwarf: {note} while building this claim's stacked base. The stack stays held; it becomes claimable again once one of the conflicting prerequisites changes."));
-                        self.ledger_done(0, "stack-conflict");
-                        return Err(0);
-                    }
-                }
+                self.build_claim_base(&c.id, &base_fq, &who)?;
             }
         }
 
@@ -2114,6 +2092,145 @@ impl<'a> Run<'a> {
 
         self.record_identity(&c.id);
         Ok(())
+    }
+
+    /// The claim's stacked base onto `base_fq`; a base that cannot be built refuses the claim.
+    pub(crate) fn build_claim_base(
+        &mut self,
+        id: &str,
+        base_fq: &str,
+        who: &str,
+    ) -> Result<(), i32> {
+        // Read before the merge: a landing ref that moves during it must end the wait.
+        let landing = format!("{base_fq}^{{commit}}");
+        let landing_tip = self
+            .d
+            .git
+            .git(&self.s.repo, &["rev-parse", "--verify", &landing])
+            .text()
+            .trim()
+            .to_string();
+        match stack::build_stacked_base(self.d.git, &self.s.repo, base_fq, &self.s.stack) {
+            Ok(merged) => {
+                self.s.base_fq = merged;
+                Ok(())
+            }
+            Err(conflict) => {
+                self.refuse_stack(id, base_fq, landing_tip, conflict, who);
+                Err(0)
+            }
+        }
+    }
+
+    /// Releases a claim no session ran on, and records what the item now waits for: nothing
+    /// claims it, asks about it or counts it until that changes.
+    fn refuse_stack(
+        &mut self,
+        id: &str,
+        base_fq: &str,
+        landing_tip: String,
+        conflict: stack::Conflict,
+        who: &str,
+    ) {
+        use spira_config::stack_conflict::{self, Cause, Wait};
+        let prereq = conflict.b.clone();
+        let tip = self.s.stack.get(&prereq).cloned().unwrap_or_default();
+        let commit = format!("{tip}^{{commit}}");
+        let missing = !self
+            .d
+            .git
+            .git(&self.s.repo, &["cat-file", "-e", &commit])
+            .success();
+        let (status, note, cause, parties) = if missing {
+            (
+                "stack-missing",
+                format!("stack commit missing: {prereq} at {tip}"),
+                Cause::Missing,
+                [(prereq.clone(), tip.clone())].into(),
+            )
+        } else {
+            // Everything merged before the failure could be the other side of it.
+            let chain = self.s.stack.range(..=prereq.clone());
+            (
+                "stack-conflict",
+                conflict.note(),
+                Cause::Conflict {
+                    landing_ref: base_fq.to_string(),
+                    landing_tip,
+                },
+                chain.map(|(k, v)| (k.clone(), v.clone())).collect(),
+            )
+        };
+        let wait = Wait {
+            parties,
+            repo: self.s.repo.clone(),
+            cause,
+        };
+        if let Err(e) = stack_conflict::record_wait(self.run_dir(), &wait) {
+            self.log(&format!(
+                "{who}: {id} — the stack wait was not recorded: {e}"
+            ));
+        }
+        // Before the release, so the claim leaves the row's builder count with it.
+        let _ = self.d.exec.exec(
+            "spira-lc",
+            &s(&["disposition", id, "unbuilt", &note, &self.s.holder]),
+            None,
+            None,
+        );
+        self.release();
+        self.bump_requeue(status);
+        let waits = wait.describe();
+        for party in wait.parties.keys() {
+            bd::note(
+                self.d.bd,
+                party,
+                &format!("{note} — the claim of {id}, stacked on it, was refused. {waits}."),
+            );
+        }
+        if missing {
+            self.report_missing(id, &prereq, &tip, &waits);
+        }
+        self.log(&format!("{who}: {id} — {note} — claim refused, {waits}"));
+        self.note(&format!(
+            "Released by dwarf: {note} while building this claim's stacked base. It waits: {waits}."
+        ));
+        self.ledger_done(0, status);
+    }
+
+    /// One message to the Concierge per missing commit, however many items are stacked on it.
+    fn report_missing(&self, id: &str, prereq: &str, tip: &str, waits: &str) {
+        use spira_config::stack_conflict;
+        if !stack_conflict::take_report(self.run_dir(), prereq, tip) {
+            return;
+        }
+        let subj = format!("{prereq}'s commit is missing: items stacked on it wait");
+        let body = format!("## Note\n{prereq}'s commit {tip} is not in {}. The claim of {id} was refused; every item stacked on {prereq} waits, with no ask and no retry.\n\n{waits}.\n", self.s.repo.display());
+        let o = self.d.exec.exec(
+            "env",
+            &s(&[
+                "SPIRA_MAIL_ALLOW_BLOCKING=1",
+                "mail",
+                "send",
+                "concierge",
+                "--from",
+                "Dwarf <dwarf@spira>",
+                "--subject",
+                &subj,
+                "--kind",
+                "note",
+            ]),
+            Some(body.into_bytes()),
+            None,
+        );
+        if !o.success() {
+            stack_conflict::untake_report(self.run_dir(), prereq, tip);
+            self.log(&format!(
+                "{}: the missing commit of {prereq} was not mailed: {}",
+                self.f(),
+                o.first_err_line()
+            ));
+        }
     }
 
     /// The dwarf's identity on disk, and the attempt's segment. Sibling records are written before

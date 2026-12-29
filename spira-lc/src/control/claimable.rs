@@ -49,6 +49,7 @@ pub struct Ctx {
     pub no_loop_label: String,
     /// `(prerequisite, tip)` pairs a stack-conflict marker holds for.
     pub conflicts: BTreeSet<(String, String)>,
+    pub waits: Vec<spira_config::stack_conflict::Wait>,
     pub reserved: BTreeSet<String>,
     pub stopped_repos: BTreeSet<String>,
 }
@@ -224,6 +225,10 @@ pub fn judge(
             blocked = Some(bid);
         }
     }
+    let blocked = blocked.or_else(|| {
+        let w = ctx.waits.iter().find(|w| w.blocks(&j.stack))?;
+        w.parties.keys().next().cloned()
+    });
     if let Some(b) = blocked {
         j.verdict = Verdict::Blocked;
         j.blocker = Some(b);
@@ -733,6 +738,7 @@ fn context(
         scope_label: config.scope_label.clone(),
         no_loop_label: config.no_loop_label.clone(),
         conflicts,
+        waits: spira_config::stack_conflict::waits(run),
         reserved: spira_config::scoped_stop::reserved_ids(run),
         stopped_repos,
     }
