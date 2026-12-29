@@ -5,13 +5,13 @@
 //! continues); `drain` refuses new dwarves and halts nothing. `start` and `resume` are `scheduler resume`, on the control socket
 //! `SPIRA_RUNTIME_SOCKET`; `status` reads `scheduler status`. The `world.halted` stamps are
 //! still written by the same action for every reader not yet converted. The keep list
-//! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt, the watchdog) is
+//! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt, heimdall) is
 //! never stopped. `resume` never lifts a stopped world; `start` does. A `start` of the work
 //! plane is refused while `doctor --needs` fails.
 //!
 //!   world.sh stop [--why "..."] [--work] [--observability] [--maintenance] [--all]
 //!                 [--hard] [--round-drain] [--round-drain-timeout SECS]
-//!   world.sh start [--work] [--observability] [--maintenance] [--all]
+//!   world.sh start [--work] [--observability] [--maintenance] [--all] [--if-held]
 //!   world.sh drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT]
 //!                  [--timeout SECS | --for SECS | --deadline SECS]
 //!   world.sh drain-check
@@ -33,6 +33,9 @@
 //! (`spira_world::cutover`): every lane but `rounds` stopped on every registered repo, the
 //! dwarves kept slain, `world.halted` removed so a round driver passes the halt check. Only
 //! `world stop` leaves it; `start` refuses while it holds.
+//!
+//! THE ACTIVE-INSTALLATION LEASE, where `lease_url` is set, is taken by `start` before it lifts
+//! anything (`spira_world::lease`).
 //!
 //! SCOPED PAUSES are recorded state (`spira_config::scoped_stop`), never halts: one repo's
 //! claims, rounds or publish lane, or named beads no dwarf may claim. Running work is never
@@ -351,7 +354,7 @@ fn notify_dwarves(
     });
 }
 
-const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
+const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] [--if-held] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | hold-incoming --why TEXT [--review-by ISO] [--owner O] | release-incoming | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-firings [--since SECS] [--json] | scheduler-look (--task NAME | --all) --reason WHY | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
 
 fn cmd_stop(args: &[String]) -> i32 {
     let cause = cause_or_die(args, tsd::stop::Reason::Operator);
@@ -614,6 +617,33 @@ fn machine_has_what_it_needs() -> Result<(), String> {
     }
 }
 
+/// Nothing where no lease is configured. `if_held` asks for no lease it does not already hold.
+fn take_lease(if_held: bool) -> Result<(), String> {
+    if spira_config::process::cfg("SPIRA_LEASE_URL")?.is_empty() {
+        return Ok(());
+    }
+    let client =
+        spira_store::lc_call::LcClient::socket(spira_config::process::cfg("SPIRA_LC_SOCKET")?);
+    let ask = |verb: &str| {
+        client
+            .call(&["lease", verb])
+            .map(|r| (r.code, r.out))
+            .map_err(|e| e.to_string())
+    };
+    if if_held {
+        let (code, said) = ask("check")?;
+        return match code {
+            0 => Ok(()),
+            _ => Err(said.trim().to_string()),
+        };
+    }
+    spira_world::lease::take(
+        || ask("acquire"),
+        std::thread::sleep,
+        |line| println!("spira: {line}"),
+    )
+}
+
 fn cmd_start(args: &[String]) -> i32 {
     let planes = selected_planes(args, &[Plane::Work, Plane::Observability]);
     match spira_world::cutover::read(&run_or_die()) {
@@ -630,6 +660,10 @@ fn cmd_start(args: &[String]) -> i32 {
     if planes.contains(&Plane::Work) {
         if let Err(e) = machine_has_what_it_needs() {
             eprintln!("spira: REFUSING to start — {e}");
+            return 1;
+        }
+        if let Err(why) = take_lease(args.iter().any(|a| a == "--if-held")) {
+            eprintln!("spira: REFUSING to start — the active-installation lease: {why}");
             return 1;
         }
     }
@@ -1633,7 +1667,7 @@ const NO_ARGS: Shape = Shape {
 };
 
 fn shape_of(cmd: &str) -> Option<Shape> {
-    let planes: &[&str] = &["--work", "--observability", "--maintenance", "--all"];
+    let _planes: &[&str] = &["--work", "--observability", "--maintenance", "--all"];
     Some(match cmd {
         "stop" => Shape {
             flags: &[
@@ -1649,7 +1683,13 @@ fn shape_of(cmd: &str) -> Option<Shape> {
             words: 0,
         },
         "start" => Shape {
-            flags: planes,
+            flags: &[
+                "--work",
+                "--observability",
+                "--maintenance",
+                "--all",
+                "--if-held",
+            ],
             ..NO_ARGS
         },
         "resume" | "drain-check" | "release-incoming" | "status" | "cockpit-age" => NO_ARGS,

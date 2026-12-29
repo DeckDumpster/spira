@@ -424,18 +424,29 @@ pub fn denied(output: &str, filter: &str, deny: &[String]) -> bool {
         .any(|n| n.contains(filter) && deny.iter().any(|d| n.ends_with(d.as_str())))
 }
 
-/// The `listed` tests the run's output reports as skipped: left out, so neither run nor passed.
-/// `filters` is `--tests`: a skip no filter selected was not asked for.
-pub fn left_out(output: &str, listed: &[String], filters: Option<&[String]>) -> Vec<String> {
-    let mut skipped = skipped(output);
-    if let Some(f) = filters {
-        skipped.retain(|n| f.iter().any(|f| n.contains(f.as_str())));
+/// The tests marked as needing nested containers that the run's output reports as skipped: left
+/// out, so neither run nor passed. `filters` is `--tests`: a skip no filter selected was not asked
+/// for. Two marked tests of one name are an error naming it, since a name selects both.
+pub fn left_out(output: &str, filters: Option<&[String]>) -> Result<Vec<String>, String> {
+    let mut paths: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        Default::default();
+    for path in skipped(output) {
+        if filters.is_some_and(|f| !f.iter().any(|f| path.contains(f.as_str()))) {
+            continue;
+        }
+        if let Some(name) = spira_config::unit_tier::nested_containers_name(&path) {
+            paths.entry(name.to_string()).or_default().insert(path);
+        }
     }
-    listed
-        .iter()
-        .filter(|l| skipped.iter().any(|n| n.split("::").any(|s| s == *l)))
-        .cloned()
-        .collect()
+    if let Some((name, at)) = paths.iter().find(|(_, at)| at.len() > 1) {
+        let at: Vec<&str> = at.iter().map(String::as_str).collect();
+        return Err(format!(
+            "marked as needing nested containers in {} places: {name}: {}",
+            at.len(),
+            at.join(" ")
+        ));
+    }
+    Ok(paths.into_keys().collect())
 }
 
 /// Workspace crates whose binaries the selected crates' tests launch, declared as
@@ -573,7 +584,8 @@ pub fn write_test_step(
         &deny,
         &format!(r#"{ignored} --no-tests=pass --test-threads={threads} -- "$@""#),
     );
-    let mut setup = "";
+    // The test sandbox is offline and nextest reads the metadata of every crate in the lock.
+    let mut setup = "cargo fetch --locked --quiet >&2 || :\n";
     if nested {
         // The container is the isolation: the test sandbox has no network and one uid, and a
         // container needs both.
@@ -691,12 +703,19 @@ pub fn pick(
 ) -> Result<Picked, String> {
     let affected = gate::compose::select_crates(diff, meta, tree, transitive)?;
     let crates = match tests {
-        Some(names) => holding(
-            tree,
-            &gate::compose::parse_metadata(meta)?,
-            &affected,
-            names,
-        ),
+        Some(names) => {
+            let members = gate::compose::parse_metadata(meta)?;
+            // A name none of them holds may be another crate's: take every crate that holds one.
+            let elsewhere = !affected.is_empty()
+                && names.iter().any(|n| {
+                    holding(tree, &members, &affected, std::slice::from_ref(n)).is_empty()
+                });
+            let among: Vec<String> = match elsewhere {
+                true => members.iter().map(|m| m.name.clone()).collect(),
+                false => affected.clone(),
+            };
+            holding(tree, &members, &among, names)
+        }
         None => affected.clone(),
     };
     Ok(Picked { affected, crates })
@@ -884,12 +903,20 @@ mod tests {
 
     #[test_id(tgm5d1a)]
     #[test]
-    fn a_filtered_run_left_out_only_the_listed_tests_its_filters_select() {
-        let out = "  SKIP [         ] (───) c::it m::boxed_one::t000000\n";
-        let listed = ["boxed_one".to_string()];
-        let f = |w: &str| left_out(out, &listed, Some(&[w.to_string()]));
-        assert_eq!(f("m::"), listed);
+    fn a_filtered_run_left_out_only_the_marked_tests_its_filters_select() {
+        let out = "  SKIP [         ] (───) c::it m::boxed_one::needs_nested_containers::t000000\n  SKIP [         ] (───) c::it m::slow_one::t000001\n";
+        let f = |w: &str| left_out(out, Some(&[w.to_string()])).unwrap();
+        assert_eq!(f("m::"), ["boxed_one"]);
         assert!(f("other").is_empty());
+        assert_eq!(left_out(out, None).unwrap(), ["boxed_one"]);
+    }
+
+    #[test_id(tok26jn)]
+    #[test]
+    fn two_marked_tests_of_one_name_are_named_as_an_error() {
+        let out = "  SKIP [         ] (───) c::it a::same::needs_nested_containers::t000000\n  SKIP [         ] (───) c::it b::same::needs_nested_containers::t000001\n  SKIP [         ] (───) c::it a::same::needs_nested_containers::t000000\n";
+        let e = left_out(out, None).unwrap_err();
+        assert!(e.contains("same") && e.contains("2 places"), "{e}");
     }
 
     #[test_id(t67ut3s)]
@@ -950,6 +977,37 @@ mod tests {
         let names = |transitive| pick(diff, &meta, tree, None, transitive).unwrap().crates;
         assert_eq!(names(false), vec!["leaf", "mid"]);
         assert_eq!(names(true), vec!["leaf", "mid", "top"]);
+    }
+
+    #[test_id(tq4nm7c)]
+    #[test]
+    fn a_named_test_no_affected_crate_holds_takes_the_crate_that_does() {
+        let pkg = |n: &str| {
+            format!(
+                r#"{{"id":"path+file:///w/{n}#0.1.0","name":"{n}","manifest_path":"/w/{n}/Cargo.toml","dependencies":[],"targets":[]}}"#
+            )
+        };
+        let meta = format!(
+            r#"{{"workspace_root":"/w","workspace_members":["path+file:///w/near#0.1.0","path+file:///w/far#0.1.0"],"packages":[{},{}]}}"#,
+            pkg("near"),
+            pkg("far")
+        );
+        let diff = b":100644 100644 aaa bbb M\0near/src/lib.rs\0";
+        let root = testkit::TempDir::new("unit-pick-elsewhere");
+        for (krate, body) in [("near", "fn here() {}"), ("far", "fn yonder() {}")] {
+            let src = root.join(krate).join("src");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("lib.rs"), body).unwrap();
+        }
+        let crates = |t: &[&str]| {
+            let t: Vec<String> = t.iter().map(|s| s.to_string()).collect();
+            pick(diff, &meta, root.path(), Some(&t), true)
+                .unwrap()
+                .crates
+        };
+        assert_eq!(crates(&["here"]), ["near"]);
+        assert_eq!(crates(&["here", "yonder"]), ["far", "near"]);
+        assert!(crates(&["nowhere"]).is_empty());
     }
 
     #[test_id(t7va1xb)]

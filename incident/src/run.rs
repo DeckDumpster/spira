@@ -51,19 +51,6 @@ pub enum FileOutcome {
     LaneRefused(String),
     /// The event was activation skew on a key the running release retired: logged, nothing filed.
     Skew,
-    /// Held on its alarm: no bead.
-    Held,
-}
-
-/// Whether the event would be a bead of the home repository's incident lane, which is held as an
-/// alarm instead. A label of another persona keeps it a bead.
-pub(crate) fn held_as_alarm(cfg: &FileConfig, reference: &str, labels: &str) -> bool {
-    let route = destination(cfg, reference, labels);
-    route.lane == Lane::Incident
-        && route.repo == cfg.home_repo
-        && decide::in_incident_lane(labels, plan_label(cfg))
-            .split(',')
-            .any(|l| l.trim() == cfg.incident_label)
 }
 
 fn since_date(now: i64, lookback_days: i64) -> String {
@@ -667,36 +654,6 @@ mod tests {
     use crate::decide::BeadStatus;
     use crate::fake::{cfg, FakeBd, FakeMailer, FixedClock};
     use std::cell::RefCell;
-
-    struct Retained;
-
-    impl crate::alarm::Retain for Retained {
-        fn retain(&self, _: &str, _: Option<&serde_json::Value>) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    /// One raise of `reference` onto its alarm at `now`, then the page the threshold owes.
-    fn raise_held(
-        state: &std::path::Path,
-        mailer: &dyn Mailer,
-        c: &FileConfig,
-        reference: &str,
-        title: &str,
-        payload: &[u8],
-        now: i64,
-    ) -> crate::alarm::Tally {
-        let tally = crate::alarm::hold(&Retained, state, reference, title, None, now).unwrap();
-        let paging = crate::alarm::Paging {
-            fenrir_at: c.fenrir_at,
-            exempt: c.fenrir_exempt,
-            cause: c.cause,
-            provenance: c.provenance,
-            payload,
-        };
-        crate::alarm::page(mailer, state, reference, &tally, &paging, now).unwrap();
-        tally
-    }
 
     #[test_id(ta7flk2)]
     #[test]
@@ -1559,162 +1516,6 @@ mod tests {
         assert_eq!(*bd.reopened.borrow(), vec!["sp-submitted".to_string()]);
     }
 
-    #[test_id(tmryrh7)]
-    #[test]
-    fn a_fenrir_page_names_the_incident_not_the_filing_process() {
-        let dir = testkit::TempDir::new("fenrir-names");
-        let state = dir.join("alarms.tsv");
-        let mailer = FakeMailer::default();
-        let known = vec!["spira".to_string()];
-        let mut c = cfg(&known);
-        let prov = decide::provenance(
-            "spira-run-landing_2dstart-landing.service",
-            "agent-swarm-test",
-            "?",
-        );
-        c.provenance = &prov;
-        c.cause = "gate-unjudged";
-        c.fenrir_at = 5;
-        let reference = "gate-unjudged:remarkable-pipeline:phase-cap";
-        for i in 0..7 {
-            raise_held(
-                &state,
-                &mailer,
-                &c,
-                reference,
-                "remarkable-pipeline's gate cannot judge: phase-cap",
-                b"p",
-                1_000_000 + i * 600,
-            );
-        }
-        let sent = mailer.sent.borrow();
-        assert_eq!(sent.len(), 1);
-        let s = &sent[0];
-        assert!(
-            s.contains(reference)
-                && s.contains("phase-cap")
-                && s.contains("recurred 5 times over 0h 50m"),
-            "{s}"
-        );
-        assert!(
-            !s.contains("spira-run-sentinel") && !s.contains(": ?"),
-            "{s}"
-        );
-        let body = &mailer.bodies.borrow()[0];
-        assert!(
-            body.contains(
-                "Filed by spira-run-landing_2dstart-landing.service on agent-swarm-test\n"
-            ),
-            "{body}"
-        );
-        assert!(body.contains("Last run: recurrence 5 at "), "{body}");
-        let default = mailer.defaults.borrow()[0].clone();
-        assert!(
-            !default.contains("Ops") && !default.contains("sp-"),
-            "{default}"
-        );
-        let (args, wire) = crate::real::question(s, &default, body);
-        let kinds = testkit::manifest_dir().join("../spira/mail/kinds");
-        let input = mail::lint::LintInput {
-            from: "Incident <incident@spira>",
-            subject: s,
-            kind: "question",
-            default: args.default,
-            urgent: false,
-            body: &wire,
-            digest: false,
-        };
-        assert_eq!(mail::lint::lint_check(&input, &kinds, "sp"), Ok(()));
-    }
-
-    #[test_id(tuyihe3)]
-    #[test]
-    fn a_fenrir_body_omits_filed_by_when_no_unit_is_known() {
-        let dir = testkit::TempDir::new("fenrir-no-unit");
-        let state = dir.join("alarms.tsv");
-        let mailer = FakeMailer::default();
-        let known = vec!["spira".to_string()];
-        let mut c = cfg(&known);
-        let prov = decide::provenance("?", "h", "?");
-        c.provenance = &prov;
-        c.fenrir_at = 1;
-        for _ in 0..3 {
-            raise_held(&state, &mailer, &c, "incident:z", "z", b"p", 1_000_000);
-        }
-        let body = &mailer.bodies.borrow()[0];
-        assert!(!body.contains("Filed by"), "{body}");
-        assert!(body.contains("Last run: recurrence 1 at "), "{body}");
-    }
-
-    #[test_id(tb084tk)]
-    #[test]
-    fn a_failed_unit_fenrir_carries_its_run_and_exit_status() {
-        let dir = testkit::TempDir::new("fenrir-unit");
-        let state = dir.join("alarms.tsv");
-        let mailer = FakeMailer::default();
-        let known = vec!["spira".to_string()];
-        let mut c = cfg(&known);
-        c.fenrir_at = 1;
-        let payload = crate::intake::systemd_payload(
-            "x.service",
-            "h",
-            "2026-11-17T00:00:00Z",
-            "Result=exit-code\nExecMainStatus=3\nInvocationtb084tk=abc\n",
-        );
-        for _ in 0..3 {
-            raise_held(
-                &state,
-                &mailer,
-                &c,
-                "incident:x.service",
-                "incident: x.service failed",
-                payload.as_bytes(),
-                1_000_000,
-            );
-        }
-        let sent = mailer.sent.borrow();
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].contains("x.service"), "{}", sent[0]);
-        let body = &mailer.bodies.borrow()[0];
-        assert!(
-            body.contains("ExecMainStatus=3") && body.contains("Invocationtb084tk=abc"),
-            "{body}"
-        );
-    }
-
-    #[test_id(tst681j)]
-    #[test]
-    fn fenrir_threshold_escalates_exactly_once() {
-        let dir = testkit::TempDir::new("fenrir-once");
-        let state = dir.join("alarms.tsv");
-        let known = vec!["spira".to_string()];
-        let mut c = cfg(&known);
-        c.fenrir_at = 2;
-        let mailer = FakeMailer::default();
-        let paged_after: Vec<usize> = (0..5)
-            .map(|_| {
-                raise_held(
-                    &state,
-                    &mailer,
-                    &c,
-                    "incident:y",
-                    "y failed",
-                    b"p",
-                    1_000_000,
-                );
-                mailer.sent.borrow().len()
-            })
-            .collect();
-        assert_eq!(paged_after, [0, 0, 1, 1, 1]);
-
-        c.fenrir_exempt = true;
-        let exempt = FakeMailer::default();
-        for _ in 0..5 {
-            raise_held(&state, &exempt, &c, "incident:exempt", "e", b"p", 1_000_000);
-        }
-        assert!(exempt.sent.borrow().is_empty());
-    }
-
     struct NoStore;
 
     impl mail::bead::Bd for NoStore {
@@ -2181,20 +1982,6 @@ mod tests {
             callers.len() - 1,
             "{log:?}"
         );
-    }
-
-    #[test_id(twez19t)]
-    #[test]
-    fn a_raise_of_a_held_reference_counts_one_and_a_raise_after_its_clear_starts_over() {
-        let dir = testkit::TempDir::new("fenrir-recount");
-        let state = dir.join("alarms.tsv");
-        let known = vec!["spira".to_string()];
-        let c = cfg(&known);
-        let mailer = FakeMailer::default();
-        let count = |now| raise_held(&state, &mailer, &c, "incident:lb", "t", b"p", now).count;
-        assert_eq!([count(10), count(20), count(30)], [0, 1, 2]);
-        crate::alarm::clear(&Retained, &state, "incident:lb").unwrap();
-        assert_eq!(count(40), 0);
     }
 
     // covers: UC-ops-detection-remediation-04

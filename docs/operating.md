@@ -207,7 +207,7 @@ whose verification command passes. An ask that stops applying for any other reas
 | Hold every item that arrives | `world hold-incoming --why T [--review-by ISO] [--owner O]` | Each item born or promoted from then on carries a manual hold; rounds and running work carry on. Let one through with `spira-lc unhold <id> manual`. |
 | Stop holding arrivals | `world release-incoming` | Turns that off and lifts the holds it placed that still stand; prints each id lifted or left. |
 | Hold one repository's rounds | `batcher pause-set --repo R --by operator --reason T` | `pause-lift` resumes, `pause-show` prints. A `--by` other than `concierge` or `operator` is refused. |
-| Cut again a round that ended without landing | `batcher recut --repo R --batch ID --by operator --reason "<what changed>"` | One cut of that round's members and no others, or a refusal saying why. For an unjudged round, `ID` is the latest one `alarm/round-unjudged:R` names. |
+| Cut again a round that ended without landing | `batcher recut --repo R --batch ID --by operator --reason "<what changed>"` | One cut of that round's members and no others, or a refusal saying why. For an unjudged round, `ID` is the latest one the batcher's no-cut reason names. |
 | Suspend one unit or condition | `ctrl suspend <subject> --reason <text> --owner <bead> [--until YYYY-MM-DD]` | Repair tasks leave the subject alone. `ctrl resume <subject>` ends it; `ctrl list` prints all; `ctrl divergence` shows where the record and the units disagree. |
 | Change the dwarf limits | `dwarves set <n>`, `dwarves unset`, `dwarves pool <n>` | Sets the fleet ceiling (`spira.max_live_dwarves`) or the task pool (`spira.max_dwarves`). |
 | Pause for an account outage | `capacity.sh pause <seconds>`, `capacity.sh resume` | `capacity.sh status` says whether a pause is in force. |
@@ -411,7 +411,6 @@ What the common findings mean:
 
 | Finding | Raised by | Meaning | First thing to read |
 |---|---|---|---|
-| `alarm/watchdog` | `spira-watchdog` | The scheduler is down or its turns have stopped; restarts were tried. | `<run>/watchdog-incident.json`, `<run>/spira-runtime.log` |
 | `sentinel-stale` | heimdall | The task that calls dwarves has not fired within its bound. | `world scheduler-status --json` |
 | `gate-red-streak/<repo>` | heimdall | Several different beads failed the gate at one line: the landing ref is probably red. | The gate output of any of them |
 | `gate-noverdict-streak/<repo>` | heimdall | Several beads ended with no verdict for one reason: the gate itself is broken. | The gate's log |
@@ -621,22 +620,38 @@ No destination, an unreadable stamp and an age past the limit are all reported a
 ## The active-installation lease
 
 With `spira.lease_url` set, one object in S3 says which installation is active. `lc-serve` extends it every
-minute while this installation holds it, and for now **only watches**: it refuses nothing, and writes to
-`lease.log` in the run directory each change to work and each change outside that it would have refused.
-Empty, the default, means there is no lease.
+minute while this installation holds it. Empty, the default, means there is no lease.
+
+An installation that does not hold the lease changes no work and nothing outside itself:
+
+- **Work.** `lc-serve` refuses claims, submissions, rounds, landings and item edits. A holder cut off from S3
+  goes on for 8 minutes after its last extension was sent.
+- **Outside.** Pushes, GitHub writes, wiki pushes, Margin comments and collections each ask S3 first, so they
+  are refused from the first request S3 does not answer. With `lc-serve` down they are refused.
+- **The scheduler** holds its work effects, and runs them when the lease is back. This is not a halt: it
+  neither sets nor clears one.
+- **Still written:** journals, alerts, backups, session ends, restore and provisioning. Live sessions keep
+  running and cannot submit.
+
+When the lease returns, every claim in progress gets its full length again and nothing is reclaimed for 2
+minutes. While an installation that is not halted lacks the lease, `alarm/lease` says why. Refusals are in
+`lease.log` in the run directory. `world start` takes the lease before it lifts any halt, counting down while
+another installation's is still live; Ctrl-C leaves the world as it was. Nothing takes over by itself, and
+after a reboot the lease is not held until `world start` or `lease acquire`.
 
 - `spira.lease_url` is `s3://<bucket>/<key>`, naming the one object: `lease/active.json` in the backup bucket,
   outside the backups' prefixes. No lifecycle rule may expire it.
 - `spira.lease_key_file` is a file of `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_DEFAULT_REGION`
   lines, mode 0600. It is not the backup's upload key. It needs `s3:GetObject` and `s3:PutObject` on that one
   object, and nothing else. Without `s3:ListBucket`, S3 answers 403 for a missing object as for a bad key.
-- Restart `lc-serve` after changing either.
+- Restart `lc-serve` and `spira-runtime` after changing either.
 
 The first time, and whenever the object is missing or damaged, `spira-lc lease acquire --force --why <why>`
 creates it. `lease show` says who holds it and `lease check` asks S3 whether this installation still does.
 To hand over: `world stop --all`, `lc-backup.sh run`, `spira-lc admin-ship-drain`, `spira-lc lease release`,
-which refuses until both backups are complete; then `spira-lc lease acquire` on the other machine. A lease
-nobody released can be taken 10 minutes after its last extension.
+which refuses until both backups are complete and waits out any outside change still running (at most 70
+seconds); then `world start` on the other machine. A lease nobody released can be taken 10 minutes after its
+last extension.
 
 ## Files to read first
 
@@ -644,7 +659,6 @@ nobody released can be taken 10 minutes after its last extension.
 |---|---|---|
 | `spira-runtime.log` | the scheduler | A task is not running, or the scheduler restarts. |
 | `world.halted`, `world.draining` | `world` | Nothing is being claimed; the text says when and why. |
-| `watchdog-incident.json` | `spira-watchdog` | The scheduler was restarted from outside. |
 | `dwarf-ledger.log` | `dwarf` | You need what each session did and how it ended. |
 | `<bead>.saga` | `dwarf` | One bead's sessions misbehave: what each did. `dwarf transcript --bead <id>` prints it. |
 | `<bead>.log` | `dwarf` | You need the tool's own raw output. |

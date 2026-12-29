@@ -8,11 +8,12 @@ description = "margin-client — the one place that knows the Margin reader's ro
 
 [features]
 record = []
-integration = ["spira-test-id/integration", "testkit/integration"]
+integration = ["spira-config/integration", "spira-test-id/integration", "testkit/integration"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]

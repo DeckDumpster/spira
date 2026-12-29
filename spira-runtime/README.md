@@ -7,7 +7,7 @@ crate [`runtime`](../runtime/README.md) leaves abstract: the settings read once 
 the runners that perform their effects, the sources that turn outside happenings into events, the sink that
 records what the loop did, and a control socket. The unit manager starts it; the lifecycle store is its
 journal; [`spira-world`](../spira-world/README.md) halts and resumes it; the
-[`watchdog`](../watchdog/README.md) restarts it when it stops turning. The tasks, each a decider under `deciders/`, are
+service manager restarts it when it stops. The tasks, each a decider under `deciders/`, are
 catalogued in [runtime tasks](../docs/components/runtime-tasks.md); this document covers the host around
 them and the engine checks in `runtime-watchers`.
 

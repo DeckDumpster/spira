@@ -7,14 +7,12 @@
 extern crate spira_test_id;
 pub mod alarm;
 pub mod alarms_pass;
-pub mod attempts;
 pub mod clear;
 pub mod decide;
 #[cfg(test)]
 mod fake;
 pub mod grafana;
 pub mod intake;
-pub mod page;
 pub mod ports;
 pub mod real;
 pub mod recovery;

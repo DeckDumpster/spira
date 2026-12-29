@@ -12,7 +12,7 @@ extern crate spira_test_id;
 
 #[test_id(ty73roz)]
 #[test]
-fn the_base_red_and_the_unjudged_incident_are_held_as_alarms_and_the_latter_is_cleared() {
+fn the_base_red_and_the_unjudged_incident_file_beads_and_the_latter_is_closed() {
     let lane = HeldLane::serving("held-landing");
     let env = lane.env();
     let env: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
@@ -54,10 +54,10 @@ fn the_base_red_and_the_unjudged_incident_are_held_as_alarms_and_the_latter_is_c
         })
         .unwrap();
 
-    assert_eq!(lane.alarms().len(), 2, "{:?}", lane.alarms());
-    assert_eq!(lane.beads().trim(), "[]");
+    assert!(lane.alarms().is_empty(), "{:?}", lane.alarms());
+    let beads: Vec<serde_json::Value> = serde_json::from_str(&lane.beads()).unwrap();
+    assert_eq!(beads.len(), 2, "{beads:?}");
 
     lib.close_incident(&unjudged, "a verdict landed").unwrap();
-    let held: Vec<String> = lane.alarms().into_iter().map(|(t, _)| t).collect();
-    assert_eq!(held, ["alarm/basefail:spira:test-x.sh"]);
+    assert!(lane.alarms().is_empty(), "{:?}", lane.alarms());
 }

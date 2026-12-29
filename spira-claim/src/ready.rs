@@ -239,6 +239,7 @@ mod tests {
                 tip: None,
                 snoozed_until: None,
                 stack_conflict: false,
+                waits: Vec::new(),
                 known_red: false,
                 stack: Default::default(),
                 reason: None,

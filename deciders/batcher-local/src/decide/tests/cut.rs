@@ -83,59 +83,11 @@ fn a_stopped_repo_is_held_and_cuts_nothing_until_the_stop_is_lifted() {
     };
     let held = observed(&Kept::default(), stopped);
     assert_eq!(state_of(&held.carry), State::Held);
-    assert_eq!(names(&held), [PAUSE_ALARM]);
+    assert!(held.effects.is_empty(), "{:?}", names(&held));
     assert!(rc(&held.carry).skip_why.is_some());
-    let raising = observed(&held.carry, pooled(&["b1"]));
-    assert_eq!(
-        names(&raising),
-        [FETCH, ASSEMBLE],
-        "no clear overtakes a raise still unanswered"
-    );
-    let raised = reply(&held, PAUSE_ALARM, Outcome::Succeeded(String::new()));
-    let lifted = observed(&raised.carry, pooled(&["b1"]));
+    let lifted = observed(&held.carry, pooled(&["b1"]));
     assert_eq!(state_of(&lifted.carry), State::Assembling);
-    assert_eq!(names(&lifted), [FETCH, ASSEMBLE, PAUSE_CLEAR]);
-    assert!(rc(&lifted.carry).pause_alarm.is_some());
-}
-
-#[test_id(tragj5r)]
-#[test]
-fn a_standing_stop_is_announced_once_and_a_persons_stop_is_never_announced() {
-    let stopped = Repo {
-        stopped: true,
-        ..pooled(&["b1"])
-    };
-    let first = observed(&Kept::default(), stopped.clone());
-    assert!(leg_asked(&first, PAUSE_ALARM).why.contains(R));
-    let again = observed(&first.carry, stopped.clone());
-    assert!(again.effects.is_empty(), "{:?}", names(&again));
-    let persons = Repo {
-        persons_stop: true,
-        ..stopped
-    };
-    let d = observed(&Kept::default(), persons);
-    assert!(d.effects.is_empty(), "{:?}", names(&d));
-}
-
-#[test_id(t2kq63x)]
-#[test]
-fn an_alarm_whose_delivery_failed_is_raised_again_on_the_next_tick() {
-    let stopped = Repo {
-        stopped: true,
-        ..pooled(&["b1"])
-    };
-    let first = observed(&Kept::default(), stopped.clone());
-    let undelivered = reply(&first, PAUSE_ALARM, failed("no"));
-    assert!(
-        rc(&undelivered.carry)
-            .pause_alarm
-            .as_ref()
-            .unwrap()
-            .undelivered
-    );
-    let again = observed(&undelivered.carry, stopped);
-    assert_eq!(names(&again), [PAUSE_ALARM]);
-    assert!(leg_asked(&again, PAUSE_ALARM).replaces);
+    assert_eq!(names(&lifted), [FETCH, ASSEMBLE]);
 }
 
 #[test_id(t9sknfv)]
@@ -173,7 +125,7 @@ fn a_red_pause_bars_the_cut_while_the_base_is_unmoved_and_lifts_when_it_moves() 
         ..pooled(&["b1"])
     };
     let barred = observed(&Kept::default(), paused.clone());
-    assert_eq!(names(&barred), [PAUSE_ALARM]);
+    assert!(barred.effects.is_empty(), "{:?}", names(&barred));
     assert_eq!(rc(&barred.carry).paused_on.as_deref(), Some("base0"));
     let moved = Repo {
         base_sha: "base1".into(),

@@ -91,16 +91,6 @@ pub fn reconciler(env: &Env, input: &str) -> Result<String, String> {
     )
 }
 
-/// A page through the alarms' delivery: the primary path, then the maildir fallback.
-pub fn alarm(env: &Env, input: &str) -> Result<String, String> {
-    use incident::alarms_pass::{send, Delivery};
-    let base = env
-        .mails
-        .base
-        .clone()
-        .ok_or("no mail environment configured")?;
-    send(&Delivery::of(base, env.lc.clone(), &env.run_dir)?, input)
-}
 /// `duties.mail`: the operator mail for a duty that went overdue.
 pub fn duty_overdue(env: &Env, input: &str) -> Result<String, String> {
     use deciders::duties::{Duty, OPERATOR_FROM};

@@ -24,10 +24,15 @@ pub enum EndedBy {
     Died,
 }
 
-/// How long past its own cutoff a running record may be before it is taken for dead.
+/// How long past its step's cutoff a running record may be before it is taken for dead.
 pub const GRACE_SECS: u64 = 60;
 /// Review sessions one tip may have, the first included, before its death returns the item.
 pub const MAX_SESSIONS: u32 = 3;
+
+/// The longest a live review process runs: a preparation, two asks, and the grace.
+pub fn process_bound_secs(cutoff_secs: u64) -> u64 {
+    3 * cutoff_secs + 2 * GRACE_SECS
+}
 
 fn first_session() -> u32 {
     1
@@ -50,6 +55,12 @@ pub struct Record {
     pub cutoff_secs: u64,
     #[serde(default = "first_session")]
     pub sessions: u32,
+    /// When each ask of this session started; empty while it is being prepared.
+    #[serde(default)]
+    pub asks: Vec<u64>,
+    /// How long each session so far was in preparation.
+    #[serde(default)]
+    pub preparations: Vec<u64>,
     pub tests: Vec<Reviewed>,
     pub state: State,
     /// `clean`, `send-back` or `none`; empty while running.
@@ -80,6 +91,8 @@ impl Record {
             started,
             cutoff_secs,
             sessions: 1,
+            asks: Vec::new(),
+            preparations: Vec::new(),
             tests,
             state: State::Running,
             verdict: String::new(),
@@ -92,22 +105,45 @@ impl Record {
         }
     }
 
+    pub fn preparing(&self) -> bool {
+        self.asks.is_empty()
+    }
+
+    /// Notes that an ask starts at `now`; the first one ends the preparation.
+    pub fn begin_ask(&mut self, now: u64) {
+        if self.preparing() {
+            self.preparations.push(now.saturating_sub(self.started));
+        }
+        self.asks.push(now);
+    }
+
+    /// The cutoff of the step it is in: the preparation, or the latest ask.
     pub fn deadline(&self) -> u64 {
-        self.started + self.cutoff_secs
+        self.asks.last().copied().unwrap_or(self.started) + self.cutoff_secs
+    }
+
+    /// The first moment it is stale. A live session records its own cut, so no reader cuts it sooner.
+    pub fn stale_at(&self) -> u64 {
+        self.deadline() + GRACE_SECS + 1
     }
 
     /// Running past its deadline and the grace: whatever ran it is gone.
     pub fn is_stale(&self, now: u64) -> bool {
-        self.state == State::Running && now > self.deadline() + GRACE_SECS
+        self.state == State::Running && now >= self.stale_at()
     }
 
     pub fn died(&self) -> bool {
         self.state == State::Ended && self.ended_by == Some(EndedBy::Died)
     }
 
+    /// Died with sessions left: it is begun again, and returns nothing.
+    pub fn begins_again(&self) -> bool {
+        self.died() && self.sessions < MAX_SESSIONS
+    }
+
     /// The review that follows this one, or None when the tip has had its sessions.
     pub fn next_session(&self, now: u64) -> Option<Record> {
-        (self.died() && self.sessions < MAX_SESSIONS).then(|| {
+        self.begins_again().then(|| {
             let mut r = Record::running(
                 &self.bead,
                 &self.tip,
@@ -116,6 +152,7 @@ impl Record {
                 self.tests.clone(),
             );
             r.sessions = self.sessions + 1;
+            r.preparations = self.preparations.clone();
             r
         })
     }
@@ -130,7 +167,10 @@ impl Record {
     ) {
         self.state = State::Ended;
         self.ended_by = Some(by);
-        self.duration_secs = now.saturating_sub(self.started);
+        self.duration_secs = self.asks.first().map_or(0, |a| now.saturating_sub(*a));
+        if self.preparing() {
+            self.preparations.push(now.saturating_sub(self.started));
+        }
         match verdict {
             Verdict::Clean { notes } => {
                 self.verdict = "clean".into();
@@ -154,6 +194,13 @@ impl Record {
                 self.verdict = "none".into();
                 self.notes = vec![format!("no verdict: {why}")];
             }
+        }
+        if self.preparing() && self.died() && !self.begins_again() {
+            let took: Vec<String> = self.preparations.iter().map(|s| format!("{s}s")).collect();
+            self.notes.push(format!(
+                "preparing was slow; each preparation took, or had run when found dead: {}",
+                took.join(", ")
+            ));
         }
     }
 
@@ -355,6 +402,7 @@ mod tests {
             },
         ];
         let mut rec = Record::running("sp-a", "abc", 0, 60, tests);
+        rec.begin_ask(0);
         rec.end(verdict, by, 4, &|_, _| Some("t-back".into()));
         rec
     }

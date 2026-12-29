@@ -64,7 +64,7 @@ fn republish_dependents_refuses_a_call_naming_more_records_than_one_takes() {
 
 #[test_id(tu3d8rx)]
 #[test]
-fn with_a_lease_it_cannot_reach_every_change_still_goes_through_and_is_logged() {
+fn with_a_lease_it_cannot_reach_a_change_is_refused_and_logged() {
     let dir = testkit::TempDir::new("lease-unreachable");
     let key = dir.path().join("lease.env");
     std::fs::write(
@@ -78,7 +78,14 @@ fn with_a_lease_it_cannot_reach_every_change_still_goes_through_and_is_logged() 
     ]);
     let _server = Server::start(&w);
     let made = w.run(&["create-bead", "sp-a", "--ready"]);
-    assert!(made.status.success(), "{}", text(&made.stderr));
+    assert_eq!(made.status.code(), Some(2), "{}", text(&made.stdout));
+    let said = text(&made.stderr);
+    assert!(
+        said.contains("does not hold the active-installation lease"),
+        "{said}"
+    );
+    let read = w.run(&["list", "--live"]);
+    assert!(read.status.success(), "{}", text(&read.stderr));
     let checked = w.run(&["lease", "check"]);
     assert_eq!(checked.status.code(), Some(3), "{}", text(&checked.stdout));
     // The line is queued, so it can land after the answer.
@@ -86,7 +93,7 @@ fn with_a_lease_it_cannot_reach_every_change_still_goes_through_and_is_logged() 
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let said = std::fs::read_to_string(&log).unwrap_or_default();
-        if said.contains("would refuse change to work: create-bead sp-a --ready") {
+        if said.contains("refused change to work: create-bead sp-a --ready") {
             return;
         }
         assert!(std::time::Instant::now() < end, "lease.log says: {said:?}");

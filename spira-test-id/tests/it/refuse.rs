@@ -71,3 +71,38 @@ fn a_malformed_id_fails_to_compile_with_the_grammar_in_the_error() {
         assert!(stderr.contains(crate::rule::GRAMMAR), "{id}: {stderr}");
     }
 }
+
+#[test_id(tc320qf)]
+#[test]
+fn an_ignore_reason_close_to_the_mark_fails_to_compile_and_names_the_test() {
+    for (tag, reason) in [
+        ("words", "needs a nested container"),
+        ("plural", "needs nested containers."),
+        ("other", "requires containers"),
+    ] {
+        let source = format!(
+            "#[macro_use] extern crate spira_test_id;\n#[test_id(t7k3m9q)]\n#[test]\n#[ignore = {reason:?}]\nfn misspelt_one() {{}}\n"
+        );
+        let out = build(tag, &source);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{reason} compiled");
+        assert!(
+            stderr.contains("misspelt_one") && stderr.contains("is not it"),
+            "{reason}: {stderr}"
+        );
+    }
+}
+
+#[test_id(t6ixfpl)]
+#[test]
+fn the_mark_and_an_unrelated_ignore_reason_compile() {
+    let out = build(
+        "marks",
+        "#[macro_use] extern crate spira_test_id;\n#[test_id(t7k3m9q)]\n#[test]\n#[ignore = \"needs nested containers\"]\nfn marked() {}\n#[test_id(t7k3m9r)]\n#[test]\n#[ignore = \"needs real bd on PATH\"]\nfn other() {}\n#[test_id(t7k3m9s)]\n#[test]\n#[ignore]\nfn bare() {}\n",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -312,8 +312,8 @@ impl Deps for Deps_ {
         self.sessions.set(self.sessions.get() + 1);
         assert_eq!(
             cutoff,
-            Duration::from_secs(60),
-            "what is left of the cutoff"
+            Duration::from_secs(90),
+            "each ask has the whole cutoff"
         );
         assert!(!tree.rev.is_empty());
         match (&self.second, self.sessions.get()) {
@@ -388,7 +388,10 @@ fn a_send_back_is_recorded_with_its_test_id_once_in_the_item_note_and_in_the_otl
         (rec.state, rec.verdict.as_str(), rec.ended_by),
         (State::Ended, "send-back", Some(EndedBy::Session))
     );
-    assert_eq!(rec.duration_secs, 30);
+    assert_eq!(
+        (rec.preparations.as_slice(), rec.duration_secs),
+        (&[30][..], 0)
+    );
     assert_eq!(rec.send_backs.len(), 1);
     let b = &rec.send_backs[0];
     assert_eq!(
@@ -464,6 +467,7 @@ fn the_gate_tooling_dashboard_has_a_test_code_reviewer_panel_querying_each_count
         "test_review_wrong_sendbacks",
         "test_review_sendbacks_landed",
         "test_review_seconds",
+        "test_review_preparing_seconds",
         "test_review_died",
         "test_review_out_of_form",
         "test_review_cut",
@@ -563,7 +567,14 @@ fn a_running_record_past_its_cutoff_and_grace_is_ended_as_died_by_whoever_reads_
         at(1000 + 90 + 60),
         (Admission::Wait("its test review is running".into()), 0)
     );
-    assert_eq!(at(1000 + 90 + 61), (Admission::Begin, 1));
+    let mut asking = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+    asking.begin_ask(1100);
+    record::write(&f.run(), &asking).unwrap();
+    assert_eq!(
+        at(1100 + 90 + 60),
+        (Admission::Wait("its test review is running".into()), 0)
+    );
+    assert_eq!(at(1100 + 90 + 61), (Admission::Begin, 1));
     let mut third = record::read(&f.run(), "sp-x", &f.tip).unwrap();
     third.sessions = 3;
     third.state = State::Running;
@@ -592,6 +603,119 @@ fn a_running_record_past_its_cutoff_and_grace_is_ended_as_died_by_whoever_reads_
 fn two_answers_outside_the_form_end_the_review_with_no_verdict_after_two_asks_and_no_more() {
     let (_f, _left, rec, sessions) = review(Ok("Looks fine to me".into()));
     assert_eq!((sessions, rec.verdict.as_str()), (2, "none"));
+}
+
+/// A review begun at 1000 whose session runs on a clock that reads `at[n]`, then stays at the last.
+fn clock<'a>(at: &'a [u64], reads: &'a Cell<usize>) -> impl Fn() -> u64 + 'a {
+    move || {
+        let n = reads.replace(reads.get() + 1);
+        at[n.min(at.len() - 1)]
+    }
+}
+
+#[test_id(tprp1fl)]
+#[test]
+fn after_a_preparation_longer_than_the_cutoff_each_ask_still_has_its_whole_cutoff() {
+    let reads = Cell::new(0);
+    // Prepared at 1140 (140 s), asked again at 1229, ended at 1300.
+    let now = clock(&[1140, 1140, 1229, 1300], &reads);
+    let (_f, _left, rec, sessions) = review_asked(
+        Ok("Looks fine to me".into()),
+        Some(Ok("VERDICT: clean".into())),
+        &now,
+    );
+    assert_eq!((sessions, rec.verdict.as_str()), (2, "clean"));
+    assert_eq!(rec.asks, [1140, 1229]);
+    assert_eq!(
+        (
+            rec.preparations.as_slice(),
+            rec.duration_secs,
+            rec.deadline()
+        ),
+        (&[140][..], 160, 1319)
+    );
+    let (_, samples) = spira_otel::metrics::fixture::capture(|sink| {
+        gate::test_review::session::push_outcome(sink, &rec)
+    });
+    let of = |name: &str| samples.iter().find(|s| s.name == name).map(|s| s.value);
+    assert_eq!(
+        (
+            of("test_review_preparing_seconds"),
+            of("test_review_seconds")
+        ),
+        (Some(140.0), Some(160.0))
+    );
+}
+
+#[test_id(tprp2dd)]
+#[test]
+fn a_preparation_past_the_grace_is_a_death_each_time_and_the_last_one_says_it_was_slow() {
+    use gate::test_review::admit::Admission;
+    let f = fixture(true);
+    let git = f.git();
+    let deps = Deps_ {
+        run: f.run(),
+        answer: Ok("VERDICT: clean".into()),
+        second: None,
+        sessions: Cell::new(0),
+        inputs: RefCell::new(Vec::new()),
+    };
+    let left = Left::default();
+    for (session, took) in [(1, 151), (2, 160), (3, 170)] {
+        let begun = 1000 * session;
+        assert_eq!(
+            start(&Call {
+                now: begun,
+                ..call(&f, &git, true)
+            }),
+            Started::Started
+        );
+        run_session(&deps, &left, &git, "main", "sp-x", &f.tip, &|| begun + took).unwrap();
+        let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+        assert_eq!(
+            (u64::from(rec.sessions), rec.ended_by),
+            (session, Some(EndedBy::Died))
+        );
+        if session < 3 {
+            assert_eq!(admission_of(&f, &git, false), Admission::Begin);
+            assert!(!rec.note().contains("slow"), "{}", rec.note());
+        }
+    }
+    assert_eq!(deps.sessions.get(), 0, "no reviewer was asked");
+    let said = "each preparation took, or had run when found dead: 151s, 160s, 170s";
+    let Admission::Return(text) = admission_of(&f, &git, false) else {
+        panic!("the third death returns the item")
+    };
+    assert!(text.contains(said), "{text}");
+    let notes = left.notes.borrow();
+    assert!(notes[2].1.contains(said), "{}", notes[2].1);
+}
+
+#[test_id(tprp3nx)]
+#[test]
+fn a_session_whose_record_another_reader_replaced_asks_nothing_and_ends_nothing() {
+    let f = fixture(true);
+    let git = f.git();
+    assert_eq!(start(&call(&f, &git, true)), Started::Started);
+    let deps = Deps_ {
+        run: f.run(),
+        answer: Ok("VERDICT: clean".into()),
+        second: None,
+        sessions: Cell::new(0),
+        inputs: RefCell::new(Vec::new()),
+    };
+    let left = Left::default();
+    // The clock is first read after the pack is built: the next session takes the record then.
+    let now = || {
+        let mut next = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+        next.sessions = 2;
+        record::write(&f.run(), &next).unwrap();
+        1030
+    };
+    run_session(&deps, &left, &git, "main", "sp-x", &f.tip, &now).unwrap();
+    let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+    assert_eq!((rec.state, rec.sessions), (State::Running, 2));
+    assert!(left.notes.borrow().is_empty());
 }
 
 #[test_id(tdy4h8z)]
@@ -642,7 +766,10 @@ fn a_review_ended_by_a_pass_is_not_ended_again_by_its_late_session() {
         &|_, _| None
     ));
     let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
-    assert_eq!((rec.ended_by, rec.duration_secs), (Some(EndedBy::Pass), 10));
+    assert_eq!(
+        (rec.ended_by, rec.preparations.as_slice()),
+        (Some(EndedBy::Pass), &[10][..])
+    );
     assert_eq!(
         (left.notes.borrow().len(), left.emitted.borrow().len()),
         (1, 1)

@@ -124,14 +124,17 @@ pub enum DispositionStatus {
     Thrash,
     /// The session's tool could not sign in: leaving WORKING refunds the session and the claim.
     SignIn,
+    /// The claim's stacked base could not be built: no session ran, refunded like a sign-in.
+    Unbuilt,
     Slain,
 }
 
 impl DispositionStatus {
-    pub const ALL: [DispositionStatus; 4] = [
+    pub const ALL: [DispositionStatus; 5] = [
         DispositionStatus::Lapsed,
         DispositionStatus::Thrash,
         DispositionStatus::SignIn,
+        DispositionStatus::Unbuilt,
         DispositionStatus::Slain,
     ];
 
@@ -140,6 +143,7 @@ impl DispositionStatus {
             DispositionStatus::Lapsed => "lapsed",
             DispositionStatus::Thrash => "thrash",
             DispositionStatus::SignIn => "signin",
+            DispositionStatus::Unbuilt => "unbuilt",
             DispositionStatus::Slain => "slain",
         }
     }
@@ -1056,7 +1060,10 @@ fn record_builder_session(before: &LifecycleRow, ev: &BeadEvent, after: &mut Lif
         && after.state != BeadState::Working
         && before.persona.as_deref() == Some(BUILDER_PERSONA)
     {
-        if before.disposition == Some(DispositionStatus::SignIn) {
+        if matches!(
+            before.disposition,
+            Some(DispositionStatus::SignIn | DispositionStatus::Unbuilt)
+        ) {
             after.builder_claims = after.builder_claims.saturating_sub(1);
             after.sessions = after.sessions.saturating_sub(1);
             return;
@@ -3574,6 +3581,28 @@ mod tests {
         r = drive(&r, "dwarf-b", BeadEventKind::Release);
         assert_eq!(r.state, BeadState::Ready);
         assert_eq!((r.builder_claims, r.sessions, r.session_ends.len()), before);
+    }
+
+    #[test_id(tz787hn)]
+    #[test]
+    fn a_claim_whose_stack_could_not_be_built_is_not_counted() {
+        let mut r = LifecycleRow::filed("sp-x");
+        for _ in 0..3 {
+            r = drive(&r, "dwarf-a", builder_claim(Some("builder"), false));
+            r = drive(
+                &r,
+                "dwarf-a",
+                BeadEventKind::Disposition {
+                    status: DispositionStatus::Unbuilt,
+                    note: "stack".into(),
+                },
+            );
+            r = drive(&r, "dwarf-a", BeadEventKind::Release);
+        }
+        assert_eq!(
+            (r.builder_claims, r.sessions, r.session_ends.len()),
+            (0, 0, 0)
+        );
     }
 
     #[test_id(tvuz0hw)]

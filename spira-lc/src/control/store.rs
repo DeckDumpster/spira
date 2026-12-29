@@ -795,21 +795,12 @@ impl<B: Backend> Store<B> {
         if self.holder_fence(id)?.is_some() {
             return Ok(Relocked::Live);
         }
-        let claims = self.history(id, Some("bead"))?;
-        let Some(last) = claims
-            .iter()
-            .filter(|c| c.audit.applied && c.audit.event == "Claim")
-            .max_by_key(|c| c.rev)
-        else {
+        let Some(ttl_ms) = self.claimed_ttl_ms(id)? else {
             return Ok(Relocked::NoClaim);
         };
-        let at = last.audit.at;
-        let until = last.audit.evidence["Claim"]["lease_until"]
-            .as_i64()
-            .unwrap_or(at);
         let t = Txn::new()
             .when(Compare::ModRev(key, Some(cur.mod_rev)))
-            .lock_acquire(&keys::claim_resource(id), self.lease_ttl_ms(until, at));
+            .lock_acquire(&keys::claim_resource(id), ttl_ms);
         let r = self
             .contract
             .txn(&t, &sub_request(req, "relock", Value::Null))?;
@@ -817,6 +808,47 @@ impl<B: Backend> Store<B> {
             (true, Some(fence)) => Ok(Relocked::Taken(fence)),
             _ => Ok(Relocked::Lost),
         }
+    }
+
+    /// Gives every WORKING claim its lease's whole length again, so that sessions which could
+    /// not renew while nothing might change have time to. Answers how many were restored.
+    pub fn restore_claims(&self, request: &str) -> Result<usize> {
+        let mut restored = 0;
+        for record in self.in_state(BeadState::Working)? {
+            let id = record.value.row.bead_id;
+            let req = Request::new(
+                &format!("{request}/{id}"),
+                "spira-lc.lease",
+                "lease.restore",
+            );
+            restored += match self.holder_fence(&id)? {
+                None => matches!(self.relock_claim(&id, &req)?, Relocked::Taken(_)) as usize,
+                Some(fence) => match self.claimed_ttl_ms(&id)? {
+                    Some(ttl) => {
+                        self.contract.renew_for(&fence, ttl, &req)?;
+                        1
+                    }
+                    None => 0,
+                },
+            };
+        }
+        Ok(restored)
+    }
+
+    /// The lock's TTL under the newest claim of `id`; none when its history holds no claim.
+    fn claimed_ttl_ms(&self, id: &str) -> Result<Option<u64>> {
+        let claims = self.history(id, Some("bead"))?;
+        Ok(claims
+            .iter()
+            .filter(|c| c.audit.applied && c.audit.event == "Claim")
+            .max_by_key(|c| c.rev)
+            .map(|last| {
+                let at = last.audit.at;
+                let until = last.audit.evidence["Claim"]["lease_until"]
+                    .as_i64()
+                    .unwrap_or(at);
+                self.lease_ttl_ms(until, at)
+            }))
     }
 
     pub fn readiness(&self, id: &str) -> Result<Option<Read<Readiness>>> {

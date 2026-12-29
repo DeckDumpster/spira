@@ -32,7 +32,7 @@ Strand kinds and their dispositions:
 |---|---|
 | Act | `stale-blocked` (a bead flagged blocked whose blockers are all closed) |
 | Escalate | `submitted-ungated`, `deferred-unescalated`, `throttle-unreadable`, `starved`, `empty`, `blocked-external`, `stuck`, `stack-deadlock`, `cycle`, `unrostered`, and `<task>-silent` for a scheduler task that has stopped ticking |
-| Info | `held`, `world-drained`, `capacity-paused`, `pool-paused`, `throttled`, `fleet-saturated`, `waiting`, `poisoned`, `sequenced` |
+| Info | `held`, `world-drained`, `capacity-paused`, `pool-paused`, `throttled`, `fleet-saturated`, `waiting`, `poisoned`, `sequenced`, `stack-wait` |
 
 Library modules: `classify` and `unrostered` (pure), `check`, `probe`, `detectors`, `closereason`,
 `yield_report`, `state`, `model`, `config`, `timefmt`.
@@ -147,6 +147,8 @@ The remaining rules are per partition, not per epic:
   lowest id.
 - A delegated parent with an open child whose lifecycle row is stacked on that parent is a
   `stack-deadlock`: each waits on the other.
+- A READY or REWORK bead whose stacked base cannot be built (a conflict, or a prerequisite's commit
+  missing) is one `stack-wait` row, naming the prerequisite, its tip and what ends the wait.
 - A member whose lifecycle row is SUBMITTED with no gate queued, claimed or filed for it is
   `submitted-ungated`.
 

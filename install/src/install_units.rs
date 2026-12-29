@@ -128,80 +128,13 @@ pub fn program_outlived(text: &str, env_bin: &Path, exe: Option<&Path>) -> Optio
 /// The same-user store service.
 const STORE_SERVICE: &str = "lc-serve.service";
 
-/// The manifest rows rendered from [`watchdog_files`] rather than from a template file.
-const WATCHDOG_ROWS: [&str; 2] = ["spira-watchdog.service", "spira-watchdog.timer"];
-
-fn prod_root(host: &HostValues) -> String {
-    host.to_map()["SPIRA_PROD_ROOT"].clone()
-}
-
-/// The environment the runtime's own unit carries, which a timer's program runs under.
-fn timer_env(host: &HostValues) -> Vec<(String, String)> {
-    let v = host.to_map();
-    let (root, prod) = (&prod_root(host), &v["SPIRA_PROD"]);
-    vec![
-        ("SPIRA_RELEASE".to_string(), v["SPIRA_RELEASE"].clone()),
-        ("SPIRA_TOML".to_string(), host.toml.clone()),
-        ("SPIRA_HOME".to_string(), prod.clone()),
-        ("SPIRA_RUN".to_string(), host.run.clone()),
-        (
-            "PATH".to_string(),
-            format!(
-                "{root}/bin:{root}/spira:{}:/usr/local/bin:/usr/bin:/bin{}",
-                host.env_bin, v["SPIRA_PATH_TAIL"]
-            ),
-        ),
-    ]
-}
-
-fn timer_seconds(key: &str, value: &str, what: &str) -> Result<u64, String> {
-    value.trim().parse().map_err(|_| {
-        format!(
-            "{key} is {value:?}, not a whole number of seconds — refusing to render {what}'s timer"
-        )
-    })
-}
-
-/// The watchdog's timer files for `platform` (S15): one pass of `spira-watchdog` every
-/// `SPIRA_WATCHDOG_EVERY_SECS`, under the environment the runtime's own unit carries, named
-/// per instance like every other `spira-*` unit.
-pub fn watchdog_files(
-    platform: watchdog::render::Platform,
-    host: &HostValues,
-) -> Result<Vec<(String, String)>, String> {
-    let every = timer_seconds(watchdog::KEY_EVERY, &host.watchdog_every_s, "the watchdog")?;
-    let root = prod_root(host);
-    let spec = watchdog::render::TimerSpec {
-        label: format!("{}-{}", watchdog::render::LABEL, host.instance),
-        ..watchdog::render::TimerSpec::watchdog(
-            std::path::PathBuf::from(format!("{root}/bin/spira-watchdog")),
-            every,
-            timer_env(host),
-        )
-    };
-    watchdog::render::render(platform, &spec)
-}
-
-/// One watchdog row's file for this host's platform. This installer writes systemd units, so a
-/// platform whose files carry other names (a crontab line) is refused here.
-fn render_watchdog_row(ctx: &Ctx, row: &str) -> Result<String, String> {
-    let platform = watchdog::render::Platform::for_os(std::env::consts::OS);
-    let inst = inst_name(row, &ctx.host.instance);
-    let files = watchdog_files(platform, ctx.host)?;
-    files.into_iter().find(|(n, _)| *n == inst).map(|(_, t)| t).ok_or_else(|| format!("{inst}: the watchdog renders {platform:?} files on {}, which this systemd installer does not install", std::env::consts::OS))
-}
-
 /// Render every template and instance this manifest installs. Used by `--render` and
 /// `--diff`, and by [`run`] itself so both paths use the same set.
 pub fn render_all(ctx: &Ctx) -> Result<Vec<(String, String, String)>, String> {
     // (installed name, template basename, rendered text)
     let mut out = Vec::new();
     for name in ctx.manifest.template_names() {
-        let text = if WATCHDOG_ROWS.contains(&name) {
-            render_watchdog_row(ctx, name)?
-        } else {
-            render_template(ctx, name, None)?
-        };
+        let text = render_template(ctx, name, None)?;
         out.push((inst_name(name, &ctx.host.instance), name.to_string(), text));
     }
     let instances = ctx
@@ -1093,7 +1026,6 @@ mod tests {
             repo_map: "".into(),
             lc_password_file: "h/lc.credential".into(),
             lc_store_path: String::new(),
-            watchdog_every_s: "60".into(),
             dolt_mem_limit_mib: "40000".into(),
             dolt_mem_max_mib: "50000".into(),
             unit_user: String::new(),
@@ -1490,7 +1422,7 @@ mod tests {
         let (unit_dir, tmpl_dir) = (td.join("units"), td.join("templates"));
         fs::create_dir_all(&unit_dir).unwrap();
         fs::create_dir_all(&tmpl_dir).unwrap();
-        let pairs = ["spira-watchdog", "lc-backup", "lc-backup-drill"];
+        let pairs = ["lc-backup", "lc-backup-drill"];
         let inputs = Inputs {
             instance: "prod".into(),
             dolt_data_set: false,
@@ -1511,26 +1443,10 @@ mod tests {
             pairs.len() * 2,
             "positive control: every pair is in the manifest"
         );
-        for u in manifest
-            .units
-            .iter()
-            .filter(|u| u.name != "spira-watchdog.service" && u.name != "spira-watchdog.timer")
-        {
+        for u in manifest.units.iter() {
             fs::write(tmpl_dir.join(&u.name), "[Service]\nExecStart=/bin/true\n").unwrap();
         }
-        let prod_root = td.join("prodroot");
-        fs::create_dir_all(prod_root.join("bin")).unwrap();
-        let wd = prod_root.join("bin/spira-watchdog");
-        std::os::unix::fs::OpenOptionsExt::mode(
-            fs::OpenOptions::new().write(true).create_new(true),
-            0o755,
-        )
-        .open(&wd)
-        .unwrap();
-        let h = HostValues {
-            prod: prod_root.join("spira").to_string_lossy().into_owned(),
-            ..host()
-        };
+        let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
         let ctx = Ctx {
@@ -2017,10 +1933,9 @@ mod tests {
         ));
     }
 
-    fn watchdog_host(prod: &str) -> HostValues {
+    fn release_host(prod: &str) -> HostValues {
         HostValues {
             prod: prod.into(),
-            watchdog_every_s: "60".into(),
             dolt_mem_limit_mib: "40000".into(),
             dolt_mem_max_mib: "50000".into(),
             ..host()
@@ -2030,7 +1945,7 @@ mod tests {
     #[test_id(ta3ecfn)]
     #[test]
     fn heimdall_is_a_resident_unit_the_installer_renders_and_the_manifest_enables() {
-        let ctx_host = watchdog_host("rel/current/spira");
+        let ctx_host = release_host("rel/current/spira");
         let text = render(
             "spira-heimdall-watch.service",
             &std::fs::read_to_string(
@@ -2074,116 +1989,12 @@ mod tests {
         );
     }
 
-    #[test_id(twq9l77)]
-    #[test]
-    fn the_watchdog_renders_a_service_and_timer() {
-        let h = watchdog_host("rel/current/spira");
-        let env = "Environment=SPIRA_RELEASE=rel/current\nEnvironment=SPIRA_TOML=h/cfg.toml\nEnvironment=SPIRA_HOME=rel/current/spira\nEnvironment=SPIRA_RUN=run\nEnvironment=PATH=rel/current/bin:rel/current/spira:h/.local/lib/spira-env/bin:/usr/local/bin:/usr/bin:/bin\n";
-        assert_eq!(
-            watchdog_files(watchdog::render::Platform::Systemd, &h).unwrap(),
-            vec![
-                ("spira-watchdog-prod.service".to_string(), format!("[Unit]\nDescription=spira-watchdog-prod — one pass: restart and page when the scheduler is wedged or absent\n\n[Service]\nType=oneshot\n{env}ExecStart=rel/current/bin/spira-watchdog pass\nTimeoutStartSec=60\n")),
-                ("spira-watchdog-prod.timer".to_string(), "[Unit]\nDescription=spira-watchdog-prod timer\n\n[Timer]\nOnBootSec=60s\nOnUnitActiveSec=60s\nAccuracySec=1s\nUnit=spira-watchdog-prod.service\n\n[Install]\nWantedBy=timers.target\n".to_string()),
-            ]
-        );
-        let unset = HostValues {
-            watchdog_every_s: String::new(),
-            ..h
-        };
-        assert!(
-            watchdog_files(watchdog::render::Platform::Systemd, &unset)
-                .unwrap_err()
-                .contains("SPIRA_WATCHDOG_EVERY_SECS"),
-            "no interval is a refusal, never a default"
-        );
-    }
-
-    /// law-periodic-tool-needs-a-tested-timer: the watchdog's timer is in the manifest, enabled,
-    /// written beside the other units and enabled by the install; this fails if the
-    /// registration is removed.
-    #[test_id(tavxnt9)]
-    #[test]
-    fn the_watchdog_timer_is_registered_written_and_enabled() {
-        let m = build(&Inputs {
-            instance: "prod".into(),
-            dolt_data_set: false,
-            dolt_durable_set: false,
-            sccache_dav_addr_set: false,
-            docker_test: None,
-            repo_is_git_checkout: true,
-            lc_system_mode: false,
-        });
-        assert!(
-            m.units
-                .iter()
-                .any(|u| u.name == "spira-watchdog.timer" && u.enable),
-            "the watchdog timer is registered and enabled"
-        );
-        assert!(
-            m.units
-                .iter()
-                .any(|u| u.name == "spira-watchdog.service" && !u.enable),
-            "its service is installed, started by the timer"
-        );
-        assert!(m
-            .enable("prod")
-            .contains(&"spira-watchdog-prod.timer".to_string()));
-
-        let td = tempdir();
-        let unit_dir = td.join("units");
-        let tmpl_dir = td.join("templates");
-        fs::create_dir_all(&unit_dir).unwrap();
-        fs::create_dir_all(td.join("rel/bin")).unwrap();
-        fs::create_dir_all(&tmpl_dir).unwrap();
-        write_templates(&tmpl_dir);
-        testkit::write_exe(td.join("rel/bin/spira-watchdog"), "exit 0\n");
-        let mut manifest = m.clone();
-        manifest
-            .units
-            .retain(|u| u.name.starts_with("spira-watchdog."));
-        manifest.units.extend(tiny_manifest().units);
-        let h = watchdog_host(&td.join("rel/spira").to_string_lossy());
-        let sc = FakeSystemctl::default();
-        let no_suspend = |_: &str| false;
-        let ctx = Ctx {
-            unit_dir: &unit_dir,
-            templates_dir: &tmpl_dir,
-            host: &h,
-            manifest: &manifest,
-            systemctl: &sc,
-            suspended: &no_suspend,
-            world_halted: false,
-            probe: &crate::test_daemon::Unprobed,
-        };
-        let r = run(&ctx);
-        assert!(r.errors.is_empty(), "{:?}", r.errors);
-        for (name, text) in watchdog_files(watchdog::render::Platform::Systemd, &h).unwrap() {
-            assert!(r.written.contains(&name), "{name} written: {:?}", r.written);
-            assert_eq!(fs::read_to_string(unit_dir.join(&name)).unwrap(), text);
-        }
-        assert!(
-            r.enabled_actions
-                .iter()
-                .any(|(u, a)| u == "spira-watchdog-prod.timer" && matches!(a, Action::EnableNow)),
-            "{:?}",
-            r.enabled_actions
-        );
-        assert!(
-            fs::read_to_string(unit_dir.join(LEDGER))
-                .unwrap()
-                .contains("spira-watchdog-prod.timer"),
-            "a later release that drops it retires it"
-        );
-    }
-
-    /// The `spira-*-<instance>.timer` units `rendered` holds outside the scheduler's keep list
-    /// (design W2): its watchdog.
+    /// The `spira-*-<instance>.timer` units `rendered` holds: the scheduler hosts the loop, so none is kept.
     fn outside_the_keep_list(rendered: &[(String, String, String)]) -> Vec<String> {
-        const KEEP: [&str; 1] = ["spira-watchdog-prod.timer"];
         rendered
             .iter()
             .map(|(u, _, _)| u.as_str())
-            .filter(|u| u.starts_with("spira-") && u.ends_with("-prod.timer") && !KEEP.contains(u))
+            .filter(|u| u.starts_with("spira-") && u.ends_with("-prod.timer"))
             .map(str::to_string)
             .collect()
     }
@@ -2226,12 +2037,6 @@ mod tests {
                 .iter()
                 .any(|(u, _, _)| u == "spira-runtime-prod.service"),
             "positive control: the scheduler renders"
-        );
-        assert!(
-            rendered
-                .iter()
-                .any(|(u, _, _)| u == "spira-watchdog-prod.timer"),
-            "positive control: a kept timer renders"
         );
         let mut planted = rendered.clone();
         planted.push((
@@ -2287,7 +2092,7 @@ mod tests {
             "the runtime hosts the pass; its timer and service are retired"
         );
         assert!(
-            m.units.iter().any(|u| u.name == "spira-watchdog.timer"),
+            m.units.iter().any(|u| u.name == "lc-backup.timer"),
             "positive control: the manifest still ships timers"
         );
         assert!(!m

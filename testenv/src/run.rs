@@ -1339,6 +1339,18 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
     });
     let began = Instant::now();
     let mut fin = run_recorded(args, deps, subject, &results, &rec);
+    if let Some(names) = left_out_by_name(args, &fin) {
+        deps.log(&format!(
+            "unit-tests: {} marked as needing nested containers: running them in a container that can",
+            names.join(",")
+        ));
+        *rec.borrow_mut() = Default::default();
+        let again = RunArgs {
+            nested_containers: names,
+            ..args.clone()
+        };
+        fin = run_recorded(&again, deps, subject, &results, &rec);
+    }
     let queued = armed.waited().as_secs();
     if let Some(trip) = armed.finish() {
         for line in &trip.report {
@@ -1374,6 +1386,15 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
         ));
     }
     fin
+}
+
+/// The marked tests a first run left out because `--tests` named them: they run again where they can.
+fn left_out_by_name(args: &RunArgs, fin: &Finish) -> Option<Vec<String>> {
+    if args.tests.is_none() || !args.nested_containers.is_empty() || fin.rc != 0 {
+        return None;
+    }
+    let named = fin.named.as_deref()?.not_run.as_deref()?;
+    Some(named.split(',').map(str::to_string).collect())
 }
 
 /// What the unit script's `.out` and `.result` say, added to what the run saw as it went.
@@ -1841,11 +1862,8 @@ fn run_recorded(
             ),
         };
         // A test needing a container backend runs when named, whatever the diff touches.
-        let listed = crate::sandbox::container_tests(&wt.path);
-        let names_listed = args
-            .tests
-            .as_deref()
-            .is_some_and(|t| !crate::sandbox::needing_container(t, &listed).is_empty());
+        let listed = args.nested_containers.clone();
+        let names_listed = !listed.is_empty();
         let picked = match (&picked, &args.crates, args.tests.as_deref()) {
             (Ok(p), None, Some(tests)) if p.affected.is_empty() || names_listed => {
                 let held = crate::unit::write_holding(&wt.path, tests);
@@ -1996,12 +2014,10 @@ fn run_recorded(
     };
     // sp-7p5la8: decided before the key, which names the runner.
     let unit_only = selected.len() == 1 && crate::unit::selected(&selected);
-    let listed = crate::sandbox::container_tests(&wt.path);
     let route = crate::sandbox::route(
-        args.tests.as_deref(),
         unit_only,
         args.runner.unwrap_or(s.unit_runner),
-        &listed,
+        &args.nested_containers,
     );
     let (runs_sandboxed, to_container) = match route {
         crate::sandbox::Route::Sandbox => (true, String::new()),
@@ -2141,9 +2157,6 @@ fn run_recorded(
         args.repeat_reason.as_deref().or(s.repeat_reason.as_deref()),
         args.repeat_reason.is_some(),
     );
-    if !matches!(decision, CacheDecision::RepeatRefused { .. }) {
-        end_repeat_refused(deps, &s, named);
-    }
     match decision {
         CacheDecision::Miss => {}
         CacheDecision::Green { when } => match cached_suite_lines(&results, &active) {
@@ -2154,7 +2167,10 @@ fn run_recorded(
                 deps.log(&format!("tree already passed at {when} — key batch-{key}"));
                 let out = results.join(format!("{}.out", crate::unit::SCRIPT));
                 let out = fs::read_to_string(out).unwrap_or_default();
-                let not_run = report_left_out(deps, args, &wt.path, &out, rec);
+                let not_run = match report_left_out(deps, args, &out, rec) {
+                    Ok(n) => n,
+                    Err(fault) => return fault,
+                };
                 return Finish {
                     named: Named::boxed(None, not_run),
                     cached: Some(when.into()),
@@ -2270,7 +2286,10 @@ fn run_recorded(
             deps.log("every suite was passed by an earlier attempt of this job — nothing to run");
             let out = results.join(format!("{}.out", crate::unit::SCRIPT));
             let out = fs::read_to_string(out).unwrap_or_default();
-            let not_run = report_left_out(deps, args, &wt.path, &out, rec);
+            let not_run = match report_left_out(deps, args, &out, rec) {
+                Ok(n) => n,
+                Err(fault) => return fault,
+            };
             return Finish {
                 named: Named::boxed(None, not_run),
                 ..Finish::green(0)
@@ -2300,7 +2319,7 @@ fn run_recorded(
     };
     // ---- the sandbox runner (sp-yx0yu9): a filtered unit run under bwrap, no container ---
     if !to_container.is_empty() {
-        deps.log(&format!("unit-tests: runner=container with nested containers for this run: {to_container} listed in {} as needing a container backend", crate::sandbox::CONTAINER_TESTS_REL));
+        deps.log(&format!("unit-tests: runner=container with nested containers for this run: {to_container} marked as needing a container backend"));
     }
     if runs_sandboxed && active.len() == 1 {
         let branch = git(&repo.path, &["rev-parse", "--symbolic-full-name", named])
@@ -3152,6 +3171,18 @@ fn run_recorded(
         ));
         return Finish::fault(2, "exec-lost", ran);
     }
+    let not_run = match report_left_out(
+        deps,
+        args,
+        &fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
+            .unwrap_or_default(),
+        rec,
+    ) {
+        Ok(n) => n,
+        Err(fault) => return fault,
+    };
+    // A marked test `--tests` named was left out: nothing is concluded here, nor cached.
+    let run_again = args.tests.is_some() && args.nested_containers.is_empty() && not_run.is_some();
     if let Some(t) = &args.tests {
         let out = fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
             .unwrap_or_default();
@@ -3170,6 +3201,7 @@ fn run_recorded(
             .filter(|f| !crate::unit::denied(&out, f, &denied_tests))
             .collect();
         if !unmatched.is_empty()
+            && !run_again
             && records
                 .get(crate::unit::SCRIPT)
                 .is_some_and(|r| r.status == Status::Ok)
@@ -3181,14 +3213,6 @@ fn run_recorded(
             return Finish::fault(2, "tests-matched-none", ran);
         }
     }
-    let not_run = report_left_out(
-        deps,
-        args,
-        &wt.path,
-        &fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
-            .unwrap_or_default(),
-        rec,
-    );
     let qreds = outcome.quarantined_reds();
     if !qreds.is_empty() {
         deps.log(&format!(
@@ -3268,6 +3292,12 @@ fn run_recorded(
             session: None,
             named: Named::boxed(first_red_case(&results, &reds), not_run.clone()),
             timing: None,
+        };
+    }
+    if run_again {
+        return Finish {
+            named: Named::boxed(None, not_run),
+            ..Finish::green(ran)
         };
     }
     if verdict_ttl > 0 {
@@ -3653,7 +3683,10 @@ fn run_sandboxed(
     if ran.rc == Some(gate::compose::NO_NEXTEST_RC) {
         return no_nextest(deps, "sandbox", 0);
     }
-    let not_run = report_left_out(deps, args, tree, &text, rec);
+    let not_run = match report_left_out(deps, args, &text, rec) {
+        Ok(n) => n,
+        Err(fault) => return fault,
+    };
     let status = match (ran.timed_out, ran.rc) {
         (true, _) => Status::Timeout,
         (false, Some(0)) => Status::Ok,
@@ -3686,7 +3719,8 @@ fn run_sandboxed(
             .map(String::as_str)
             .filter(|f| !names.iter().any(|n| n.contains(f)))
             .collect();
-        if !unmatched.is_empty() && status == Status::Ok {
+        // A named marked test left out here is run again where it can.
+        if !unmatched.is_empty() && status == Status::Ok && not_run.is_none() {
             deps.log(&format!(
                 "unit-tests: no test matched {} — no verdict",
                 unmatched.join(",")
@@ -3711,27 +3745,28 @@ fn run_sandboxed(
     }
 }
 
-/// Names, in the log and for the verdict line, the listed tests `output` reports as left out.
-/// Under `--tests`, only those the filters selected.
+/// Names, in the log and for the verdict line, the marked tests `output` reports as left out.
+/// Under `--tests`, only those the filters selected. Two marked tests of one name fail the run.
 fn report_left_out(
     deps: &Deps,
     args: &RunArgs,
-    tree: &Path,
     output: &str,
     rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>,
-) -> Option<String> {
-    let listed = crate::sandbox::container_tests(tree);
-    let names = crate::unit::left_out(output, &listed, args.tests.as_deref());
+) -> Result<Option<String>, Finish> {
+    let names = crate::unit::left_out(output, args.tests.as_deref()).map_err(|e| {
+        deps.log(&format!("unit-tests: {e}"));
+        Finish::fault(2, "nested-containers-mark", 0)
+    })?;
     rec.borrow_mut().skipped = Some(names.len() as u64);
     if names.is_empty() {
-        return None;
+        return Ok(None);
     }
     deps.log(&format!(
         "unit-tests: NOT RUN, {} test(s) needing a container backend (run them with --tests <name>): {}",
         names.len(),
         names.join(" ")
     ));
-    Some(names.join(","))
+    Ok(Some(names.join(",")))
 }
 
 fn clean_sink() -> spira_otel::metrics::MetricsSink {
@@ -3889,27 +3924,6 @@ fn build(
     None
 }
 
-/// A run of `br` that is not refused ends the alarm its refusal raised, if the intake holds it.
-fn end_repeat_refused(deps: &Deps, s: &Settings, br: &str) {
-    let reference = format!("repeat-refused:{br}");
-    let held = fs::read_to_string(s.run.join("incident-alarms.tsv")).is_ok_and(|state| {
-        state
-            .lines()
-            .any(|l| l.split('\t').next() == Some(reference.as_str()))
-    });
-    if !held {
-        return;
-    }
-    if let Some(incident) = s.incident_cmd.clone().or_else(|| deps.which("incident.sh")) {
-        let cleared = helper(&incident, &["alarm", "--clear", &reference], &[], None);
-        if !matches!(cleared, Some((0, _))) {
-            deps.log(&format!(
-                "{reference} ended but was not cleared; the next run of {br} asks again"
-            ));
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn refuse_repeat(
     deps: &Deps,
@@ -3988,7 +4002,7 @@ fn refuse_repeat(
             ("SPIRA_INCIDENT_DELIVERS", "action".into()),
         ];
         let title = format!("repeat attempt: no change — {br}");
-        let _ = helper(&incident, &["alarm", &title, "-"], &env, Some(&body));
+        let _ = helper(&incident, &["file", &title, "-"], &env, Some(&body));
     }
 }
 

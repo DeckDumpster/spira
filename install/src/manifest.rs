@@ -79,7 +79,7 @@ pub fn build(inputs: &Inputs) -> Manifest {
     // The loop itself is `spira-runtime serve`: every timer and daemon its tasks replace
     // is gone from this list (scheduler-consolidation-2026-11-03 §1, §3 P5), and the install
     // that drops one retires it from a host that has it (`install_units::retire_dropped_units`).
-    // What remains is the scheduler, its outside watchdog, the store and its door, the sources
+    // What remains is the scheduler, the store and its door, the sources
     // the scheduler does not yet host, the clients (loom, the pane, the metrics stack) and the
     // Concierge's own service.
     // An instanced template is not an installed unit — never enabled directly.
@@ -92,10 +92,6 @@ pub fn build(inputs: &Inputs) -> Manifest {
     m.units.push(t("lc-backup-drill.timer", true));
     m.units.push(t("spira-runtime.service", true));
     m.units.push(t(crate::broker::UNIT, true));
-    // The one timer outside the scheduler (S15): it restarts and pages when the scheduler is
-    // wedged or absent. Rendered from watchdog::render, not from a template file.
-    m.units.push(t("spira-watchdog.service", false));
-    m.units.push(t("spira-watchdog.timer", true));
     // heimdall's checks run in `spira-heimdall serve`, a resident unit of its own, so they go on
     // while the scheduler is down.
     m.units.push(t("spira-heimdall-watch.service", true));
@@ -548,7 +544,7 @@ mod tests {
         }
         for keep in [
             "spira-runtime.service",
-            "spira-watchdog.timer",
+            "lc-backup.timer",
             "spira-unit-run-dbus.service",
             "spira-loom.service",
             "concierge.service",
@@ -622,7 +618,7 @@ mod tests {
             .collect();
         assert!(shipped.is_empty(), "{shipped:?}");
         assert!(
-            m.units.iter().any(|u| u.name == "spira-watchdog.timer"),
+            m.units.iter().any(|u| u.name == "lc-backup.timer"),
             "positive control: a shipped timer is seen"
         );
         let dir = spira_config::resolve::checkout_root_for_process()
@@ -843,9 +839,9 @@ mod tests {
     fn enable_lists_per_instance_names() {
         let m = build(&inputs());
         let en = m.enable("prod");
-        assert!(en.contains(&"spira-watchdog-prod.timer".to_string()));
+        assert!(en.contains(&"spira-runtime-prod.service".to_string()));
         assert!(en.contains(&"lc-backup.timer".to_string())); // shared unit, no suffix
-        assert!(!en.iter().any(|u| u == "spira-watchdog.timer")); // never the un-suffixed name
+        assert!(!en.iter().any(|u| u == "spira-runtime.service")); // never the un-suffixed name
     }
 
     #[test_id(tzbeant)]
@@ -871,7 +867,7 @@ mod tests {
             .map(|n| inst_name(n, "test"))
             .collect();
         shipped.sort();
-        let mut read = spira_config::unit::shipped_timers("test").to_vec();
+        let mut read = spira_config::unit::shipped_timers().to_vec();
         read.sort();
         assert_eq!(read, shipped);
     }
