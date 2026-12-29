@@ -1,16 +1,23 @@
 // The real `spira-install` against a release of stubs that record being run. An install runs the
 // programs its release carries, on a host that may have no `make` and no Rust toolchain.
 
+use std::path::PathBuf;
 use std::process::Command;
 use testkit::ClearedEnv as _;
 
-#[test_id(tpnnzxg)]
-#[test]
-fn an_install_reaches_the_database_phase_without_building_anything() {
-    let dir = testkit::TempDir::new("install-no-build");
+/// A home, and a release of recording stubs with its config.
+struct Host {
+    dir: testkit::TempDir,
+    home: PathBuf,
+    release: PathBuf,
+    config: PathBuf,
+    log: PathBuf,
+}
+
+fn host(tag: &str) -> Host {
+    let dir = testkit::TempDir::new(tag);
     let (home, release, log) = (dir.join("home"), dir.join("release"), dir.join("ran"));
-    let stubs = home.join(".local/bin");
-    for d in [&stubs, &release.join("bin"), &release.join("spira")] {
+    for d in [&home, &release.join("bin"), &release.join("spira")] {
         std::fs::create_dir_all(d).unwrap();
     }
     let record = |name: &str| format!("#!/bin/sh\necho {name} >>'{}'\n", log.display());
@@ -21,13 +28,6 @@ fn an_install_reaches_the_database_phase_without_building_anything() {
         (release.join("spira/build.sh"), "build.sh"),
     ] {
         testkit::write_exe(path, &record(name));
-    }
-    for (name, says) in [
-        ("duckdb", ""),
-        ("inotifywait", ""),
-        ("sccache", "sccache 999.0.0\nWebDAV: true"),
-    ] {
-        testkit::write_exe(stubs.join(name), &format!("#!/bin/sh\necho '{says}'\n"));
     }
     // A database inside a git checkout is refused, which ends the run before anything serves.
     std::fs::create_dir_all(dir.join("checkout/.git")).unwrap();
@@ -50,24 +50,77 @@ fn an_install_reaches_the_database_phase_without_building_anything() {
         ],
     );
 
-    let out = Command::new(testkit::bin_exe("spira-install"))
-        .env_cleared()
-        .env("HOME", &home)
-        .env("PATH", testkit::script_path())
-        .env("SPIRA_TOML", &config)
-        .env("SPIRA_RELEASE", &release)
-        // The conflict checks read this host's own processes and ports.
-        .env("SPIRA_INSTALL_CONFLICT_CONSIDERED", "1")
-        .env("SPIRA_LC_PASSWORD_FILE", dir.join("lc-password"))
-        .env("XDG_CONFIG_HOME", dir.join("config"))
-        .output()
-        .unwrap();
+    Host {
+        dir,
+        home,
+        release,
+        config,
+        log,
+    }
+}
 
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+impl Host {
+    fn install(&self, path: &str, args: &[&str]) -> String {
+        let out = Command::new(testkit::bin_exe("spira-install"))
+            .args(args)
+            .env_cleared()
+            .env("HOME", &self.home)
+            .env("PATH", path)
+            .env("SPIRA_TOML", &self.config)
+            .env("SPIRA_RELEASE", &self.release)
+            // The conflict checks read this host's own processes and ports.
+            .env("SPIRA_INSTALL_CONFLICT_CONSIDERED", "1")
+            .env("SPIRA_LC_PASSWORD_FILE", self.dir.join("lc-password"))
+            .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+}
+
+#[test_id(tpnnzxg)]
+#[test]
+fn an_install_reaches_the_database_phase_without_building_anything() {
+    let host = host("install-no-build");
+    let said = host.install(&testkit::script_path(), &[]);
     assert!(said.contains("[phase 3: database]"), "{said}");
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "doctor\n", "{said}");
+    assert_eq!(
+        std::fs::read_to_string(&host.log).unwrap(),
+        "doctor\n",
+        "{said}"
+    );
+}
+
+#[test_id(tsl7xda)]
+#[test]
+fn a_dry_run_on_a_host_with_only_nix_plans_no_download_but_the_spira_env_build() {
+    let host = host("install-dry-only-nix");
+    let tools = host.dir.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    testkit::write_exe(tools.join("nix"), "#!/bin/sh\nexit 1\n");
+    for f in ["flake.nix", "flake.lock"] {
+        std::fs::write(host.release.join(f), "{}\n").unwrap();
+    }
+
+    let said = host.install(&tools.display().to_string(), &["--dry-run"]);
+
+    let phase = said
+        .split_once("[phase -1: dependencies]")
+        .and_then(|(_, rest)| rest.split_once("[phase 0: preflight]"))
+        .unwrap_or_else(|| panic!("{said}"))
+        .0;
+    let planned: Vec<_> = phase
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("would: "))
+        .collect();
+    assert_eq!(planned.len(), 2, "{said}");
+    assert!(
+        planned[0].starts_with("run: nix build ") && planned[0].contains("#spira-env"),
+        "{said}"
+    );
+    assert!(planned[1].starts_with("set metrics.disabled"), "{said}");
 }

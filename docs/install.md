@@ -374,7 +374,7 @@ SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
 | Phase | What it does and writes |
 |---|---|
 | Config | Ensures `spira.toml` exists and validates, writing it first when there is none. |
-| Dependencies | Fetches the pinned external programs and builds the tool environment from the release's `flake.nix`. |
+| Dependencies | Builds the pinned tool environment from the release's `flake.nix` and turns off the database's own telemetry. |
 | Preflight | Runs `doctor`; a fatal finding ends the install. |
 | Conflicts | Refuses when another installation would collide: units exec'ing from another installation, a shared run directory, a live dwarf, a held gate lock, a database server on the same port serving other data. |
 | Credential | Creates the lifecycle store's credential files, readable only by the owner. |
