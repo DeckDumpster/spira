@@ -11591,7 +11591,7 @@ const IMAGE_OUT: &str = "round-vm: IMAGE-ABSENT: localhost/spira-testenv:abc is 
 fn image_red_round(movers: &[&str]) -> (T, String) {
     let t = round_world();
     for tip in movers {
-        t.git.stat("b0", tip, &[("spira/deps.toml", 1, 1)]);
+        t.git.stat("b0", tip, &[("flake.lock", 1, 1)]);
     }
     assert_eq!(
         t.run(&["round", "open", "--members", "sp-a,sp-b"]),

@@ -2,17 +2,17 @@
 #
 # doctor-check.sh — fail the image build when the flake's environments are not what PATH runs.
 #
-# Usage: doctor-check.sh <env-bin-dir>...
+# Usage: doctor-check.sh [--root <dir>] <env-bin-dir>...
 #
 # Every program of each directory must be what its name runs. One the system runs setuid or
-# through PAM stays the system's, and need only be there. SPIRA_SYSTEM_ROOT stands in for / in
-# the tests.
+# through PAM stays the system's, and need only be there. --root stands in for / in the tests.
 #
 # covers: spira/testenv/Containerfile
 set -uo pipefail
 
-[ $# -gt 0 ] || { echo "usage: doctor-check.sh <env-bin-dir>..." >&2; exit 2; }
-root="${SPIRA_SYSTEM_ROOT:-}"
+root=""
+if [ "${1:-}" = --root ]; then root="${2:?--root needs a directory}"; shift 2; fi
+[ $# -gt 0 ] || { echo "usage: doctor-check.sh [--root <dir>] <env-bin-dir>..." >&2; exit 2; }
 fail=0
 
 for dir in "$@"; do

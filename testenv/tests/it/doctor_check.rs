@@ -6,12 +6,13 @@ use std::process::Command;
 
 fn check(root: &Path) -> (bool, String) {
     let script = testkit::manifest_dir().join("../spira/testenv/doctor-check.sh");
-    let out = Command::new("bash")
+    let out = Command::new("/bin/bash")
         .arg(script)
+        .arg("--root")
+        .arg(root)
         .arg(root.join("env"))
         .env_clear()
         .env("PATH", root.join("path"))
-        .env("SPIRA_SYSTEM_ROOT", root)
         .output()
         .unwrap();
     (
@@ -25,7 +26,6 @@ fn link(target: &Path, at: &Path) {
 }
 
 #[test_id(tnlln7e)]
-#[test]
 #[test]
 fn every_program_of_the_environment_must_be_what_its_name_runs() {
     let dir = testkit::TempDir::new("doctor-check");

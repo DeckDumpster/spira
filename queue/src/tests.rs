@@ -7707,7 +7707,7 @@ fn local_submit_of_a_tag_input_mover_whose_image_is_absent_stays_submitted() {
 #[test_id(tpd3zy0)]
 #[test]
 fn local_submit_fails_when_spira_lc_refuses_to_leave_the_row_submitted() {
-    let t = local_submit_world(Some(ImageCheck::Absent("tagz".into())), "spira/deps.toml");
+    let t = local_submit_world(Some(ImageCheck::Absent("tagz".into())), "flake.lock");
     t.lc.submit_only_refused.set(true);
     assert_eq!(t.run(&["submit", "spira/sp-a"]), 1);
     assert!(
@@ -7722,7 +7722,7 @@ fn local_submit_fails_when_spira_lc_refuses_to_leave_the_row_submitted() {
 fn local_submit_with_an_unreadable_image_check_certifies_and_says_so() {
     let t = local_submit_world(
         Some(ImageCheck::Unreadable("no round-vm".into())),
-        "spira/deps.toml",
+        "flake.lock",
     );
     assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
     assert!(t.lc.has("certify sp-a t1") && !t.lc.has("submit_only"));
