@@ -396,4 +396,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "testenv_load_max_pct", bead: "sp-s0kpdu" },
     RetiredKey { key: "testenv_load_wait", bead: "sp-s0kpdu" },
     RetiredKey { key: "batch_peak_warn_frac", bead: "sp-s0kpdu" },
+    RetiredKey { key: "runtime_incident_alarms_secs", bead: "sp-yywqws" },
+    RetiredKey { key: "watchdog_every_secs", bead: "sp-yywqws" },
+    RetiredKey { key: "watchdog_unit", bead: "sp-yywqws" },
+    RetiredKey { key: "watchdog_unit_log", bead: "sp-yywqws" },
 ];

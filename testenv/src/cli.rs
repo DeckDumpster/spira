@@ -3,7 +3,7 @@
 
 use crate::record::Mode;
 
-pub const USAGE: &str = "usage: testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--direct] [--artifacts <dir>] [--deadline <secs>] [--repeat-reason <why>] [--tests <name>[,<name>...]] [--crates <crate>[,<crate>...]] [--runner container|sandbox] [--record <path>] [--share-keep <key> | --share <key> | --share-publish <key>] [--report [N]] <branch> [<repo-name>]";
+pub const USAGE: &str = "usage: testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--direct] [--artifacts <dir>] [--deadline <secs>] [--repeat-reason <why>] [--tests <name>[,<name>...]] [--crates <crate>[,<crate>...]] [--runner container|sandbox] [--nested-containers <name>[,<name>...]] [--record <path>] [--share-keep <key> | --share <key> | --share-publish <key>] [--report [N]] <branch> [<repo-name>]";
 
 /// Where the explicit suite list comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +34,9 @@ pub struct RunArgs {
     /// `--runner container|sandbox`: this run's unit runner, outranking
     /// `SPIRA_TESTENV_UNIT_RUNNER` (sp-yx0yu9).
     pub runner: Option<crate::sandbox::Runner>,
+    /// `--nested-containers a,b`: these tests are marked as needing nested containers, so the
+    /// run is in a container that can run them. Empty runs by the sandbox rule.
+    pub nested_containers: Vec<String>,
     /// `--bare-tip`: test the branch tip alone, not merged onto the landing ref (sp-5zz517);
     /// for a red-first run, which must see the old base exactly.
     pub bare_tip: bool,
@@ -88,6 +91,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     let mut tests: Option<Vec<String>> = None;
     let mut crates: Option<Vec<String>> = None;
     let mut runner: Option<crate::sandbox::Runner> = None;
+    let mut nested_containers: Vec<String> = Vec::new();
     let mut record: Option<String> = None;
     let mut share_keep: Option<String> = None;
     let mut share_end: Option<String> = None;
@@ -141,9 +145,20 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     while i < args.len() {
         let a = args[i].as_str();
         match a {
-            "--mode" | "--suites" | "--profile" | "--deadline" | "--artifacts"
-            | "--repeat-reason" | "--tests" | "--crates" | "--runner" | "--record"
-            | "--share-keep" | "--share" | "--share-publish" => {
+            "--mode"
+            | "--suites"
+            | "--profile"
+            | "--deadline"
+            | "--artifacts"
+            | "--repeat-reason"
+            | "--tests"
+            | "--crates"
+            | "--runner"
+            | "--nested-containers"
+            | "--record"
+            | "--share-keep"
+            | "--share"
+            | "--share-publish" => {
                 let v = args
                     .get(i + 1)
                     .cloned()
@@ -160,6 +175,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                     "--repeat-reason" => repeat_reason = Some(v),
                     "--tests" => tests = Some(parse_tests(&v)?),
                     "--crates" => crates = Some(parse_crates(&v)?),
+                    "--nested-containers" => nested_containers = parse_tests(&v)?,
                     "--runner" => {
                         runner = Some(
                             crate::sandbox::Runner::parse(&v)
@@ -311,6 +327,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         tests,
         crates,
         runner,
+        nested_containers,
         record,
         share,
         share_publish,

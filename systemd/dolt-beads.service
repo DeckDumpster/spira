@@ -13,8 +13,8 @@
 # know cannot be clobbered by a command nobody should still be running.
 Description=Dolt SQL server for beads (spira and the frozen Gas Town databases)
 Documentation=file://@SPIRA_HOME@/README.md
-StartLimitIntervalSec=60
-StartLimitBurst=5
+# Restart= redrives it for as long as it fails.
+StartLimitIntervalSec=0
 # RefuseManualStop: `systemctl stop`/`restart` on this unit is denied (sp-39gqq — two
 # dwarves stopped the live store on 2026-09-25 by running suites on the host). install.sh's
 # own restart path uses `kill` instead, which Restart=always turns into a restart without

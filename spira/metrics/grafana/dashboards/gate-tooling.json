@@ -918,6 +918,15 @@
           "expr": "sum(sum_over_time(test_review_cut[1d])) or vector(0)",
           "legendFormat": "reviews cut at their cutoff",
           "refId": "J"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "quantile_over_time(0.9, test_review_preparing_seconds[1d])",
+          "legendFormat": "preparing seconds taken, p90",
+          "refId": "K"
         }
       ]
     }

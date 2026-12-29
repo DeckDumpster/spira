@@ -1,9 +1,7 @@
 //! The one seam every check and the sweep use to hand a finding to the intake: the `incident`
 //! library, in the calling process. A condition held across passes starts no program.
 
-use ::incident::alarm::Raised;
 use ::incident::intake::Env;
-use ::incident::real::{RealClock, RealMailer};
 use spira_pub::report::Reporter;
 
 /// A `$PATH` search for `name`, first match wins — the bash's `command -v <name>`, but done
@@ -30,8 +28,6 @@ fn which_in(name: &str, path: &str) -> Option<String> {
     }
     None
 }
-
-pub use tower_readings::Finding;
 
 /// The held alarms that have ended with no detector to say so, and when the standing ones are
 /// next judged.
@@ -80,76 +76,6 @@ fn clear_ended_with(
 /// `incident alarm --clear <reference>`, held by the intake or not.
 pub fn clear(reference: &str) -> Result<(), String> {
     ::incident::alarm::clear_held(&Env::load()?, &Reporter::new("incident"), reference)
-}
-
-#[derive(Debug, PartialEq)]
-pub enum AlarmOutcome {
-    Noted,
-    Deduped,
-    Failed,
-}
-
-/// `alarm`, reporting whether the condition was newly noted or was already noted within the
-/// reminder interval.
-pub fn alarm_outcome(f: &Finding) -> AlarmOutcome {
-    if let Some(cause) = f
-        .cause
-        .as_deref()
-        .filter(|c| crate::ctrl_gate::condition_suspended(c))
-    {
-        crate::log::log(&format!(
-            "watchtower: {cause} is suspended in the control plane — not filing {}",
-            f.title
-        ));
-        return AlarmOutcome::Failed;
-    }
-    let raised = intake_env(f).and_then(|env| {
-        ::incident::alarm::raise(
-            &env,
-            &Reporter::new("incident"),
-            &RealMailer,
-            &RealClock,
-            &f.title,
-            f.body.as_bytes(),
-        )
-    });
-    match raised {
-        Ok(Raised::Noted) => AlarmOutcome::Noted,
-        Ok(Raised::Deduped) => AlarmOutcome::Deduped,
-        Err(e) => {
-            crate::log::log(&format!("watchtower: not filing {}: {e}", f.title));
-            AlarmOutcome::Failed
-        }
-    }
-}
-
-/// The intake's configured environment with the finding's own fields over it.
-fn intake_env(f: &Finding) -> Result<Env, String> {
-    let mut env = Env::load()?;
-    set_finding(&mut env, f);
-    Ok(env)
-}
-
-fn set_finding(env: &mut Env, f: &Finding) {
-    let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
-    env.db = given(&f.db);
-    env.kind = f.incident_type.clone();
-    env.priority = f.priority.to_string();
-    env.actor = given(&f.actor);
-    env.fenrir_exempt = f.fenrir_exempt;
-    env.repo = given(&f.repo);
-    env.reference = f.reference.as_deref().and_then(given);
-    env.cause = ::incident::decide::sanitize_cause(f.cause.as_deref().unwrap_or_default());
-}
-
-/// One serialised finding as `incident alarm`: a deduplicated `alarm/<reference>` condition.
-pub fn alarm_said(input: &str) -> Result<String, String> {
-    let f: Finding = serde_json::from_str(input).map_err(|e| format!("alarm: {e}"))?;
-    match alarm_outcome(&f) {
-        AlarmOutcome::Noted => Ok(format!("noted {}", f.title)),
-        AlarmOutcome::Deduped => Ok(format!("deduped {}", f.title)),
-        AlarmOutcome::Failed => Err(format!("incident alarm failed for {}", f.title)),
-    }
 }
 
 /// `incident alarm --clear`: the condition `reference` ended.

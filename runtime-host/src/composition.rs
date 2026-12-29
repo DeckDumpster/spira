@@ -105,13 +105,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
 
     /// The wake row `t` declares under `s`.
     pub fn wake(&self, t: &Task<S, E>, s: &S) -> runtime::Wake {
-        let run_dir = &s.host().run_dir;
-        let ignored = if (t.files)(s).contains(run_dir) {
-            vec![run_dir.join(watchdog::RESTARTS_FILE)]
-        } else {
-            vec![]
-        };
-        task_kernel::wake::of(t, s, vec![], ignored)
+        task_kernel::wake::of(t, s, vec![], vec![])
     }
 
     /// Tells the engine every row's tick and every check's, and runs none: each runs when one of its causes delivers.
@@ -261,11 +255,6 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
             ])
             .with_stall_limit(s.host().stall_limit)
             .with_marker(marker)
-            .map(|e| {
-                e.with_routine_units(vec![spira_config::unit::unit_name(
-                    "watchdog", "service", "*",
-                )])
-            })
     }
 
     /// Everything that must finish before the dispatch loop can start. The journal is waited for

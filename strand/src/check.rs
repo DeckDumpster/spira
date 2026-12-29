@@ -181,6 +181,41 @@ fn task_silent_past(
     })
 }
 
+/// The items waiting on a stacked base that cannot be built.
+fn stack_waits(
+    waits: &[spira_config::stack_conflict::Wait],
+    store: &Store,
+    lc_rows: &[spira_store::lc_state::Row],
+) -> Vec<PartRow> {
+    let tips: BTreeMap<&str, &str> = lc_rows
+        .iter()
+        .filter(|r| matches!(r.state.as_str(), "CERTIFIED" | "IN_DELIVERY"))
+        .filter_map(|r| Some((r.bead_id.as_str(), r.tip.as_deref()?)))
+        .collect();
+    lc_rows
+        .iter()
+        .filter(|r| r.claimable())
+        .filter_map(|r| {
+            let stack = store
+                .get(&r.bead_id)?
+                .blocks_targets()
+                .filter_map(|t| Some((t.to_string(), tips.get(t)?.to_string())))
+                .collect();
+            let wait = waits.iter().find(|w| w.blocks(&stack))?;
+            Some(PartRow {
+                part: "stack".to_string(),
+                row: Row::new(
+                    "stack-wait",
+                    &r.bead_id,
+                    Disposition::Info,
+                    wait.describe(),
+                    "none — it is claimable again when that changes".into(),
+                ),
+            })
+        })
+        .collect()
+}
+
 /// A partition's claimable ids from its labels and excluded labels; `Err` is a refused read.
 pub type ReadyReader<'a> = dyn Fn(&str, &[String]) -> Result<HashSet<String>, String> + 'a;
 
@@ -358,6 +393,11 @@ pub fn classify(
             row,
         }));
     }
+    rows.extend(stack_waits(
+        &spira_config::stack_conflict::waits(&run_dir),
+        &store,
+        &lc_rows,
+    ));
     let certified = lc_rows
         .iter()
         .filter(|r| r.state == "CERTIFIED" && !r.terminal())
@@ -821,6 +861,36 @@ mod classify_tests {
                 .collect())
         };
         classify(&cfg, specs, read, 1_000_000, &ready_of).unwrap()
+    }
+
+    #[test_id(tuj4cxl)]
+    #[test]
+    fn an_item_waiting_on_an_unbuildable_stack_is_a_stack_wait_row() {
+        let wait = spira_config::stack_conflict::Wait {
+            parties: [("sp-pre".to_string(), "t1".to_string())].into(),
+            repo: "r".into(),
+            cause: spira_config::stack_conflict::Cause::Missing,
+        };
+        let store = Store::new(
+            crate::model::parse_beads(
+                r#"[{"id":"sp-a","dependencies":[{"depends_on_id":"sp-pre","type":"blocks"}]}]"#,
+            )
+            .unwrap(),
+        );
+        let lc = |tip: &str| {
+            spira_store::lc_state::parse_rows(&format!(
+                r#"[{{"bead_id":"sp-a","state":"READY"}},{{"bead_id":"sp-pre","state":"CERTIFIED","tip":"{tip}"}}]"#
+            ))
+            .unwrap()
+        };
+        let got = stack_waits(std::slice::from_ref(&wait), &store, &lc("t1"));
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].row.kind.as_str(), got[0].row.id.as_str()),
+            ("stack-wait", "sp-a")
+        );
+        assert_eq!(got[0].row.detail, wait.describe());
+        assert!(stack_waits(std::slice::from_ref(&wait), &store, &lc("t2")).is_empty());
     }
 
     #[test_id(tu7pw45)]

@@ -763,8 +763,16 @@ pub(crate) use unit_env_words;
 /// the attribution probes.
 macro_rules! container_fn {
     () => {
-        r#"# The tests the tree $1 lists as ignored everywhere but a fixture that can run containers.
-listed_names() { sed 's/#.*//' "$1/testenv/container-tests.txt" 2>/dev/null | awk 'NF { print $1 }'; }
+        concat!(
+            r#"# The names of the tests marked as needing nested containers that the nextest logs "$@" report skipped.
+# Fails, naming it, when one name is marked at two paths.
+listed_names() {
+    cat "$@" 2>/dev/null | awk -v mod=""#,
+            spira_config::nested_containers_module!(),
+            r#"" '/^ *SKIP +\[/ { n = split($NF, p, "::"); if (n >= 3 && p[n-1] == mod) { nm = p[n-2]; if ((nm in at) && at[nm] != $NF) dup[nm] = 1; at[nm] = $NF } }
+        END { for (nm in dup) { print "round-vm: marked as needing nested containers in two places: " nm > "/dev/stderr"; bad = 1 }
+              for (nm in at) print nm | "sort"; close("sort"); exit bad }'
+}
 # Runs the tests named ($1, comma-separated) there, by the testenv $2 at the revision [repo] that
 # follows, and prints what it ran. 1: one failed. 3: they were not judged.
 container_run() {
@@ -772,11 +780,12 @@ container_run() {
     shift 2
     rm -rf "$res"
     # No cached verdict: a rerun of this tree runs them again.
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" TESTENV_SUITES_AT_ONCE=1 "$tenv" --runner container --suites unit-tests --tests "$names" "$@" || rc=$?
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" SPIRA_BATCH_RESULTS="$res" SPIRA_VERDICTS="$res/verdicts" TESTENV_SUITES_AT_ONCE=1 "$tenv" --runner container --suites unit-tests --nested-containers "$names" --tests "$names" "$@" || rc=$?
     cat "$res"/*/unit-tests.sh.out 2>/dev/null
     case "$rc" in 0 | 1) return "$rc" ;; *) return 3 ;; esac
 }
 "#
+        )
     };
 }
 pub(crate) use container_fn;
@@ -1865,15 +1874,19 @@ write_integration_timings() {
 container_step() {
     local names t0 pid crc
     ct_secs=0
-    names="$(listed_names "$HOME/round-work" | paste -sd, -)"
-    [ -n "$names" ] || return 0
-    t0=$(date +%s)
-    container_run "$names" testenv round >> ~/round-integration-tests.log 2>&1 &
-    pid=$!
-    test_phase_bound "$pid" "$cap" ~/round-integration-tests.log "$integ_hung" CONTAINER-TESTS container-tests-cap
-    wait "$pid"; crc=$?
-    ct_secs=$(( $(date +%s) - t0 ))
-    echo "round-vm: CONTAINER-TESTS took ${ct_secs}s (rc=$crc)" >&2
+    names="$(listed_names ~/round-unit-tests.log ~/round-integration-tests.log | paste -sd, -)" && [ -n "$names" ] || {
+        echo "round-vm: the round found no test marked as needing nested containers, or marked one twice" >&2
+        crc=3
+    }
+    if [ -z "${crc:-}" ]; then
+        t0=$(date +%s)
+        container_run "$names" testenv round >> ~/round-integration-tests.log 2>&1 &
+        pid=$!
+        test_phase_bound "$pid" "$cap" ~/round-integration-tests.log "$integ_hung" CONTAINER-TESTS container-tests-cap
+        wait "$pid"; crc=$?
+        ct_secs=$(( $(date +%s) - t0 ))
+        echo "round-vm: CONTAINER-TESTS took ${ct_secs}s (rc=$crc)" >&2
+    fi
     case "$crc" in
     0) return 0 ;;
     3)
@@ -6940,11 +6953,10 @@ mod tests {
                         "daemon_holds",
                         "daemon_clear",
                         "daemon_tests",
-                        "listed_names",
-                        "container_step",
                     ]
                     .map(script_fn)
-                    .concat(),
+                    .concat()
+                        + "container_step() { :; }\n",
                 );
                 let out = std::process::Command::new("bash")
                     .args(["-c", &script])
@@ -7018,12 +7030,34 @@ mod tests {
         }
     }
 
+    fn skip_lines(module: &str, names: &[&str]) -> String {
+        names
+            .iter()
+            .map(|n| {
+                format!(
+                    "        SKIP [         ] (───) a::it {module}::{n}::{}::t000000\n",
+                    spira_config::nested_containers_module!()
+                )
+            })
+            .collect()
+    }
+
     /// The round's step after its integration tests (`only`: the `--only` rerun's), over a tree
     /// listing two names, with `testenv` answering `testenv_rc` and leaving a red test.
     fn container_step(
         only: bool,
         testenv_rc: i32,
         suites_rc: i32,
+    ) -> (Option<i32>, String, String) {
+        container_step_over(only, testenv_rc, suites_rc, &["first_one"], &["second_one"])
+    }
+
+    fn container_step_over(
+        only: bool,
+        testenv_rc: i32,
+        suites_rc: i32,
+        unit: &[&str],
+        integration: &[&str],
     ) -> (Option<i32>, String, String) {
         let (from, to) = if only {
             (
@@ -7039,11 +7073,11 @@ mod tests {
         let a = REMOTE_SCRIPT.find(from).unwrap();
         let b = a + REMOTE_SCRIPT[a..].find(to).unwrap();
         let d = TempDir::new();
-        let work = d.path().join("round-work/testenv");
-        fs::create_dir_all(&work).unwrap();
+        fs::write(d.path().join("round-unit-tests.log"), skip_lines("m", unit)).unwrap();
         fs::write(
-            work.join("container-tests.txt"),
-            "# c\nfirst_one\n\nsecond_one\n",
+            d.path().join("round-integration-tests.log"),
+            skip_lines("n", integration)
+                + "        SKIP [         ] (───) a::it m::ignored_for_another_reason::t000001\n",
         )
         .unwrap();
         testkit::write_exe(
@@ -7054,7 +7088,7 @@ mod tests {
             .map(script_fn)
             .concat();
         let script = format!(
-            "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ echo \"FAILED $*\"; }}\nunit_registry_skips() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_daemon_record_held() {{ :; }}\ntest_phase_bound() {{ :; }}\ntest_phase_red() {{ echo \"RED-RECORD $1\"; cat \"$2\"; }}\nkill() {{ :; }}\nrc={suites_rc} integ_rc=0 integ_secs=0 integ_total=0 cap=60 sampler_pid= integ_stream_pid= integ_hung=\"$HOME/hung\" rdir=\"$HOME\" integ_load=\"$HOME/load\"\n: > \"$HOME/load\"\n: > \"$HOME/round-integration-tests.log\"\n{fns}\n{}\ncat \"$HOME/round-integration-tests.log\"\necho \"rc=$rc\"",
+            "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ echo \"FAILED $*\"; }}\nunit_registry_skips() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_daemon_record_held() {{ :; }}\ntest_phase_bound() {{ :; }}\ntest_phase_red() {{ echo \"RED-RECORD $1\"; cat \"$2\"; }}\nkill() {{ :; }}\nrc={suites_rc} integ_rc=0 integ_secs=0 integ_total=0 cap=60 sampler_pid= integ_stream_pid= integ_hung=\"$HOME/hung\" rdir=\"$HOME\" integ_load=\"$HOME/load\"\n: > \"$HOME/load\"\n{fns}\n{}\ncat \"$HOME/round-integration-tests.log\"\necho \"rc=$rc\"",
             &REMOTE_SCRIPT[a..b]
         );
         let out = std::process::Command::new("bash")
@@ -7073,15 +7107,25 @@ mod tests {
         (out.status.code(), said, asked)
     }
 
+    #[test_id(tmy2g6z)]
+    #[test]
+    fn a_round_that_finds_no_marked_test_or_one_name_marked_twice_does_not_judge() {
+        for (unit, integration) in [(&[][..], &[][..]), (&["same"][..], &["same"][..])] {
+            let (code, said, asked) = container_step_over(true, 0, 0, unit, integration);
+            assert_eq!(code, Some(3), "{said}");
+            assert_eq!(asked, "", "nothing ran: {said}");
+        }
+    }
+
     #[test_id(twxgbiv)]
     #[test]
-    fn a_round_runs_every_listed_test_through_testenv_and_one_failing_makes_it_red() {
+    fn a_round_runs_every_marked_test_through_testenv_and_one_failing_makes_it_red() {
         for only in [false, true] {
             let (code, said, asked) = container_step(only, 0, 0);
             assert_eq!(code, Some(0), "{said}");
             assert_eq!(
                 asked.trim(),
-                "--runner container --suites unit-tests --tests first_one,second_one round"
+                "--runner container --suites unit-tests --nested-containers first_one,second_one --tests first_one,second_one round"
             );
             assert!(said.contains("rc=0") && !said.contains("RED"), "{said}");
             let (_, said, _) = container_step(only, 1, 0);

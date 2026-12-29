@@ -1,8 +1,8 @@
 [Unit]
 Description=VictoriaMetrics — the metrics store
 Documentation=file://@SPIRA_HOME@/metrics-stack.sh
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# Restart= redrives it for as long as it fails.
+StartLimitIntervalSec=0
 
 [Service]
 Environment=SPIRA_RELEASE=@SPIRA_RELEASE@
