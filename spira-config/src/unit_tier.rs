@@ -1,5 +1,5 @@
 //! The unit and integration tiers' cargo invocations, defined once: the round runs them with
-//! `--workspace` under its `unittest` profile, the gate with `-p <crate>…` under `dev`.
+//! `--workspace`, the gate with `-p <crate>…`, both under `dev` so a gate can take the round's build.
 //!
 //! Each tier is a literal-producing macro (the round's remote script is a `concat!`) and a
 //! `fn` giving the same words for a caller whose profile is optional; a test holds the two equal.

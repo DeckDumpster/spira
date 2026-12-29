@@ -1,7 +1,7 @@
 //! The production [`World`]: git, the helper scripts, lib.sh, flock, the filesystem.
 
 use crate::compose::{self, Changed};
-use crate::ports::{BuildsFor, Conflict, Ctx, Merge, TargetOutcome, World};
+use crate::ports::{BuildsFor, Conflict, Ctx, Merge, RoundBuild, TargetOutcome, World};
 use crate::recording::called;
 use crate::recording::Called;
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
@@ -1671,6 +1671,28 @@ impl World for Real {
         crate::warm::announce_prebuild(&root, repo, &commit).map_err(|e| e.to_string())?;
         *self.prebuilding.borrow_mut() = Some(lock);
         Ok(Some(commit))
+    }
+    fn prebuild_take_round(&self, of: &RoundBuild<'_>) -> Result<(), String> {
+        use crate::target;
+        let root = target::root(
+            of.explicit_root,
+            of.run,
+            target::on_tmpfs(Path::new(system_paths::TMP)),
+        )
+        .ok_or("there is no tmpfs to hold a build for the next gate")?;
+        let asked = spira_config::bounded::bounded("rustc")
+            .arg("-vV")
+            .env("PATH", of.path)
+            .current_dir(of.repo_path)
+            .output()
+            .map_err(|e| format!("rustc -vV: {e}"))?;
+        if !asked.status.success() {
+            return Err("rustc -vV failed, so the round's compiler cannot be compared".into());
+        }
+        let rustc = crate::handoff::rustc_id(&String::from_utf8_lossy(&asked.stdout));
+        crate::handoff::promote(&root, of.repo, of.commit, of.tree, &rustc)?;
+        self.eprint(&crate::warm::bound(&root, of.repo, of.cap_mib << 20));
+        Ok(())
     }
     fn target_room(&self, explicit_root: &str, run: &str) -> String {
         use crate::target;

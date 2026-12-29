@@ -58,12 +58,12 @@ build)
   [ ! -e "$tree/BREAKS" ] || { echo "error: could not compile: $tree carries BREAKS" >&2; exit 101; }
   case $tree in */attr/*) [ ! -e "$tree/BREAKS-RERUN" ] || { echo "error: could not compile: $tree carries BREAKS-RERUN" >&2; exit 101; } ;; esac
   profile=debug
-  case " $* " in *" --profile release "*|*" --release "*) profile=release ;; *" --profile unittest "*) profile=unittest ;; esac
+  case " $* " in *" --profile release "*|*" --release "*) profile=release ;; esac
   out=${CARGO_TARGET_DIR:-$tree/target}/$profile
   mkdir -p "$out"
   for b in release spira-config testenv spira-lint; do cp "$EX/stubs/$b" "$out/$b"; done ;;
 nextest|test)
-  case " $* " in *" --no-run "*) echo "  Executable unittests src/lib.rs (target/unittest/deps/unit-0123456789abcdef)"; exit 0 ;; esac
+  case " $* " in *" --no-run "*) echo "  Executable unittests src/lib.rs (target/debug/deps/unit-0123456789abcdef)"; exit 0 ;; esac
   echo "tests $(git -C "$tree" rev-parse HEAD) tests" >> "$EX/tested.log"
   [ ! -e "$tree/RED" ] || { echo "test x ... FAILED"; exit 100; } ;;
 esac
