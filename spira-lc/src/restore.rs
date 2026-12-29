@@ -48,7 +48,14 @@ pub fn admin_restore(args: &[String]) -> (i32, String) {
             let chosen = flag(args, "--from")
                 .map(|_| format!(" {}", r.snapshot.display()))
                 .unwrap_or_default();
-            (0, format!("admin-restore: {out} holds the snapshot{chosen} at {} and {} runs replayed through {}", r.snapshot_rev, r.runs.len(), r.through))
+            match crate::restored_stops::mark_restored(Path::new(out)) {
+                Ok(stops) => (0, format!("admin-restore: {out} holds the snapshot{chosen} at {} and {} runs replayed through {}\n{stops}", r.snapshot_rev, r.runs.len(), r.through)),
+                Err(e) => {
+                    // Unmarked, it would start work with nothing stopped.
+                    let _ = std::fs::remove_file(out);
+                    (REFUSED, format!("admin-restore: refused: the restored store cannot be marked: {e}"))
+                }
+            }
         }
         Err(e) => (REFUSED, format!("admin-restore: refused: {e}")),
     }
@@ -213,7 +220,14 @@ mod tests {
             &out,
         ]));
         assert_eq!(rc, 0, "{msg}");
-        assert!(msg.ends_with("6 runs replayed through 6"), "{msg}");
+        assert!(
+            msg.lines()
+                .next()
+                .unwrap()
+                .ends_with("6 runs replayed through 6"),
+            "{msg}"
+        );
+        assert!(msg.contains("will start nothing"), "{msg}");
 
         std::fs::remove_file(
             sh.sent(REVLOG)
@@ -291,7 +305,13 @@ mod tests {
         let (rc, msg) = admin_restore(&s(&["--from", &off.display().to_string(), "--out", &out]));
         assert_eq!(rc, 0, "{msg}");
         assert!(msg.contains(&newer.display().to_string()), "{msg}");
-        assert!(msg.ends_with("3 runs replayed through 6"), "{msg}");
+        assert!(
+            msg.lines()
+                .next()
+                .unwrap()
+                .ends_with("3 runs replayed through 6"),
+            "{msg}"
+        );
         for usage in [
             &["--from", "d"][..],
             &["--from", "d", "--out", "o", "--snapshot", "f"],

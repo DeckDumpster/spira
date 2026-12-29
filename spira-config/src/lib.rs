@@ -50,6 +50,7 @@ pub mod broker;
 pub mod build;
 pub mod build_dir;
 pub mod cargo_layout;
+pub mod carried_stops;
 pub mod check_policy;
 pub mod cite;
 pub mod claude_channel;

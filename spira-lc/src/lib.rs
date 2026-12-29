@@ -250,6 +250,7 @@ mod repo_config;
 mod republish;
 mod restore;
 mod restore_check;
+mod restored_stops;
 mod retire_ops;
 mod rows;
 mod serve;

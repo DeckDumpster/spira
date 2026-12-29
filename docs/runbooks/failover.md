@@ -97,9 +97,22 @@ lc-backup.sh run && spira-lc admin-ship-drain
 
 On a Mac, `unitctl start <unit>` takes the place of `systemctl --user start <unit>`.
 
-**Success:** `skew-check` says the planes agree, the statutes number what the old machine had, and both
+Starting `lc-serve` on the restored store puts back every reservation, repository stop, halt and drain the
+backup carries, before it answers anyone. A halt or stop this machine already has stands.
+
+```sh
+grep 'restore:' "$RUN/spira-lc.log"
+world status
+```
+
+`not recorded` means the old machine had no owner or end condition on record. What was reserved or stopped
+after the last upload is not there: set it again with `world pause`.
+
+**Success:** `world status` names what the old machine had reserved and stopped, `skew-check` says the planes agree, the statutes number what the old machine had, and both
 uploads reach the new prefix.
 **If it fails:** nothing has been claimed, so the old machine can still take it back: stop here.
+If `world status` says `NOT STARTABLE`, see
+[when the stops cannot be read](../operating.md#when-the-stops-cannot-be-read).
 
 ## 6. Hand over
 
