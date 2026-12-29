@@ -1001,7 +1001,7 @@ mod tests {
         }
         let crates = |t: &[&str]| {
             let t: Vec<String> = t.iter().map(|s| s.to_string()).collect();
-            pick(diff, &meta, &root.path().to_path_buf(), Some(&t), true)
+            pick(diff, &meta, root.path(), Some(&t), true)
                 .unwrap()
                 .crates
         };
