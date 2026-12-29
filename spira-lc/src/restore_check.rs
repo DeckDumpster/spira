@@ -357,11 +357,9 @@ mod tests {
     use crate::durability::tests::{s, PUT_DEADLINE};
     use runtime::ports::VirtualClock;
     use state_store::conformance as suite;
-    use state_store::{Config, Contract, Ports};
     use state_store_sqlite::durability::put::{Dest, Put, Uploader};
     use state_store_sqlite::durability::ship::{ShipConfig, Shipper};
     use state_store_sqlite::{Options, SqliteBackend};
-    use std::path::Path;
     use std::sync::Arc;
     use testkit::TempDir;
 
