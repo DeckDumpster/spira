@@ -99,7 +99,7 @@ wrote it. Skuld adds a cover sheet and the same bead goes to a builder; when it 
 `gh-untrusted` at priority 4, so no dwarf claims it.
 
 **Conditions.** A refusal that stays true is retained as a condition rather than repeated: an unresolvable
-bead repository on `watch/intake.gh/<repo>`, a rate limit that has lasted more than 3 hours and work beads
+bead repository (only that target is passed over) on `watch/intake.gh/<repo>`, a rate limit that has lasted more than 3 hours and work beads
 lacking the scope label on `watch/intake.gh/all`, a slug waiting on its `existing-issues` choice, and a
 refused or failed filing on `watch/intake.gh/<bead repo>` until the store shows the reference or the issue is
 no longer open. A filing the store's content door refuses is a successful effect whose answer says

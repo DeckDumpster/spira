@@ -48,6 +48,11 @@ pub fn empty_bead_repo(slug: &str) -> String {
     format!("SPIRA_GH_INTAKE_BEAD_REPO is empty while SPIRA_GH_INTAKE_REPO names {slug} — set it to the registered repository that beads ingested from {slug} are labelled with")
 }
 
+/// Why a bead repo with no checkout is refused.
+pub fn unresolved_bead_repo(bead_repo: &str) -> String {
+    format!("repo:{bead_repo} does not resolve to a checkout through $SPIRA_REPO_MAP — every ingested bead would be parked on first claim; add {bead_repo} to that map, or set SPIRA_GH_INTAKE_BEAD_REPO to a name that resolves")
+}
+
 /// The command that records `bead_repo`'s choice.
 pub fn set_choice_command(bead_repo: &str) -> String {
     format!("`spira-config repo set {bead_repo} existing-issues <file|from-now>`")

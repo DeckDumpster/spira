@@ -315,7 +315,10 @@ fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
         let why = match snap.pages.get(&t.slug) {
             Some(Pages::Issues(page)) => {
                 next.failing.remove(&t.slug);
-                unsettled_issues(next, snap, &t.slug, &t.bead_repo, page, now_ms);
+                // A refused target's carry is not followed, so none of its issues departed.
+                if t.root_ok {
+                    unsettled_issues(next, snap, &t.slug, &t.bead_repo, page, now_ms);
+                }
                 continue;
             }
             Some(Pages::Error(why)) => why.clone(),
@@ -359,9 +362,9 @@ fn unsettled_issues(
         k.split_once('#').is_none_or(|(of, _)| of != slug) || left.contains_key(k)
     });
     for (key, number) in left {
-        let unasked = format!("no answer settled how #{number} closed");
+        let unasked = format!("not asked: the probe was not handed #{number} as open");
         record_failure(&mut next.failing, &key, bead_repo, &unasked, now_ms);
-        // One the probe did not ask about keeps the last reason heard.
+        // One the probe was not handed keeps the last reason heard.
         let heard = snap
             .unsettled
             .iter()

@@ -61,5 +61,6 @@ delivery, look or restart, and a condition on `watch/intake.gh/<bead repo>` (`al
 repository's) names it, the first failure's time and its error. The next good read lifts it.
 
 An unsettled departed issue is counted under its own `<slug>#<number>`, with the latest reason:
-its repository's pages were read, so new issues there are taken in. It stays open in the carry, and
+its repository's pages were read, so new issues there are taken in. One past a probe's bound on
+lookups has the reason `not asked` and which bound. It stays open in the carry, and
 nothing is published of it, until GitHub says how it closed.

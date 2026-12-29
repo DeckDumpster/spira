@@ -385,6 +385,21 @@ fn a_target_whose_repo_does_not_resolve_is_refused_files_nothing_and_is_held_on_
     let d = observed(&Carry::default(), &empty);
     assert_eq!(held_lines(&d)[0].0, format!("root/{SLUG}"));
     assert!(held_lines(&d)[0].1.contains("SPIRA_GH_INTAKE_BEAD_REPO"));
+    let mut beside = snap(Some(ExistingIssues::File), vec![issue(1)]);
+    beside.accept = vec![accept(1, true)];
+    beside.targets.insert(
+        0,
+        Target {
+            slug: "org/unresolved".into(),
+            root_ok: false,
+            ..target(None)
+        },
+    );
+    beside.pages.insert("org/unresolved".into(), Pages::Issues(vec![issue(2)]));
+    let d = observed(&Carry::default(), &beside);
+    assert_eq!(names(&d), [FILE_WORK]);
+    assert_eq!(held_lines(&d)[0].0, "root/brepo");
+    assert!(!d.carry.seen.contains_key("org/unresolved"));
 }
 
 #[test_id(tqfyjac)]
@@ -1190,7 +1205,7 @@ fn a_look_asks_for_each_repository_with_spent_retries_and_leaves_one_with_a_retr
 
 #[test_id(tq5dm8r)]
 #[test]
-fn a_new_reason_an_issue_is_not_settled_is_told_and_an_unasked_one_keeps_the_last() {
+fn a_new_reason_an_issue_is_not_settled_is_told_and_one_the_probe_was_not_handed_keeps_the_last() {
     let s = three_unsettled();
     let d = six_failures(carried_three(), |c| observed(c, &s));
     let mut unasked = three_unsettled();
