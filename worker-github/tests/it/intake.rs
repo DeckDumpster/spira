@@ -281,7 +281,7 @@ impl gh_intake::ports::Http for ClosedByHand {
     fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
         let body = if url.contains("/issues?") {
             serde_json::json!([])
-        } else if url.contains("/954/events") {
+        } else if url.contains("issues/954/events") {
             serde_json::json!([{ "event": "closed", "commit_id": null, "created_at": "2026-12-27T10:00:00Z" }])
         } else if url.ends_with("/954") {
             serde_json::json!({ "number": 954, "state": "closed", "state_reason": "completed", "closed_at": "2026-12-27T10:00:00Z" })
