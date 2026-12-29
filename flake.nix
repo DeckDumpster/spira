@@ -67,7 +67,6 @@
         gnugrep
         gnused
         lima            # the Linux VM landing rounds run in (round-lima)
-        openssh         # round-lima reaches that VM over ssh
       ];
       envPaths = with pkgs; [
             git           # every repository operation

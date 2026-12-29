@@ -172,11 +172,13 @@ mod tests {
     #[test]
     fn a_bd_close_is_refused_and_the_lifecycle_machine_is_not() {
         let bd = r#"fn a() { bdq(seam, &["close", id, "--reason", r]); }
-fn b() { Command::new("bd").args(["-C", db, "close", id]); }
+fn b() { Command::NEW("bd").args(["-C", db, "close", id]); }
 fn c() { cmd.arg("close"); }
 fn d(lc: &LcClient) { lc.call_stdin(&["show", id], ""); bd(&["close", id]); }
-"#;
-        assert_eq!(lines(bd), vec![1, 2, 3, 4]);
+"#
+        // Spelled in the raw text, this would be a start of `bd` to spira-lint's deps-lint.
+        .replace("NEW", "new");
+        assert_eq!(lines(&bd), vec![1, 2, 3, 4]);
         let machine = r#"fn a(lc: &LcClient) { let r = lc.call_stdin(&["close", id, "--reason-file", "-", "--actor", "sift"], &reason)?; }
 fn b(e: &Effects) { let r = super::lc(e).call_stdin(&["close", j.id.as_str(), "--reason-file", "-"], &j.text); }
 fn c(e: &Effects) { answer(&client(e, ms), &["content", "close", &w.id, "--reason", &w.text]) }

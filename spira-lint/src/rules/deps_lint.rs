@@ -133,10 +133,7 @@ mod tests {
         ("flake.nix", "{ }\n"),
         ("flake.lock", "{}\n"),
         ("rust-toolchain.toml", "[toolchain]\nchannel = \"9.9.9\"\n"),
-        (
-            crate::deps_sources::CONTAINERFILE,
-            "FROM x AS system\nRUN for env in spira-env; do :; done\n",
-        ),
+        (crate::deps_sources::CONTAINERFILE, "FROM x AS system\n"),
     ];
 
     /// A host of one system whose spira-env holds `envtool`, whose image holds `imgtool` and whose
@@ -174,7 +171,8 @@ mod tests {
             t.write(p, body);
         }
         t.write(file, text);
-        let paths = TREE.iter().map(|f| f.0).chain([file]);
+        t.write("spira/in-scope.sh", "true\n");
+        let paths = TREE.iter().map(|f| f.0).chain(["spira/in-scope.sh", file]);
         let tree = Tree::from_paths(t.path(), paths, std::iter::empty::<&str>());
         DepsLint { run }
             .check(&tree)
@@ -257,13 +255,15 @@ mod tests {
         }
     }
 
-    #[test_id(tue4b7s)]
+    #[test_id(twvnly7)]
     #[test]
-    fn the_shipped_containerfile_has_the_stage_the_lint_builds() {
-        let text = include_str!("../../../spira/testenv/Containerfile");
-        assert!(text
-            .lines()
-            .any(|l| l.starts_with("FROM ") && l.ends_with(" AS system")));
+    fn nested_shell_is_out_of_scope() {
+        let t = TempDir::new("deps-nest");
+        let run = fake(&t, "", Arc::default());
+        let text = format!("command -v {PLANT}\n");
+        assert!(check(&t, run, "spira/hooks/x.sh", &text)
+            .unwrap()
+            .is_empty());
     }
 
     #[test_id(tvnw1lq)]

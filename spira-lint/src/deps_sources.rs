@@ -112,16 +112,6 @@ fn json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| format!("unreadable answer: {e}"))
 }
 
-/// The flake environments the Containerfile's `for env in …;` loop links into the image.
-fn image_environments(containerfile: &str) -> Result<Vec<&str>, String> {
-    containerfile
-        .split_once("for env in ")
-        .and_then(|(_, rest)| rest.split_once(';'))
-        .map(|(names, _)| names.split_whitespace().collect::<Vec<_>>())
-        .filter(|names| !names.is_empty())
-        .ok_or_else(|| format!("{CONTAINERFILE} links no flake environment"))
-}
-
 pub(crate) struct Sources<'a> {
     tree: &'a Tree,
     run: &'a Run,
@@ -199,21 +189,17 @@ impl<'a> Sources<'a> {
         ])
     }
 
-    /// The `bin` of each environment the image takes, built for this system.
+    /// The `bin` of spira-env, built for this system.
     fn environment(&self) -> Result<BTreeSet<String>, String> {
         let flake = self.flake()?;
-        let containerfile = self.text(CONTAINERFILE)?;
-        let targets: Vec<String> = image_environments(&containerfile)?
-            .into_iter()
-            .map(|env| format!("path:{}#{env}", flake.0.display()))
-            .collect();
-        let mut args = vec![
+        let target = format!("path:{}#spira-env", flake.0.display());
+        let args = [
             "build",
             "--no-link",
             "--print-out-paths",
             "--no-update-lock-file",
+            &target,
         ];
-        args.extend(targets.iter().map(String::as_str));
         let mut names = BTreeSet::new();
         for out in self.nix(&args)?.lines() {
             let bin = Path::new(out).join("bin");
