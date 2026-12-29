@@ -13,14 +13,6 @@ use tokio::sync::{broadcast, mpsc};
 use super::*;
 use crate::wake::{Held, Holder, Kernel, Pending, Report, LAPSE_SLACK};
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn fixture(name: &str) -> std::path::PathBuf {
     testkit::manifest_dir()
         .join("../spira-submission/tests/fixtures")
@@ -28,9 +20,13 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn config(port: u16) -> spira_submission::Config {
+    config_at(SocketAddr::from(([127, 0, 0, 1], port)))
+}
+
+fn config_at(at: SocketAddr) -> spira_submission::Config {
     spira_submission::Config {
-        addr: "127.0.0.1".parse().unwrap(),
-        port,
+        addr: at.ip(),
+        port: at.port(),
         cert: fixture("test-cert.pem"),
         key: fixture("test-key.pem"),
         password_file: "unused".into(),
@@ -115,12 +111,12 @@ async fn eventually(what: &str, mut probe: impl FnMut() -> bool) {
     panic!("{what}");
 }
 
-fn held(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
+fn held(at: impl Into<SocketAddr>) -> bool {
+    std::net::TcpListener::bind(at.into()).is_err()
 }
 
-fn answers(port: u16) -> bool {
-    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+fn answers(at: impl Into<SocketAddr>) -> bool {
+    std::net::TcpStream::connect(at.into()).is_ok()
 }
 
 /// Runs out every timer the program could hold, for a day of them.
@@ -132,7 +128,7 @@ async fn a_day_passes() {
 
 /// A reader of one config, counting its reads; `enabled` decides whether it is there yet.
 fn counted(
-    port: u16,
+    at: SocketAddr,
     cert: PathBuf,
     key: PathBuf,
     enabled: impl Fn() -> bool + Send + Sync + 'static,
@@ -141,7 +137,7 @@ fn counted(
     let count = reads.clone();
     let read = move || {
         count.fetch_add(1, Ordering::SeqCst);
-        let mut c = config(port);
+        let mut c = config_at(at);
         (c.cert, c.key) = (cert.clone(), key.clone());
         Round {
             config: Ok(enabled().then_some(c)),
@@ -271,13 +267,13 @@ impl Host for Watched {
 
 /// A listener asked to listen on a port `blocker` holds, then left a day; the blocker is
 /// dropped with nothing sent, and the program takes the port on its second bind.
-async fn takes_the_port_once_freed(blocker: std::net::TcpListener) {
-    let port = blocker.local_addr().unwrap().port();
-    assert!(held(port), "the blocker holds the IPv4 port");
+async fn takes_the_port_once_freed(at: SocketAddr, blocker: std::net::TcpListener) {
+    let port = at.port();
+    assert!(held(at), "the blocker holds the IPv4 port");
     let (host, _heard) = Watched::new();
     let binds = host.binds.clone();
     let read = move || Round {
-        config: Ok(Some(config(port))),
+        config: Ok(Some(config_at(at))),
         delivery: None,
     };
     let (mut scheduler, _program) = served(read, vec![], Arc::new(host));
@@ -289,35 +285,35 @@ async fn takes_the_port_once_freed(blocker: std::net::TcpListener) {
     a_day_passes().await;
     assert_eq!(binds.load(Ordering::SeqCst), 1);
     drop(blocker);
-    eventually("the listener took the freed address", || answers(port)).await;
+    eventually("the listener took the freed address", || answers(at)).await;
     assert_eq!(binds.load(Ordering::SeqCst), 2);
 }
 
 #[test_id(taz5vj8)]
 #[tokio::test]
 async fn a_program_takes_no_address_until_it_is_told_to_listen_and_a_probe_is_only_refused() {
-    let port = free_port();
+    let at = testkit::own_loopback();
     let (mut scheduler, _) = serving(move || Round {
-        config: Ok(Some(config(port))),
+        config: Ok(Some(config_at(at))),
         delivery: None,
     });
     let why = scheduler.ask("release.verify.probe", "").await.unwrap_err();
     assert!(why.contains("publishes no fact"), "{why}");
-    assert!(!held(port));
+    assert!(!held(at));
     let said = scheduler.ask(LISTEN, "").await.unwrap();
-    assert!(said.contains(&format!("127.0.0.1:{port}")), "{said}");
-    assert!(held(port));
+    assert!(said.contains(&at.to_string()), "{said}");
+    assert!(held(at));
 }
 
 #[test_id(tp8gj00)]
 #[tokio::test]
 async fn an_unconfigured_program_is_dormant_and_listens_once_a_config_is_written_with_no_reload() {
-    let port = free_port();
+    let at = testkit::own_loopback();
     let dir = testkit::TempDir::new("submission-config");
     let written = dir.path().join("settings");
     let file = written.clone();
     let (reads, read) = counted(
-        port,
+        at,
         fixture("test-cert.pem"),
         fixture("test-key.pem"),
         move || file.exists(),
@@ -325,67 +321,66 @@ async fn an_unconfigured_program_is_dormant_and_listens_once_a_config_is_written
     let (mut scheduler, _program) = served(read, vec![written.clone()], Arc::new(Kernel));
     let said = scheduler.ask(LISTEN, "").await.unwrap();
     assert!(said.contains("dormant"), "{said}");
-    assert!(!held(port));
+    assert!(!held(at));
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     std::fs::write(&written, "").unwrap();
-    eventually("the listener took the address", || answers(port)).await;
+    eventually("the listener took the address", || answers(at)).await;
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 }
 
 /// A program dormant because `key` is not a file, with the certificate in place.
-async fn dormant_for_want_of(key: &Path, port: u16) -> (Scheduler, Program, Arc<AtomicUsize>) {
-    let (reads, read) = counted(port, fixture("test-cert.pem"), key.into(), || true);
+async fn dormant_for_want_of(key: &Path, at: SocketAddr) -> (Scheduler, Program, Arc<AtomicUsize>) {
+    let (reads, read) = counted(at, fixture("test-cert.pem"), key.into(), || true);
     let (mut scheduler, program) = served(read, vec![], Arc::new(Kernel));
     let said = scheduler.ask(LISTEN, "").await.unwrap();
     assert!(said.contains("certificate or key is not a file"), "{said}");
-    assert!(!held(port));
+    assert!(!held(at));
     (scheduler, program, reads)
 }
 
 #[test_id(tpm3lmn)]
 #[tokio::test]
 async fn a_program_dormant_for_want_of_its_key_listens_once_the_key_is_written() {
-    let port = free_port();
+    let at = testkit::own_loopback();
     let dir = testkit::TempDir::new("submission-key");
     let key = dir.path().join("key.pem");
-    let (_scheduler, _program, reads) = dormant_for_want_of(&key, port).await;
+    let (_scheduler, _program, reads) = dormant_for_want_of(&key, at).await;
     std::fs::write(&key, std::fs::read(fixture("test-key.pem")).unwrap()).unwrap();
-    eventually("the listener took the address", || answers(port)).await;
+    eventually("the listener took the address", || answers(at)).await;
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 }
 
 #[test_id(tf2k82j)]
 #[tokio::test]
 async fn a_key_in_a_directory_that_did_not_exist_is_seen_when_it_arrives() {
-    let port = free_port();
+    let at = testkit::own_loopback();
     let dir = testkit::TempDir::new("submission-tls");
     let key = dir.path().join("tls/live/key.pem");
-    let (_scheduler, _program, _) = dormant_for_want_of(&key, port).await;
+    let (_scheduler, _program, _) = dormant_for_want_of(&key, at).await;
     std::fs::create_dir_all(key.parent().unwrap()).unwrap();
     std::fs::write(&key, "key").unwrap();
-    eventually("the listener took the address", || answers(port)).await;
+    eventually("the listener took the address", || answers(at)).await;
 }
 
 #[test_id(tg8sgbt)]
 #[tokio::test]
 async fn a_key_that_is_a_link_is_seen_when_what_it_points_at_is_written() {
-    let port = free_port();
+    let at = testkit::own_loopback();
     let dir = testkit::TempDir::new("submission-link");
     std::fs::create_dir(dir.path().join("archive")).unwrap();
     let key = dir.path().join("key.pem");
     std::os::unix::fs::symlink("archive/key1.pem", &key).unwrap();
-    let (_scheduler, _program, _) = dormant_for_want_of(&key, port).await;
+    let (_scheduler, _program, _) = dormant_for_want_of(&key, at).await;
     std::fs::write(dir.path().join("archive/key1.pem"), "key").unwrap();
-    eventually("the listener took the address", || answers(port)).await;
+    eventually("the listener took the address", || answers(at)).await;
 }
 
 #[test_id(tnwkuem)]
 #[tokio::test]
 async fn a_dormant_program_given_no_write_reads_its_config_no_second_time() {
-    let port = free_port();
+    let at = testkit::own_loopback();
     let dir = testkit::TempDir::new("submission-quiet");
-    let (_scheduler, _program, reads) =
-        dormant_for_want_of(&dir.path().join("key.pem"), port).await;
+    let (_scheduler, _program, reads) = dormant_for_want_of(&dir.path().join("key.pem"), at).await;
     a_day_passes().await;
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
@@ -393,10 +388,11 @@ async fn a_dormant_program_given_no_write_reads_its_config_no_second_time() {
 #[test_id(t4lzf0i)]
 #[tokio::test]
 async fn a_bind_that_fails_is_answered_with_its_error_and_tried_again_until_the_address_is_free() {
-    let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = blocker.local_addr().unwrap().port();
+    let at = testkit::own_loopback();
+    let blocker = std::net::TcpListener::bind(at).unwrap();
+    let port = at.port();
     let (mut scheduler, _) = serving(move || Round {
-        config: Ok(Some(config(port))),
+        config: Ok(Some(config_at(at))),
         delivery: None,
     });
     let why = scheduler.ask(LISTEN, "").await.unwrap_err();
@@ -405,16 +401,14 @@ async fn a_bind_that_fails_is_answered_with_its_error_and_tried_again_until_the_
         "{why}"
     );
     drop(blocker);
-    eventually("the listener took the freed address", || {
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
-    })
-    .await;
+    eventually("the listener took the freed address", || answers(at)).await;
 }
 
 #[test_id(to3l8dn)]
 #[tokio::test]
 async fn a_held_port_is_bound_again_when_its_holder_is_destroyed_and_not_before() {
-    takes_the_port_once_freed(std::net::TcpListener::bind("127.0.0.1:0").unwrap()).await;
+    let at = testkit::own_loopback();
+    takes_the_port_once_freed(at, std::net::TcpListener::bind(at).unwrap()).await;
 }
 
 #[test_id(totf1kn)]
@@ -424,18 +418,21 @@ async fn a_held_port_is_bound_again_when_its_holder_is_destroyed_and_not_before(
 )]
 #[tokio::test]
 async fn an_ipv4_port_held_by_a_dual_stack_listener_is_bound_again_when_that_is_destroyed() {
-    takes_the_port_once_freed(std::net::TcpListener::bind("[::]:0").unwrap()).await;
+    let blocker = std::net::TcpListener::bind("[::]:0").unwrap();
+    let at = SocketAddr::from(([127, 0, 0, 1], blocker.local_addr().unwrap().port()));
+    takes_the_port_once_freed(at, blocker).await;
 }
 
 #[test_id(tzf2pdu)]
 #[tokio::test]
 async fn a_socket_destroyed_on_another_port_leaves_the_program_waiting() {
-    let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = blocker.local_addr().unwrap().port();
+    let at = testkit::own_loopback();
+    let _blocker = std::net::TcpListener::bind(at).unwrap();
+    let _port = at.port();
     let (host, mut heard) = Watched::new();
     let binds = host.binds.clone();
     let read = move || Round {
-        config: Ok(Some(config(port))),
+        config: Ok(Some(config_at(at))),
         delivery: None,
     };
     let (mut scheduler, _program) = served(read, vec![], Arc::new(host));
@@ -479,34 +476,39 @@ async fn an_absent_address_is_bound_again_when_that_address_is_added_and_for_no_
         .await
         .expect("the listener took the added address");
     assert_eq!(at.ip(), config(0).addr);
-    assert!(answers(at.port()));
+    assert!(answers(at));
     assert_eq!(binds.load(Ordering::SeqCst), 2);
 }
 
 /// A program told to listen on a port that is taken, its sockets listed as `held`.
 async fn deaf_to_a_port_listed_as(
     held: &[Held],
-) -> (Scheduler, Program, Arc<AtomicUsize>, Arc<AtomicBool>, u16) {
-    let port = free_port();
+) -> (
+    Scheduler,
+    Program,
+    Arc<AtomicUsize>,
+    Arc<AtomicBool>,
+    SocketAddr,
+) {
+    let at = testkit::own_loopback();
     let (mut host, _heard) = Watched::new();
-    let at = SocketAddr::new(config(port).addr, port);
     host.listed = Some(held.iter().map(|&held| Holder { at, held }).collect());
     let (binds, taken) = (host.binds.clone(), host.taken.clone());
     taken.store(true, Ordering::SeqCst);
     let read = move || Round {
-        config: Ok(Some(config(port))),
+        config: Ok(Some(config_at(at))),
         delivery: None,
     };
     let (mut scheduler, program) = served(read, vec![], Arc::new(host));
     scheduler.ask(LISTEN, "").await.unwrap_err();
-    (scheduler, program, binds, taken, port)
+    (scheduler, program, binds, taken, at)
 }
 
 #[test_id(t1tm4cl)]
 #[tokio::test]
 async fn a_port_held_only_by_expiring_sockets_is_bound_when_they_expire_and_not_before() {
     let left = Duration::from_secs(30);
-    let (_scheduler, _program, binds, taken, port) =
+    let (_scheduler, _program, binds, taken, at) =
         deaf_to_a_port_listed_as(&[Held::Expiring(left)]).await;
     tokio::time::pause();
     tokio::time::sleep(left).await; // clock-safe: virtual, the runtime is paused
@@ -514,7 +516,7 @@ async fn a_port_held_only_by_expiring_sockets_is_bound_when_they_expire_and_not_
     taken.store(false, Ordering::SeqCst);
     tokio::time::sleep(LAPSE_SLACK + Duration::from_secs(1)).await; // clock-safe: virtual, the runtime is paused
     tokio::time::resume();
-    eventually("the listener took the expired address", || answers(port)).await;
+    eventually("the listener took the expired address", || answers(at)).await;
     assert_eq!(binds.load(Ordering::SeqCst), 2);
 }
 
@@ -575,7 +577,7 @@ async fn the_kernel_lists_the_expiring_socket_that_still_holds_a_port() {
     assert!(matches!(waiting[..], [Held::Expiring(_)]), "{waiting:?}");
     drop(client);
     drop(listener);
-    assert!(held(at.port()), "the closed connection holds the port");
+    assert!(held(at), "the closed connection holds the port");
     let ours = expiring();
     assert!(
         matches!(ours[..], [Held::Expiring(left)]
@@ -618,13 +620,14 @@ async fn the_kernel_says_which_listeners_leave_ipv4_alone() {
 #[test_id(t7da303)]
 #[tokio::test]
 async fn a_deaf_program_listens_when_a_write_moves_it_off_the_held_port() {
-    let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let (taken, free) = (blocker.local_addr().unwrap().port(), free_port());
+    let taken = testkit::own_loopback();
+    let _blocker = std::net::TcpListener::bind(taken).unwrap();
+    let free = testkit::own_loopback();
     let dir = testkit::TempDir::new("submission-moved");
     let written = dir.path().join("settings");
     let file = written.clone();
     let read = move || Round {
-        config: Ok(Some(config(if file.exists() { free } else { taken }))),
+        config: Ok(Some(config_at(if file.exists() { free } else { taken }))),
         delivery: None,
     };
     let (mut scheduler, _program) = served(read, vec![written.clone()], Arc::new(Kernel));
@@ -636,12 +639,13 @@ async fn a_deaf_program_listens_when_a_write_moves_it_off_the_held_port() {
 #[test_id(t5ua4fw)]
 #[tokio::test]
 async fn a_kernel_report_that_cannot_be_subscribed_to_is_named_in_the_answer() {
-    let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = blocker.local_addr().unwrap().port();
+    let at = testkit::own_loopback();
+    let _blocker = std::net::TcpListener::bind(at).unwrap();
+    let _port = at.port();
     let (mut host, _heard) = Watched::new();
     host.refuses_sockets = true;
     let read = move || Round {
-        config: Ok(Some(config(port))),
+        config: Ok(Some(config_at(at))),
         delivery: None,
     };
     let (mut scheduler, _program) = served(read, vec![], Arc::new(host));

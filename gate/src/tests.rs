@@ -12052,11 +12052,7 @@ fn an_empty_otlp_endpoint_sends_nothing_and_leaves_the_verdict_and_meter_as_they
 #[test_id(tkb5ea2)]
 #[test]
 fn a_collector_that_is_down_leaves_the_verdict_a_pass_and_says_what_was_lost() {
-    let down = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let down = "127.0.0.1:0".to_string();
     let f = tested_fake(&down);
     assert_eq!(f.run(), PASS);
     assert!(
