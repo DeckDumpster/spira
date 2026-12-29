@@ -256,7 +256,8 @@ pub fn run(w: &dyn World) -> i32 {
         });
     }
 
-    let funnel = check_funnel(w);
+    let mut funnel = check_listener(w);
+    funnel.extend(check_funnel(w));
     if !funnel.is_empty() {
         sections.push(Section {
             title: "forge webhook",
@@ -1673,6 +1674,21 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
 fn tailscale_on(w: &dyn World) -> Result<bool, Line> {
     spira_config::funnel::tailscale_on(&w.env("SPIRA_TAILSCALE").unwrap_or_default())
         .map_err(|e| fail(e, "Set it: spira-config set spira.tailscale true|false"))
+}
+
+/// A listener dormant although GitHub deliveries are expected.
+pub fn check_listener(w: &dyn World) -> Vec<Line> {
+    let dormancy = w
+        .github_registered()
+        .and_then(|registered| spira_config::funnel::dormancy(&|k| w.setting(k), registered));
+    match dormancy {
+        Ok(None) => Vec::new(),
+        Ok(Some(line)) => vec![fail(line, "Set what is named; doctor only detects it")],
+        Err(e) => vec![warn(
+            format!("whether the forge.changed listener is dormant could not be told: {e}"),
+            "Check: spira-config check",
+        )],
+    }
 }
 
 /// Whether Tailscale Funnel maps `/github` to the `forge.changed` listener. Silent while the listener is not configured.

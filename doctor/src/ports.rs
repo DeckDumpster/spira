@@ -197,6 +197,10 @@ pub trait World {
     /// `spira-submission status` (key=value lines); `None` when the binary is absent or failed.
     fn submission_status(&self) -> Option<String>;
 
+    /// `name` as the config resolves it.
+    fn setting(&self, name: &str) -> Result<String, String>;
+    /// Whether a registered repository's checkout is on GitHub.
+    fn github_registered(&self) -> Result<bool, String>;
     /// `tailscale status --json` and `tailscale serve status --json`; `None` when `tailscale` is absent or failed.
     fn funnel_documents(&self) -> Option<(String, String)>;
 

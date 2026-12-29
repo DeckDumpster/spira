@@ -1346,5 +1346,20 @@ pub fn root_in_map(repo_map: &Path, repo: &str) -> Result<String, String> {
         .ok_or_else(|| format!("repo map has no checkout for {repo}"))
 }
 
+/// The GitHub `owner/name`, lowercased, of each registered repository with a checkout, to its registered name.
+pub fn forge_slugs(registry: &Registry) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    for name in registry.all() {
+        let slug = registry
+            .root(&name)
+            .filter(|root| Path::new(root).join(".git").exists())
+            .and_then(|root| crate::git_refs::forge_slug_of_checkout(Path::new(&root)));
+        if let Some(slug) = slug {
+            names.entry(slug.to_ascii_lowercase()).or_insert(name);
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests;

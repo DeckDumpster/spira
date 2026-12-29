@@ -20,6 +20,7 @@ fn state(forwarding: bool, why: &str) -> Event {
             forwarding,
             unknown: false,
             why: why.into(),
+            dormant: String::new(),
         })
         .unwrap(),
     }
@@ -165,6 +166,7 @@ fn could_not_tell() -> Event {
             forwarding: false,
             unknown: true,
             why: "not read".into(),
+            dormant: String::new(),
         })
         .unwrap(),
     }

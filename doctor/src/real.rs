@@ -856,6 +856,16 @@ impl World for Real {
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
+    fn setting(&self, name: &str) -> Result<String, String> {
+        spira_config::process::cfg(name)
+    }
+
+    fn github_registered(&self) -> Result<bool, String> {
+        use spira_config::repos;
+        let registry = repos::Registry::from_env_checkout(std::env::vars().collect(), &self.home);
+        Ok(!repos::forge_slugs(&registry).is_empty())
+    }
+
     fn funnel_documents(&self) -> Option<(String, String)> {
         let bin = self.which("tailscale")?;
         let read = |args: &[&str]| {

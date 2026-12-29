@@ -1,6 +1,6 @@
 //! What `forge-hook` decides: from each `funnel.state` it hears, whether the condition that Funnel
-//! is not forwarding is held, and whether Funnel has just returned, which is told to the listener's
-//! catch-up source once for each return.
+//! is not forwarding is held, whether the one that the listener is dormant is held, and whether Funnel
+//! has just returned, which is told to the listener's catch-up source once for each return.
 
 use conditions::{resend, Change, Standing, Watching};
 use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values, PUBLISH};
@@ -15,6 +15,7 @@ pub const FUNNEL_STATE: &str = "funnel.state";
 pub const FUNNEL_STREAM: &str = "funnel.state";
 pub const FUNNEL_RETURNED: &str = "forge-hook.funnel-returned";
 pub const SUBJECT: &str = "funnel";
+pub const LISTENER: &str = "listener";
 
 const RETURNED_DEADLINE_MS: u64 = 10_000;
 const PUBLISH_DEADLINE_MS: u64 = 10_000;
@@ -26,6 +27,8 @@ pub struct FunnelState {
     /// Nothing was observed: the read did not finish. Leaves the judgement as it was.
     pub unknown: bool,
     pub why: String,
+    #[serde(default)]
+    pub dormant: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,11 +71,21 @@ impl Decide {
     fn heard(&self, input: &Input<'_, Carry, ()>, state: &FunnelState) -> Decision<Carry> {
         let carry = input.carried;
         let mut next = carry.clone();
-        next.forwarding = Some(state.forwarding);
-        let held: Option<Standing> = (!state.forwarding)
-            .then(|| next.watch.kept(SUBJECT, SUBJECT, || line(&state.why)));
-        let change = next.watch.pass(NAME, held.into_iter().collect(), input.now_ms);
-        let returned = state.forwarding && carry.forwarding == Some(false);
+        let funnel: Option<Standing> = if state.unknown {
+            carry.watch.find(SUBJECT, SUBJECT).cloned()
+        } else {
+            next.forwarding = Some(state.forwarding);
+            (!state.forwarding)
+                .then(|| carry.watch.kept(SUBJECT, SUBJECT, || line(&state.why)))
+        };
+        let listener = (!state.dormant.is_empty()).then(|| Standing {
+            id: LISTENER.into(),
+            subject: LISTENER.into(),
+            line: format!("FORGE: {}", state.dormant),
+        });
+        let held = funnel.into_iter().chain(listener).collect();
+        let change = next.watch.pass(NAME, held, input.now_ms);
+        let returned = !state.unknown && state.forwarding && carry.forwarding == Some(false);
         if returned {
             next.returns += 1;
         }
@@ -123,7 +136,6 @@ impl Decider for Decide {
         match input.event {
             Event::Heard { tag, body } if tag == FUNNEL_STATE => {
                 match serde_json::from_str::<FunnelState>(body) {
-                    Ok(state) if state.unknown => self.unchanged(carry, vec![]),
                     Ok(state) => self.heard(input, &state),
                     Err(_) => self.unchanged(carry, vec![]),
                 }

@@ -328,6 +328,9 @@ pub struct FunnelState {
     pub unknown: bool,
     /// Why Funnel is not forwarding, or why it could not be told; empty while it is.
     pub why: String,
+    /// Why the listener is dormant although deliveries are expected (`spira_config::funnel::dormancy`); empty otherwise.
+    #[serde(default)]
+    pub dormant: String,
 }
 
 impl FunnelState {
@@ -336,6 +339,7 @@ impl FunnelState {
             forwarding: false,
             unknown: true,
             why: why.into(),
+            dormant: String::new(),
         }
     }
 
