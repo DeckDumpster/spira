@@ -1698,7 +1698,8 @@ fn a_red_being_repaired_and_the_certify_leg_after_it_are_not_a_stall() {
     use MendingState::{Mending, Waiting as Unpicked};
     // The red is at 10_000; the mender picks it up, commits, and its mend is taken at 10_575;
     // the certify leg of the next pass starts at 10_581.
-    let looks: [(u64, Vec<MendingRow>, Option<(&str, &str)>); 6] = [
+    type Look = (u64, Vec<MendingRow>, Option<(&'static str, &'static str)>);
+    let looks: [Look; 6] = [
         (10_000, vec![mending(Unpicked, 0, 1)], None),
         (10_060, vec![mending(Mending, 10_353, 2)], None),
         (10_180, vec![mending(Mending, 10_700, 3)], None),

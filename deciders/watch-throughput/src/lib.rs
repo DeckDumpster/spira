@@ -526,10 +526,10 @@ fn follow_rounds(next: &mut Carry, carry: &Carry, snap: &Snapshot, now: u64) {
     for r in &snap.rounds {
         let was = carry.rounds.get(&r.batch);
         let mut steps = was.map(|s| s.steps.clone()).unwrap_or_default();
-        let new_step = r
-            .steps
-            .iter()
-            .fold(false, |new, s| steps.insert(s.clone()) || new);
+        let mut new_step = false;
+        for s in &r.steps {
+            new_step |= steps.insert(s.clone());
+        }
         // A repair that ended before its deadline is progress; one that ran out is not.
         let repaired = r.mending_until.is_none()
             && was.is_some_and(|s| s.mending_until.is_some_and(|d| now < d));
