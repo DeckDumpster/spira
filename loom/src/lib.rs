@@ -1881,21 +1881,21 @@ mod route_tests {
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             for path in [
                 "/",
-                "/waiting",
-                "/dwarves",
-                "/goodput",
-                "/rounds",
-                "/rounds/b1",
-                "/rounds/nope",
-                "/rounds/alpha/b1",
-                "/rounds/alpha/nope",
-                "/rounds/spira/nope",
-                "/rounds/spira/no%20id",
-                "/stuck",
-                "/units",
-                "/factory",
-                "/beads/sp-a",
-                "/beads/no%20id",
+                "/waiting",              // not a path: route URL
+                "/dwarves",              // not a path: route URL
+                "/goodput",              // not a path: route URL
+                "/rounds",               // not a path: route URL
+                "/rounds/b1",            // not a path: route URL
+                "/rounds/nope",          // not a path: route URL
+                "/rounds/alpha/b1",      // not a path: route URL
+                "/rounds/alpha/nope",    // not a path: route URL
+                "/rounds/spira/nope",    // not a path: route URL
+                "/rounds/spira/no%20id", // not a path: route URL
+                "/stuck",                // not a path: route URL
+                "/units",                // not a path: route URL
+                "/factory",              // not a path: route URL
+                "/beads/sp-a",           // not a path: route URL
+                "/beads/no%20id",        // not a path: route URL
             ] {
                 let page = get_page(addr, path).await;
                 let tabs = page
