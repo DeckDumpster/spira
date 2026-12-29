@@ -831,6 +831,9 @@ pub fn check_root_closed(w: &dyn World) -> Vec<Line> {
 
 const DOLT_EVENTS_MAX: usize = 100;
 
+/// For a tool `flake.nix` supplies: any other install shadows the pinned copy.
+const FROM_SPIRA_ENV: &str = "spira-env carries it: re-run install.";
+
 pub fn check_dolt_telemetry(w: &dyn World) -> Vec<Line> {
     let mut out = Vec::new();
     if w.env("SPIRA_DOLT_DATA").filter(|v| !v.is_empty()).is_none() {
@@ -869,7 +872,9 @@ fn unreadable_metrics_flag(program: &str, cause: &Unread, stderr: &str) -> Line 
         ),
         Unread::NotFound => (
             format!("{program}: program not found"),
-            "Fix: install dolt on PATH, or point SPIRA_DOLT_BIN at it.".to_string(),
+            format!(
+                "{FROM_SPIRA_ENV} If SPIRA_DOLT_BIN names the dolt, correct that setting instead."
+            ),
         ),
         Unread::NotExecutable => (
             format!("{program}: not executable"),
@@ -909,7 +914,7 @@ pub fn check_duckdb(w: &dyn World) -> Vec<Line> {
     } else {
         vec![fail(
             "duckdb is not on PATH",
-            "tsd-query.sh refuses every query until this is installed. spira-env carries it: re-run install.",
+            format!("tsd-query.sh refuses every query until this is installed. {FROM_SPIRA_ENV}"),
         )]
     }
 }
@@ -996,15 +1001,8 @@ pub fn check_host_cargo_config(w: &dyn World) -> Vec<Line> {
 
 // ============================================================================ compilation cache
 
-/// sp-xjnzl: `sccache` present is not the same question as `sccache` built
-/// with the backend the host and every round-vm now share — a binary installed with
-/// `cargo install sccache --locked` alone (no `--features webdav`) runs and passes every
-/// ordinary cache check, and silently never speaks WebDAV. The install command that is
-/// actually correct, pinned once here rather than re-derived: `cargo install sccache
-/// --locked --no-default-features --features webdav`.
-const SCCACHE_INSTALL: &str =
-    "cargo install sccache --locked --no-default-features --features webdav";
-
+/// Presence is not enough: an `sccache` built without the webdav backend passes every ordinary
+/// cache check and silently never speaks WebDAV.
 pub fn check_sccache(w: &dyn World) -> Vec<Line> {
     // Same gate as check_operator_channel: a fixture container (SPIRA_OPERATED=0) is
     // deliberately without sccache, so absence there is a WARN, not a FAIL. A real,
@@ -1020,7 +1018,7 @@ pub fn check_sccache(w: &dyn World) -> Vec<Line> {
     let Some(bin) = w.which("sccache") else {
         return vec![make(
             "sccache is not on PATH".into(),
-            format!("every build refuses rather than compile every dependency cold (sp-z61hj). Install: {SCCACHE_INSTALL}"),
+            format!("every build refuses rather than compile every dependency cold (sp-z61hj). {FROM_SPIRA_ENV}"),
         )];
     };
     let Some(help) = w.sccache_help() else {
@@ -1044,7 +1042,7 @@ pub fn check_sccache(w: &dyn World) -> Vec<Line> {
             format!(
                 "round-vm's shared cache (sccache-dav, sp-xjnzl) and this box's own builds both need it. \
                  `sccache --help`'s \"Enabled features\" block said so, not just sccache's presence on PATH. \
-                 Reinstall: {SCCACHE_INSTALL}"
+                 {FROM_SPIRA_ENV}"
             ),
         )]
     }
@@ -1810,7 +1808,7 @@ pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
         }
         None => out.push(make(
             "inotifywait is not on PATH — no mail reaches you until a session starts".into(),
-            "Install: apt install inotify-tools".into(),
+            FROM_SPIRA_ENV.into(),
         )),
     }
 

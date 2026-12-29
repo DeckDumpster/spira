@@ -113,7 +113,7 @@ begins with `/` is that directory, `/tmp` for one; an undeclared directory of th
 |---|---|---|
 | gate compile check | For each registered repository whose landing ref holds a `Cargo.toml`: the resolved gate definition. A check policy, a testenv gate and forge CI are taken as they are. | Any other gate is reported unless it contains `build-fence.sh`; so is a definition that does not resolve, or no landing ref. `FAIL` for the home repository (`SPIRA_HOME_REPO`), `warn` for any other, whose missing checkout is also a `warn`: a product repository never fails the report. |
 | time series query layer | `SPIRA_DUCKDB_BIN` (default `duckdb`) on `PATH`. | `FAIL duckdb is not on PATH`. |
-| compilation cache | `sccache` on `PATH`; the `WebDAV:` line of its `--help` output. | `FAIL` when absent, silent, or built without the backend, with the reinstall command; `warn` on a fixture. |
+| compilation cache | `sccache` on `PATH`; the `WebDAV:` line of its `--help` output. | `FAIL` when absent, silent, or built without the backend, with the advice to re-run install; `warn` on a fixture. |
 | compilation cache backend | Only when `SPIRA_SCCACHE_DAV_ADDR` is set: the `Cache location` line of `sccache --show-stats`. | `FAIL` unless it names `webdav`: `systemctl --user restart spira-sccache-server`; `warn` on a fixture. |
 | host cargo config | `config.toml` and `config` under the cargo home and under each ancestor `.cargo` of `<run>/worktree`. | `warn <file> sets <keys>` for keys the harness states on every cargo call: delete them. |
 | dwarf build directories | The configured build bases. | `FAIL SPIRA_DWARF_BUILD_BASE is not set`; `warn` for a base on a memory filesystem. |
@@ -130,7 +130,7 @@ begins with `/` is that directory, `/tmp` for one; an undeclared directory of th
 | systemd units: start path | The `ExecStart` path of every installed unit, skipping transient and `spira-dwarf-*` units. | `FAIL` when a path is outside `SPIRA_RELEASES`: the unit runs unreleased code. |
 | systemd units: mail server | When a `dovecot.service` exists: its ordering drop-in file. | `warn`: `sudo spira-install --system-user`. |
 | the cockpit | The scheduler's last firing of the cockpit writer task, against `SPIRA_SNAP_STALE_S` (default 60 seconds). | `FAIL cockpit snapshot stale` when older or unknown; `warn` when the broker holds no snapshot on `cockpit/snapshot` or cannot be read. |
-| operator channel | `inotifywait`. | `FAIL` per missing program with an install hint; `warn` on a fixture. Notes when `SPIRA_MAIL_MUTE` is on. |
+| operator channel | `inotifywait`. | `FAIL` per missing program with the advice to re-run install; `warn` on a fixture. Notes when `SPIRA_MAIL_MUTE` is on. |
 | file watches | `/proc/sys/fs/inotify/max_user_instances`, and the inotify instances this user's processes hold. Linux only. | `warn` when fewer are left than a test run needs (88), with the command that raises the limit; `warn` when the limit cannot be read. Never `FAIL`. |
 | concierge: singleton | Processes holding the operator session's name outside the managed session. | `FAIL a second concierge is live`, with the process ids. `warn` when the session script is not found. |
 | concierge: channel admitted | The agent client's managed settings file. | `FAIL ... does not admit the spira-sub channel`, with how to admit it; `warn` during install or with no `claude` on `PATH`. |
