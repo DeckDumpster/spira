@@ -1,8 +1,9 @@
 //! The full output of the steps that judged a bead, kept where its builder can read it after
 //! the bead is sent back. One entry is a directory of files under `<run>/sendback-logs`; its id
-//! is `<actor>-<epoch>-<n>`. Every write removes the entries older than the retention, so the
-//! store bounds itself.
+//! is `<actor>-<epoch>-<n>`. Every write removes the entries older than the retention that no
+//! open item names, so the store bounds itself.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,13 +28,47 @@ fn epoch_of(id: &str) -> Option<i64> {
     at.parse().ok()
 }
 
-/// Writes `files` as a new entry and returns its id; entries older than `keep_days` go.
+/// The entry ids that open items name. `lc` runs `spira-lc <args>` and answers its stdout.
+pub fn held_by_open_items(
+    lc: &dyn Fn(&[String]) -> Result<String, String>,
+) -> Result<HashSet<String>, String> {
+    let rows = |args: &[&str]| -> Result<Vec<serde_json::Value>, String> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        serde_json::from_str(lc(&args)?.trim()).map_err(|e| format!("spira-lc {args:?}: {e}"))
+    };
+    let text = |r: &serde_json::Value, k: &str| {
+        r.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("spira-lc row has no {k}"))
+    };
+    let open = rows(&["list", "--live", "--bare"])?
+        .iter()
+        .map(|r| text(r, "bead_id"))
+        .collect::<Result<HashSet<_>, _>>()?;
+    let mut held = HashSet::new();
+    for r in rows(&[
+        "fact",
+        "list",
+        "--kinds",
+        crate::fact_kind::SEND_BACK_LOGS.as_str(),
+    ])? {
+        if open.contains(&text(&r, "issue_id")?) {
+            held.insert(text(&r, "new_value")?);
+        }
+    }
+    Ok(held)
+}
+
+/// Writes `files` as a new entry and returns its id. Entries older than `keep_days` go, but not
+/// one in `held`, which is asked only when some entry is that old.
 pub fn keep(
     run: &Path,
     actor: &str,
     files: &[(String, Vec<u8>)],
     keep_days: u32,
     now: i64,
+    held: &dyn Fn() -> Result<HashSet<String>, String>,
 ) -> Result<String, String> {
     plain_name(actor)?;
     for (name, _) in files {
@@ -41,7 +76,7 @@ pub fn keep(
     }
     let dir = root(run);
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    prune(&dir, keep_days, now);
+    prune(&dir, keep_days, now, held);
     for n in 0.. {
         let id = format!("{actor}-{now}-{n}");
         let entry = dir.join(&id);
@@ -80,19 +115,35 @@ pub fn keep_text(
         &[(name.to_string(), text.as_bytes().to_vec())],
         days,
         now,
+        &|| held_by_open_items(&crate::ejection::cli),
     )?;
     Ok(root(run).join(id).join(name))
 }
 
-fn prune(dir: &Path, keep_days: u32, now: i64) {
+fn prune(dir: &Path, keep_days: u32, now: i64, held: &dyn Fn() -> Result<HashSet<String>, String>) {
     let cutoff = now - i64::from(keep_days) * DAY_SECS;
     let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        if e.file_name()
-            .to_str()
-            .and_then(epoch_of)
-            .is_some_and(|at| at < cutoff)
-        {
+    let old: Vec<_> = rd
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(epoch_of)
+                .is_some_and(|at| at < cutoff)
+        })
+        .collect();
+    if old.is_empty() {
+        return;
+    }
+    let held = match held() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("send-back logs not pruned, cannot tell which open items name them: {e}");
+            return;
+        }
+    };
+    for e in old {
+        if !e.file_name().to_str().is_some_and(|n| held.contains(n)) {
             let _ = fs::remove_dir_all(e.path());
         }
     }
@@ -256,6 +307,10 @@ mod tests {
         testkit::TempDir::new(tag)
     }
 
+    fn none() -> Result<HashSet<String>, String> {
+        Ok(HashSet::new())
+    }
+
     fn files() -> Vec<(String, Vec<u8>)> {
         vec![
             ("trial.out".into(), b"red \xff\n".to_vec()),
@@ -294,7 +349,7 @@ mod tests {
     #[test]
     fn keep_writes_files_that_list_and_read_return_byte_for_byte() {
         let run = tmp("rt");
-        let id = keep(run.path(), "gate", &files(), 7, 1000).unwrap();
+        let id = keep(run.path(), "gate", &files(), 7, 1000, &none).unwrap();
         assert_eq!(id, "gate-1000-0");
         assert_eq!(
             list(run.path(), &id).unwrap(),
@@ -302,7 +357,7 @@ mod tests {
         );
         assert_eq!(read(run.path(), &id, "trial.out").unwrap(), b"red \xff\n");
         assert_eq!(
-            keep(run.path(), "gate", &files(), 7, 1000).unwrap(),
+            keep(run.path(), "gate", &files(), 7, 1000, &none).unwrap(),
             "gate-1000-1"
         );
     }
@@ -312,20 +367,66 @@ mod tests {
     fn an_entry_past_the_retention_is_removed_on_the_next_write_and_a_younger_one_kept() {
         let run = tmp("prune");
         let now = 100 * DAY_SECS;
-        let old = keep(run.path(), "round", &files(), 7, now - 8 * DAY_SECS).unwrap();
-        let young = keep(run.path(), "batch-cut", &files(), 7, now - 6 * DAY_SECS).unwrap();
-        keep(run.path(), "gate", &files(), 7, now).unwrap();
+        let old = keep(run.path(), "round", &files(), 7, now - 8 * DAY_SECS, &none).unwrap();
+        let young = keep(
+            run.path(),
+            "batch-cut",
+            &files(),
+            7,
+            now - 6 * DAY_SECS,
+            &none,
+        )
+        .unwrap();
+        keep(run.path(), "gate", &files(), 7, now, &none).unwrap();
         assert!(read(run.path(), &old, "sift.txt")
             .unwrap_err()
             .contains("pruned"));
         assert!(read(run.path(), &young, "sift.txt").is_ok());
     }
 
+    #[test_id(tqm4v7a)]
+    #[test]
+    fn an_old_entry_stays_while_any_item_naming_it_is_open_and_goes_once_all_are_closed() {
+        let run = tmp("held");
+        let now = 100 * DAY_SECS;
+        let id = keep(run.path(), "gate", &files(), 7, now - 8 * DAY_SECS, &none).unwrap();
+        let write = |open: &[&str]| {
+            let lc = |a: &[String]| -> Result<String, String> {
+                Ok(match a[0].as_str() {
+                    "list" => serde_json::json!(open
+                        .iter()
+                        .map(|b| serde_json::json!({ "bead_id": b }))
+                        .collect::<Vec<_>>())
+                    .to_string(),
+                    _ => serde_json::json!([
+                        { "issue_id": "sp-a", "new_value": id },
+                        { "issue_id": "sp-b", "new_value": id },
+                    ])
+                    .to_string(),
+                })
+            };
+            keep(run.path(), "gate", &files(), 7, now, &|| {
+                held_by_open_items(&lc)
+            })
+            .unwrap();
+        };
+        write(&["sp-a", "sp-b"]);
+        write(&["sp-b"]);
+        assert!(read(run.path(), &id, "sift.txt").is_ok());
+        keep(run.path(), "gate", &files(), 7, now, &|| {
+            Err("store down".into())
+        })
+        .unwrap();
+        assert!(read(run.path(), &id, "sift.txt").is_ok());
+        write(&["sp-other"]);
+        assert!(read(run.path(), &id, "sift.txt").is_err());
+    }
+
     #[test_id(ta4frk6)]
     #[test]
     fn read_refuses_an_id_or_file_that_climbs_out_of_the_store() {
         let run = tmp("esc");
-        let id = keep(run.path(), "gate", &files(), 7, 5).unwrap();
+        let id = keep(run.path(), "gate", &files(), 7, 5, &none).unwrap();
         assert!(read(run.path(), "../x", "trial.out").is_err());
         assert!(read(run.path(), &id, "../../etc").is_err());
         assert!(read(run.path(), &id, "a/b").is_err());

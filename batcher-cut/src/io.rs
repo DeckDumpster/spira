@@ -3386,7 +3386,9 @@ pub fn record_ejection(
         .map(|(suite, line)| format!("{suite}: {line}"))
         .collect();
     let lc = |args: &[String]| lcq(env, &args.iter().map(String::as_str).collect::<Vec<_>>());
-    if let Err(e) = spira_config::ejection::record(&lc, id, tip, files, &why, &steps, "batcher") {
+    if let Err(e) =
+        spira_config::ejection::record(&lc, id, tip, files, &why, &steps, "batcher", None)
+    {
         eprintln!("batcher: {id} failure not recorded on spira-lc: {e}");
     }
 }
@@ -3463,7 +3465,9 @@ pub fn reference_round_logs(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        spira_config::sendback::keep(&env.run, "round", &files, days, now)
+        spira_config::sendback::keep(&env.run, "round", &files, days, now, &|| {
+            spira_config::sendback::held_by_open_items(&lc)
+        })
     });
     if let Some(id) = id {
         if let Err(e) = spira_config::ejection::reference(&lc, &[bead], "round", &id) {

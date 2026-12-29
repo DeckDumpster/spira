@@ -1106,22 +1106,24 @@ impl World for Fake {
         files: &[String],
         output: &str,
         inherited: &[String],
+        full: Option<&str>,
     ) {
         let (why, steps) = spira_config::ejection::charged_steps(output, inherited);
         self.digests
             .borrow_mut()
             .push(spira_config::ejection::digest_steps(
-                tip, files, &why, &steps,
+                tip, files, &why, &steps, full,
             ));
         self.failures
             .borrow_mut()
             .push((bead.into(), tip.into(), files.to_vec(), output.into()));
     }
-    fn keep_logs(&self, beads: &[&str], files: &[(String, Vec<u8>)]) {
+    fn keep_logs(&self, beads: &[&str], files: &[(String, Vec<u8>)]) -> Option<String> {
         self.kept_logs.borrow_mut().push((
             beads.iter().map(|b| b.to_string()).collect(),
             files.to_vec(),
         ));
+        Some(format!("gate-1-{}", self.kept_logs.borrow().len() - 1))
     }
     fn lc_certify(
         &self,
@@ -3365,6 +3367,8 @@ fn a_red_and_a_passing_verdict_on_a_bead_tip_each_keep_one_send_back_entry_holdi
         assert!(text.contains("test-a.sh"), "{text}");
         if rc == 1 {
             assert_eq!(text, f.failures.borrow()[0].3, "the verdict's message");
+            let digest = f.digests.borrow()[0].clone();
+            assert!(digest.contains("work logs gate-1-0 trial.out"), "{digest}");
         }
     }
 }

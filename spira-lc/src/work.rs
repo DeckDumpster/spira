@@ -9012,6 +9012,7 @@ mod tests {
             &[("trial.out".to_string(), b"FAIL test-b".to_vec())],
             7,
             1000,
+            &|| Ok(Default::default()),
         )
         .unwrap();
         let rows = vec![
@@ -9046,6 +9047,7 @@ mod tests {
             &[("trial.out".to_string(), b"x".to_vec())],
             7,
             2000,
+            &|| Ok(Default::default()),
         )
         .unwrap();
         let (code, out) = logs_out(&rows, run.path(), &[other, s("trial.out")]);

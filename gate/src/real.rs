@@ -1229,6 +1229,7 @@ impl World for Real {
         files: &[String],
         output: &str,
         inherited: &[String],
+        full: Option<&str>,
     ) {
         let (why, steps) = spira_config::ejection::charged_steps(output, inherited);
         let _ = spira_config::ejection::record(
@@ -1239,9 +1240,10 @@ impl World for Real {
             &why,
             &steps,
             "gate",
+            full,
         );
     }
-    fn keep_logs(&self, beads: &[&str], files: &[(String, Vec<u8>)]) {
+    fn keep_logs(&self, beads: &[&str], files: &[(String, Vec<u8>)]) -> Option<String> {
         let kept = spira_config::process::cfg("SPIRA_RUN")
             .and_then(|run| {
                 spira_config::process::cfg_parse::<u32>("SPIRA_SENDBACK_KEEP_DAYS")
@@ -1257,9 +1259,8 @@ impl World for Real {
                     days,
                 )
             });
-        if let Err(e) = kept {
-            eprintln!("gate: send-back logs not kept: {e}");
-        }
+        kept.map_err(|e| eprintln!("gate: send-back logs not kept: {e}"))
+            .ok()
     }
 
     fn lc_prior_failures(&self, since: i64) -> Result<Vec<(String, String)>, String> {

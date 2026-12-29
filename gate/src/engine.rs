@@ -3527,9 +3527,9 @@ impl<'w, W: World> Trial<'w, W> {
                 NOVERDICT | BASEFAIL => ("infra", vd.reason.clone()),
                 _ => ("red", vd.reason.clone()),
             };
-            w.keep_logs(
+            let full = w.keep_logs(
                 &[self.s.bead.as_str()],
-                &[("trial.out".to_string(), vd.msg.clone().into_bytes())],
+                &[(ejection::TRIAL_OUT.to_string(), vd.msg.clone().into_bytes())],
             );
             if o == "red" {
                 w.lc_failure(
@@ -3538,6 +3538,7 @@ impl<'w, W: World> Trial<'w, W> {
                     &self.changed_paths(),
                     &vd.msg,
                     &vd.inherited,
+                    full.as_deref(),
                 );
             }
             let (step, message) = if o == "red" {
