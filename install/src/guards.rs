@@ -583,10 +583,9 @@ mod traverse_tests {
             Some(closed.path().to_path_buf())
         );
         let open = dir_with(0o755);
-        assert_eq!(
-            untraversable_ancestor(&open.path().join("bin/spira-lc"), None),
-            None
-        );
+        // What the scratch directory itself lies in may be closed.
+        let found = untraversable_ancestor(&open.path().join("bin/spira-lc"), None);
+        assert_eq!(found.filter(|p| p.starts_with(open.path())), None);
     }
 
     #[test_id(tbohv7b)]

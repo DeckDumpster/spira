@@ -128,6 +128,10 @@ const RESOLVED_KEYS: &[&str] = &[
     "SPIRA_CONTAINER_BACKEND",
     "SPIRA_DB",
     "SPIRA_DOLT_DATA",
+    "SPIRA_FORGE_HOOK_FUNNEL_PORT",
+    "SPIRA_FORGE_HOOK_PORT",
+    "SPIRA_HOME_REPO",
+    "SPIRA_IDENTITY_PROJECTS",
     "SPIRA_INSTANCE",
     "SPIRA_MAIL_MUTE",
     "SPIRA_METRICS_DATA",
@@ -136,9 +140,11 @@ const RESOLVED_KEYS: &[&str] = &[
     "SPIRA_RELEASES",
     "SPIRA_REPO_MAP",
     "SPIRA_ROUND_VM_MIRROR_PORT",
+    "SPIRA_ROUND_VM_STATE_DIR",
     "SPIRA_RUN",
     "SPIRA_SNAP_STALE_S",
     "SPIRA_TAILSCALE",
+    "SPIRA_WIKI",
 ];
 
 impl Real {
@@ -305,7 +311,7 @@ impl World for Real {
         }
     }
     fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
-        let out = std::process::Command::new("timeout")
+        let out = spira_config::bounded::timeout()
             .arg("5")
             .arg("git")
             .arg("-C")
@@ -323,11 +329,12 @@ impl World for Real {
         home: &Path,
         name: &str,
     ) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
-        let out = spira_config::bounded::bounded("gate")
+        let out = spira_config::bounded::bounded(spira_config::release_env::tool("gate")?)
             .arg("--home")
             .arg(home)
             .args(["--definition", "--json"])
             .arg(name)
+            .envs(self.child_env.iter().cloned())
             .stdin(Stdio::null())
             .output();
         match out {
@@ -355,7 +362,7 @@ impl World for Real {
         std::fs::read_to_string(p).ok()
     }
     fn bd_list(&self, timeout_secs: u64) -> Result<String, String> {
-        let out = Command::new("timeout")
+        let out = spira_config::bounded::timeout()
             .arg(timeout_secs.to_string())
             .arg(&self.lc)
             .args(["content", "list", "--limit", "1", "--json"])
@@ -702,11 +709,17 @@ impl World for Real {
         judge_placement(p, Path::new(system_paths::ROOT), &mounts)
     }
 
+    #[cfg(target_os = "linux")]
     fn mounted_disks(&self) -> Result<Vec<String>, String> {
         runtime::usage::mounted_disks(
             &Path::new(system_paths::PROC_SELF).join("mountinfo"),
             Path::new(system_paths::SYS),
         )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mounted_disks(&self) -> Result<Vec<String>, String> {
+        mounted_disks()
     }
 
     fn root_writers(&self) -> RootScan {
@@ -730,13 +743,14 @@ impl World for Real {
             .collect()
     }
 
+    fn inotify_instances_held(&self) -> usize {
+        inotify_instances_held()
+    }
+
     fn git_daemon_base_paths(&self, port: u16) -> Vec<String> {
-        let Ok(rd) = std::fs::read_dir(system_paths::PROC) else {
-            return Vec::new();
-        };
-        rd.flatten()
-            .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
-            .filter_map(|raw| {
+        spira_config::proc_table::cmdlines()
+            .into_iter()
+            .filter_map(|(_, raw)| {
                 daemon_base_path(
                     &String::from_utf8_lossy(&raw)
                         .split('\0')
@@ -749,7 +763,7 @@ impl World for Real {
     }
 
     fn git_hooks_path(&self, repo: &Path) -> Option<String> {
-        let o = std::process::Command::new("timeout")
+        let o = spira_config::bounded::timeout()
             .arg("5")
             .arg("git")
             .arg("-C")
@@ -1208,6 +1222,31 @@ fn classify_metrics_flag(program: &str, out: std::io::Result<std::process::Outpu
     unreadable(cause, &out.stderr)
 }
 
+/// Every process's descriptors that can be read, which without privilege is this user's.
+fn inotify_instances_held() -> usize {
+    use spira_config::proc_table;
+    proc_table::all()
+        .into_iter()
+        .filter_map(|pid| proc_table::open_files(pid).ok())
+        .flatten()
+        .filter(|f| f.as_os_str() == "anon_inode:inotify")
+        .count()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod watch_count_tests {
+    use super::inotify_instances_held;
+
+    #[test_id(t7vun1l)]
+    #[test]
+    fn an_instance_this_process_opens_is_counted() {
+        let _held: Vec<_> = (0..3)
+            .map(|_| file_watch::Inotify::init().expect("inotify"))
+            .collect();
+        assert!(inotify_instances_held() >= 3);
+    }
+}
+
 #[cfg(test)]
 mod metrics_flag_tests {
     use super::*;
@@ -1400,4 +1439,65 @@ pub(crate) fn dangling_in(
     ];
     spira_config::dangling_links::scan(&bin, &roots)
         .map_err(|e| format!("cannot read {}: {e}", bin.display()))
+}
+
+/// The disks behind `/` and every volume a person could keep data on: not the system's hidden
+/// ones, nor what is mounted read-only.
+#[cfg(target_os = "macos")]
+fn mounted_disks() -> Result<Vec<String>, String> {
+    let text = |s: &[libc::c_char]| {
+        let bytes: Vec<u8> = s
+            .iter()
+            .take_while(|c| **c != 0)
+            .map(|c| *c as u8)
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let mut table: *mut libc::statfs = std::ptr::null_mut();
+    // SAFETY: getmntinfo points `table` at memory of its own, holding as many entries as it says.
+    let mounts = unsafe {
+        let n = libc::getmntinfo(&mut table, libc::MNT_NOWAIT);
+        if n <= 0 || table.is_null() {
+            return Err("cannot read the mount table".into());
+        }
+        std::slice::from_raw_parts(table, n as usize)
+    };
+    let mut out = Vec::new();
+    for m in mounts {
+        let hidden = m.f_flags & (libc::MNT_DONTBROWSE | libc::MNT_RDONLY) as u32 != 0;
+        let from = text(&m.f_mntfromname);
+        let Some(number) = from.strip_prefix(system_paths::DEV_DISK) else {
+            continue;
+        };
+        if hidden && text(&m.f_mntonname) != "/" {
+            continue;
+        }
+        let digits = number
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(number.len());
+        out.push(format!("disk{}", &number[..digits]));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod resolved_keys_tests {
+    use super::RESOLVED_KEYS;
+
+    /// The tests of the checks answer `env()` from a map, so only this sees a key left out.
+    #[test_id(tikw3ft)]
+    #[test]
+    fn every_config_key_a_check_reads_is_read_from_the_settings() {
+        let root = testkit::manifest_dir().join("..");
+        let source = std::fs::read_to_string(root.join("doctor/src/lib.rs")).unwrap();
+        let read: Vec<&str> = source
+            .split('"')
+            .filter(|w| w.starts_with("SPIRA_") && root.join("spira/conf.d").join(w).is_file())
+            .collect();
+        assert!(read.contains(&"SPIRA_RUN"), "{read:?}");
+        let missed: Vec<&&str> = read.iter().filter(|k| !RESOLVED_KEYS.contains(k)).collect();
+        assert!(missed.is_empty(), "not in RESOLVED_KEYS: {missed:?}");
+    }
 }

@@ -11,6 +11,8 @@ use task_names::{Act, EventKindTag, Shape};
 use unit_model::{Exit, RanOutput, UnitHandle, UnitRan};
 
 mod decide;
+mod named;
+pub use named::{recut_key, Named};
 mod solo;
 pub use solo::{Choice, Owing};
 pub use decide::*;
@@ -35,16 +37,19 @@ pub const IMAGE_ABSENT: &str = "image-absent";
 pub const IMAGE_KEY: &str = ".image-";
 pub const RELEASE_KEY: &str = ":release";
 pub const RELEASE_REFUSED_KEPT: usize = 32;
-/// Land attempts of one head that got no verdict on its release, after which no more are made.
-/// The same bound holds for the retries of a refused abandon.
+/// Retries of a refused abandon, after which no more are made.
 pub const LAND_ATTEMPTS: usize = 6;
 /// The wait after the first such attempt; it doubles after each, so a loaded host has time to clear.
 pub const LAND_RETRY_BASE_MS: u64 = 120_000;
+/// The longest wait between land attempts: how late a round may land after its host cause is fixed.
+pub const LAND_RETRY_CAP_MS: u64 = 600_000;
 /// Refusal kinds that can lift with tip and base unchanged, so remembering them would outlive the cause.
 pub const LEG_ONLY_REFUSALS: [&str; 4] = ["held", "state", "no-row", "in-force-unread"];
 pub const EJECT: &str = "batcher.local.eject";
 pub const EJECT_GATE_RED: &str = "batcher.local.eject_red";
 pub const WITHDRAW: &str = "batcher.local.withdraw";
+/// Ends or sends back a member whose tip the base already holds.
+pub const SETTLE_UNCHANGED: &str = "batcher.local.settle_unchanged";
 /// Consecutive cuts in which a member conflicts with the round before it is withdrawn.
 pub const CONFLICT_EJECT_ROUNDS: u32 = 2;
 
@@ -99,6 +104,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (EJECT, 30_000),
     (EJECT_GATE_RED, 30_000),
     (WITHDRAW, 30_000),
+    (SETTLE_UNCHANGED, 30_000),
     (REBASE_STALE, UNIT_START_DEADLINE_MS),
     (CERTIFY, UNIT_START_DEADLINE_MS),
     (unit_model::UNIT_STOP, UNIT_START_DEADLINE_MS),
@@ -136,6 +142,7 @@ pub const EFFECTS: &[&str] = &[
     EJECT,
     EJECT_GATE_RED,
     WITHDRAW,
+    SETTLE_UNCHANGED,
     REBASE_STALE,
     CERTIFY,
     LC_CERTIFY,
@@ -942,6 +949,12 @@ pub struct RepoCarry {
     /// The override the cut now being made uses, spent once its round is open.
     #[serde(default)]
     pub recut: Option<pace::Recut>,
+    /// Members of a round that passed, at the tips it passed them: cut alone until they land.
+    #[serde(default)]
+    pub proven: Vec<(String, String)>,
+    /// The overrides naming members that are used or refused ([`recut_key`]).
+    #[serde(default)]
+    pub recut_done: Vec<String>,
 }
 
 /// One `round land` of a head.
@@ -996,13 +1009,17 @@ pub fn retry_due_ms(tries: usize, last_ms: u64) -> Option<u64> {
     }
 }
 
-/// When `batch` at `head` may next be landed, as [`retry_due_ms`] says of its unanswered attempts.
-pub fn land_due_ms(attempts: &[LandAttempt], batch: &str, head: &str) -> Option<u64> {
+/// When `batch` at `head` may next be landed: the wait doubles after each unanswered attempt up
+/// to [`LAND_RETRY_CAP_MS`], and attempts never run out, as only the host has to change.
+pub fn land_due_ms(attempts: &[LandAttempt], batch: &str, head: &str) -> u64 {
     let ours = attempts.iter().filter(|a| {
         a.verdict == LandVerdict::Unanswered && a.batch == batch && a.head == head
     });
-    let (tries, last) = ours.fold((0, 0), |(n, last), a| (n + 1, a.at_ms.max(last)));
-    retry_due_ms(tries, last)
+    let (tries, last) = ours.fold((0u32, 0), |(n, last), a| (n + 1, a.at_ms.max(last)));
+    match tries {
+        0 => 0,
+        n => last + (LAND_RETRY_BASE_MS << (n - 1).min(16)).min(LAND_RETRY_CAP_MS),
+    }
 }
 
 /// A round identity (base, members at their tips) that ended `round-unjudged`.
@@ -1480,6 +1497,19 @@ pub struct Assembled {
     /// What the assemble cleared from the round tree's path before building there.
     #[serde(default)]
     pub cleared: Option<String>,
+    /// Members whose tip the base already holds, so no round can carry them.
+    #[serde(default)]
+    pub unchanged: Vec<Unchanged>,
+}
+
+/// A member with nothing to merge: `landed` is the commit on the base that names it, empty when
+/// none does. A branch nobody committed to is on the base too, so only `landed` says it was done.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unchanged {
+    pub id: String,
+    pub tip: String,
+    #[serde(default)]
+    pub landed: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2074,6 +2104,7 @@ impl Machine<'_> {
                         | Trigger::OpenRoundGreen
                 ) {
                     self.lift_green();
+                    self.prove();
                 }
                 true
             }
@@ -2441,8 +2472,9 @@ impl Machine<'_> {
         let Some(r) = self.rc.recut.take() else {
             return;
         };
+        self.spend_recut(&r);
         eprintln!(
-            "{NAME} {}: round {} is cut again after {} ended unjudged — {}",
+            "{NAME} {}: round {} is cut again from {} — {}",
             self.repo,
             self.rc.batch.as_deref().unwrap_or_default(),
             r.batch,
@@ -2455,6 +2487,7 @@ impl Machine<'_> {
 
     /// A landing moves the repo on: every recorded identity is history.
     pub fn landed(&mut self) {
+        self.unprove();
         self.rc.unjudged.clear();
         self.rc.unjudged_refused = None;
     }
@@ -2565,6 +2598,8 @@ impl Machine<'_> {
             unjudged_refused: rc.unjudged_refused,
             unjudged_alarm: rc.unjudged_alarm,
             owing: rc.owing,
+            proven: rc.proven,
+            recut_done: rc.recut_done,
             owing_turn: rc.owing_turn,
             ..RepoCarry::default()
         };
@@ -2801,6 +2836,7 @@ impl Machine<'_> {
     /// The queue recorded the pass red: that is its verdict. The red suites' owners are attributed
     /// once per head; a head that is red and leg-less again ends the round red.
     pub fn recorded_red(&mut self, open: &Round) {
+        self.unprove();
         let suites = if open.red_suites.is_empty() {
             vec!["a recorded red".to_string()]
         } else {
@@ -3162,7 +3198,7 @@ impl Machine<'_> {
         }
         let batch = self.rc.batch.clone().unwrap_or_default();
         let due = land_due_ms(&self.rc.land_attempts, &batch, &self.rc.head);
-        self.rc.land_deferred = due.is_none_or(|at| self.now_ms < at);
+        self.rc.land_deferred = self.now_ms < due;
         if self.rc.land_deferred {
             return;
         }
@@ -3281,7 +3317,10 @@ impl Machine<'_> {
         } else {
             onto.clone()
         };
-        let choice = self.choose_cut(policy.max_members, repo, &base, refused);
+        let choice = match self.named_cut(policy.max_members, repo, &base) {
+            Named::Decided(choice) => choice,
+            Named::Open(repo) => self.choose_cut(policy.max_members, &repo, &base, refused),
+        };
         let observed = repo
             .left_out
             .iter()
@@ -4171,6 +4210,7 @@ impl Machine<'_> {
                 self.certify();
             }
             (State::Corpus, false) => {
+                self.unprove();
                 // Contract: Corpus × red → Attributing. The attribution leg ejects each red's
                 // owners from the round (or hands them to their menders) and re-runs only their
                 // suites on the survivors.
@@ -4299,6 +4339,7 @@ impl Machine<'_> {
                 self.certify_faulted(exit, out)
             }
             (State::Certifying, false) => {
+                self.unprove();
                 if self.rc.pass_red.is_empty() {
                     self.rc.pass_red = pass_red_of(out);
                 }
@@ -4559,6 +4600,17 @@ impl Machine<'_> {
     /// base conflict back to rework, a round conflict into an integration that carries it).
     pub fn refused_some(&mut self, opened: &Opened, leg: &Leg) {
         let refused = &opened.refused;
+        if let Some(r) = self.recut_in_hand() {
+            let why: Vec<String> = refused
+                .iter()
+                .map(|(id, kind, _)| format!("{id}: queue round open refused it ({kind})"))
+                .collect();
+            self.refuse_recut(&r, &why.join("; "));
+            self.rc.recut = None;
+            self.go(Trigger::OpenRefusedAll);
+            self.finish(pace::Outcome::Quiet, "");
+            return;
+        }
         for (id, kind, _) in refused
             .iter()
             .filter(|(_, kind, _)| !LEG_ONLY_REFUSALS.contains(&kind.as_str()))
@@ -4641,6 +4693,7 @@ impl Machine<'_> {
     /// round; naming none, the round is abandoned red.
     pub fn release_refused(&mut self, refused: ReleaseRefused, leg: &Leg) {
         self.record_land(LandVerdict::ReleaseRefused, &refused.line);
+        self.unprove();
         self.rc.release_refused.push(self.rc.head.clone());
         let excess = self
             .rc
@@ -4714,14 +4767,10 @@ impl Machine<'_> {
         self.record_land(LandVerdict::Unanswered, cause);
         self.rc.land_deferred = true;
         let batch = self.rc.batch.clone().unwrap_or_default();
-        let next = match land_due_ms(&self.rc.land_attempts, &batch, &self.rc.head) {
-            Some(at) => format!("landed again in {}s", at.saturating_sub(self.now_ms) / 1000),
-            None => format!(
-                "not attempted again after {LAND_ATTEMPTS} attempts; the round stays green"
-            ),
-        };
+        let due = land_due_ms(&self.rc.land_attempts, &batch, &self.rc.head);
+        let next = due.saturating_sub(self.now_ms) / 1000;
         eprintln!(
-            "{NAME} {}: round {batch} not landed, its release got no verdict ({cause}); {next}",
+            "{NAME} {}: round {batch} stays green, waiting on this host ({cause}); landed again in {next}s",
             self.repo
         );
     }
@@ -4834,7 +4883,41 @@ impl Machine<'_> {
                 .act(REBASE_STALE),
             );
         }
+        for u in &a.unchanged {
+            let version = leg.versions.get(&u.id).copied().unwrap_or_default();
+            self.acts.push(
+                Leg {
+                    bead: u.id.clone(),
+                    head: u.tip.clone(),
+                    base: a.base.clone(),
+                    key: format!("{}:{version}:unchanged", u.id),
+                    round_key: leg.round_key.clone(),
+                    why: u.landed.clone(),
+                    ..Leg::on(self.repo)
+                }
+                .act(SETTLE_UNCHANGED),
+            );
+        }
         let key = core::round_key(&a.merged);
+        if let Some(r) = self.recut_in_hand() {
+            let missing: Vec<&str> = r
+                .members
+                .iter()
+                .filter(|(id, _)| !a.merged.iter().any(|(m, _)| m == id))
+                .map(|(id, _)| id.as_str())
+                .collect();
+            if !missing.is_empty() || self.rc.held_keys.contains(&key) {
+                let why = match missing.is_empty() {
+                    true => "the round they make is held".to_string(),
+                    false => format!("{} did not merge", missing.join(", ")),
+                };
+                self.refuse_recut(&r, &why);
+                self.go(Trigger::AssembledEmpty);
+                self.rc.round_key = None;
+                self.rc.recut = None;
+                return;
+            }
+        }
         if a.merged.is_empty() || self.rc.held_keys.contains(&key) {
             hold_key(&mut self.rc, &leg.round_key);
             self.rc.skip_why = Some(held_key_why(&leg.round_key));
@@ -4854,6 +4937,9 @@ impl Machine<'_> {
         };
         let selection = identity(asked, &leg.round_key);
         if self.refuses_unjudged(built_on, &key, Some(&selection), &[]) {
+            if let Some(r) = self.recut_in_hand() {
+                self.spend_recut(&r);
+            }
             self.go(Trigger::AssembledEmpty);
             self.rc.round_key = None;
             self.rc.recut = None;
@@ -5090,6 +5176,19 @@ pub fn on_outcome(
                 forget_notes(&mut rc.conflict_noted, &leg.why);
             } else {
                 rc.left_noted.clear();
+            }
+        }
+        return (next, vec![]);
+    }
+    if effect == SETTLE_UNCHANGED {
+        // The member is still in the pool and its cut is held: cut again, so it is asked again.
+        if !ok {
+            eprintln!("{NAME} {}: {} not settled, tried again: {body}", leg.repo, leg.bead);
+            if let Some(rc) = next.repos.get_mut(&leg.repo) {
+                rc.held_keys.retain(|k| *k != leg.round_key);
+                if *rc == RepoCarry::default() {
+                    next.repos.remove(&leg.repo);
+                }
             }
         }
         return (next, vec![]);

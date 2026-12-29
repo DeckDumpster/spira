@@ -16,6 +16,8 @@
 //! judge the tree.
 
 use spira_config::bounded::Counted as _;
+use spira_config::scratch_tree;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -387,7 +389,18 @@ fn on_base(
         .map_or_else(|| scratch.join("base"), |c| c.tree.clone());
     let at = dir.display().to_string();
     if kept.is_none() {
-        git(&["worktree", "add", "-q", "--detach", &at, &fork])?;
+        let mut add = |args: &[&OsStr]| {
+            // batch-job: one worktree add, or clearing what a killed one left
+            scratch_tree::answer(
+                spira_config::bounded::bounded_for("git", "60")
+                    .arg("-C")
+                    .arg(tree)
+                    .args(args)
+                    .output(),
+            )
+        };
+        scratch_tree::add(&mut add, &["-q", "--detach"], &dir, &fork)
+            .map_err(|why| format!("git worktree add {at}: {why}"))?;
     }
     let ran = (|| {
         let file = scratch.join("base.jsonl");

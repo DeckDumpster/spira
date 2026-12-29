@@ -407,6 +407,26 @@ fn tag_with_containerfile(text: &str) -> Option<String> {
     tag_of(&f, &conf("h"))
 }
 
+#[test_id(teual34)]
+#[test]
+fn a_row_for_a_mac_never_names_the_linux_image_and_one_for_linux_does_on_every_host() {
+    let with = |os: &str| {
+        let f = Fake::new();
+        harness(&f, "h");
+        f.file(
+            "h/spira/deps.toml",
+            &format!("[[dep]]\nname = \"bd\"\ntier = \"runtime\"\n[[dep]]\nname = \"own\"\ntier = \"runtime\"\n{os}"),
+        );
+        tag_of(&f, &conf("h")).unwrap()
+    };
+    let f = Fake::new();
+    harness(&f, "h");
+    let base = tag_of(&f, &conf("h")).unwrap();
+    assert_eq!(with("os = \"macos\"\n"), base);
+    assert_eq!(with("os = \"linux\"\n"), with(""));
+    assert_ne!(with(""), base);
+}
+
 #[test_id(tq74yo7)]
 #[test]
 fn a_comment_only_containerfile_edit_keeps_the_tag() {
@@ -2821,6 +2841,19 @@ fn up_under_a_site_value_passes_its_words_as_written_in_place_of_the_builtin_opt
             assert_eq!(offline, network == Network::Offline, "{run:?}");
         }
     }
+}
+
+#[test_id(t78yobe)]
+#[test]
+fn up_starts_the_users_session_itself_only_where_logind_refuses_to_keep_it() {
+    let start = ["exec", "n1", "systemctl", "start", "user@1001.service"];
+    let f = docker_fake();
+    assert_eq!(docker_up(&f, &[]), 0);
+    assert!(!f.called(&start));
+    let g = docker_fake();
+    g.when(&["exec", "n1", "loginctl", "enable-linger"], 1, "");
+    assert_eq!(docker_up(&g, &[]), 0);
+    assert!(g.called(&start));
 }
 
 #[test_id(tkm25yu)]

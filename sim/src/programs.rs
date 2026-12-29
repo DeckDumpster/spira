@@ -391,7 +391,10 @@ mod tests {
         let nearest = ShippedPrograms::above(&inner.join("source-inner")).unwrap();
         assert_eq!(nearest.names(), ["inner-source"]);
         let bare = testkit::TempDir::new("no-programs");
-        let why = ShippedPrograms::above(bare.path()).err().unwrap();
+        // Deep enough that the search ends inside what this test made.
+        let start = bare.path().join("a/b/c");
+        std::fs::create_dir_all(&start).unwrap();
+        let why = ShippedPrograms::above(&start).err().unwrap();
         assert!(why.contains("no program declaration"), "{why}");
     }
 

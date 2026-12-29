@@ -44,9 +44,10 @@ pub fn note(id: &str, m: &mut dyn Machine, content: &dyn Content) -> Result<(), 
     let header = format!("Answer to ask {id} from ");
     if !noted(content, &work, &header)? {
         let text = format!(
-            "{header}{} by {}:\n{}",
+            "{header}{} by {}, {}:\n{}",
             s(&ask, "closed_by"),
             s(&ask, "channel"),
+            ::bead::claimdesc::iso_of(::bead::now_epoch()),
             s(&ask, "quote")
         );
         content.write(&["note", &work, &text, drafts::notes::WRITER_FLAG, WRITER])?;

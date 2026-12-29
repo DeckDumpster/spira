@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use testkit::ClearedEnv as _;
 
 fn key(home: &Path, name: &str, ty: &str) {
     let dir = home.join("conf.d");
@@ -43,7 +44,7 @@ fn setup(name: &str) -> Box_ {
 
 fn run(b: &Box_, args: &[&str]) -> Output {
     Command::new(testkit::bin_exe("spira-config"))
-        .env_clear()
+        .env_cleared()
         .env("SPIRA_HOME", &b.installed)
         .args(args)
         .output()
@@ -317,7 +318,7 @@ fn nextest(dir: &Path, config: &Path, args: &[&str]) -> String {
         .args(["--no-fail-fast", "--features", "integration"])
         .args(args)
         .current_dir(dir)
-        .env_clear()
+        .env_cleared()
         .env("HOME", std::env::var("HOME").unwrap())
         .env(
             "PATH",
@@ -326,6 +327,7 @@ fn nextest(dir: &Path, config: &Path, args: &[&str]) -> String {
                 std::env::var("PATH").unwrap_or_default()
             ),
         )
+        .envs(std::env::var_os("TEST_SANDBOX_PROGRAM").map(|p| ("TEST_SANDBOX_PROGRAM", p)))
         .env("CARGO_HOME", &cargo_home)
         .env("RUSTC_WRAPPER", "")
         .envs(

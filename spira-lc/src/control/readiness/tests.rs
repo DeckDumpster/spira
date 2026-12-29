@@ -794,14 +794,68 @@ fn a_refusal_with_no_blockers_names_the_verdict_the_record_was_judged_with() {
     r.judged_at(
         "sp-a",
         "7",
-        json!({ "claimable": false, "verdict": "occupied" }),
+        json!({ "claimable": false, "verdict": "too-deep" }),
     );
     let (code, out) = r.claim("sp-a");
     assert_eq!(code, crate::REFUSED, "{out}");
     assert!(
-        out.contains("occupied") && !out.contains("blocked by )"),
+        out.contains("too-deep") && !out.contains("blocked by )"),
         "{out}"
     );
+}
+
+#[test_id(tj0jbzn)]
+#[test]
+fn a_verdict_the_host_gave_does_not_refuse_a_later_claim() {
+    for verdict in ["stopped", "occupied"] {
+        let r = Rig::new();
+        r.ok(&["create-bead", "sp-a", "--ready"]);
+        r.judged_at(
+            "sp-a",
+            "7",
+            json!({ "claimable": false, "verdict": verdict }),
+        );
+        let (code, out) = r.claim("sp-a");
+        assert_eq!(code, 0, "{verdict}: {out}");
+        assert_eq!(r.state("sp-a"), "WORKING");
+    }
+}
+
+#[test_id(t60csol)]
+#[test]
+fn a_record_judged_stopped_still_loses_its_claim_to_a_blocker_that_moved() {
+    let r = Rig::new();
+    r.certified("sp-b", TIP);
+    r.ok(&["create-bead", "sp-a", "--ready"]);
+    r.judged_at(
+        "sp-a",
+        "7",
+        json!({ "claimable": false, "verdict": "stopped", "gates": { "sp-b": certified_gate("other") } }),
+    );
+    let (code, out) = r.claim("sp-a");
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("sp-b moved"), "{out}");
+}
+
+#[test_id(t6hbncn)]
+#[test]
+fn a_snooze_refuses_the_claim_while_it_runs_and_not_once_it_ran_out() {
+    for (ends_in, code) in [(600, crate::REFUSED), (-1, 0)] {
+        let r = Rig::new();
+        r.ok(&["create-bead", "sp-a", "--ready"]);
+        let until = spira_store::lc_state::snooze_reason(r.now() + ends_in);
+        r.applied(
+            "sp-a",
+            json!({ "Hold": { "kind": "Wait", "cause": "no-progress-backoff", "detail": until } }),
+        );
+        r.judged_at(
+            "sp-a",
+            "7",
+            json!({ "claimable": false, "verdict": "snoozed" }),
+        );
+        let (got, out) = r.claim("sp-a");
+        assert_eq!(got, code, "{ends_in}: {out}");
+    }
 }
 
 #[test_id(t17vew4)]

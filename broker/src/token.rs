@@ -198,6 +198,7 @@ fn mint_fresh(creds: &AppCreds) -> Result<(String, u64), String> {
             "-sf",
             "--max-time",
             "30",
+            // outside-door: mints a token; nothing changes.
             "-X",
             "POST",
             "-H",

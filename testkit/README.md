@@ -41,7 +41,8 @@ No program. The library's entry points:
 | `LOADED_HOST_MAX_READ_MS` | The read-time allowance (120 000 ms) for tests that open a real store and are not testing the read limit. |
 
 A crate declares the foreign binaries its tests run in its manifest, under `[package.metadata.spira]` as
-`test-bins = ["name", ...]`. `bin_exe` reads that list.
+`test-bins = ["package", ...]`: each entry is the name of the workspace package that builds the program, never
+the program's own name where the two differ. `bin_exe` reads that list.
 
 Three [`spira-lint`](../spira-lint/README.md) rules hold test code to these helpers: `tmp-leak` refuses a bare
 `temp_dir()` call outside this crate, `env-set-var-leak` refuses a direct edit of the environment, and
@@ -78,8 +79,8 @@ already holds either kind of guard, tracked in thread-locals, so nested reads do
 `<target>/<profile>/deps/`. It deliberately ignores `CARGO_BIN_EXE_*`. Three checks run before the path is
 returned:
 
-1. Declared: the name is the package's own name, one of its `[[bin]]` or `src/bin` targets, or listed in
-   `test-bins`. Otherwise nothing guarantees the build made it.
+1. Declared: the name is the package's own name, one of its `[[bin]]` or `src/bin` targets, or a program of a
+   package listed in `test-bins`. Otherwise nothing guarantees the build made it.
 2. Built: the file exists.
 3. Fresh: no file the binary is compiled from is newer than the binary. The candidate inputs are `Cargo.toml`
    and `src/**` of the member that builds the binary and of every crate it reaches through non-dev `path`
@@ -136,11 +137,11 @@ it.
 
 | Helper | Trigger | Message | Remedy |
 |---|---|---|---|
-| `bin_exe` | Name not declared | "binary N is neither built by this crate nor declared: add "N" to `test-bins` ..." naming the manifest | Add it to `test-bins`. |
+| `bin_exe` | Building package not declared | "binary N is neither built by this crate nor declared: add "PKG", the package that builds it, to `test-bins` ..." naming the manifest | Add the package to `test-bins`. |
 | `bin_exe` | File absent | "binary N is not built at PATH: build it with cargo before running this test" | Build it. |
 | `bin_exe` | A compiled-in source is newer | "binary N at PATH was built T and FILE changed after it (T2): rebuild it with `cargo build -p PKG --bins`, or run the test through `testenv --tests <test> <branch>`" | Rebuild. |
 | `bin_exe` | Newer file, no dep-info for its crate | "... cargo left no dep-info for PKG ... cannot be judged: run `cargo clean --profile P -p PKG`, then `cargo build ...`" | Clean that package and rebuild. |
-| `bin_exe` | No workspace member builds the name | "no member of ROOT builds it, so its age cannot be judged" | Fix the name. |
+| `bin_exe` | No workspace member builds the name | "no member of ROOT builds it, so it cannot be declared or judged" | Fix the name. |
 | `manifest_dir` | `CARGO_MANIFEST_DIR` unset | "... is not set: this test reads its crate's tree at run time — run it under cargo test or cargo nextest" | Run under cargo. |
 | `broker::Process::start` | `mosquitto` missing or exits early | Spawn panic, or "mosquitto exited before it reported ready: STATUS" | Install `mosquitto`; read its stderr in the test output. A test that needs a broker never skips. |
 | `broker::Broker::up`, `restart`, `restart_clean`, `answered` | No CONNECT answer within 30 s | "the broker never answered a CONNECT" | Read its stderr in the test output. |

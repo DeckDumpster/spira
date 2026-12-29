@@ -5,6 +5,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod chat;
 pub mod doors;
 pub mod hook;
 pub mod mender_fence;

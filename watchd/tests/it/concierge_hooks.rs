@@ -397,15 +397,13 @@ fn session_start_with_duty(body: &str, sub: &str) -> (String, String) {
     (out, std::fs::read_to_string(argv).unwrap_or_default())
 }
 
-/// What `concierge.sh`'s `session_settings` gives the session, with `release` as its release.
+/// The settings the `concierge` program gives the session, with `release` as its release.
 fn session_settings() -> serde_json::Value {
-    const RUN: &str = r#"eval "$(sed -n '/^session_settings() {$/,/^}$/p' "$1")"
-session_settings"#;
-    let out = Command::new("bash")
-        .args(["-c", RUN, "bash"])
-        .arg(testkit::manifest_dir().join("../concierge.sh"))
+    let run = testkit::TempDir::new("session-settings");
+    let out = Command::new(testkit::bin_exe("concierge"))
+        .args(["--home", "home", "--repo", "repo", "_settings"])
         .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap())
+        .env("SPIRA_RUN", run.path())
         .env("SPIRA_RELEASE", "release")
         .output()
         .unwrap();
@@ -443,13 +441,14 @@ fn session_hooks() -> Vec<String> {
 // covers: UC-operator-channel-49
 #[test_id(txibqk0)]
 #[test]
-fn the_concierge_session_is_given_only_its_two_bash_hooks_and_the_compaction_notice() {
+fn the_concierge_session_is_given_only_its_bash_hooks_the_compaction_notice_and_the_stop_count() {
     assert_eq!(
         session_hooks(),
         [
             "PostCompact statute-check-hook.sh --compacted",
             "PreToolUse concierge-raw-pr-fence.sh",
-            "PreToolUse statute-check-hook.sh"
+            "PreToolUse statute-check-hook.sh",
+            "Stop statute-check-hook.sh --stop"
         ]
     );
 }
@@ -496,11 +495,13 @@ fn the_settings_the_launcher_and_the_shipped_manifests_name_one_plugin() {
         .cloned()
         .collect();
     assert_eq!(enabled, std::slice::from_ref(&id));
-    let script = std::fs::read_to_string(testkit::manifest_dir().join("../concierge.sh")).unwrap();
-    let channels: Vec<&str> = script
-        .split("--channels plugin:")
+    let source =
+        std::fs::read_to_string(testkit::manifest_dir().join("../concierge/src/launch.rs"))
+            .unwrap();
+    let channels: Vec<&str> = source
+        .split("\"--channels\", \"plugin:")
         .skip(1)
-        .map(|rest| rest.split([' ', '\'']).next().unwrap())
+        .map(|rest| rest.split('"').next().unwrap())
         .collect();
     assert_eq!(channels, [id.as_str()]);
 }

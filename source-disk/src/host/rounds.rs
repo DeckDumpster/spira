@@ -10,6 +10,7 @@ use crate::sentinel::Env;
 
 pub const SERIES: &str = "spira_round_undriven_since";
 pub const FORGE_SERIES: &str = "spira_forge_batch_undriven_since";
+pub const WAITING_SERIES: &str = "spira_round_land_waiting_since";
 
 /// Whether a batch's certify lock is held, and when its latest drive began (seconds).
 pub type Certify<'a> = &'a dyn Fn(&str, &str) -> (bool, Option<u64>);
@@ -35,7 +36,8 @@ pub fn undriven(repos: &[String], reads: &Reads, now: u64) -> Vec<(String, u64)>
                 let (live, recert_started) = bl::recert_driver(Some(reads.units), &r.id).ok()?;
                 drives.push(RoundDrive {
                     opened: now.saturating_sub(r.age_secs),
-                    driven: held || live,
+                    // The batcher asks to land a waiting round again; a re-certify would drop its pass.
+                    driven: held || live || waits_to_land(&r).is_some(),
                     driver_started: certify_started.max(recert_started),
                 });
             }
@@ -56,6 +58,43 @@ pub fn forge_undriven(repos: &[String], reads: &Reads, now: u64) -> Vec<(String,
             })
         })
         .collect()
+}
+
+/// A round that left green is being certified again, not waiting.
+fn waits_to_land(r: &batcher_cut::io::OpenRound) -> Option<(u64, String)> {
+    r.host_wait.clone().filter(|_| r.phase == "green")
+}
+
+/// Each passed round waiting on this host to land, as (repo, batch, cause, since); a repository
+/// whose rounds could not be read is absent.
+pub fn waiting(repos: &[String], reads: &Reads) -> Vec<(String, String, String, u64)> {
+    repos
+        .iter()
+        .filter_map(|repo| Some((repo, (reads.rounds)(repo).ok()?)))
+        .flat_map(|(repo, open)| {
+            open.into_iter().filter_map(move |r| {
+                let (since, why) = waits_to_land(&r)?;
+                Some((repo.clone(), r.id, why, since))
+            })
+        })
+        .collect()
+}
+
+/// Pushes the waiting rounds' series; the alert rule pages on it with the cause.
+pub fn push_waiting(
+    sink: &MetricsSink,
+    waits: &[(String, String, String, u64)],
+    at: std::time::SystemTime,
+) {
+    let rows = waits.iter().map(|(repo, batch, cause, since)| {
+        let labels = vec![
+            ("repo".into(), repo.clone()),
+            ("batch".into(), batch.clone()),
+            ("cause".into(), cause.clone()),
+        ];
+        (labels, *since)
+    });
+    send(sink, WAITING_SERIES, rows, at);
 }
 
 /// Pushes the series, fire-and-forget: a failed push is said and the pass goes on.
@@ -136,6 +175,7 @@ pub fn push_undriven(env: &Env) {
     let sink = spira_otel::metrics::sink_for(Some(&endpoint), crate::NAME);
     let at = std::time::SystemTime::now();
     push(&sink, &undriven(&repos, &reads, now), at);
+    push_waiting(&sink, &waiting(&repos, &reads), at);
     // A halted world pushes no waits, so a forge batch would look undriven.
     if !run.join("world.halted").exists() {
         push_forge(&sink, &forge_undriven(&repos, &reads, now), at);
@@ -254,6 +294,37 @@ mod tests {
         assert_eq!(
             forge_undriven(&repos, &reads, NOW),
             vec![("one".into(), "938".into(), OPENED)]
+        );
+    }
+
+    #[test_id(tkj4o6i)]
+    #[test]
+    fn a_round_waiting_on_the_host_is_pushed_with_its_cause_and_is_not_undriven() {
+        let c = case();
+        let reads = Reads {
+            run: c.dir.path(),
+            rounds: &|_| {
+                Ok(vec![batcher_cut::io::OpenRound {
+                    id: "b1".into(),
+                    age_secs: NOW - OPENED,
+                    host_wait: Some((RECERT_STARTED, "spira.reaplog is empty".into())),
+                    phase: "green".into(),
+                    ..Default::default()
+                }])
+            },
+            certify: &|_, _| (false, None),
+            units: c.units.as_ref(),
+        };
+        let repos = ["one".to_string()];
+        assert_eq!(undriven(&repos, &reads, NOW), vec![("one".into(), NOW)]);
+        assert_eq!(
+            waiting(&repos, &reads),
+            vec![(
+                "one".into(),
+                "b1".into(),
+                "spira.reaplog is empty".into(),
+                RECERT_STARTED
+            )]
         );
     }
 

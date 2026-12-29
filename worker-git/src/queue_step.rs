@@ -126,7 +126,8 @@ pub fn git_through(
 ) -> Result<String, String> {
     let mut all = vec!["-C".to_string(), dir.display().to_string()];
     all.extend(args.iter().map(|a| a.to_string()));
-    let spec = ProcSpec {
+    let started = std::time::Instant::now();
+    let mut spec = ProcSpec {
         prog: prog.display().to_string(),
         args: all,
         stdin: vec![],
@@ -136,6 +137,7 @@ pub fn git_through(
     if out.code != Some(0) {
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         if clear_stale_lock(&stderr, dir) {
+            spec.deadline = deadline.saturating_sub(started.elapsed());
             out = proc.run(&spec)?;
         }
     }
@@ -363,13 +365,7 @@ pub fn push(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                 &dir,
                 &format!("refs/remotes/{remote}/{branch}"),
                 &s.head,
-                || {
-                    e.git(
-                        &dir,
-                        &["push", &remote, &format!("{}:refs/heads/{branch}", s.head)],
-                        Duration::from_secs(55),
-                    )
-                },
+                || e.push(&dir, &[&remote, &format!("{}:refs/heads/{branch}", s.head)]),
             );
             return match pushed {
                 Ok(()) => Ok("{}".into()),

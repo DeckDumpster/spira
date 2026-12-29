@@ -63,7 +63,7 @@ for h in "$src"/*; do
         *.sh) continue ;;
         pre-commit|reference-transaction) continue ;;   # composed below, not copied
     esac
-    cp "$h" "$dest/$name" || exit 1
+    cp -f "$h" "$dest/$name" || exit 1
     chmod +x "$dest/$name" || exit 1
     copied="$copied $name"
 done

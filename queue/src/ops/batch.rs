@@ -1090,8 +1090,10 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
     if let Some(p) = wt.parent() {
         let _ = fs::create_dir_all(p);
     }
-    if !w.git.worktree_add_detached(&path, &wt, &base_sha) {
-        w.err("queue open-batch: cannot create assembly worktree");
+    if let Err(why) = w.git.worktree_add_detached(&path, &wt, &base_sha) {
+        w.err(format!(
+            "queue open-batch: cannot create assembly worktree: {why}"
+        ));
         return FAIL;
     }
     let mut members: Vec<Member> = Vec::new();

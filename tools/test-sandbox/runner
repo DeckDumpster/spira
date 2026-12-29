@@ -21,6 +21,8 @@
 # spirauser. A daemon started as root tries to drop privileges, which a one-uid namespace
 # refuses. Any other caller keeps its own identity.
 #
+# On a Mac testenv makes the sandbox (testenv/src/seatbelt.rs), with --around alone.
+#
 # Called as cargo's target runner (the overlay missing) it refuses every test binary: one is never
 # sandboxed alone. Only a `cargo run` artifact, which is no test, runs as it is. No fallback: without an executable bwrap it refuses and runs nothing.
 set -uo pipefail
@@ -43,6 +45,17 @@ if [ -z "$around" ]; then
     case "$1" in */*) d="${1%/*}" ;; *) d=. ;; esac
     [ -z "$print" ] && [ -d "${d:-/}/.fingerprint" ] && exec "$@"
     die "$1 runs outside the test sandbox; run the tests through tools/test-sandbox/runner --around cargo …"
+fi
+
+if [ "$OSTYPE" != "${OSTYPE#darwin}" ]; then
+    [ -z "$print" ] || die "--print-args prints a bwrap command line; a Mac has none"
+    cmd="$(command -v -- "$1")" && [ "${cmd#/}" != "$cmd" ] && [ -x "$cmd" ] && [ ! -d "$cmd" ] ||
+        { echo "test-sandbox: --around: $1 is not on PATH (${PATH:-})" >&2; exit 75; }
+    shift
+    physdir "${BASH_SOURCE[0]%/*}/../.." || die "cannot resolve the workspace"
+    make="$(command -v -- "${TEST_SANDBOX_PROGRAM:-testenv}")" ||
+        die "testenv is not on PATH; refusing to run $cmd outside a sandbox"
+    exec "$make" sandbox-around "$REPLY" "$cmd" "$@"
 fi
 
 [ -n "${HOME:-}" ] && [ "${HOME#/}" != "$HOME" ] || die "HOME is not an absolute path; it names the tree to hide"

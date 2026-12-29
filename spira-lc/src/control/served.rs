@@ -607,6 +607,7 @@ pub(crate) fn rostered(args: &[String]) -> (i32, String) {
 enum Kind {
     Lifecycle,
     Closeout,
+    GateWait,
     GitFact,
     WorkRequest,
     Primitive,
@@ -616,6 +617,7 @@ enum Kind {
 /// groups beside it.
 const KINDS: &[(&str, Kind)] = &[
     (super::gh_closeout::VERB, Kind::Closeout),
+    (super::gate_wait::VERB, Kind::GateWait),
     (super::git_facts::VERB, Kind::GitFact),
     (super::work_requests::VERB, Kind::WorkRequest),
 ];
@@ -751,6 +753,12 @@ fn serve_on<B: state_store::Backend>(
             }
         }
         Kind::Closeout => super::gh_closeout::run(store, args, &call_request_id(), epoch(clock)),
+        Kind::GateWait => super::gate_wait::run(
+            store,
+            args,
+            &call_request_id(),
+            &crate::slow::current_caller(),
+        ),
         Kind::GitFact => super::git_facts::run(
             store,
             args,

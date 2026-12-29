@@ -484,10 +484,38 @@ fn an_answer_by_mail_counts_as_a_bare_one_off_until_classed_and_is_then_counted_
     assert_eq!(class(r#"{"one_off":"no miss after all"}"#).0, 0);
     has(&["misses=0", "one_off_with_a_reason=1"]);
 
-    crate::slow::forget_held();
-    crate::store_gauges::hold_ask_week(&r.s, Ok("{}".into()), at);
+    let run = testkit::TempDir::new("ask-week-run");
+    let hold = |run: &std::path::Path| {
+        crate::slow::forget_held();
+        let run = Ok(run.display().to_string());
+        crate::store_gauges::hold_ask_week(&r.s, Ok("{}".into()), run, at);
+        crate::slow::held()
+    };
+    let chats = |held: Vec<spira_otel::metrics::Series>| {
+        held.into_iter()
+            .find(|s| {
+                s.labels
+                    .contains(&("figure".into(), "decisions_in_chat".into()))
+            })
+            .map(|s| (s.name, s.value))
+    };
+    let gauge = crate::store_gauges::ASK_WEEK_GAUGE.to_string();
+    assert_eq!(chats(hold(run.path())), Some((gauge.clone(), 0.0)), "quiet");
+    let say = |id: &str, reply: &str| {
+        let turn = saga_claude::Turn {
+            reply: reply.into(),
+            reply_id: id.into(),
+            results: Vec::new(),
+        };
+        statute_check::chat::stop(&turn, "s", run.path(), &Vec::new, at)
+    };
+    say("m1", "Landed it.");
+    say("m2", "Shall I move it?");
+    assert_eq!(chats(hold(run.path())), Some((gauge, 1.0)));
+    assert_eq!(chats(hold(&run.path().join("absent"))), None, "unread");
+
     let held: std::collections::BTreeSet<_> =
-        crate::slow::held().into_iter().map(|s| s.name).collect();
+        hold(run.path()).into_iter().map(|s| s.name).collect();
     for gauge in [
         crate::store_gauges::ASK_WEEK_GAUGE,
         crate::store_gauges::ASK_ONE_OFF_GAUGE,

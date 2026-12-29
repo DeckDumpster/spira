@@ -37,7 +37,7 @@ testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--direct]
 | `--deadline <secs>` | A hard bound on the whole run, counted from process start. It also selects the warm path. See "The deadline" below. |
 | `--tests`, `--crates` | Narrow a unit run to tests whose names contain one of the given names, or to exactly the named workspace crates. `--tests` without `--suites` selects `unit-tests` alone. `--crates` excludes `--direct`. |
 | `--direct` | Select the touched crates and their direct dependents only, not every transitive dependent. |
-| `--runner` | Where unit tests run: the container, or a bubblewrap sandbox on the host. Outranks `SPIRA_TESTENV_UNIT_RUNNER`. |
+| `--runner` | Where unit tests run: the container, or a sandbox on the host (bubblewrap, or Seatbelt on a Mac). Outranks `SPIRA_TESTENV_UNIT_RUNNER`. |
 | `--record <path>` | Write a unit-run record that other tools read to show which checks ran. |
 | `--repeat-reason <why>` | Run again although a verdict for this key is cached: a cached green is re-run, and a cached red is re-run when the reason is at least ten characters. |
 | `--share-keep`, `--share`, `--share-publish` | For a repository that declares its own tiers: successive calls take turns in one checkout and one build cache. `--share-keep` leaves the share for the next call, `--share` is the last call and publishes it to the repository's warm cache, and `--share-publish` runs no tier, only publishes a kept share, prints no verdict and exits 0. The three are mutually exclusive. |

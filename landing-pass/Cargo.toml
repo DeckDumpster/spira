@@ -29,8 +29,9 @@ path = "tests/held_lane.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["bead/integration", "lifecycle/integration", "hel/integration", "gate/integration", "incident/integration", "mail/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "ports/integration"]
+integration = ["bead/integration", "lifecycle/integration", "hel/integration", "gate/integration", "incident/integration", "mail/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration", "ports/integration", "spira-provider-sdk/integration"]
 [dependencies]
+spira-provider-sdk = { path = "../spira-provider-sdk" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"

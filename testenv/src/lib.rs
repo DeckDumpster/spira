@@ -34,6 +34,8 @@ pub mod runtime;
 pub mod sandbox;
 pub mod schedule;
 pub mod scope;
+#[cfg(target_os = "macos")]
+pub mod seatbelt;
 pub mod selection;
 pub mod session_reap;
 pub mod settings;

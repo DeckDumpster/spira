@@ -17,7 +17,7 @@
 //! behaves exactly as before.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
@@ -29,15 +29,9 @@ use sha2::{Digest, Sha256};
 /// Unreadable or gone (a short-lived intermediate shell, sp-9by2e's TOCTOU) reads as
 /// "unknown" rather than failing the send.
 pub fn caller_name() -> String {
-    let ppid = unsafe { libc::getppid() };
-    let path = format!("{}/{ppid}/cmdline", system_paths::PROC);
-    let mut buf = Vec::new();
-    if File::open(&path)
-        .and_then(|mut f| f.read_to_end(&mut buf))
-        .is_err()
-    {
+    let Ok(buf) = spira_config::proc_table::cmdline(std::os::unix::process::parent_id()) else {
         return "unknown".to_string();
-    }
+    };
     let parts: Vec<&str> = buf
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())

@@ -93,12 +93,7 @@ fn shell(args: &[std::ffi::OsString]) -> i32 {
             cmd.pre_exec(|| {
                 libc::umask(0o002);
                 // Nothing the tool holds open passes to a command.
-                libc::syscall(
-                    libc::SYS_close_range,
-                    3u32,
-                    u32::MAX,
-                    libc::CLOSE_RANGE_CLOEXEC,
-                );
+                spira_provider_sdk::host::cloexec_above_stderr();
                 Ok(())
             });
         }

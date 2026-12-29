@@ -11,6 +11,7 @@ mod images;
 mod kit;
 mod landing;
 mod leg_end;
+mod named;
 mod next_look;
 mod selection;
 mod solo;

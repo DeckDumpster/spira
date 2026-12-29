@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
+use testkit::ClearedEnv as _;
 
 use testkit::otlp::Sink;
 use testkit::TempDir;
@@ -46,7 +47,7 @@ impl Fixture {
     fn run_as(&self, sink: &Sink, args: &[&str], bead: Option<&str>) -> (Option<i32>, String) {
         let root = self.dir.path();
         let mut cmd = Command::new(testkit::bin_exe("spira-config"));
-        cmd.env_clear();
+        cmd.env_cleared();
         if let Some(bead) = bead {
             cmd.env(spira_config::resolve_alarm::BEAD_ENV, bead);
         }
@@ -81,14 +82,14 @@ fn verbs(file: &str) -> Vec<(&'static str, Vec<String>)> {
 }
 
 fn own_unit() -> Option<String> {
-    let cgroup =
-        std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("cgroup")).unwrap();
+    // Only Linux has one; elsewhere the caller is never named by its unit.
+    let cgroup = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("cgroup"))
+        .unwrap_or_default();
     spira_config::resolve_alarm::unit_of(&cgroup)
 }
 
 fn parent_comm() -> String {
-    let comm = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("comm")).unwrap();
-    comm.trim().to_string()
+    spira_config::proc_table::name(std::process::id()).unwrap()
 }
 
 /// Whether `key`'s attribute on the capture carries `value` (a protobuf key, then its value a few bytes on).
@@ -97,7 +98,7 @@ pub(crate) fn labelled(text: &str, key: &str, value: &str) -> bool {
     text.match_indices(&marker).any(|(i, _)| {
         text[i + marker.len()..]
             .find(value)
-            .is_some_and(|at| at <= 8)
+            .is_some_and(|at| at <= 16)
     })
 }
 

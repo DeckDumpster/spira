@@ -19,6 +19,7 @@ pub const SYSTEM_ALLOW: &[&str] = &[
     "bash",
     "sh",
     "dash",
+    "ssh",
     "env",
     "true",
     "false",
@@ -89,8 +90,13 @@ pub fn declared(text: Option<String>) -> Result<BTreeSet<String>, LintError> {
         reason,
     };
     let text = text.ok_or_else(|| bad("not found — refusing to report clean".into()))?;
-    let m = spira_config::deps::parse(&text).map_err(|e| bad(format!("does not parse: {e}")))?;
-    let names: BTreeSet<String> = m.deps.into_iter().map(|d| d.name).collect();
+    // The source of every system is read here, so a row for any of them declares its program.
+    let mut names = BTreeSet::new();
+    for os in ["linux", "macos"] {
+        let m = spira_config::deps::parse_for(&text, os)
+            .map_err(|e| bad(format!("does not parse: {e}")))?;
+        names.extend(m.deps.into_iter().map(|d| d.name));
+    }
     if names.is_empty() {
         return Err(bad("declares no [[dep]] — refusing to report clean".into()));
     }
@@ -248,6 +254,17 @@ mod tests {
             "fn main() { let _ = std::process::Command::new(\"git\"); }\n",
         );
         assert!(run(&t, &[MANIFEST, "src/main.rs"]).unwrap().is_empty());
+    }
+
+    #[test_id(tqrkq1d)]
+    #[test]
+    fn a_program_declared_for_one_system_is_declared_on_every_host() {
+        let of = |os: &str| format!("[[dep]]\nname = \"{os}-only\"\nos = \"{os}\"\n");
+        let names = declared(Some(of("linux") + &of("macos"))).unwrap();
+        assert_eq!(
+            names.into_iter().collect::<Vec<_>>(),
+            ["linux-only", "macos-only"]
+        );
     }
 
     #[test_id(tvnw1lq)]

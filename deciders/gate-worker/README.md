@@ -23,7 +23,7 @@ pass marks it each time it queues it, whether or not it is held): the batcher le
 passes it, so it is gated while rounds run back to back instead of waiting for a gap that may
 never be long enough for a leg. The exception is an overdue job a round holds back: the
 gate-owned job then waits for the gaps with it, until its own count puts it first. While a host round is open every job that is neither express,
-gate-owned nor off-host gives up the host: a claim whose leg has not been asked for goes back to the inbox, and a gating one has `gate.worker.cancel` asked of it on each pass until its leg ends. The cancelled run ends `NO_VERDICT reason=host-round`, records nothing in the lifecycle, and filing it puts the job back in the inbox as it was. A leg that ended is filed: a verdict that is not PASS keeps its output first.
+gate-owned nor off-host gives up the host: a claim whose leg has not been asked for goes back to the inbox, and a gating one has `gate.worker.cancel` asked of it on each pass until its leg ends. The cancelled run ends `NO_VERDICT reason=host-round`, records nothing in the lifecycle, and filing it puts the job back in the inbox as it was. Each gate that gives way is noted with `spira-lc gate-wait`, and each claim ends the note: the lifecycle-wait alarm reads it, and no item state moves. A leg that ended is filed: a verdict that is not PASS keeps its output first.
 A leg whose start was refused is filed as not started. A slot waiting on an answer for two
 minutes is recovered, and a request that fails or times out (not one lost at a restart) wakes it
 again 30 s on. A filed verdict wakes it at once. A request lost at a restart changes nothing: a

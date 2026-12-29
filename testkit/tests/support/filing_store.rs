@@ -241,6 +241,7 @@ impl FilingStore {
     }
 
     fn build(dir: TempDir, tag: &str, extra: &[(&str, &str)]) -> FilingStore {
+        crate::pinned_tools_in(&dir.join("home"));
         let up = output(
             Command::new(crate::bin_exe("testenv"))
                 .args(["testdb", "up", "--tag", tag, "--dolt"])

@@ -92,8 +92,8 @@ that filing's own resends can answer.
 **Amending.** A bead no dwarf holds is edited in place. A bead under a live session cannot be: `--live`
 writes an amendment file into the dwarf's mailbox, and the session's `dwarf-amend-block.sh` hook blocks
 every tool call until it answers with `work ack`. `--enforce` handles an amendment whose acknowledgement
-window passed. Replacing or appending to the body of a builder item that is still `READY` or `REWORK` sends it back to Skuld
-for a new cover sheet.
+window passed. No amendment sends an item back to Skuld: the next builder reads it, under a line saying who added it
+and when.
 
 **Write guards.** `guard` is what the content door runs before any content write, whoever the caller is.
 `guard::write` applies them in a fixed order and stops at the first refusal, each with exit 1:
