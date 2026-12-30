@@ -1340,10 +1340,10 @@ fn a_local_round_stays_quiet_while_it_advances_and_pages_naming_the_phase_it_sto
 
 #[test_id(tzp9hys)]
 #[test]
-fn a_forge_round_is_held_quiet_by_its_ci_runs_activity_and_pages_when_the_run_stops() {
-    let rounds = || vec![open_round("bt", "CI_RUNNING", "suites", true)];
+fn a_forge_round_waiting_on_its_ci_run_is_stuck_only_past_the_limit_untaken_or_never_started() {
+    let rounds = || vec![open_round("bt", "OPEN", "", true)];
     let seen = replay(&Carry::default(), 10_000, 9_500, rounds(), None);
-    let asking = replay(&seen.carry, 10_700, 10_100, rounds(), None);
+    let asking = replay(&seen.carry, 10_961, 9_500, rounds(), None);
     let [Effect::Probe(probe)] = asking.acts.as_slice() else {
         panic!("the runs are asked for: {:?}", asking.acts);
     };
@@ -1352,13 +1352,14 @@ fn a_forge_round_is_held_quiet_by_its_ci_runs_activity_and_pages_when_the_run_st
         probe["runs"],
         serde_json::json!([{"batch": "bt", "repo": "r", "branch": "queue/b"}])
     );
-    let answered_with = |last: u64| {
+    // 961 s after the round's last event.
+    let look = |run: Option<CiRun>| {
         let facts = Facts {
-            reads: reads(vec![row("b1", "SUBMITTED", "r", 9_000)], vec![], rounds()),
+            reads: reads(vec![row("b1", "SUBMITTED", "r", 9_500)], vec![], rounds()),
             ..Facts::default()
         };
         let snap = Snapshot {
-            runs: BTreeMap::from([("bt".to_string(), Some(last))]),
+            runs: BTreeMap::from([("bt".to_string(), run)]),
             released: BTreeMap::from([("b1".to_string(), None)]),
             ..readable(vec![RepoLanding {
                 repo: "r".into(),
@@ -1370,17 +1371,31 @@ fn a_forge_round_is_held_quiet_by_its_ci_runs_activity_and_pages_when_the_run_st
             answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
             &facts,
             &seen.carry,
-            10_700_000,
+            10_961_000,
             &cfg(),
         )
     };
-    assert!(named(&answered_with(10_600), FILE).is_empty());
-    let stopped = filing(&answered_with(10_050));
-    assert!(
-        stopped.title.contains("stuck in CI_RUNNING/suites, no progress for 650s"),
-        "{}",
-        stopped.title
-    );
+    let run = |last_activity, due| Some(CiRun { last_activity, due });
+    for waiting in [run(Some(10_000), Some(13_600)), run(None, Some(13_600))] {
+        let t = look(waiting);
+        assert!(named(&t, FILE).is_empty(), "{:?}", t.acts);
+        assert!(t.carry.conditions.is_empty());
+        assert_eq!(t.wake, Some(11_561_000), "an ended run wakes nothing");
+    }
+    assert_eq!(look(run(None, Some(11_000))).wake, Some(11_000_000));
+    for stuck in [
+        run(Some(10_000), Some(10_900)), // past its limit and quiet
+        run(Some(10_000), None),         // ended, its result not taken up
+        None,                            // no run was ever started
+    ] {
+        let title = filing(&look(stuck)).title;
+        assert!(
+            title.contains("round bt stuck in OPEN/, no progress for 961s"),
+            "{title}"
+        );
+    }
+    let just_ended = look(run(Some(10_900), None));
+    assert!(named(&just_ended, FILE).is_empty(), "{:?}", just_ended.acts);
 }
 
 #[test_id(tm3c9qa)]

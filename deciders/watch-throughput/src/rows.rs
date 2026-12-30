@@ -19,7 +19,7 @@ pub fn store_blocks(rows: &[serde_json::Value]) -> std::collections::BTreeMap<St
         .collect()
 }
 
-use super::{RepoLanding, RepoRounds, Round, RunAsk, Unlanded, Waiting};
+use super::{CiRun, RepoLanding, RepoRounds, Round, RunAsk, Unlanded, Waiting};
 
 /// A provisional round member parked behind an unlanded or unapproved prerequisite: deliberate, not a stall.
 pub const PARKED_PROVISIONAL: &str = "delivered-certifies-nothing";
@@ -129,7 +129,7 @@ pub fn forge_runs(batches: &[Value]) -> Vec<RunAsk> {
 /// Each open round with where it stands and a mark that moves only when it progresses. A
 /// heartbeat's time and a pass's free-text detail are left out of it, and so is the land's own
 /// record: a refused land rewrites it on every retry, so its step is judged apart.
-pub fn open_rounds(batches: &[Value], runs: &BTreeMap<String, Option<u64>>) -> Vec<Round> {
+pub fn open_rounds(batches: &[Value], runs: &BTreeMap<String, Option<CiRun>>) -> Vec<Round> {
     batches
         .iter()
         .filter(|b| is_open(b))
@@ -168,6 +168,7 @@ pub fn open_rounds(batches: &[Value], runs: &BTreeMap<String, Option<u64>>) -> V
                     .collect::<Vec<_>>()
                     .join("/"),
             };
+            let run = runs.get(batch).and_then(Option::as_ref);
             Some(Round {
                 repo: b["repo"].as_str()?.to_string(),
                 batch: batch.to_string(),
@@ -177,7 +178,8 @@ pub fn open_rounds(batches: &[Value], runs: &BTreeMap<String, Option<u64>>) -> V
                     .filter(|_| land["ended"] != true)
                     .into_iter()
                     .collect(),
-                active: runs.get(batch).copied().flatten(),
+                active: run.and_then(|r| r.last_activity),
+                ci_due: run.and_then(|r| r.due),
                 mending_until: None,
                 slot_waiting: false,
             })

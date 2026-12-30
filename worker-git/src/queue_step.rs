@@ -46,13 +46,19 @@ fn pending_with_a_listing(status: &str) -> bool {
         && !status.lines().any(|l| l.starts_with("no-run: "))
 }
 
-/// The branch's run, and what the forge reports of its age; none when no run is listed.
-pub(crate) fn run_of(forge: ForgeRead, branch: &str) -> Option<RunRead> {
+/// The branch's run id and its `run-metadata`, empty when that read failed.
+pub(crate) fn listed_run(forge: ForgeRead, branch: &str) -> Option<(String, String)> {
     let id = forge("run-id", &[branch])
         .ok()
         .map(|o| o.trim().to_string())
         .filter(|id| !id.is_empty())?;
     let meta = forge("run-metadata", &[&id]).unwrap_or_default();
+    Some((id, meta))
+}
+
+/// The branch's run, and what the forge reports of its age; none when no run is listed.
+pub(crate) fn run_of(forge: ForgeRead, branch: &str) -> Option<RunRead> {
+    let (id, meta) = listed_run(forge, branch)?;
     let (started, last_activity) = queue::ops::verdict::parse_run_metadata(&meta);
     Some(RunRead {
         timeout_sec: queue::ops::verdict::parse_declared_timeout(&meta).unwrap_or(0),

@@ -16,7 +16,8 @@
 //! An open round that has progressed within the stall bound holds the page back: its store row,
 //! the phase, step, test counts or build log its pass records there, a land step or certify leg it
 //! has not been in, a mender picking up, committing or checking its red, or (a forge batch) its CI
-//! run's last activity. A round whose mender is inside its deadline is never stalled, and one
+//! run's last activity. A forge batch whose CI run is queued or running is waiting, not quiet, until
+//! that run passes its time limit. A round whose mender is inside its deadline is never stalled, and one
 //! waiting for the host round slot progresses with the rounds that are not.
 //! A round quiet that long pages and names where it stands. A repo that cuts no rounds (pr, push)
 //! has nothing to hold it. A reserved bead, and a repo whose `rounds` or `land` lane is stopped,
@@ -306,9 +307,9 @@ pub struct Snapshot {
     /// The repos whose `rounds` or `land` lane is stopped.
     #[serde(default)]
     pub stopped: BTreeSet<String>,
-    /// Forge batch → its CI run's last activity, for each batch the observe was asked for.
+    /// Forge batch → its CI run, for each batch the observe was asked for; none when unread.
     #[serde(default)]
-    pub runs: BTreeMap<String, Option<u64>>,
+    pub runs: BTreeMap<String, Option<CiRun>>,
     /// The store's live mending rows.
     #[serde(default)]
     pub mendings: Vec<MendingRow>,
@@ -341,6 +342,19 @@ pub struct Round {
     /// Epoch seconds of activity the round's source dates itself.
     #[serde(default)]
     pub active: Option<u64>,
+    /// Its CI run's [`CiRun::due`].
+    #[serde(default)]
+    pub ci_due: Option<u64>,
+}
+
+/// A forge batch's CI run as the observe read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiRun {
+    #[serde(default)]
+    pub last_activity: Option<u64>,
+    /// While the run is queued or running: the epoch second it passes its time limit.
+    #[serde(default)]
+    pub due: Option<u64>,
 }
 
 /// The newest progress of a repo's rounds since its landing at `landing`: a round cut in its
@@ -500,6 +514,13 @@ pub fn due(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<
     at.extend(snap.oldest_round.map(|t| t + 24 * 3600 + 1));
     at.extend(carry.rounds.values().map(|s| s.at + cfg.stall_s));
     at.extend(carry.rounds.values().filter_map(|s| s.mending_until));
+    // A run that ends wakes nothing, so one still waited on is looked at again within the bound.
+    at.extend(
+        snap.rounds
+            .iter()
+            .filter_map(|r| r.ci_due.filter(|due| *due > now))
+            .map(|due| due.min(now + cfg.stall_s)),
+    );
     at.into_iter()
         .map(|t| t * 1000)
         .filter(|t| *t > now_ms)
@@ -868,11 +889,11 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             next.waiting_on.insert(l.repo.clone(), clause);
             continue;
         }
-        let mended = snap
-            .rounds
-            .iter()
-            .any(|r| r.repo == l.repo && r.mending_until.is_some());
-        if mended || freshest(l, snap, &next.rounds, now_ms).is_some_and(|(_, q)| q < cfg.stall_s) {
+        let in_hand = snap.rounds.iter().any(|r| {
+            r.repo == l.repo
+                && (r.mending_until.is_some() || r.ci_due.is_some_and(|due| now_ms / 1000 < due))
+        });
+        if in_hand || freshest(l, snap, &next.rounds, now_ms).is_some_and(|(_, q)| q < cfg.stall_s) {
             continue;
         }
         let f = stall_filing(l, snap, &next.rounds, now_ms, cfg);

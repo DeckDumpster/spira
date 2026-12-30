@@ -23,13 +23,13 @@ const THROUGHPUT_STORE_BOUND: std::time::Duration =
 /// The share of the observe's deadline the forge reads may take, all of them together.
 const FORGE_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Each ask's batch mapped to what `read` dates it, `None` for every one not read within `bound`.
-fn read_within<D: Send + 'static>(
+/// Each ask's batch mapped to what `read` makes of it, `None` for every one not read within `bound`.
+fn read_within<D: Send + 'static, T: Send + 'static>(
     bound: std::time::Duration,
     asks: Vec<(wtp::RunAsk, D)>,
-    read: impl Fn(&(wtp::RunAsk, D)) -> Option<u64> + Send + 'static,
-) -> BTreeMap<String, Option<u64>> {
-    let mut out: BTreeMap<String, Option<u64>> =
+    read: impl Fn(&(wtp::RunAsk, D)) -> Option<T> + Send + 'static,
+) -> BTreeMap<String, Option<T>> {
+    let mut out: BTreeMap<String, Option<T>> =
         asks.iter().map(|(a, _)| (a.batch.clone(), None)).collect();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -40,12 +40,39 @@ fn read_within<D: Send + 'static>(
         }
     });
     let until = std::time::Instant::now() + bound;
-    while let Ok((batch, at)) =
+    while let Ok((batch, got)) =
         rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
     {
-        out.insert(batch, at);
+        out.insert(batch, got);
     }
     out
+}
+
+/// A run as its `run-metadata` reports it. Its time limit is the one its workflow declares, else
+/// `repo`'s `SPIRA_QUEUE_CI_MAXSEC` as `setting` reads it. A run whose state or start cannot be
+/// read is not taken as running.
+fn ci_run(meta: &str, repo: &str, setting: impl Fn(&str) -> Option<String>) -> wtp::CiRun {
+    let (started, last_activity) = queue::ops::verdict::parse_run_metadata(meta);
+    let unfinished = meta
+        .lines()
+        .filter_map(|l| l.strip_prefix("run-status: "))
+        .any(|s| s.trim() != "completed");
+    let limit = || {
+        queue::ops::verdict::parse_declared_timeout(meta).or_else(|| {
+            let key = "SPIRA_QUEUE_CI_MAXSEC";
+            queue::real::repo_override(key, repo, &setting)
+                .or_else(|| setting(key))?
+                .trim()
+                .parse()
+                .ok()
+        })
+    };
+    wtp::CiRun {
+        last_activity,
+        due: started
+            .filter(|_| unfinished)
+            .and_then(|at| Some(at.saturating_add(limit()?))),
+    }
 }
 
 /// The batches whose pass waits for the host round slot: its results say so, and the process
@@ -282,7 +309,7 @@ impl Alerted {
             readable: true,
             reserved: scoped_stop::reserved_ids(&self.run_dir),
             stopped: landing_stopped(&self.run_dir),
-            runs: self.forge_activity(&p.runs),
+            runs: self.forge_runs(&p.runs),
             slot_waiting: slot_waiting(&self.run_dir),
             mendings,
             landings,
@@ -296,9 +323,8 @@ impl Alerted {
         })
     }
 
-    /// When the CI run on each batch's branch last did something; a run that cannot be read in
-    /// time dates nothing.
-    fn forge_activity(&self, asks: &[wtp::RunAsk]) -> BTreeMap<String, Option<u64>> {
+    /// The CI run on each batch's branch; one that cannot be read in time says nothing.
+    fn forge_runs(&self, asks: &[wtp::RunAsk]) -> BTreeMap<String, Option<wtp::CiRun>> {
         let registry = crate::queue_step::registry().ok();
         let dirs: Vec<(wtp::RunAsk, Option<PathBuf>)> = asks
             .iter()
@@ -319,7 +345,10 @@ impl Alerted {
                     Err(r.err)
                 }
             };
-            crate::queue_step::run_of(&forge, &a.branch)?.last_activity
+            let (_, meta) = crate::queue_step::listed_run(&forge, &a.branch)?;
+            Some(ci_run(&meta, &a.repo, |key| {
+                spira_config::process::cfg(key).ok()
+            }))
         })
     }
 
@@ -590,6 +619,34 @@ mod tests {
         });
         assert_eq!(read["quick"], Some(7));
         assert_eq!(read["hung"], None);
+    }
+
+    #[test_id(t1kvk6d)]
+    #[test]
+    fn a_run_is_waited_on_while_unfinished_until_its_declared_or_configured_limit() {
+        let settings = |key: &str| match key {
+            "SPIRA_QUEUE_CI_MAXSEC" => Some("5000".to_string()),
+            "SPIRA_QUEUE_CI_MAXSEC_MY_REPO" => Some("7000".to_string()),
+            _ => None,
+        };
+        let due = |meta: &str, repo: &str| ci_run(meta, repo, settings).due;
+        let running = "run-status: in_progress\nstarted-at: 1000\n";
+        let declared = format!("{running}timeout-sec: 2400\n");
+        assert_eq!(due(&declared, "my-repo"), Some(3400));
+        assert_eq!(due(running, "other"), Some(6000));
+        assert_eq!(due(running, "my-repo"), Some(8000));
+        let queued = "run-status: queued\nstarted-at: 1000\n";
+        assert_eq!(due(queued, "other"), Some(6000));
+        let ended = "run-status: completed\nstarted-at: 1000\nlast-activity: 1500\n";
+        assert_eq!(
+            ci_run(ended, "other", settings),
+            wtp::CiRun {
+                last_activity: Some(1500),
+                due: None
+            }
+        );
+        assert_eq!(due("started-at: 1000\n", "other"), None, "no state read");
+        assert_eq!(due("", "other"), None, "a failed read");
     }
 
     #[test_id(tj3r9xa)]
