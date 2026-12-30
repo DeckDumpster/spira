@@ -915,22 +915,9 @@ mod tests {
         store_of_txns(|b| b, &txns)
     }
 
-    /// [`logged_store`] with one revision per slice, on a backend `wrap` puts around sqlite.
-    fn store_of_txns<B: Backend>(
-        wrap: impl FnOnce(state_store_sqlite::SqliteBackend) -> B,
-        txns: &[&[Logged]],
-    ) -> Store<B> {
+    /// Appends one revision of events per slice to the log.
+    fn log_txns(b: &impl Backend, txns: &[&[Logged]]) {
         use state_store::{events_key, Object, Rev, Write};
-        use state_store_sqlite::{Options, SqliteBackend};
-        let dir = Box::leak(Box::new(testkit::TempDir::new("spira-lc-ops-log")));
-        let b = SqliteBackend::open(
-            &dir.path().join("control.db"),
-            Options {
-                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
-                ..Options::default()
-            },
-        )
-        .unwrap();
         let mut head = b.head().unwrap();
         for txn in txns {
             let audits: Vec<Value> = txn
@@ -948,6 +935,24 @@ mod tests {
             };
             head = b.commit(head, &[write]).unwrap();
         }
+    }
+
+    /// [`logged_store`] with one revision per slice, on a backend `wrap` puts around sqlite.
+    fn store_of_txns<B: Backend>(
+        wrap: impl FnOnce(state_store_sqlite::SqliteBackend) -> B,
+        txns: &[&[Logged]],
+    ) -> Store<B> {
+        use state_store_sqlite::{Options, SqliteBackend};
+        let dir = Box::leak(Box::new(testkit::TempDir::new("spira-lc-ops-log")));
+        let b = SqliteBackend::open(
+            &dir.path().join("control.db"),
+            Options {
+                max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        log_txns(&b, txns);
         let c = Contract::open(
             wrap(b),
             Ports::virtual_clock(&VirtualClock::new(0)),
@@ -1134,14 +1139,18 @@ mod tests {
     fn a_list_left_more_than_a_day_behind_fills_again_instead_of_answering_short() {
         let now = 1_000_000;
         let later = now + 5 * DAY_S;
-        let log: Vec<Logged> = (0..20)
-            .map(|n| {
-                let at = if n < 10 { now - 10 } else { later - 10 };
-                audit("sp-a", "Claim", "READY", "WORKING", true, "d", at)
-            })
-            .collect();
-        let store = logged_store(&log);
-        store.fold_moves(now, 1).unwrap();
+        let claims = |at: i64| -> Vec<Logged> {
+            (0..10)
+                .map(|_| audit("sp-a", "Claim", "READY", "WORKING", true, "d", at))
+                .collect()
+        };
+        let store = logged_store(&claims(now - 10));
+        store.fold_moves(now, 10_000).unwrap();
+        assert_eq!(transitions(&store, "bead", now).unwrap().len(), 10);
+
+        let unfolded = [claims(now + 10), claims(later - 10)].concat();
+        let txns: Vec<&[Logged]> = unfolded.chunks(1).collect();
+        log_txns(store.contract().backend(), &txns);
         store.fold_moves(later, 4).unwrap();
         let part = transitions(&store, "bead", later).unwrap_err();
         assert!(part.contains("are filling"), "{part}");
