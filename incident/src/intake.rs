@@ -1186,6 +1186,8 @@ mod tests {
     #[test_id(tq7hw2m)]
     #[test]
     fn a_refused_owner_label_is_said_and_tried_again_without_counting_a_recurrence() {
+        use crate::ports::Bd as _;
+        use crate::run::{self, FileConfig};
         const WHY: &str = "refused: the store said no";
         let dir = testkit::TempDir::new("incident-owner-refused");
         let env = env_in(&dir);
