@@ -12,7 +12,7 @@ fn run(secs: &str, program: &str, args: &[&str], stdin: Option<&str>) -> Result<
     let said = |e: std::io::Error| format!("{program} {}: {e}", args.join(" "));
     let mut child = Command::new("timeout")
         .arg(secs)
-        .arg(tool(program)?)
+        .arg(program)
         .args(args)
         .stdin(stdin.map_or_else(Stdio::inherit, |_| Stdio::piped()))
         .stdout(Stdio::piped())
@@ -46,7 +46,7 @@ impl Concierge for Mail {
         let text = format!("## Question\n{body}\n\n## Default\n{default}\n");
         run(
             "5",
-            "mail",
+            &tool("mail")?,
             &[
                 "send",
                 "concierge",
@@ -76,7 +76,7 @@ impl Items for Tools {
     fn close(&self, id: &str, why: &str) -> Result<(), String> {
         run(
             "30",
-            "spira-lc",
+            &tool("spira-lc")?,
             &[
                 "close",
                 id,
@@ -92,7 +92,13 @@ impl Items for Tools {
     }
 
     fn release(&self, id: &str) -> Result<(), String> {
-        run("30", "spira-lc", &["unhold", id, "manual", ACTOR], None).map(drop)
+        run(
+            "30",
+            &tool("spira-lc")?,
+            &["unhold", id, "manual", ACTOR],
+            None,
+        )
+        .map(drop)
     }
 
     fn file(&self, repo: &str, title: &str, body_file: &str) -> Result<String, String> {
@@ -100,7 +106,7 @@ impl Items for Tools {
         let home = home.to_string_lossy();
         run(
             "120",
-            "bead",
+            &tool("bead")?,
             &[
                 "--home",
                 &home,
@@ -120,6 +126,12 @@ impl Items for Tools {
     fn block(&self, id: &str, on: &str) -> Result<(), String> {
         let home = spira_config::resolve::locate_home_for_process()?;
         let home = home.to_string_lossy();
-        run("60", "bead", &["--home", &home, "dep", "add", id, on], None).map(drop)
+        run(
+            "60",
+            &tool("bead")?,
+            &["--home", &home, "dep", "add", id, on],
+            None,
+        )
+        .map(drop)
     }
 }
