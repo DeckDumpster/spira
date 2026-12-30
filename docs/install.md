@@ -241,8 +241,10 @@ ships [`saga-adapter`](../saga-adapter/README.md), which the adapter's `run` ver
 executor adapter; [`examples/linux-executor`](../examples/linux-executor/README.md) in the tree is a complete one.
 
 **Weekly upgrade jobs.** `spira.upgrades` lists the repositories and kinds that get one: whitespace-separated
-`<repository>:<kind>` entries, the repository as registered and the kind `nix` (`nix flake update`) or `rust`
-(`cargo update`). To switch a repository on, add its entry (`spira-config set spira.upgrades "spira:nix
+`<repository>:<kind>` entries, the repository as registered and the kind `nix` (`nix flake update`), `rust`
+(`cargo update`) or `packages` (Node and Python packages, in one job). A `packages` repository declares its
+own update command at its base ref in `.spira/upgrade.toml`, as `packages = "<command>"`; one that declares
+none gets no job, is named in `run/runtime-watch.log`, and the other entries still file. To switch a repository on, add its entry (`spira-config set spira.upgrades "spira:nix
 other:nix" <file>`); its first job is filed at the next wake, and each later one seven days after the last job
 of that kind landed, with none while one is open. An entry whose repository is not registered files
 nothing, and an entry that is not `<repository>:<kind>` stops the scheduler's start, naming it.

@@ -44,6 +44,7 @@ fn stale_rust() -> String {
             ref_: "main".into(),
             files: [("rust-toolchain.toml".to_string(), Some(pinned.to_string()))].into(),
             naming: BTreeMap::new(),
+            packages: None,
         }],
         rust: Ok("[pkg.rust]\nversion = \"1.94.0 (abc 2026-01-01)\"\n".into()),
         node: Err("node unreachable".into()),
