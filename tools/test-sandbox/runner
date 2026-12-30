@@ -7,8 +7,8 @@
 #
 # The policy is testenv's sandbox unit runner's (testenv/src/sandbox.rs, Profile::bwrap_args):
 # read-only root; tmpfs /tmp, /run and home; the toolchain bound back; spira-env, both the
-# installed ~/.local/lib/spira-env and a round's $HOME/spira-env, bound back read-only with its
-# bin on PATH; the repository's git dir and the object stores it borrows read-only; the
+# installed ~/.local/lib/spira-env and a round's $HOME/spira-env, and one the caller's PATH names,
+# bound back read-only with its bin on PATH; the repository's git dir and the object stores it borrows read-only; the
 # workspace and CARGO_TARGET_DIR writable; the environment cleared to an
 # allow-list, applied once to CMD; no network. It adds one writable bind per target/<d> link
 # destination and binds cargo-config.toml, which is .cargo/config.toml without its target runner,
@@ -105,7 +105,15 @@ shift
 set -- "$cmd" "$@"
 
 round_bin=""; [ -d "$home/spira-env/bin" ] && round_bin="$home/spira-env/bin:"
-path="$home/.local/lib/spira-env/bin:$round_bin${CARGO_HOME:+$CARGO_HOME/bin:}/usr/local/bin:/usr/bin:/bin"
+# A pinned environment the caller was handed, wherever it is: HOME need not be where it is installed.
+handed_env=() handed_bin=""
+IFS=: read -r -a entries <<< "${PATH:-}"
+for d in "${entries[@]}"; do
+    case "$d" in /*/spira-env/bin) ;; *) continue ;; esac
+    [ -d "$d" ] && [ "$d" != "$home/.local/lib/spira-env/bin" ] && [ "$d" != "$home/spira-env/bin" ] &&
+        handed_env+=("${d%/bin}") && handed_bin+="$d:"
+done
+path="$home/.local/lib/spira-env/bin:$round_bin$handed_bin${CARGO_HOME:+$CARGO_HOME/bin:}/usr/local/bin:/usr/bin:/bin"
 [ -n "${CARGO:-}" ] && path="${CARGO%/*}:$path"
 path="${1%/*}:$path"
 
@@ -231,6 +239,10 @@ fi
 t="$(toolchain_of "$1")" && [ "$t" != "$cargo_home" ] && ro+=("$t")
 ro+=("$home/.local/lib/spira-env")
 ro+=("$home/spira-env")
+# Bound only where a tmpfs would hide it: elsewhere the read-only root already shows it.
+for d in "${handed_env[@]}"; do
+    for t in "${trees[@]}" /tmp /run; do [ "${d#"$t"/}" != "$d" ] && { ro+=("$d"); break; }; done
+done
 if [ -n "${SPIRA_TEST_DOCKER_HOST:-}" ]; then d="${SPIRA_TEST_DOCKER_HOST#unix://}"; ro+=("${d%/*}"); fi
 prev=""
 for w in "$@"; do
