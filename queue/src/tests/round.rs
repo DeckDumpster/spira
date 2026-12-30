@@ -4695,6 +4695,28 @@ fn certify_names_the_phase_and_first_failing_line_of_a_lint_red() {
     );
 }
 
+#[test_id(t4kjdai)]
+#[test]
+fn a_fence_reds_reason_is_the_line_that_failed_not_a_passing_checks() {
+    let out = concat!(
+        "fence: fixture-config checked 594 keys\n",
+        "gate spawn-tally: cargo clippy --lib over 55 crates\n",
+        "    Finished `dev` profile [unoptimized] target(s) in 0.33s\n",
+        "gate-compile spawn-tally secs=0 units=cargo_named_no_unit\n",
+        "pilgrimage/src/tools.rs:20: a program started here is not counted — start it with .counted() (ports::Counted), ports::SysProc or spira_config::bounded, or mark a deliberate exception #[allow(clippy::disallowed_methods)] with its reason\n",
+    );
+    let t = round_world();
+    *t.scripts.round_vm_files.borrow_mut() = vec![("fence-gate.out".into(), out.into())];
+    a_pass_ended_early_by_in(&t, "fence-gate");
+    assert!(
+        t.out()
+            .lines()
+            .any(|l| l.starts_with("red-reason=fence-gate: pilgrimage/src/tools.rs:20: ")),
+        "{}",
+        t.out()
+    );
+}
+
 fn a_pass_ended_early_by(red: &str) {
     a_pass_ended_early_by_in(&round_world(), red);
 }

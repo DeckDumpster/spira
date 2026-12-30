@@ -30,6 +30,8 @@ const MORE_PREFIX: &str = "... and ";
 const MORE_SUFFIX: &str = " more failing tests";
 const CUT_SUFFIX: &str = " more lines cut";
 const UNRECOGNISED: &str = "no recognisable failure";
+const UNTOLD: &str = "cannot tell which line failed; the output ends:";
+const UNTOLD_TAIL_MAX: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -372,6 +374,45 @@ pub fn step_failure(unit: &str, text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether a red step's output is judged by `fence_failure`: the lint, or a fence.
+pub fn is_fence_red(step: &str) -> bool {
+    step == "spira-lint" || crate::round_step::fence_of(step).is_some()
+}
+
+/// One line saying what a red fence or lint said was wrong: its first finding or error, with the
+/// location rustc puts under it. With none, it says so and ends with the output's last lines,
+/// never a passing check's.
+pub fn fence_failure(output: &str) -> String {
+    let lines = without_noise(&output.lines().collect::<Vec<_>>());
+    if let Some(i) = lines.iter().position(|l| is_report(strip_member(l))) {
+        let at = lines[i + 1..]
+            .iter()
+            .take(3)
+            .map(|l| l.trim_start())
+            .find(|l| l.starts_with("--> "))
+            .filter(|_| lines[i].starts_with("error"));
+        let line = clip_to(lines[i].trim(), STEP_LINE_MAX);
+        return at.map_or(line.clone(), |at| format!("{at}: {line}"));
+    }
+    let mut tail: Vec<String> = Vec::new();
+    let mut room = UNTOLD_TAIL_MAX;
+    for l in lines.iter().rev().map(|l| l.trim()) {
+        if l.is_empty() || is_positive_control(l) {
+            continue;
+        }
+        if !tail.is_empty() && l.len() > room {
+            break;
+        }
+        tail.push(clip_to(l, room));
+        room = room.saturating_sub(l.len() + 3);
+        if room == 0 {
+            break;
+        }
+    }
+    tail.reverse();
+    format!("{UNTOLD} {}", tail.join(" | "))
 }
 
 /// Cargo's status form: a capitalised word right-aligned to column 12, then its object.
@@ -1000,6 +1041,32 @@ mod tests {
                 && !d.contains("no recognisable"),
             "{d}"
         );
+    }
+
+    #[test_id(t9061bz)]
+    #[test]
+    fn a_fence_reds_reason_is_its_finding_and_never_a_passing_checks_line() {
+        let out = concat!(
+        "fence: fixture-config checked 594 keys\n",
+        "gate spawn-tally: cargo clippy --lib over 55 crates\n",
+        "    Finished `dev` profile [unoptimized] target(s) in 0.33s\n",
+        "gate-compile spawn-tally secs=0 units=cargo_named_no_unit\n",
+        "pilgrimage/src/tools.rs:20: a program started here is not counted — start it with .counted() (ports::Counted), ports::SysProc or spira_config::bounded, or mark a deliberate exception #[allow(clippy::disallowed_methods)] with its reason\n",
+    );
+        let told = fence_failure(out);
+        assert!(
+            told.starts_with("pilgrimage/src/tools.rs:20: a program"),
+            "{told}"
+        );
+        let rustc = "fence: a checked 2 files\nerror[E0425]: no x\n  --> a/b.rs:3:5\n";
+        assert_eq!(fence_failure(rustc), "--> a/b.rs:3:5: error[E0425]: no x");
+        let untold = out.split("pilgrimage/").next().unwrap();
+        let told = fence_failure(&format!(
+            "{untold}something broke\nfence: b checked 1 tree\n"
+        ));
+        assert!(told.starts_with(UNTOLD), "{told}");
+        assert!(told.ends_with("something broke"), "{told}");
+        assert!(!told.contains(" checked "), "{told}");
     }
 
     #[test_id(tbof8ul)]

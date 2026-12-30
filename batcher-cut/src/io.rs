@@ -3489,9 +3489,12 @@ pub fn first_fail_line(out: &str) -> Option<String> {
     Some(l.chars().take(300).collect())
 }
 
-/// The first FAIL line of `suite`'s output in the round's results, for an ejection's reason.
+/// The line of `suite`'s output in the round's results that says what failed, for an ejection's reason.
 pub fn suite_first_fail(results_dir: &Path, pass: Option<&Path>, suite: &str) -> Option<String> {
     let (_, text) = red_suite_steps(results_dir, pass, &[suite.to_string()]).pop()?;
+    if spira_config::ejection::is_fence_red(suite) {
+        return Some(spira_config::ejection::fence_failure(&text));
+    }
     first_fail_line(&text)
 }
 
@@ -7812,6 +7815,46 @@ mod red_reason_tests {
         let kept = fs::read_to_string(kept).unwrap();
         assert!(kept.contains("stall-capture: wchan: thread 7"), "{kept}");
         assert!(kept.contains("stall-capture: backtrace: #1 read"), "{kept}");
+    }
+}
+
+#[cfg(test)]
+mod fence_note_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(trsnrbq)]
+    #[test]
+    fn an_ejection_note_names_the_fences_failing_line_or_says_it_cannot() {
+        let dir = testkit::TempDir::new("fence-note");
+        let note = |out: &str| {
+            fs::write(dir.path().join("fence-gate.out"), out).unwrap();
+            let line = suite_first_fail(dir.path(), None, "fence-gate").unwrap();
+            let fails = [("fence-gate".to_string(), line)];
+            eject_reason(
+                "sp-a",
+                &["fence-gate".to_string()],
+                &fails,
+                true,
+                None,
+                None,
+            )
+        };
+        let passed = "fence: fixture-config checked 594 keys\n";
+        let told = note(&format!(
+            "{passed}pilgrimage/src/tools.rs:20: a program started here is not counted\n"
+        ));
+        assert!(
+            told.contains("fence-gate: pilgrimage/src/tools.rs:20: a program"),
+            "{told}"
+        );
+        let untold = note(&format!("{passed}the tally gave up\n"));
+        assert!(
+            untold.contains("cannot tell which line failed")
+                && untold.ends_with("the tally gave up"),
+            "{untold}"
+        );
+        assert!(!untold.contains("594 keys"), "{untold}");
     }
 }
 
