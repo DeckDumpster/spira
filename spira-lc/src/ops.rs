@@ -9,6 +9,7 @@ use lifecycle::bead::BeadState;
 use serde_json::{json, Map, Value};
 use state_store::Backend;
 
+#[cfg(test)]
 use crate::control::audits::Move;
 use crate::control::edges::EdgeTally;
 use crate::control::served::Host;
@@ -486,8 +487,41 @@ fn ops_dwell<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, Strin
     Ok(out)
 }
 
-/// The day's applied state changes of `machine`, oldest first.
+/// The day's applied state changes of `machine`, oldest first, from the kept list.
 fn transitions<B: Backend>(
+    store: &Store<B>,
+    machine: &str,
+    now: i64,
+) -> Result<Vec<Value>, String> {
+    match store.day_moves(machine, now).map_err(|e| e.to_string())? {
+        LandedList::Filling { covered_from, read } => Err(format!(
+            "the day's moves are filling: {}",
+            match (read, covered_from) {
+                (Some((rev, to)), _) if rev < to => format!("read {rev} of {to} revisions"),
+                (_, Some(at)) => format!("covered from {at}"),
+                _ => "covered from none".to_string(),
+            }
+        )),
+        LandedList::Ready(moves) => Ok(moves
+            .into_iter()
+            .map(|m| transition_row(m.rev, &m.lc_key, &m.event, &m.from_state, &m.to_state, m.at))
+            .collect()),
+    }
+}
+
+fn transition_row(rev: u64, bead: &str, event: &str, from: &str, to: &str, at: i64) -> Value {
+    object(vec![
+        ("seq", text(rev)),
+        ("bead_id", text(bead)),
+        ("event", text(event)),
+        ("from_state", text(from)),
+        ("to_state", text(to)),
+        ("at", text(at)),
+    ])
+}
+
+#[cfg(test)]
+fn transitions_by_fold<B: Backend>(
     store: &Store<B>,
     machine: &str,
     now: i64,
@@ -495,14 +529,14 @@ fn transitions<B: Backend>(
     let mut rows = Vec::new();
     folded(store, now, DAY_S, |m| {
         if m.machine == machine && m.applied && m.from_state != m.to_state {
-            rows.push(object(vec![
-                ("seq", text(m.rev)),
-                ("bead_id", text(m.lc_key)),
-                ("event", text(m.event)),
-                ("from_state", text(m.from_state)),
-                ("to_state", text(m.to_state)),
-                ("at", text(m.at)),
-            ]));
+            rows.push(transition_row(
+                m.rev,
+                m.lc_key,
+                m.event,
+                m.from_state,
+                m.to_state,
+                m.at,
+            ));
         }
     })?;
     rows.reverse();
@@ -598,6 +632,7 @@ fn with_store(
 }
 
 /// Folds the audits of the last `span` seconds into `visit`, newest first, holding none of them.
+#[cfg(test)]
 fn folded<B: Backend>(
     store: &Store<B>,
     now: i64,
@@ -876,6 +911,15 @@ mod tests {
 
     /// A sqlite store whose log holds `log`, one revision per audit.
     fn logged_store(log: &[Logged]) -> Store<state_store_sqlite::SqliteBackend> {
+        let txns: Vec<&[Logged]> = log.chunks(1).collect();
+        store_of_txns(|b| b, &txns)
+    }
+
+    /// [`logged_store`] with one revision per slice, on a backend `wrap` puts around sqlite.
+    fn store_of_txns<B: Backend>(
+        wrap: impl FnOnce(state_store_sqlite::SqliteBackend) -> B,
+        txns: &[&[Logged]],
+    ) -> Store<B> {
         use state_store::{events_key, Object, Rev, Write};
         use state_store_sqlite::{Options, SqliteBackend};
         let dir = Box::leak(Box::new(testkit::TempDir::new("spira-lc-ops-log")));
@@ -888,9 +932,14 @@ mod tests {
         )
         .unwrap();
         let mut head = b.head().unwrap();
-        for l in log {
-            let a = serde_json::to_value(&l.audit).unwrap();
-            let events = json!({ "refused": !l.audit.applied, "evidence": { if l.audit.applied { "then" } else { "else" }: [a] } });
+        for txn in txns {
+            let audits: Vec<Value> = txn
+                .iter()
+                .map(|l| serde_json::to_value(&l.audit).unwrap())
+                .collect();
+            let refused = txn.iter().all(|l| !l.audit.applied);
+            let branch = if refused { "else" } else { "then" };
+            let events = json!({ "refused": refused, "evidence": { branch: audits } });
             let write = Write::Put {
                 key: events_key(head + 1),
                 value: Object::new(events).encode(),
@@ -900,7 +949,7 @@ mod tests {
             head = b.commit(head, &[write]).unwrap();
         }
         let c = Contract::open(
-            b,
+            wrap(b),
             Ports::virtual_clock(&VirtualClock::new(0)),
             Config {
                 min_lock_ttl_ms: 1_000,
@@ -908,6 +957,196 @@ mod tests {
         )
         .unwrap();
         Store::new(c, 1_000)
+    }
+
+    fn on_machine(machine: &str, mut l: Logged) -> Logged {
+        l.audit.machine = machine.into();
+        l
+    }
+
+    /// A day mostly of events the stuck page does not show: other machines', refusals and bead
+    /// events that stay in their state, around 3 bead moves and 2 batch moves.
+    fn mostly_unshown(now: i64) -> Vec<Logged> {
+        let mut log = Vec::new();
+        for n in 0..200 {
+            let at = now - 1_000 + n;
+            log.push(on_machine(
+                "ask",
+                audit("sp-q", "Answer", "OPEN", "ANSWERED", true, "d", at),
+            ));
+            log.push(on_machine(
+                "mending",
+                audit("sp-m", "Pickup", "WAITING", "MENDING", true, "d", at),
+            ));
+            log.push(audit(
+                "sp-a", "Submit", "WORKING", "WORKING", false, "d", at,
+            ));
+            log.push(audit("sp-a", "Renew", "WORKING", "WORKING", true, "d", at));
+            if n % 100 == 0 {
+                log.push(audit("sp-a", "Claim", "READY", "WORKING", true, "d", at));
+                log.push(on_machine(
+                    "batch",
+                    audit("b-1", "CiStart", "OPEN", "CI_RUNNING", true, "d", at),
+                ));
+            }
+        }
+        log.push(audit(
+            "sp-b",
+            "Claim",
+            "READY",
+            "WORKING",
+            true,
+            "d",
+            now - 5,
+        ));
+        log
+    }
+
+    #[test_id(tm7v4ka)]
+    #[test]
+    fn the_days_moves_read_one_kept_entry_for_each_move_shown_and_no_event() {
+        let now = 1_000_000;
+        let log = mostly_unshown(now);
+        let txns: Vec<&[Logged]> = log.chunks(1).collect();
+        let store = store_of_txns(crate::counting::Counting::new, &txns);
+        store.fold_moves(now, 10_000).unwrap();
+        for (machine, shown) in [("bead", 3), ("batch", 2)] {
+            store.contract().backend().take();
+            assert_eq!(transitions(&store, machine, now).unwrap().len(), shown);
+            let reads = store.contract().backend().take();
+            let of_the_machine = crate::control::keys::moves_of(machine);
+            assert!(
+                reads.iter().any(|(_, k, _)| *k == of_the_machine),
+                "the counter cannot see the list being read: {reads:?}"
+            );
+            assert!(
+                reads
+                    .iter()
+                    .all(|(_, k, _)| k.starts_with(crate::control::keys::MOVES)),
+                "{machine}: {reads:?}"
+            );
+            let head = store.contract().head().unwrap();
+            let held = store
+                .contract()
+                .range_at(&of_the_machine, None, 1_000, head)
+                .unwrap();
+            assert_eq!(held.len(), shown, "{machine}: what the read visits");
+        }
+    }
+
+    #[test_id(tm7v4kb)]
+    #[test]
+    fn the_kept_moves_answer_as_the_fold_of_the_log_does() {
+        let now = 1_000_000;
+        let log = mostly_unshown(now);
+        // Two revisions hold several moves, and one move is logged after a later one.
+        let together = [
+            audit("sp-c", "Claim", "READY", "WORKING", true, "d", now - 50),
+            audit("sp-d", "Claim", "READY", "WORKING", true, "d", now - 50),
+            audit(
+                "sp-c",
+                "Submit",
+                "WORKING",
+                "SUBMITTED",
+                true,
+                "d",
+                now - 50,
+            ),
+        ];
+        let late = [audit(
+            "sp-e",
+            "Claim",
+            "READY",
+            "WORKING",
+            true,
+            "d",
+            now - 900,
+        )];
+        let mut txns: Vec<&[Logged]> = log.chunks(1).collect();
+        txns.extend([&together[..], &late[..]]);
+        let store = store_of_txns(|b| b, &txns);
+        while store.fold_moves(now, 7).unwrap().revs == 7 {}
+        for machine in TRANSITION_MACHINES {
+            let by_fold = transitions_by_fold(&store, machine, now).unwrap();
+            assert!(!by_fold.is_empty(), "{machine}");
+            assert_eq!(
+                transitions(&store, machine, now).unwrap(),
+                by_fold,
+                "{machine}"
+            );
+        }
+    }
+
+    #[test_id(tm7v4kc)]
+    #[test]
+    fn the_days_moves_say_they_are_filling_until_the_day_is_read() {
+        let now = 1_000_000;
+        let log = mostly_unshown(now);
+        let store = logged_store(&log);
+        let unread = transitions(&store, "bead", now).unwrap_err();
+        assert!(unread.contains("are filling"), "{unread}");
+        store.fold_moves(now, 10).unwrap();
+        let part = transitions(&store, "bead", now).unwrap_err();
+        assert!(part.contains("are filling: read "), "{part}");
+        store.fold_moves(now, 10_000).unwrap();
+        assert_eq!(transitions(&store, "bead", now).unwrap().len(), 3);
+    }
+
+    #[test_id(tm7v4kd)]
+    #[test]
+    fn a_move_older_than_a_day_leaves_the_list() {
+        let now = 1_000_000;
+        let log: Vec<Logged> = (0..300)
+            .map(|n| {
+                audit(
+                    "sp-a",
+                    "Claim",
+                    "READY",
+                    "WORKING",
+                    true,
+                    "d",
+                    now - 300 + n,
+                )
+            })
+            .collect();
+        let store = logged_store(&log);
+        store.fold_moves(now, 10_000).unwrap();
+        let held = || {
+            let head = store.contract().head().unwrap();
+            let prefix = crate::control::keys::moves_of("bead");
+            store
+                .contract()
+                .range_at(&prefix, None, 1_000, head)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(held(), 300);
+        let later = now + 2 * DAY_S;
+        for _ in 0..3 {
+            store.fold_moves(later, 10_000).unwrap();
+        }
+        assert_eq!(held(), 0);
+        assert!(transitions(&store, "bead", later).unwrap().is_empty());
+    }
+
+    #[test_id(tm7v4ke)]
+    #[test]
+    fn a_list_left_more_than_a_day_behind_fills_again_instead_of_answering_short() {
+        let now = 1_000_000;
+        let later = now + 5 * DAY_S;
+        let log: Vec<Logged> = (0..20)
+            .map(|n| {
+                let at = if n < 10 { now - 10 } else { later - 10 };
+                audit("sp-a", "Claim", "READY", "WORKING", true, "d", at)
+            })
+            .collect();
+        let store = logged_store(&log);
+        store.fold_moves(now, 1).unwrap();
+        store.fold_moves(later, 4).unwrap();
+        let part = transitions(&store, "bead", later).unwrap_err();
+        assert!(part.contains("are filling"), "{part}");
+        while store.fold_moves(later, 4).unwrap().revs == 4 {}
+        assert_eq!(transitions(&store, "bead", later).unwrap().len(), 10);
     }
 
     #[test_id(tqd2qnu)]
@@ -1051,6 +1290,7 @@ mod tests {
             ),
         ];
         let s = logged_store(&log);
+        s.fold_moves(now, 10_000).unwrap();
         let rows = transitions(&s, "bead", now).unwrap();
         assert_eq!(
             rows,
@@ -2657,6 +2897,7 @@ mod tests {
         store.fold_stays(now, 100_000).unwrap();
         store.fold_edges(now, 100_000).unwrap();
         store.fold_landed(now, 100_000).unwrap();
+        store.fold_moves(now, 100_000).unwrap();
         (store, now, dir)
     }
 
@@ -2742,6 +2983,7 @@ mod tests {
         store.fold_stays(now, 100_000).unwrap();
         store.fold_edges(now, 100_000).unwrap();
         store.fold_refusals(now, 100_000).unwrap();
+        store.fold_moves(now, 100_000).unwrap();
         (store, now, dir)
     }
 

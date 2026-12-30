@@ -61,6 +61,7 @@ pub(super) struct Idle {
     pub edges: Slot,
     pub refusals: Slot,
     pub landed: Slot,
+    pub moves: Slot,
     /// The newest-audit index has reached the start of the log.
     pub newest_built: AtomicBool,
     /// The head the mending rows were read at, and the earliest deadline among them.

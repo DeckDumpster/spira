@@ -314,6 +314,24 @@ pub fn landed_entry(at: i64, id: &str) -> String {
     format!("{LANDED_AT}{at:010}/{id}")
 }
 
+/// The day's state changes: `moves/<machine>/<at>/<rev>-<nth>` holds one, zero-padded so key order
+/// is time order, and `moves/cursor` where `fold_moves` has read to. Written by `fold_moves` alone.
+pub const MOVES: &str = "moves/";
+pub const MOVES_CURSOR: &str = "moves/cursor";
+
+pub fn moves_of(machine: &str) -> String {
+    format!("{MOVES}{machine}/")
+}
+
+/// Sorts before every entry of `machine` made at `at` or later.
+pub fn moves_since(machine: &str, at: i64) -> String {
+    format!("{}{at:010}", moves_of(machine))
+}
+
+pub fn move_entry(machine: &str, at: i64, rev: u64, nth: u64) -> String {
+    format!("{}/{rev:020}-{nth:04}", moves_since(machine, at))
+}
+
 /// The newest applied bead audit into each state,
 /// `newest-audit/into/<state>/<inverted at>/<inverted bead>`, so the first key is the largest
 /// `(at, bead)`, and `newest-audit/built`, where `fold_newest_audits` has read to.
