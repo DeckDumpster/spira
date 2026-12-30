@@ -88,6 +88,10 @@ The container's config is the host's `[spira]` table whole, since a program ther
 undeclared, with this repository's registry entry alone. Two keys differ: `spira.path` also carries the
 toolbox's `PATH`, and `spira.test_registry_path` names a copy of the host's test registry taken for the run.
 
+The host's kept `deps-lint` answers are mounted read-only, and `WORK_KEPT_LINT_ANSWERS` names them: the
+rule judges from those alone, and with none for the branch's own inputs it is printed as not run here
+and left to the gate.
+
 ## State it owns
 
 | Path | Format |

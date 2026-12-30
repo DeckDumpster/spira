@@ -33,19 +33,36 @@ const EXECUTOR_NAME: &str = "independent";
 const EXECUTOR_PERSONA: &str = "builder";
 const EXECUTOR_PREFIX: &str = "executor ";
 /// The scratch repository's one crate, added for the box drill's `work test`, with the tool's own
-/// sandbox runner and a cargo config that names it as the target runner.
+/// sandbox runner and a cargo config that names it as the target runner. Its one check row has
+/// `deps-lint` ask after a program no release holds, so `checks` and `submit` meet a rule that
+/// reads its sources.
 const PROBE: &str = "drill-probe";
-const PROBE_FILES: [(&str, &str); 7] = [
+const PROBE_FILES: &[(&str, &str)] = &[
     (".gitignore", "target\n"),
     (
         "Cargo.toml",
-        "[package]\nname = \"drill-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        "[workspace]\nmembers = [\"drill-probe\"]\nresolver = \"2\"\n",
     ),
     (
         "Cargo.lock",
         "version = 4\n\n[[package]]\nname = \"drill-probe\"\nversion = \"0.0.0\"\n",
     ),
-    ("src/lib.rs", "#[test]\nfn probe() {}\n"),
+    (
+        "drill-probe/Cargo.toml",
+        "[package]\nname = \"drill-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    ),
+    (
+        "drill-probe/src/lib.rs",
+        // Split, or this tree's own deps-lint reads the spawn here.
+        concat!(
+            "pub fn probe_spawn() {\n    let _ = std::process::Command::new",
+            "(\"drill-probe-program\");\n}\n#[test]\nfn probe() {}\n"
+        ),
+    ),
+    (
+        ".spira/checks.toml",
+        "[[check]]\nname = \"spira-lint\"\nrun = \"spira-lint --only deps-lint\"\nbudget_ms = 300000\n",
+    ),
     (
         "tools/test-sandbox/runner",
         include_str!("../../../tools/test-sandbox/runner"),
@@ -1050,7 +1067,7 @@ impl Smoke<'_> {
 
     fn add_probe(&self) -> Result<(), String> {
         let repo = self.o.scratch();
-        for (file, body) in PROBE_FILES {
+        for &(file, body) in PROBE_FILES {
             let at = repo.join(file);
             at.parent()
                 .map_or(Ok(()), fs::create_dir_all)
