@@ -945,6 +945,29 @@ pub const CONFIG_KEYS: &[&str] = &[
     "SPIRA_DWARF_BUILD_FOLDERS_PER_REPO",
 ];
 
+/// `key` as the repo `name` overrides it: `<key>_<NAME>`, when that is declared and not empty.
+pub fn repo_override(
+    key: &str,
+    name: &str,
+    value: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let upper: String = name
+        .chars()
+        .map(|c| {
+            if c == '-' {
+                '_'
+            } else {
+                c.to_ascii_uppercase()
+            }
+        })
+        .collect();
+    let plain = upper
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    let suffix = if plain { upper } else { String::new() };
+    value(&format!("{key}_{suffix}")).filter(|v| !v.is_empty())
+}
+
 /// The settings lib.sh's CONTEXT seam answered, from the config's declared values (`value`):
 /// each by its key, the CI wall and idle limits by the repo's own key when it declares one.
 pub fn context_kv(
@@ -975,31 +998,12 @@ pub fn context_kv(
         ("red_tracker_label", "SPIRA_RED_TRACKER_LABEL"),
         ("mender_label", "SPIRA_MENDER_LABEL"),
     ];
-    let upper: String = name
-        .chars()
-        .map(|c| {
-            if c == '-' {
-                '_'
-            } else {
-                c.to_ascii_uppercase()
-            }
-        })
-        .collect();
-    let suffix = if upper
-        .chars()
-        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-    {
-        upper
-    } else {
-        String::new()
-    };
     let mut kv = BTreeMap::new();
     kv.insert("home".to_string(), home.display().to_string());
     for (field, key) in KEYS {
         let own = matches!(field, "ci_maxsec" | "ci_idle")
-            .then(|| value(&format!("{key}_{suffix}")))
-            .flatten()
-            .filter(|v| !v.is_empty());
+            .then(|| repo_override(key, name, value))
+            .flatten();
         let v = match own {
             Some(v) => v,
             None => value(key).ok_or_else(|| {
