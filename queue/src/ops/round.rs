@@ -1242,6 +1242,9 @@ fn with_kept_evidence(
         let fail = suite_output(&results, s, 0)
             .or_else(|| phase_evidence(&results, s, |o| o.to_string()))
             .and_then(|o| {
+                if spira_config::ejection::is_fence_red(s) {
+                    return Some(spira_config::ejection::fence_failure(&o));
+                }
                 o.lines()
                     .find(|l| l.contains("FAIL") || l.trim_start().starts_with("not ok"))
                     .map(|l| l.trim().to_string())
@@ -3737,7 +3740,7 @@ fn first_red(results: &Path, reds: &[String], phases: &[PhaseRed]) -> Option<(St
     let phrase = of_step().find_map(|p| p.long_running.first());
     let line = match out {
         _ if phrase.is_some() => phrase?.clone(),
-        Some(o) if early(first) => o.lines().find(|l| !l.trim().is_empty())?.to_string(),
+        Some(o) if early(first) => spira_config::ejection::fence_failure(&o),
         Some(o) => failure_excerpt(&o)
             .lines()
             .find(|l| !l.trim().is_empty() && *l != spira_config::sendback::NO_FAILURE_FOUND)?
