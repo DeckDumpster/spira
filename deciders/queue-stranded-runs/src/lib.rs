@@ -23,6 +23,7 @@ const ROW: hysteresis::Row = hysteresis::Row {
     name: NAME,
     resource: "ci-jobs",
     verb: "rerun-job",
+    frees: false,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]

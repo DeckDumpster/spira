@@ -16,6 +16,7 @@ const ROW: HostRow = HostRow {
         name: NAME,
         resource: "batches",
         verb: "land-batch",
+        frees: false,
     },
     read: wire::ANCESTRY_READ,
     steps: true,

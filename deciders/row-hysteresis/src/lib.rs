@@ -88,6 +88,8 @@ pub struct Row<'a> {
     pub resource: &'a str,
     /// The step's name in the record.
     pub verb: &'a str,
+    /// Its step removes things, so it is still taken, at the backoff, on a gap already handed on.
+    pub frees: bool,
 }
 
 /// What a row's reading of its store facts came to.
@@ -126,6 +128,9 @@ pub struct StepTaken {
     pub gap_before: f64,
     pub expected_gap: f64,
     pub judged: Option<Judged>,
+    /// What the step answered it did, one line for each thing it acted on.
+    #[serde(default)]
+    pub results: Vec<String>,
 }
 
 /// One gap's history, from the turn that first saw it to the turn that finds none.
@@ -141,7 +146,7 @@ pub struct Keep {
     pub backoff_ms: u64,
     /// No step before this time; zero when none is held back.
     pub next_step_ms: u64,
-    /// When the gap was handed on as an incident; no step is taken while it is set.
+    /// When the gap was handed on as an incident; only a row that frees steps while it is set.
     pub handed_off_ms: Option<u64>,
     /// Since when the reading has gone unanswered, and whether that was handed on.
     pub unreadable: Option<(u64, bool)>,
@@ -274,14 +279,17 @@ impl Keep {
             Reading::Unknown | Reading::Gap(_) => None,
         };
         if let Some((what, why)) = standing {
-            let (since, raised) = self.unreadable.get_or_insert((now, false));
-            if (!*raised || !self.incident) && now.saturating_sub(*since) >= limits.grace_ms {
+            let (since, raised) = *self.unreadable.get_or_insert((now, false));
+            if (!raised || !self.incident) && now.saturating_sub(since) >= limits.grace_ms {
                 let title = format!("reconciler row {}: {what} past grace", row.name);
-                let body = format!(
+                let mut body = format!(
                     "row: {}\nunit: {}\nunreadable since: {}ms\nraised: {now}ms\nlast answer: {why}\n",
                     row.name, row.resource, since
                 );
-                *raised = true;
+                if !self.steps.is_empty() {
+                    self.write_steps(&mut body);
+                }
+                self.unreadable = Some((since, true));
                 self.incident = true;
                 out.effects.push(raise(limits, row, now, &title, &body));
             }
@@ -337,10 +345,11 @@ impl Keep {
             out.effects
                 .push(self.hand_on(row, limits, now, gap, generic));
         }
-        if self.handed_off_ms.is_some()
-            || self.ineffectual >= limits.handoff
-            || now < self.next_step_ms
-        {
+        let stopped = match self.handed_off_ms {
+            Some(_) => !row.frees,
+            None => self.ineffectual >= limits.handoff,
+        };
+        if stopped || now < self.next_step_ms {
             return out;
         }
         out.step_on = Some(gap);
@@ -366,6 +375,7 @@ impl Keep {
             gap_before: gap,
             expected_gap,
             judged: None,
+            results: Vec::new(),
         });
         trim(&mut self.steps, STEPS_KEPT);
         self.awaiting = Some(Awaiting {
@@ -376,6 +386,13 @@ impl Keep {
         });
         if self.backoff_ms == 0 {
             self.backoff_ms = limits.backstop_ms.max(1);
+        }
+    }
+
+    /// Records what the last step taken answered.
+    pub fn answered(&mut self, result: String) {
+        if let Some(step) = self.steps.last_mut() {
+            step.results.push(result);
         }
     }
 
@@ -447,6 +464,12 @@ impl Keep {
                 [] => Ok(()),
             };
         }
+        self.write_steps(&mut out);
+        out
+    }
+
+    fn write_steps(&self, out: &mut String) {
+        use std::fmt::Write as _;
         let _ = writeln!(out, "\nsteps:");
         for (n, s) in self.steps.iter().enumerate() {
             let _ = write!(
@@ -472,8 +495,10 @@ impl Keep {
                     let _ = writeln!(out, "; not yet judged");
                 }
             }
+            for result in &s.results {
+                let _ = writeln!(out, "     {result}");
+            }
         }
-        out
     }
 }
 
@@ -581,6 +606,7 @@ mod tests {
         name: "r",
         resource: "things",
         verb: "fix-thing",
+        frees: false,
     };
 
     fn turn(keep: &mut Keep, now: u64, reading: Reading) -> (Vec<Effect>, Option<u64>) {

@@ -42,6 +42,8 @@ pub struct Fake {
     pub seams_refused: Option<String>,
     /// A program whose every run fails.
     pub failing: Option<String>,
+    /// What a command prints, by its whole line; a missing one prints nothing.
+    pub prints: BTreeMap<String, String>,
     pub calls: Mutex<Vec<String>>,
     pub memo: Mutex<Memo>,
     /// Where the metrics go; none is a disabled sink.
@@ -72,6 +74,7 @@ impl Default for Fake {
             absent: vec![],
             seams_refused: None,
             failing: None,
+            prints: BTreeMap::new(),
             calls: Mutex::default(),
             memo: Mutex::default(),
             metrics_endpoint: None,
@@ -298,8 +301,16 @@ impl Host for Fake {
     }
 
     fn output(&self, program: &str, args: &[&str], _: &[&str]) -> Result<String, String> {
-        self.call(format!("output {program} {}", args.join(" ")));
-        Ok(String::new())
+        let line = format!("{program} {}", args.join(" "))
+            .trim_end()
+            .to_string();
+        // A step's commands are recorded as run; the rest as the readings they are.
+        let step = args.contains(&"prune") || program == "target-reap";
+        self.call(format!("{} {line}", if step { "run" } else { "output" }));
+        match &self.failing {
+            Some(p) if p == program => Err(format!("{program} failed")),
+            _ => Ok(self.prints.get(&line).cloned().unwrap_or_default()),
+        }
     }
 
     fn offline_images(&self) -> Result<BTreeSet<String>, String> {

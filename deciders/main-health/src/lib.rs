@@ -15,6 +15,7 @@ const ROW: HostRow = HostRow {
         name: NAME,
         resource: "main-branch",
         verb: "none declared",
+        frees: false,
     },
     read: wire::MAIN_HEALTH_READ,
     steps: false,

@@ -14,6 +14,7 @@ const ROW: HostRow = HostRow {
         name: NAME,
         resource: "queue-locks",
         verb: "none declared",
+        frees: false,
     },
     read: wire::LOCKS_READ,
     steps: false,

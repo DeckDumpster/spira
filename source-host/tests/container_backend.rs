@@ -200,18 +200,19 @@ fn drive(backend: &str) {
     } else {
         "{{.Store.GraphRoot}}"
     };
-    assert_eq!(
-        lines(&calls),
-        [
-            said(&format!("info --format {info}")),
-            said("images --quiet --filter dangling=true"),
-            "target-reap".to_string(),
-            said("images --all --quiet --no-trunc"),
-            said("image inspect x"),
-            said("image prune -f"),
-            said("volume prune -f --filter label=spira.throwaway=1"),
-        ]
-    );
+    let mut expected = vec![
+        said(&format!("info --format {info}")),
+        said("images --quiet --filter dangling=true"),
+        "target-reap".to_string(),
+        said("images --all --quiet --no-trunc"),
+        said("image inspect x"),
+        said("image prune -f"),
+        said("volume prune -f --filter label=spira.throwaway=1"),
+    ];
+    if declared == "podman" {
+        expected.insert(2, said("system df -v"));
+    }
+    assert_eq!(lines(&calls), expected);
     assert_eq!(lines(&sentinel), Vec::<String>::new(), "{other} was run");
 }
 
@@ -566,6 +567,7 @@ fn a_policy_unreadable_when_the_prune_reads_it_removes_no_image_and_is_named() {
     assert_eq!(
         disk.calls(),
         [
+            "system df -v",
             "target-reap",
             "volume prune -f --filter label=spira.throwaway=1"
         ]

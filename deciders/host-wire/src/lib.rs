@@ -28,7 +28,7 @@ pub const STORE_GC: &str = "host.store.gc";
 
 /// How long a message to the source may wait.
 pub const READ_DEADLINE_MS: u64 = 5_000;
-/// How long a step may run: the disk's prune is three bounded calls.
+/// How long a step may run: the disk's prune is a few bounded calls.
 pub const STEP_DEADLINE_MS: u64 = 30_000;
 
 /// The input of [`UNIT_START`] and [`UNIT_ENABLE`].
@@ -40,7 +40,8 @@ pub struct UnitStep {
     pub now: bool,
 }
 
-/// The input of [`DISK_PRUNE`] and [`STORE_GC`]: the path under its floor.
+/// The input of [`DISK_PRUNE`] and [`STORE_GC`]: the path under its floor. Each answers, in one
+/// line, what it freed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PathStep {
@@ -331,6 +332,19 @@ pub fn turn_with<C>(
         Event::Answered { asked, outcome } => {
             if hysteresis::is_raise(&asked.input) && !matches!(outcome, Outcome::Succeeded(_)) {
                 keep.handoff_refused();
+            }
+            if row.row.frees && (asked.name == DISK_PRUNE || asked.name == STORE_GC) {
+                let path = serde_json::from_str::<PathStep>(&asked.input)
+                    .unwrap_or_default()
+                    .path;
+                let result = match outcome {
+                    Outcome::Succeeded(said) => said.clone(),
+                    Outcome::Failed(why) => format!("failed: {why}"),
+                    Outcome::TimedOut { .. } | Outcome::Shadowed => {
+                        "no answer; amount freed not known".into()
+                    }
+                };
+                keep.answered(format!("{path}: {result}"));
             }
         }
         Event::Heard { .. } => {}

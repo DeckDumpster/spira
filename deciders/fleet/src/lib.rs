@@ -24,6 +24,7 @@ const ROW: hysteresis::Row = hysteresis::Row {
     name: NAME,
     resource: "fleet",
     verb: "fleet",
+    frees: false,
 };
 
 /// The limits every row reads, and the most dwarves that may be live; unset is no ceiling.

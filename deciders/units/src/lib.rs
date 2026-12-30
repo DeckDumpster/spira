@@ -15,6 +15,7 @@ const ROW: HostRow = HostRow {
         name: NAME,
         resource: "units",
         verb: "start-unit",
+        frees: false,
     },
     read: wire::UNITS_READ,
     steps: true,

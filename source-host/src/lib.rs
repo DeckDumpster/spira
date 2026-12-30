@@ -8,6 +8,7 @@
 extern crate spira_test_id;
 
 mod client_run;
+mod freed;
 mod keep;
 mod read;
 mod steps;
