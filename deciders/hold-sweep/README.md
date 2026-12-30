@@ -38,5 +38,6 @@ An operator question is an open ask (`list-asks`). A Concierge question has no a
 archived, which both sweeps' observes read (`worker-host`'s `concierge_mail`). It counts for a hold
 only if delivered no more than ten minutes before the hold was placed and not answered before it.
 A delivered question is waited for and reminded once after 24 hours, to the mailbox it went to; one
-already answered is left to the lift. An ask hold with none is raised as never delivered. When the
+already answered is left to the lift. An ask hold with none is raised as never delivered. The holds
+are listed before each history is read, so an ask hold its history shows lifted by then is left alone. When the
 asks or the mail cannot be read, the ask holds are skipped and the reason is logged.

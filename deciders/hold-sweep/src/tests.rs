@@ -1063,6 +1063,18 @@ fn a_hold_whose_question_is_answered_and_not_yet_lifted_is_not_chased() {
     assert!(got.mails().is_empty(), "{:?}", got.mails());
 }
 
+#[test_id(tmajtt4)]
+#[test]
+fn a_hold_the_reply_lifted_while_the_sweep_was_reading_is_not_called_undelivered() {
+    let (placed_at, answered_at, lifted_at) = (1_798_589_378, 1_798_589_401, 1_798_589_438);
+    let mut events = placed("Ask", "What should deps-lint do?", "skuld", placed_at);
+    events.push(event("Reply", "", "", "concierge", lifted_at));
+    let mut run = run(Store::default().with(Kind::Ask, "sp-a", events));
+    run.observed.concierge.questions = vec![question("sp-a", placed_at, Some(answered_at))];
+    let got = run.pass(lifted_at, ok);
+    assert!(got.mails().is_empty(), "{:?}", got.mails());
+}
+
 #[test_id(tknhmf5)]
 #[test]
 fn concierge_mail_that_cannot_be_read_skips_the_ask_holds() {
