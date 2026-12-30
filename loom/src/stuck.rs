@@ -216,13 +216,56 @@ pub fn esc(s: &str) -> String {
 
 pub use crate::shell::shell;
 
-pub fn render_page(now: i64, rows: &[Row]) -> String {
+/// Why each of the page's three reads that failed did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Unread {
+    pub moves: Option<String>,
+    pub dwell: Option<String>,
+    pub p95: Option<String>,
+}
+
+impl Unread {
+    pub fn all(&self) -> bool {
+        self.moves.is_some() && self.dwell.is_some() && self.p95.is_some()
+    }
+
+    pub fn named(&self) -> Vec<String> {
+        [
+            ("the day's moves", &self.moves),
+            ("the live beads' dwell", &self.dwell),
+            ("the usual dwell", &self.p95),
+        ]
+        .into_iter()
+        .filter_map(|(part, why)| Some(format!("{part}: {}", why.as_ref()?)))
+        .collect()
+    }
+}
+
+pub fn render_page(now: i64, rows: &[Row], unread: &Unread) -> String {
     let stuck = rows.iter().filter(|r| r.stuck).count();
+    // A count resting on an unread part is not given: it would read as none.
+    let touched = match unread.moves {
+        None => format!("{} beads in 24 h", rows.len()),
+        Some(_) => "beads in 24 h not read".to_string(),
+    };
+    let past = match (&unread.dwell, &unread.p95) {
+        (None, None) => format!(
+            "<span class=\"{}\">{stuck} past p95</span>",
+            if stuck > 0 { "red" } else { "dim" }
+        ),
+        _ => "<span class=dim>past p95 not read</span>".to_string(),
+    };
     let mut b = format!(
-        "<header><h1>Stuck <span class=dim>— {} beads in 24 h · <span class=\"{}\">{stuck} past p95</span> · <a href=/>overview</a></span></h1></header><div class=legend>",
-        rows.len(),
-        if stuck > 0 { "red" } else { "dim" }
+        "<header><h1>Stuck <span class=dim>— {touched} · {past} · <a href=/>overview</a></span></h1></header>"
     );
+    let named = unread.named();
+    if !named.is_empty() {
+        b.push_str(&format!(
+            "<p class=red style=\"padding:.8rem\">unread: {}</p>",
+            esc(&named.join("; "))
+        ));
+    }
+    b.push_str("<div class=legend>");
     for s in LIVE.iter().chain(&["LANDED"]) {
         b.push_str(&format!("<span><i class=\"s-{s}\"></i>{s}</span>"));
     }
@@ -267,7 +310,7 @@ pub fn render_page(now: i64, rows: &[Row]) -> String {
         }
         b.push_str("</div></a>");
     }
-    if rows.is_empty() {
+    if rows.is_empty() && unread.moves.is_none() {
         b.push_str("<p class=dim style=\"padding:.8rem\">no bead touched in the last 24 h</p>");
     }
     shell("stuck", "Stuck", 30, &b)

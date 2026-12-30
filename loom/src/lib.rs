@@ -784,24 +784,55 @@ fn unavailable(loom: &Loom, what: &str, e: &str) -> Response {
     notice(loom, StatusCode::SERVICE_UNAVAILABLE, 10, &said)
 }
 
-async fn stuck_rows(loom: &Loom) -> Result<(i64, Vec<stuck::Row>), String> {
-    let (transitions, dwell, p95) = tokio::join!(
-        lc_json(loom, &["ops-transitions"]),
-        lc_json(loom, &["ops-view", "ops_dwell"]),
-        lc_json(loom, &["ops-view", "ops_dwell_p95"])
-    );
-    let (transitions, dwell, p95) = (transitions?, dwell?, p95?);
+/// What the stuck page read: its rows, and why each part it could not read was not.
+struct Stuck {
+    now: i64,
+    rows: Vec<stuck::Row>,
+    unread: stuck::Unread,
+}
+
+/// The page from its three reads; `Err` only when none was read.
+fn stuck_view(
+    transitions: Result<Value, String>,
+    dwell: Result<Value, String>,
+    p95: Result<Value, String>,
+) -> Result<Stuck, String> {
+    let unread = stuck::Unread {
+        moves: transitions.as_ref().err().cloned(),
+        dwell: dwell.as_ref().err().cloned(),
+        p95: p95.as_ref().err().cloned(),
+    };
+    if unread.all() {
+        return Err(unread.named().join("; "));
+    }
     let rows = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let transitions = transitions.unwrap_or_default();
+    let dwell = rows(&dwell.unwrap_or_default());
+    // Each live bead carries its state's p95 too, so an unread view does not unmark a stuck one.
+    let mut usual = stuck::p95_map(&dwell);
+    usual.extend(stuck::p95_map(&rows(&p95.unwrap_or_default())));
     let now = stuck::num(&transitions["now"]).unwrap_or_else(now_s);
-    Ok((
+    Ok(Stuck {
         now,
-        stuck::build(
-            now,
-            &rows(&transitions["events"]),
-            &rows(&dwell),
-            &stuck::p95_map(&rows(&p95)),
-        ),
-    ))
+        rows: stuck::build(now, &rows(&transitions["events"]), &dwell, &usual),
+        unread,
+    })
+}
+
+async fn stuck_read(loom: &Loom) -> Result<Stuck, String> {
+    stuck_read_by(|args| lc_json(loom, args)).await
+}
+
+async fn stuck_read_by<F>(read: impl Fn(&'static [&'static str]) -> F) -> Result<Stuck, String>
+where
+    F: std::future::Future<Output = Result<Value, String>>,
+{
+    let (transitions, dwell, p95) = tokio::join!(
+        read(&["ops-transitions"]),
+        read(&["ops-view", "ops_dwell"]),
+        read(&["ops-view", "ops_dwell_p95"])
+    );
+    stuck_view(transitions, dwell, p95)
 }
 
 fn page_bar(loom: &Loom) -> shell::Bar {
@@ -812,21 +843,36 @@ fn page_bar(loom: &Loom) -> shell::Bar {
 }
 
 async fn stuck_page_route(State(loom): State<Arc<Loom>>) -> Response {
-    match stuck_rows(&loom).await {
-        Ok((now, rows)) => html_response(
+    stuck_page(&loom, stuck_read(&loom).await)
+}
+
+fn stuck_page(loom: &Loom, read: Result<Stuck, String>) -> Response {
+    match read {
+        Ok(v) => html_response(
             StatusCode::OK,
-            shell::with_bar(&stuck::render_page(now, &rows), &page_bar(&loom)),
+            shell::with_bar(
+                &stuck::render_page(v.now, &v.rows, &v.unread),
+                &page_bar(loom),
+            ),
         ),
-        Err(e) => unavailable(&loom, "stuck view", &e),
+        Err(e) => unavailable(loom, "stuck view", &e),
     }
 }
 
 async fn stuck_api_route(State(loom): State<Arc<Loom>>) -> Response {
-    let (status, body) = match stuck_rows(&loom).await {
-        Ok((now, rows)) => (
+    stuck_api(stuck_read(&loom).await)
+}
+
+fn stuck_api(read: Result<Stuck, String>) -> Response {
+    let (status, body) = match read {
+        Ok(v) => (
             StatusCode::OK,
-            json!({ "now": now, "rows": rows.iter().map(stuck::row_json).collect::<Vec<_>>() })
-                .to_string(),
+            json!({
+                "now": v.now,
+                "rows": v.rows.iter().map(stuck::row_json).collect::<Vec<_>>(),
+                "unread": v.unread.named(),
+            })
+            .to_string(),
         ),
         Err(e) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1829,6 +1875,89 @@ mod route_tests {
             page.find("first?") < page.find("second?") && page.contains("href=\"/beads/sp-b\""),
             "{page}"
         );
+    }
+
+    #[test_id(tm7v4kf)]
+    #[tokio::test]
+    async fn the_stuck_page_shows_what_it_read_and_names_each_part_it_did_not() {
+        let at = testkit::TempDir::new("loom-stuck-parts");
+        let loom = loom(at.path());
+        let now = now_s();
+        let parts = || {
+            [
+                json!({ "now": now, "events": [{ "seq": "1", "bead_id": "sp-moved",
+                    "event": "Claim", "from_state": "READY", "to_state": "WORKING",
+                    "at": (now - 60).to_string() }] }),
+                json!([{ "bead_id": "sp-slow", "state": "SUBMITTED",
+                    "entered_at": (now - 600).to_string(), "p95_s": "100" }]),
+                json!([{ "state": "SUBMITTED", "p95_s": "100" }]),
+            ]
+        };
+        let read = |failed: &'static [usize]| {
+            stuck_read_by(move |args: &'static [&'static str]| {
+                let [moves, dwell, usual] = parts();
+                let (n, v) = match args.last() {
+                    Some(&"ops-transitions") => (0, moves),
+                    Some(&"ops_dwell") => (1, dwell),
+                    Some(&"ops_dwell_p95") => (2, usual),
+                    _ => panic!("the page read {args:?}"),
+                };
+                std::future::ready(if failed.contains(&n) {
+                    Err(format!("broken part {n}"))
+                } else {
+                    Ok(v)
+                })
+            })
+        };
+        let page = body(stuck_page(&loom, read(&[]).await)).await;
+        assert!(
+            page.contains("2 beads in 24 h")
+                && page.contains("1 past p95")
+                && !page.contains("unread:"),
+            "{page}"
+        );
+        for (only, name) in [
+            (&[0], "the day's moves"),
+            (&[1], "the live beads' dwell"),
+            (&[2], "the usual dwell"),
+        ] {
+            let [failed] = *only;
+            let why = format!("broken part {failed}");
+            let api = stuck_api(read(only).await);
+            assert_eq!(api.status(), StatusCode::OK, "{name}");
+            let api: Value = serde_json::from_str(&body(api).await).unwrap();
+            assert_eq!(api["unread"], json!([format!("{name}: {why}")]));
+            assert!(!api["rows"].as_array().unwrap().is_empty(), "{name}");
+
+            let response = stuck_page(&loom, read(only).await);
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            let page = body(response).await;
+            assert!(
+                page.contains("unread:")
+                    && page.contains(&stuck::esc(name))
+                    && page.contains(&why)
+                    && !page.contains("0 past p95")
+                    && !page.contains("no bead touched"),
+                "{name}: {page}"
+            );
+            assert_eq!(page.contains("sp-moved"), failed != 0, "{name}: {page}");
+            assert_eq!(page.contains("sp-slow"), failed != 1, "{name}: {page}");
+        }
+        let no_moves = body(stuck_page(
+            &loom,
+            stuck_view(Err("x".into()), Ok(json!([])), Ok(json!([]))),
+        ))
+        .await;
+        assert!(
+            !no_moves.contains("no bead touched") && !no_moves.contains("0 beads"),
+            "{no_moves}"
+        );
+        let api = stuck_api(read(&[0, 1, 2]).await);
+        assert_eq!(api.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let page = stuck_page(&loom, read(&[0, 1, 2]).await);
+        assert_eq!(page.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let page = body(page).await;
+        assert!(page.contains("broken part 2"), "{page}");
     }
 
     /// The lifecycle document with one open question per id in `open`, and one running round.

@@ -569,6 +569,11 @@ mod idle {
         rig.busy("sp-a", AT);
         rig.sweep(AT + 5);
         rig.sweep(AT + 10);
+        let moves = rig.store.day_moves("bead", AT + 10).unwrap();
+        assert!(
+            matches!(&moves, crate::control::landed::Landed::Ready(m) if !m.is_empty()),
+            "the tick keeps the day's moves: {moves:?}"
+        );
         rig.calls();
         let held = || {
             [crate::control::keys::EDGES, crate::control::keys::REFUSALS].map(|p| rig.tallied(p))
