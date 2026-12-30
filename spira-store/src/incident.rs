@@ -63,6 +63,9 @@ pub struct Payload {
     /// The reference's condition has ended, and this says how: what is open under it is closed
     /// and nothing is filed.
     pub withdraw: Option<String>,
+    /// Only the owner's label is owed: what is open under the reference is labelled, and nothing
+    /// is filed or counted.
+    pub label_only: bool,
 }
 
 /// What a filer declares about the end of the condition it reports: the detector that closes the
@@ -195,6 +198,8 @@ pub fn raise(current: Option<Row>, payload: Payload, now: i64) -> Row {
             last_at: now,
             ..Row::default()
         },
+        // A label owed is no event, and must not replace one still to be filed.
+        Some(row) if payload.label_only => row,
         Some(row) => Row {
             payload,
             events: row.events + 1,
@@ -242,6 +247,11 @@ pub enum Recorded {
         reason: String,
         retry_at: i64,
     },
+    /// Filed, but its owner's label was refused.
+    Unowned {
+        reason: String,
+        retry_at: i64,
+    },
 }
 
 /// The row after `outcome`; `None` when it is filed and nothing newer waits, so the row goes.
@@ -274,14 +284,30 @@ pub fn record(row: &Row, outcome: &Recorded) -> Option<Row> {
             tries: 0,
             ..held
         }),
-        Recorded::Unread { reason, retry_at } => Some(Row {
-            state: State::Unread,
-            reason: Some(cut(reason, REASON_CAP).to_string()),
-            lanes: None,
-            retry_at: Some(*retry_at),
-            tries: row.tries.saturating_add(1),
-            ..held
-        }),
+        Recorded::Unread { reason, retry_at } => Some(unread(held, reason, *retry_at)),
+        Recorded::Unowned { reason, retry_at } => {
+            // A newer event is filed whole, which labels too.
+            if row.claim.as_ref().is_some_and(|c| c.events != row.events) {
+                return Some(Row {
+                    state: State::Pending,
+                    ..held
+                });
+            }
+            let mut owed = unread(held, reason, *retry_at);
+            owed.payload.label_only = true;
+            Some(owed)
+        }
+    }
+}
+
+fn unread(held: Row, reason: &str, retry_at: i64) -> Row {
+    Row {
+        state: State::Unread,
+        reason: Some(cut(reason, REASON_CAP).to_string()),
+        lanes: None,
+        retry_at: Some(retry_at),
+        tries: held.tries.saturating_add(1),
+        ..held
     }
 }
 

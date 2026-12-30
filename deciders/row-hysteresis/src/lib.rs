@@ -150,6 +150,11 @@ pub struct Keep {
     /// Whether an incident raised for this gap may be open. One handed on with this unset has
     /// no owner's label and is raised again.
     pub incident: bool,
+    /// Whether the open incident was raised or asked for with its owner's label. One carried
+    /// from before this may have had the label refused, and is asked for it once.
+    pub owned: bool,
+    /// The last store call asked only for that label, so its refusal is not the incident's.
+    pub owning: bool,
 }
 
 /// What looking at the gap decided.
@@ -183,6 +188,7 @@ fn incident_call(
     title: &str,
     body: &str,
     withdraw: Option<&str>,
+    label_only: bool,
 ) -> Effect {
     let payload = json!({
         "reference": format!("{ROW_REFERENCE_PREFIX}{}", row.name),
@@ -202,6 +208,7 @@ fn incident_call(
         "clear": {"By": INCIDENT_DETECTOR},
         "root_cause": true,
         "withdraw": withdraw,
+        "label_only": label_only,
     });
     Effect::Request(Request::store_call(
         &key,
@@ -213,7 +220,7 @@ fn incident_call(
 /// A store call that raises the incident `reconciler:<row>`; a repeat is a recurrence on one bead.
 pub fn raise(limits: &Limits, row: &Row, at_ms: u64, title: &str, body: &str) -> Effect {
     let key = format!("{}:incident:{at_ms}", row.name);
-    incident_call(limits, row, key, title, body, None)
+    incident_call(limits, row, key, title, body, None, false)
 }
 
 /// A store call that withdraws the row's open incident: its gap reads closed.
@@ -221,7 +228,14 @@ fn withdraw(limits: &Limits, row: &Row, at_ms: u64) -> Effect {
     let title = format!("reconciler row {}: its gap reads closed", row.name);
     let why = format!("gap closed: reconciler row {} reads none", row.name);
     let key = format!("{}:withdraw:{at_ms}", row.name);
-    incident_call(limits, row, key, &title, &why, Some(&why))
+    incident_call(limits, row, key, &title, &why, Some(&why), false)
+}
+
+/// A store call that only asks for the owner's label on the row's open incident.
+fn own(limits: &Limits, row: &Row, at_ms: u64) -> Effect {
+    let title = format!("reconciler row {}: its incident needs an owner", row.name);
+    let key = format!("{}:own:{at_ms}", row.name);
+    incident_call(limits, row, key, &title, "", None, true)
 }
 
 /// Whether `asked` is a call that raised or withdrew an incident.
@@ -257,6 +271,10 @@ impl Keep {
     /// An incident request that failed: the gap is not handed on yet, and the next turn raises it
     /// again. A failed withdrawal is asked again by the next turn that reads no gap.
     pub fn handoff_refused(&mut self) {
+        if std::mem::take(&mut self.owning) {
+            self.owned = false;
+            return;
+        }
         self.incident = true;
         self.handed_off_ms = None;
         if let Some((_, raised)) = self.unreadable.as_mut() {
@@ -273,6 +291,12 @@ impl Keep {
             Reading::Slow { who, why } => Some((format!("{who} is slow to answer"), why)),
             Reading::Unknown | Reading::Gap(_) => None,
         };
+        let handed = self.handed_off_ms.is_some() || self.unreadable.is_some_and(|(_, r)| r);
+        let stands = !matches!(reading, Reading::Unknown | Reading::Gap(0.0));
+        if handed && stands && self.incident && !self.owned {
+            (self.owned, self.owning) = (true, true);
+            out.effects.push(own(limits, row, now));
+        }
         if let Some((what, why)) = standing {
             let (since, raised) = self.unreadable.get_or_insert((now, false));
             if (!*raised || !self.incident) && now.saturating_sub(*since) >= limits.grace_ms {
@@ -283,6 +307,7 @@ impl Keep {
                 );
                 *raised = true;
                 self.incident = true;
+                (self.owned, self.owning) = (true, false);
                 out.effects.push(raise(limits, row, now, &title, &body));
             }
         }
@@ -398,6 +423,7 @@ impl Keep {
         let body = self.handoff_body(&title, row, limits, now, gap);
         self.handed_off_ms = Some(now);
         self.incident = true;
+        (self.owned, self.owning) = (true, false);
         raise(limits, row, now, &title, &body)
     }
 
@@ -753,6 +779,28 @@ mod tests {
         let (effects, _) = turn(&mut keep, 5, Reading::Gap(1.0));
         assert_eq!(incidents(&effects).len(), 1);
         assert!(turn(&mut keep, 6, Reading::Gap(1.0)).0.is_empty());
+    }
+
+    #[test_id(tn4cx8d)]
+    #[test]
+    fn a_handed_on_gap_carried_from_before_is_asked_for_its_owner_once() {
+        let mut keep = Keep {
+            handed_off_ms: Some(1),
+            incident: true,
+            ineffectual: HANDOFF,
+            ..Keep::default()
+        };
+        let asked = |keep: &mut Keep, now| payloads(&turn(keep, now, Reading::Gap(1.0)).0);
+        let first = asked(&mut keep, 5);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0]["label_only"], true);
+        assert!(asked(&mut keep, 6).is_empty());
+
+        keep.handoff_refused();
+        assert_eq!(keep.handed_off_ms, Some(1));
+        let again = asked(&mut keep, 7);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0]["label_only"], true);
     }
 
     #[test_id(tvrerdd)]

@@ -169,6 +169,10 @@ impl Rows for RealRows<'_> {
                 at = retry_at.to_string();
                 args.extend(["unread", "--reason", reason, "--retry-at", &at]);
             }
+            Recorded::Unowned { reason, retry_at } => {
+                at = retry_at.to_string();
+                args.extend(["unowned", "--reason", reason, "--retry-at", &at]);
+            }
         }
         self.answer(&args).map(drop)
     }
@@ -417,6 +421,15 @@ impl Bd for RealBd {
         self.run(db, &["label", "add", id, label])
             .map(|(rc, ..)| rc == 0)
             .unwrap_or(false)
+    }
+    /// `update --add-label`, the door for moving an item to a persona: `label add` refuses a
+    /// partition label.
+    fn label_owner(&self, db: &str, id: &str, label: &str) -> Result<(), String> {
+        let (rc, _, err) = self.run(db, &["update", id, "--add-label", label])?;
+        if rc != 0 {
+            return Err(err.trim().to_string());
+        }
+        Ok(())
     }
     fn label_remove(&self, db: &str, id: &str, label: &str) -> bool {
         self.run(db, &["label", "remove", id, label])

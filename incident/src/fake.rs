@@ -106,6 +106,8 @@ pub(crate) struct FakeBd {
     pub(crate) lc_down: bool,
     /// The store's deadline: a handed-on list narrowed by neither label nor reference is too big.
     pub(crate) unfiltered_handed_on_times_out: bool,
+    /// The door refuses every owner label with this text.
+    pub(crate) owner_refusal: RefCell<Option<String>>,
     /// `spira-lc fact` refuses every write.
     pub(crate) fact_fails: bool,
     /// `bd create` refuses with this text.
@@ -263,6 +265,13 @@ impl Bd for FakeBd {
             row.labels.push(label.to_string());
         }
         true
+    }
+    fn label_owner(&self, db: &str, id: &str, label: &str) -> Result<(), String> {
+        if let Some(why) = self.owner_refusal.borrow().as_ref() {
+            return Err(why.clone());
+        }
+        self.label_add(db, id, label);
+        Ok(())
     }
     fn label_remove(&self, _db: &str, id: &str, label: &str) -> bool {
         if let Some(row) = self.rows.borrow_mut().iter_mut().find(|r| r.id == id) {
