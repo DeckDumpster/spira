@@ -178,7 +178,11 @@ fn a_walk_with_a_defect_then_a_clean_one_reaches_the_concierge_once_and_charts()
     assert_eq!(state(&w), "done");
     assert_eq!(*world.items.borrow(), ["close sp-p"]);
 
-    let samples = cap.settled();
+    let (closed, samples) = cap.wait_until(
+        |all| all.iter().any(|s| s.name == CLOSED),
+        Duration::from_secs(30),
+    );
+    assert!(closed, "{samples:?}");
     let states: BTreeSet<&str> = samples.iter().filter_map(|s| s.label("state")).collect();
     assert_eq!(states, STATES.iter().map(|s| s.name()).collect());
     assert_eq!(values(&samples, STARTED), [1.0]);
@@ -243,7 +247,14 @@ fn a_walk_with_a_step_not_done_is_not_clean_and_the_concierge_is_sent_the_step()
     assert!(world.mail.borrow()[0].1.contains("- pay with a card"));
     assert_eq!(state(&w), "concierge-walk");
     assert!(world.items.borrow().is_empty());
-    let samples = cap.settled();
+    let (asked, samples) = cap.wait_until(
+        |all| {
+            all.iter()
+                .any(|s| s.label("state") == Some("concierge-walk"))
+        },
+        Duration::from_secs(30),
+    );
+    assert!(asked, "{samples:?}");
     assert!(!samples.iter().any(|s| s.label("state") == Some("clean")));
     assert!(values(&samples, CLOSED).is_empty());
 
