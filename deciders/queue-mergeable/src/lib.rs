@@ -57,11 +57,12 @@ fn judge(body: &str, now: u64) -> Result<Judged, String> {
     if seen.held.is_some() {
         return Ok(Judged::held());
     }
-    let (mut gap, mut unreadable, mut first) = (0.0, None, None);
+    let (mut gap, mut unreadable, mut first, mut stuck) = (0.0, None, None, vec![]);
     for b in &seen.branches {
         match b.mergeable {
             Some(false) => {
                 gap += 1.0;
+                stuck.push(format!("spira/{} in {}", b.id, b.repo));
                 first.get_or_insert(b);
             }
             Some(true) => {}
@@ -82,7 +83,15 @@ fn judge(body: &str, now: u64) -> Result<Judged, String> {
             },
         )
     });
-    Ok(Judged::of(gap, unreadable, eject.into_iter().collect()))
+    let what = if stuck.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "certified branches no longer merge: {}",
+            hysteresis::named(&stuck)
+        )
+    };
+    Ok(Judged::of(gap, unreadable, eject.into_iter().collect()).saying(what))
 }
 
 impl Decider for Decide {
@@ -243,7 +252,7 @@ mod tests {
             raised,
             [(
                 "reconciler:queue-mergeable".to_string(),
-                "reconciler row queue-mergeable: its steps do not close the gap".to_string()
+                "reconciler row queue-mergeable: certified branches no longer merge: spira/sp-b in r".to_string()
             )]
         );
     }

@@ -181,6 +181,8 @@ pub fn step(name: &str, row: &str, now_ms: u64, n: usize, input: &impl Serialize
 pub struct Judged {
     pub reading: Reading,
     pub steps: Vec<Effect>,
+    /// What is wrong, in the one line an incident is titled with.
+    pub what: String,
 }
 
 impl Judged {
@@ -188,6 +190,7 @@ impl Judged {
         Judged {
             reading: Reading::Unknown,
             steps: vec![],
+            what: String::new(),
         }
     }
 
@@ -198,7 +201,16 @@ impl Judged {
             Some(why) if gap == 0.0 => Reading::Unreadable(why),
             _ => Reading::Gap(gap),
         };
-        Judged { reading, steps }
+        Judged {
+            reading,
+            steps,
+            what: String::new(),
+        }
+    }
+
+    pub fn saying(mut self, what: String) -> Judged {
+        self.what = what;
+        self
     }
 }
 
@@ -234,23 +246,8 @@ fn hand_unstepped(
     {
         return None;
     }
-    keep.handed_off_ms = Some(now);
-    let name = row.row.name;
-    let title = format!("reconciler row {name}: a gap with no declared step has stood past grace");
-    let mut body = format!(
-        "row: {name}\nunit: {}\nfirst seen: {first}ms\nraised: {now}ms\ngap now: {gap}\nthe row declares no step; the gap stood past grace of {}ms\n\nmeasurements:\n",
-        row.row.resource, limits.grace_ms
-    );
-    if keep.measurements_dropped > 0 {
-        body.push_str(&format!(
-            "  ({} earlier measurements omitted)\n",
-            keep.measurements_dropped
-        ));
-    }
-    for (at, g) in &keep.measurements {
-        body.push_str(&format!("  {at}ms gap {g}\n"));
-    }
-    Some(hysteresis::raise(limits, &row.row, now, &title, &body))
+    let generic = "a gap with no declared step has stood past grace";
+    Some(keep.hand_on(&row.row, limits, now, gap, generic))
 }
 
 /// What a row does with a reading that went unanswered or could not be observed.
@@ -297,14 +294,17 @@ pub fn turn_with<C>(
                 Outcome::Succeeded(body) => judge(body).unwrap_or_else(|why| Judged {
                     reading: Reading::Unreadable(why),
                     steps: vec![],
+                    what: String::new(),
                 }),
                 Outcome::Failed(why) => Judged {
                     reading: Reading::Unreadable(format!("{} failed: {why}", row.read)),
                     steps: vec![],
+                    what: String::new(),
                 },
                 Outcome::TimedOut { .. } | Outcome::Shadowed => Judged {
                     reading: Reading::Unreadable(format!("{} gave no answer", row.read)),
                     steps: vec![],
+                    what: String::new(),
                 },
             };
             let reading = match judged.reading {
@@ -316,6 +316,7 @@ pub fn turn_with<C>(
                 _ => 0.0,
             };
             let now = asked_ms;
+            keep.what = judged.what;
             let looked = keep.look(now, reading, &row.row, limits);
             effects.extend(looked.effects);
             if row.steps {

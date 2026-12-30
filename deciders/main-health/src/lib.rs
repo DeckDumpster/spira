@@ -29,17 +29,25 @@ fn judge(body: &str) -> Result<Judged, String> {
     if seen.held.is_some() {
         return Ok(Judged::held());
     }
-    let (mut gap, mut unreadable) = (0.0, None);
+    let (mut gap, mut unreadable, mut red) = (0.0, None, vec![]);
     for f in &seen.fences {
         match &f.verdict {
-            Verdict::Red(_) => gap += 1.0,
+            Verdict::Red(_) => {
+                gap += 1.0;
+                red.push(f.key.as_str());
+            }
             Verdict::Unobservable(why) => {
                 unreadable.get_or_insert(why.clone());
             }
             Verdict::Passes | Verdict::Deliberate(_) => {}
         }
     }
-    Ok(Judged::of(gap, unreadable, vec![]))
+    let what = if red.is_empty() {
+        String::new()
+    } else {
+        format!("the landing ref fails {}", hysteresis::named(&red))
+    };
+    Ok(Judged::of(gap, unreadable, vec![]).saying(what))
 }
 
 impl Decider for Decide {
@@ -129,7 +137,7 @@ mod tests {
             raised,
             [(
                 (GRACE_MS / BACKSTOP_MS) as usize,
-                "reconciler row main-health: a gap with no declared step has stood past grace"
+                "reconciler row main-health: the landing ref fails main-health:1"
                     .to_string()
             )]
         );
@@ -147,7 +155,7 @@ mod tests {
             incidents(&again.effects),
             [(
                 "reconciler:main-health".to_string(),
-                "reconciler row main-health: a gap with no declared step has stood past grace"
+                "reconciler row main-health: the landing ref fails main-health:0"
                     .to_string()
             )]
         );

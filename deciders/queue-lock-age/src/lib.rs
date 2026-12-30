@@ -34,17 +34,28 @@ fn judge(body: &str, wall_secs: u64, now_secs: u64) -> Result<Judged, String> {
     if seen.held.is_some() {
         return Ok(Judged::held());
     }
-    let (mut gap, mut unreadable) = (0.0, None);
+    let (mut gap, mut unreadable, mut old) = (0.0, None, vec![]);
     for lock in &seen.locks {
         match lock.mtime {
             None => {
                 unreadable.get_or_insert("lock file mtime unreadable".to_string());
             }
-            Some(mt) if now_secs.saturating_sub(mt) > wall_secs => gap += 1.0,
+            Some(mt) if now_secs.saturating_sub(mt) > wall_secs => {
+                gap += 1.0;
+                old.push(lock.repo.as_str());
+            }
             Some(_) => {}
         }
     }
-    Ok(Judged::of(gap, unreadable, vec![]))
+    let what = if old.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "queue lock untouched for over {wall_secs}s: {}",
+            hysteresis::named(&old)
+        )
+    };
+    Ok(Judged::of(gap, unreadable, vec![]).saying(what))
 }
 
 impl Decider for Decide {
@@ -165,7 +176,7 @@ mod tests {
             raised(&turns),
             [(
                 "reconciler:queue-lock-age".to_string(),
-                "reconciler row queue-lock-age: a gap with no declared step has stood past grace"
+                "reconciler row queue-lock-age: queue lock untouched for over 900s: harness"
                     .to_string()
             )]
         );

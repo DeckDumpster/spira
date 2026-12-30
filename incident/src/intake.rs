@@ -123,6 +123,7 @@ pub struct Env {
     pub watcher_interval_s: i64,
     pub cause: String,
     pub labels: String,
+    pub root_cause_label: String,
     pub plan_labels: Option<String>,
     pub repo: Option<String>,
     pub kind: String,
@@ -183,6 +184,7 @@ impl Env {
                 env("SPIRA_SCOPE_LABEL").as_deref(),
                 &incident_label,
             ),
+            root_cause_label: env_or("SPIRA_ROOT_CAUSE_LABEL", "root-cause"),
             plan_labels: env("SPIRA_PLAN_LABEL")
                 .map(|p| decide::incident_labels(None, env("SPIRA_SCOPE_LABEL").as_deref(), &p)),
             repo: env("SPIRA_INCIDENT_REPO"),
@@ -258,6 +260,7 @@ impl Env {
             provenance,
             retired_keys: &self.retired_keys,
             clear_label: None,
+            owner_label: None,
         }
     }
 }
@@ -323,6 +326,8 @@ pub enum Settled {
     Bead(String),
     /// Activation skew: nothing filed.
     Skew,
+    /// The row withdrew what was open under its reference.
+    Withdrawn,
 }
 
 impl Settled {
@@ -330,7 +335,7 @@ impl Settled {
     pub fn named(self) -> Option<String> {
         match self {
             Settled::Bead(id) => Some(id),
-            Settled::Skew => None,
+            Settled::Skew | Settled::Withdrawn => None,
         }
     }
 }
@@ -417,6 +422,8 @@ fn payload_of(
         fenrir_exempt: env.fenrir_exempt,
         lookback_days: None,
         clear: env.clear.clone(),
+        root_cause: false,
+        withdraw: None,
     }
 }
 
@@ -457,8 +464,12 @@ fn file_claimed(
         express: p.express,
         dedup_lookback_days: p.lookback_days.unwrap_or(env.dedup_lookback_days),
         clear_label: clear_label.as_deref(),
+        owner_label: p.root_cause.then_some(env.root_cause_label.as_str()),
         ..env.file_config(&provenance)
     };
+    if let Some(evidence) = &p.withdraw {
+        return withdraw_claimed(env, rows, bd, key, row, evidence, now);
+    }
     let mut body = if p.body.is_empty() {
         format!("The intake gathered NO payload for {}.\nsystemctl produced nothing — suspect the unit name.\n", p.reference)
     } else {
@@ -534,6 +545,44 @@ fn file_claimed(
             state.as_str()
         )
     })
+}
+
+/// Closes what a claimed row's reference has open. One a session holds keeps the row for a later
+/// try, when the session has ended.
+fn withdraw_claimed(
+    env: &Env,
+    rows: &dyn Rows,
+    bd: &dyn Bd,
+    key: &str,
+    row: &Row,
+    evidence: &str,
+    now: i64,
+) -> Result<Settled, String> {
+    let reference = &row.payload.reference;
+    let db = env.db.as_deref().unwrap_or_default();
+    let why = match crate::clear::close_unheld(bd, db, reference, evidence) {
+        Ok(done) => {
+            for id in &done.closed {
+                ilog(&format!("{reference}: withdrawn — closed {id}"));
+            }
+            (!done.held.is_empty()).then(|| format!("a session holds {}", done.held.join(" ")))
+        }
+        Err(why) => Some(why),
+    };
+    let recorded = match &why {
+        None => Recorded::Filed { bead: None },
+        Some(reason) => Recorded::Unread {
+            reason: reason.clone(),
+            retry_at: now + retry_delay(row.tries),
+        },
+    };
+    if let Err(e) = rows.record(key, &recorded) {
+        ilog(&format!("{reference}: the withdrawal's end was not recorded on its row ({e}); it is taken again once the claim lapses"));
+    }
+    match why {
+        None => Ok(Settled::Withdrawn),
+        Some(why) => Err(format!("{reference} was not withdrawn: {why}")),
+    }
 }
 
 fn claimant() -> String {
@@ -793,7 +842,7 @@ pub fn cmd_file(
 pub fn filed_answer(settled: &Settled) -> String {
     match settled {
         Settled::Bead(id) => serde_json::json!({ "id": id }),
-        Settled::Skew => serde_json::json!({ "id": null }),
+        Settled::Skew | Settled::Withdrawn => serde_json::json!({ "id": null }),
     }
     .to_string()
 }
@@ -974,6 +1023,7 @@ mod tests {
             watcher_interval_s: 1800,
             cause: "unrecorded".into(),
             labels: "spira,mender".into(),
+            root_cause_label: "rc-probe".into(),
             plan_labels: None,
             repo: Some("spira".into()),
             kind: "bug".into(),

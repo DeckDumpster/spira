@@ -38,6 +38,10 @@ pub trait Bd {
         external_ref: Option<&str>,
     ) -> Result<Vec<BeadRow>, String>;
 
+    /// Drops `id`, whose condition has ended; `evidence`'s first line names the outcome. Refused
+    /// for one a session holds.
+    fn close(&self, db: &str, id: &str, evidence: &str) -> Result<(), String>;
+
     /// `bd -C db create <title> --type T --priority P --labels L --external-ref R
     /// --body-file -` (payload on stdin) -> the new bead id.
     #[allow(clippy::too_many_arguments)]

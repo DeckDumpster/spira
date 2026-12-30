@@ -2150,6 +2150,14 @@ fn cmd_done(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
     if let Some(refusal) = red_tracker_done_refusal(bead_id) {
         return refusal;
     }
+    match crate::bd::external_ref_of(bead_id) {
+        Ok(r) => {
+            if let Some(refusal) = row_incident_done_refusal(bead_id, r.as_deref()) {
+                return refusal;
+            }
+        }
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+    }
     if flag(args, "--after-ask").is_none() && released_on_ask_history(host, bead_id) {
         return (
                 REFUSED,
@@ -2343,6 +2351,19 @@ fn red_tracker_done_refusal(bead_id: &str) -> Option<(i32, String)> {
         Ok(_) => None,
         Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     }
+}
+
+/// A reconciler row's incident is finished by the row reading its gap closed, or by the
+/// Concierge closing it: a report does not finish it.
+fn row_incident_done_refusal(bead_id: &str, external_ref: Option<&str>) -> Option<(i32, String)> {
+    external_ref?.strip_prefix(incident_pure::ROW_REFERENCE_PREFIX)?;
+    Some((
+        REFUSED,
+        format!(
+            "refused: work done: {bead_id} is a reconciler row's incident, which a report does not finish. \
+             Leave the report with `work note`, then `work blocked --to concierge` naming what it found"
+        ),
+    ))
 }
 
 fn released_on_ask_history(host: &Host, bead_id: &str) -> bool {
@@ -8165,6 +8186,20 @@ mod tests {
         }
         assert!(already_finished_noop("sp-x", bead::BeadState::Working).is_none());
         assert!(already_finished_noop("sp-x", bead::BeadState::Landed).is_none());
+    }
+
+    #[test_id(t7jd0qs)]
+    #[test]
+    fn a_reconciler_rows_incident_is_not_finished_by_its_report() {
+        let (code, msg) = row_incident_done_refusal("sp-x", Some("reconciler:disk")).unwrap();
+        assert_eq!(code, REFUSED);
+        assert!(msg.contains("work blocked --to concierge"), "{msg}");
+        for other in [None, Some("incident:disk"), Some("github:o/r#1")] {
+            assert!(
+                row_incident_done_refusal("sp-x", other).is_none(),
+                "{other:?}"
+            );
+        }
     }
 
     #[test_id(td6fwh4)]
