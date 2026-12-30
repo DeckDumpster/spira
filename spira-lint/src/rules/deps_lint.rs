@@ -315,7 +315,7 @@ mod tests {
         assert!(calls.iter().any(|c| c.contains(" build ")), "{calls:?}");
     }
 
-    #[test_id(tkw3n8d)]
+    #[test_id(tn3qv7x)]
     #[test]
     fn from_kept_answers_alone_a_rule_is_judged_or_not_run_and_reads_no_source() {
         let t = TempDir::new("deps-only");
