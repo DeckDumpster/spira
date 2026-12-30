@@ -251,4 +251,8 @@ fn a_walk_with_a_step_not_done_is_not_clean_and_the_concierge_is_sent_the_step()
     assert_eq!(*world.items.borrow(), ["release sp-p"]);
     w.start("sp-p", 40).unwrap();
     assert_eq!(state(&w), "walking");
+    w.finish("sp-p", &["pay with a card".into()]).unwrap();
+    w.send_pending(&world);
+    let mail = world.mail.borrow();
+    assert_ne!(mail[0].0, mail[1].0, "mail refuses a repeated subject");
 }

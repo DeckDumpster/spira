@@ -74,21 +74,7 @@ const ACTOR: &str = "concierge";
 
 impl Items for Tools {
     fn close(&self, id: &str, why: &str) -> Result<(), String> {
-        run(
-            "30",
-            &tool("spira-lc")?,
-            &[
-                "close",
-                id,
-                "--reason-file",
-                "-",
-                "--delivered",
-                "--actor",
-                ACTOR,
-            ],
-            Some(why),
-        )
-        .map(drop)
+        spira_store::lifecycle_row::close_delivered(id, why, ACTOR)
     }
 
     fn release(&self, id: &str) -> Result<(), String> {

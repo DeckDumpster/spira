@@ -239,20 +239,21 @@ impl Walks {
 
 /// The subject, body and default of the request a finished walk owes.
 fn request(p: &Pilgrimage) -> (String, String, String) {
-    let id = &p.id;
+    // `mail` refuses the same question on one item for a day, so each walk's subject is its own.
+    let (id, walk) = (&p.id, p.walks());
     let report = format!(
         "Report it with one of:\n  pilgrimage report {id} clean\n  pilgrimage report {id} defect \"<title>\" --repo <name> --body-file <file>\n  pilgrimage report {id} again   (the path was changed or access given: the pilgrim walks it again)"
     );
     if let Some(Event::StepsMissed { steps }) = p.last() {
         let list: String = steps.iter().map(|s| format!("- {s}\n")).collect();
         return (
-            format!("Concierge walk: {id} has steps the pilgrim could not walk"),
+            format!("Concierge walk: {id} walk {walk} left steps the pilgrim could not do"),
             format!("Pilgrimage {id} filed no defect but is not clean: these steps of its user path were not done.\n\n{list}\nChange the path, have the missing access given, or walk those steps yourself. It does not close until you report.\n\n{report}"),
             format!("Walk the missed steps yourself, then `pilgrimage report {id} clean`."),
         );
     }
     (
-        format!("Concierge walk: {id} walked clean by the pilgrim — walk it last, then tell the operator"),
+        format!("Concierge walk: {id} walk {walk} was clean — walk it last, then tell the operator"),
         format!(
             "Pilgrimage {id} walked clean after {} walk(s) and {} defect(s) filed. Walk the same user path from the pilgrimage item on your own tenant; the pilgrim never touches the operator's.\n\n{report}",
             p.walks(),

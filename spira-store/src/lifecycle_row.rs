@@ -714,6 +714,11 @@ pub fn close_landed(id: &str, reason: &str, actor: &str) -> Result<(), String> {
     close_args(&lc_bin()?, id, reason, actor, vec!["--landing"])
 }
 
+/// The close of work delivered with nothing to land (`spira-lc close --delivered`): DONE.
+pub fn close_delivered(id: &str, reason: &str, actor: &str) -> Result<(), String> {
+    close_args(&lc_bin()?, id, reason, actor, vec!["--delivered"])
+}
+
 fn close_args(
     bin: &str,
     id: &str,

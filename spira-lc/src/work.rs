@@ -2174,6 +2174,7 @@ fn cmd_done(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             &walks,
             bead_id,
             &flag_values(args, "--not-walked"),
+            &delivers,
             |hold| crate::plane::apply(host, bead_id, &actor, hold),
         );
     }
@@ -2186,6 +2187,7 @@ fn walk_done(
     walks: &pilgrimage::Walks,
     bead_id: &str,
     missed: &[String],
+    delivers: &str,
     hold: impl FnOnce(BeadEventKind) -> (i32, String),
 ) -> (i32, String) {
     match walks.finish(bead_id, missed) {
@@ -2201,7 +2203,7 @@ fn walk_done(
                 kind: HoldKind::Manual,
                 cause: HoldCause::Sequencing,
                 detail: Some(format!(
-                    "awaiting the Concierge's walk: `pilgrimage report {bead_id} clean|defect|again` ends the wait"
+                    "awaiting the Concierge's walk: `pilgrimage report {bead_id} clean|defect|again` ends the wait. The pilgrim: {delivers}"
                 )),
             });
             match held {
@@ -2999,23 +3001,23 @@ fn cmd_file(host: &Host, bead_id: &str, args: &[String], verb: &str) -> (i32, St
             )
         };
     let note = |id: &str, text: &str| crate::bd::note(host, id, text).map(|_| ());
-    let done = file_and_bind(
+    file_and_bind(
         &filing,
         file,
         note,
         register,
         crate::bd::label_add,
-        crate::bd::add_blocker,
-    );
-    if done.0 == 0 && blocking_edge(filing.verb, filing.actor, (), ()).is_some() {
-        if let Err(e) = pilgrimage::Walks::configured().and_then(|w| w.defect(filing.bound)) {
-            eprintln!(
-                "work: {} filed; the walk's record was not moved: {e}",
-                done.1
-            );
-        }
-    }
-    done
+        |blocked, blocker| {
+            crate::bd::add_blocker(blocked, blocker)?;
+            // The edge is what makes this a defect of the walk, whatever fails after it.
+            if blocking_edge(filing.verb, filing.actor, (), ()).is_some() {
+                if let Err(e) = pilgrimage::Walks::configured().and_then(|w| w.defect(blocked)) {
+                    eprintln!("work: {blocker} filed; the walk's record was not moved: {e}");
+                }
+            }
+            Ok(())
+        },
+    )
 }
 
 /// What a `file-followup` files at, and the filer's reason when it names one.
@@ -6825,17 +6827,24 @@ mod tests {
         };
 
         walks.start("sp-clean", 50).unwrap();
-        assert_eq!(super::walk_done(&walks, "sp-clean", &[], hold).0, 0);
+        assert_eq!(
+            super::walk_done(&walks, "sp-clean", &[], "cart checked", hold).0,
+            0
+        );
         assert!(matches!(
             held.borrow().as_slice(),
             [BeadEventKind::Hold {
                 kind: HoldKind::Manual,
+                detail: Some(why),
                 ..
-            }]
+            }] if why.contains("cart checked")
         ));
 
         walks.defect("sp-red").unwrap();
-        assert_eq!(super::walk_done(&walks, "sp-red", &[], hold).0, 0);
+        assert_eq!(
+            super::walk_done(&walks, "sp-red", &[], "one defect", hold).0,
+            0
+        );
         assert_eq!(held.borrow().len(), 1);
     }
 

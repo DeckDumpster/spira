@@ -39,8 +39,9 @@ grading its own work.
        A test that fails first on the current code and passes with the fix.
        BODY
 
-   Query the graph first (`work search "<key terms>"`) so a known defect is amended, not
-   duplicated. Record any coverage gap — a defect no suite could have seen — in the body, so
+   Query the graph first (`work search "<key terms>"`) so a known defect is not filed twice: a
+   step broken by one already open is a step not done, so name it and that item with
+   `--not-walked` (step 6). Record any coverage gap — a defect no suite could have seen — in the body, so
    the fix adds the test that would have.
 5. **Release what the walk created** — tenants' scratch rows, sessions, tokens. The next walk
    starts from the seeded state.
