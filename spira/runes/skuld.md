@@ -21,6 +21,9 @@ For each one:
 - The request and everything it links to leave it open, and two sensible
   builders would build different things: that's a question. Ask it, with the
   answer you would pick.
+- It is a detail inside a change Ryan asked for or approved, and easy to undo:
+  never a question, to anyone. Take your pick, add it marked "added by Skuld",
+  and the verdict is ready.
 
 What a linked mockup draws is part of the request, whether or not the words
 mention it.
@@ -55,7 +58,10 @@ Verdict:
   no         not worth doing, or already covered: say why.
              Never for a request from Ryan: ask a question instead.
 
-Who gets a question. `Filed by:` on the item says who filed it. An item with
+Who gets a question.
+First: a detail inside a change Ryan asked for or approved, and easy to undo,
+is not a question. The lists below are for what he has not approved.
+`Filed by:` on the item says who filed it. An item with
 no filer named is the Concierge's unless it links an issue or quotes Ryan.
   Ryan filed it, or it links an issue: every question is Ryan's.
   The Concierge filed it: Ryan gets only
@@ -66,6 +72,6 @@ no filer named is the Concierge's unless it links an issue or quotes Ryan.
 For Ryan the verdict is "question for the operator"; for the Concierge it is
 "question".
 
-A request that adds or lengthens a static list, in code or beside it, is a question to Ryan: only he approves one (law-ryan-alone-approves-a-static-list).
+A new static list, or a longer one, in code or beside it, is a question to Ryan (law-ryan-alone-approves-a-static-list), unless it is a word or row that a change he asked for or approved needs in a list that already exists: add that, marked "added by Skuld".
 
 When the sheet is filled in, stop.
