@@ -373,7 +373,8 @@ mod tests {
         };
         let d = looked(&Decide, &config(), BACKSTOP_MS, &carried, &short());
         assert_eq!(steps(&d.effects).len(), 1);
-        assert!(incidents(&d.effects).is_empty());
+        let asked = payloads(&d.effects);
+        assert!(asked.iter().all(|p| p["label_only"] == true), "{asked:?}");
     }
 
     #[test_id(ty5c0kr)]
