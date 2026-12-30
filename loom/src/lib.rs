@@ -820,10 +820,17 @@ fn stuck_view(
 }
 
 async fn stuck_read(loom: &Loom) -> Result<Stuck, String> {
+    stuck_read_by(|args| lc_json(loom, args)).await
+}
+
+async fn stuck_read_by<F>(read: impl Fn(&'static [&'static str]) -> F) -> Result<Stuck, String>
+where
+    F: std::future::Future<Output = Result<Value, String>>,
+{
     let (transitions, dwell, p95) = tokio::join!(
-        lc_json(loom, &["ops-transitions"]),
-        lc_json(loom, &["ops-view", "ops_dwell"]),
-        lc_json(loom, &["ops-view", "ops_dwell_p95"])
+        read(&["ops-transitions"]),
+        read(&["ops-view", "ops_dwell"]),
+        read(&["ops-view", "ops_dwell_p95"])
     );
     stuck_view(transitions, dwell, p95)
 }
@@ -1886,39 +1893,43 @@ mod route_tests {
                 json!([{ "state": "SUBMITTED", "p95_s": "100" }]),
             ]
         };
-        let read = |failed: &[usize]| {
-            let mut n = 0;
-            let [a, b, c] = parts().map(|v| {
-                let failed = failed.contains(&n);
-                n += 1;
-                if failed {
-                    Err(format!("broken part {}", n - 1))
+        let read = |failed: &'static [usize]| {
+            stuck_read_by(move |args: &'static [&'static str]| {
+                let [moves, dwell, usual] = parts();
+                let (n, v) = match args.last() {
+                    Some(&"ops-transitions") => (0, moves),
+                    Some(&"ops_dwell") => (1, dwell),
+                    Some(&"ops_dwell_p95") => (2, usual),
+                    _ => panic!("the page read {args:?}"),
+                };
+                std::future::ready(if failed.contains(&n) {
+                    Err(format!("broken part {n}"))
                 } else {
                     Ok(v)
-                }
-            });
-            stuck_view(a, b, c)
+                })
+            })
         };
-        let page = body(stuck_page(&loom, read(&[]))).await;
+        let page = body(stuck_page(&loom, read(&[]).await)).await;
         assert!(
             page.contains("2 beads in 24 h")
                 && page.contains("1 past p95")
                 && !page.contains("unread:"),
             "{page}"
         );
-        for (failed, name) in [
-            (0, "the day's moves"),
-            (1, "the live beads' dwell"),
-            (2, "the usual dwell"),
+        for (only, name) in [
+            (&[0], "the day's moves"),
+            (&[1], "the live beads' dwell"),
+            (&[2], "the usual dwell"),
         ] {
+            let [failed] = *only;
             let why = format!("broken part {failed}");
-            let api = stuck_api(read(&[failed]));
+            let api = stuck_api(read(only).await);
             assert_eq!(api.status(), StatusCode::OK, "{name}");
             let api: Value = serde_json::from_str(&body(api).await).unwrap();
             assert_eq!(api["unread"], json!([format!("{name}: {why}")]));
             assert!(!api["rows"].as_array().unwrap().is_empty(), "{name}");
 
-            let response = stuck_page(&loom, read(&[failed]));
+            let response = stuck_page(&loom, read(only).await);
             assert_eq!(response.status(), StatusCode::OK, "{name}");
             let page = body(response).await;
             assert!(
@@ -1941,9 +1952,9 @@ mod route_tests {
             !no_moves.contains("no bead touched") && !no_moves.contains("0 beads"),
             "{no_moves}"
         );
-        let api = stuck_api(read(&[0, 1, 2]));
+        let api = stuck_api(read(&[0, 1, 2]).await);
         assert_eq!(api.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let page = stuck_page(&loom, read(&[0, 1, 2]));
+        let page = stuck_page(&loom, read(&[0, 1, 2]).await);
         assert_eq!(page.status(), StatusCode::SERVICE_UNAVAILABLE);
         let page = body(page).await;
         assert!(page.contains("broken part 2"), "{page}");
