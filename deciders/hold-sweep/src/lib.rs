@@ -782,22 +782,22 @@ fn build(
     }
     let mut holds = BTreeMap::new();
     for kind in &kinds {
-        let placed = live_hold_from_history(history, *kind)?;
-        holds.insert(
-            *kind,
-            placed
-                .map(|h| Hold {
-                    bead: bead.to_string(),
-                    ..h
-                })
-                .unwrap_or(Hold {
-                    bead: bead.to_string(),
-                    kind: *kind,
-                    since: None,
-                    detail: None,
-                    actor: None,
-                }),
-        );
+        let hold = match live_hold_from_history(history, *kind)? {
+            Some(h) => Hold {
+                bead: bead.to_string(),
+                ..h
+            },
+            // Lifted since it was listed. Undated, its answered question would not count for it.
+            None if *kind == Kind::Ask => continue,
+            None => Hold {
+                bead: bead.to_string(),
+                kind: *kind,
+                since: None,
+                detail: None,
+                actor: None,
+            },
+        };
+        holds.insert(*kind, hold);
     }
     let exits = if kinds.contains(&Kind::Wait) {
         exits_from_history(history)?
