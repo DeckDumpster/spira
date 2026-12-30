@@ -9,7 +9,8 @@ unlanded prerequisite. A stall raises one express P0 incident keyed by its episo
 a stall whose every bead waits on a live prerequisite is reported once instead. No incident
 is raised while an open round of the repo has progressed within the stall bound (its store row,
 the pass's recorded progress and build log, a certify leg it has not been at, its mender's pickup,
-commits and checks, or a forge batch's CI activity); a round quiet that long is named with the
+commits and checks, or a forge batch's CI activity) or a forge batch's CI run is queued or running
+inside its time limit (its workflow's `timeout-minutes`, else `SPIRA_QUEUE_CI_MAXSEC`); a round quiet that long is named with the
 phase it stands in, or with the repair of its red. A round whose mender is inside its deadline is
 never stalled, and one waiting for the host round slot progresses with the rounds that are not.
 The episode's end closes its incident item unless someone holds it. Reserved beads, and repos whose `rounds` or `land` lane is stopped, are not
