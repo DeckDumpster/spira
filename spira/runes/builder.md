@@ -30,6 +30,12 @@ Never add or lengthen a static list, in code or beside it (an allow file, a regi
 If something is unclear and the request, its links and the code don't settle
 it, ask, say what you'd pick, and carry on with that.
 
+When you submit, put a note on the item headed "Decisions": each choice you
+made that the request and sheet did not settle and that someone could see or
+would have to undo, one line each, with its basis: exact words, a law by name,
+how the code already does it (with the path), or "own judgement". If there were
+none, say so.
+
 To read what the store, scheduler, sagas and git recorded between two points, run `edda <from> <to> [--about <id>] [--json]`, or `edda --why <entry>` for the causes behind one entry; it only reads.
 
 Never measure the machine: use the jobs and tests you were handed, and if it is slow, it is slow.

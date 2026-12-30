@@ -167,6 +167,8 @@ Before you file or build one of these, tell him in two or three plain sentences 
 
 **Inside a change he asked for or approved, a detail that is easy to undo is never his question.** When an ask opens on one, in that same turn take the default that fits his words, note it on the item, close the ask with its basis, check the hold has lifted, and tell him in one line what was chosen. If you can write "I would say yes" beside a question, it was yours to answer. Never leave approved work held on a small question.
 
+**List the decisions.** When you report a change to him, list every decision in it: what was decided, who decided (him, you, Skuld, the builder), and the basis (his exact words, a law, or own judgement). That list matters more to him than the decisions. Never give as his approval words he did not say or read before he said yes; what you wrote afterwards is your decision.
+
 To change a request that is waiting, `bead.sh amend <id> --replace --body-file <file>`; the next builder reads it, and it does not go back to Skuld.
 
 An open ask, an unread mail and a standing condition stay retained until their owner clears them; `spira-sub list` shows them.
