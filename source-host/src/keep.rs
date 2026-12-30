@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 
 use crate::read::{Client, Host};
+use crate::steps::Budget;
 
 /// The repository of the tag that holds an image, one tag to an image id.
 const KEEP: &str = "localhost/spira-keep:"; // not a path: an image reference
@@ -25,7 +26,7 @@ fn digest(reference: &str) -> Option<&str> {
 
 /// Tags every image on `client` that an offline policy names, and releases the tag of each that
 /// none names any more. Any `Err` means the images are not known to be safe to prune.
-pub fn offline_images(host: &dyn Host, client: &Client) -> Result<(), String> {
+pub fn offline_images(host: &dyn Host, client: &Client, budget: &Budget) -> Result<(), String> {
     let named = host
         .offline_images()
         .map_err(|e| format!("no image pruned: reading the check policies: {e}"))?;
@@ -33,7 +34,8 @@ pub fn offline_images(host: &dyn Host, client: &Client) -> Result<(), String> {
     let ask = |args: &[&str]| {
         let argv = client.argv(args);
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        host.output(&client.program, &argv, client.scrub())
+        budget
+            .output(&client.program, &argv, client.scrub())
             .map_err(|e| format!("no image pruned: keeping the offline images: {e}"))
     };
     let listed = ask(&["images", "--all", "--quiet", "--no-trunc"])?;

@@ -3,6 +3,7 @@
 //! or the remedies lane is stopped is refused, as the reconciler refused it.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use deciders::host_wire::{self as wire, UnitStep};
 
@@ -10,7 +11,58 @@ use spira_config::container_backend::{Backend, Cleanup, CLEANUP_KEY, THROWAWAY_L
 
 use crate::freed::{self, Freed};
 use crate::keep;
-use crate::read::{self, Client, Host};
+use crate::read::{self, Client, Failed, Host};
+
+/// Kept back from the step's time: an answer later than the deadline is lost, errors and all.
+const ANSWER_MARGIN_MS: u64 = 2_000;
+
+/// The time one disk prune has, shared by its commands in the order they run.
+pub struct Budget<'a> {
+    host: &'a dyn Host,
+    by_ms: u64,
+}
+
+impl<'a> Budget<'a> {
+    fn of(host: &'a dyn Host, deadline_ms: u64) -> Self {
+        let time = deadline_ms.saturating_sub(ANSWER_MARGIN_MS);
+        Budget {
+            host,
+            by_ms: host.clock().now_ms().saturating_add(time),
+        }
+    }
+
+    fn left(&self) -> Duration {
+        Duration::from_millis(self.by_ms.saturating_sub(self.host.clock().now_ms()))
+    }
+
+    /// What the command printed, cut off when the prune's time runs out; the error names it.
+    pub fn output(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<String, String> {
+        self.within(self.left(), program, args, scrub)
+    }
+
+    fn within(
+        &self,
+        bound: Duration,
+        program: &str,
+        args: &[&str],
+        scrub: &[&str],
+    ) -> Result<String, String> {
+        let command = || format!("{program} {}", args.join(" ")).trim().to_string();
+        if bound.is_zero() {
+            return Err(format!(
+                "{} was not run: the prune's time ran out",
+                command()
+            ));
+        }
+        self.host
+            .output(program, args, scrub, bound)
+            .map_err(|why| match why {
+                Failed::Cut { ms } => format!("{} was cut off after {ms} ms", command()),
+                Failed::GivenUp { secs } => format!("{} was ended after {secs} s", command()),
+                Failed::Said(why) => why,
+            })
+    }
+}
 
 /// One program a step runs, with the environment variables removed from its call.
 pub struct Cmd {
@@ -112,9 +164,9 @@ pub fn argv(
     })
 }
 
-/// Runs `step`. The disk prune answers what it freed and the store's collection that it cannot
+/// Runs `step`, which has `deadline_ms` to answer. The disk prune answers what it freed and the store's collection that it cannot
 /// say; another step names each program that ran. A failure names every one that failed.
-pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
+pub fn run(host: &dyn Host, step: &str, input: &str, deadline_ms: u64) -> Result<String, String> {
     if let Some(why) = host.held() {
         return Err(why);
     }
@@ -132,6 +184,7 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
     let mut freed = Freed::default();
     let mut sizes = BTreeMap::new();
     let mut notes = vec![];
+    let budget = Budget::of(host, deadline_ms);
     if prune {
         // The pool's service owns its space: a short disk is its cue.
         let bases = spira_config::build_dir::parse_bases(
@@ -152,8 +205,9 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
                 .is_some_and(|k| matches!(k.backend, Backend::Podman))
         });
         if let Some(c) = podman {
-            // Unlisted sizes cost the amount, never the prune.
-            let listed = host.output(&c.program, &["system", "df", "-v"], c.scrub);
+            // Unlisted sizes cost the amount, never the prune: the listing gets a share only.
+            let share = budget.left() / 3;
+            let listed = budget.within(share, &c.program, &["system", "df", "-v"], c.scrub);
             sizes = freed::sizes(&listed.unwrap_or_default());
         }
     }
@@ -164,7 +218,10 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
         keeping,
     } in &plan.cmds
     {
-        if let Some(Err(e)) = keeping.as_ref().map(|c| keep::offline_images(host, c)) {
+        if let Some(Err(e)) = keeping
+            .as_ref()
+            .map(|c| keep::offline_images(host, c, &budget))
+        {
             failed.push(e);
             continue;
         }
@@ -176,7 +233,7 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
             }
             continue;
         }
-        match host.output(program, &args, scrub) {
+        match budget.output(program, &args, scrub) {
             Ok(said) if args.contains(&"prune") => freed.pruned(&said, &sizes),
             Ok(said) => freed.reaped(&said),
             Err(e) => failed.push(e),
@@ -206,10 +263,11 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::fake::Fake;
+    use deciders::host_wire::STEP_DEADLINE_MS as TIME;
 
     fn ran(step: &str, input: &str) -> Vec<String> {
         let host = Fake::declaring("podman", "");
-        run(&host, step, input).unwrap();
+        run(&host, step, input, TIME).unwrap();
         host.ran()
     }
 
@@ -237,7 +295,7 @@ mod tests {
             failing: Some("target-reap".into()),
             ..Fake::declaring("podman", "")
         };
-        let why = run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#).unwrap_err();
+        let why = run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#, TIME).unwrap_err();
         assert!(why.contains("target-reap"), "{why}");
         assert_eq!(
             host.ran(),
@@ -250,7 +308,7 @@ mod tests {
     }
 
     fn pruned(host: &Fake) -> Result<String, String> {
-        run(host, wire::DISK_PRUNE, r#"{"path":"var"}"#)
+        run(host, wire::DISK_PRUNE, r#"{"path":"var"}"#, TIME)
     }
 
     fn printing(backend: &str, printed: &[(&str, &str)]) -> Fake {
@@ -383,7 +441,7 @@ kept         1      40GB
             spira_config::build_dir::BASE_ENV.into(),
             d.path().display().to_string(),
         );
-        run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#).unwrap();
+        run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#, TIME).unwrap();
         assert!(d
             .path()
             .join(spira_config::build_dir::pool::RELEASED_DIR)
@@ -395,7 +453,7 @@ kept         1      40GB
     #[test]
     fn docker_declared_prunes_through_docker_at_its_endpoint_after_target_reap() {
         let host = Fake::declaring("docker", "unix:///run/docker.sock");
-        run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#).unwrap();
+        run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#, TIME).unwrap();
         assert_eq!(
             host.ran(),
             [
@@ -414,14 +472,14 @@ kept         1      40GB
             ("containerd", "SPIRA_CONTAINER_BACKEND"),
         ] {
             let host = Fake::declaring(backend, "");
-            let why = run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#).unwrap_err();
+            let why = run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#, TIME).unwrap_err();
             assert!(why.contains(key), "{why}");
             assert_eq!(host.ran(), ["target-reap"]);
         }
         let mut host = Fake::default();
         host.config
             .insert("SPIRA_CONTAINER_CLEANUP".into(), "spira".into());
-        let why = run(&host, wire::DISK_PRUNE, "{}").unwrap_err();
+        let why = run(&host, wire::DISK_PRUNE, "{}", TIME).unwrap_err();
         assert!(why.contains("SPIRA_CONTAINER_BACKEND"), "{why}");
         assert_eq!(host.ran(), ["target-reap"]);
     }
@@ -433,7 +491,7 @@ kept         1      40GB
             seams_refused: Some("target-reap is not in SPIRA_RELEASE".into()),
             ..Fake::declaring("podman", "")
         };
-        let why = run(&host, wire::DISK_PRUNE, "{}").unwrap_err();
+        let why = run(&host, wire::DISK_PRUNE, "{}", TIME).unwrap_err();
         assert!(why.contains("SPIRA_RELEASE"), "{why}");
         assert!(host.ran().is_empty());
     }
@@ -445,7 +503,7 @@ kept         1      40GB
             ran(wire::STORE_GC, r#"{"path":"dolt"}"#),
             ["systemctl --user start --no-block dolt-store-gc.service"]
         );
-        let said = run(&Fake::default(), wire::STORE_GC, r#"{"path":"dolt"}"#).unwrap();
+        let said = run(&Fake::default(), wire::STORE_GC, r#"{"path":"dolt"}"#, TIME).unwrap();
         assert!(said.contains("not known"), "{said}");
     }
 
@@ -453,7 +511,7 @@ kept         1      40GB
     #[test]
     fn a_unit_name_that_reads_as_an_option_is_refused_and_nothing_runs() {
         let host = Fake::default();
-        assert!(run(&host, wire::UNIT_START, r#"{"unit":"--all"}"#).is_err());
+        assert!(run(&host, wire::UNIT_START, r#"{"unit":"--all"}"#, TIME).is_err());
         assert!(host.ran().is_empty());
     }
 
@@ -467,7 +525,7 @@ kept         1      40GB
                 host.config
                     .insert("SPIRA_CONTAINER_CLEANUP".into(), owner.into());
             }
-            let why = run(&host, wire::DISK_PRUNE, "{}").unwrap_err();
+            let why = run(&host, wire::DISK_PRUNE, "{}", TIME).unwrap_err();
             assert!(why.contains("SPIRA_CONTAINER_CLEANUP"), "{why}");
             assert_eq!(host.ran(), ["target-reap"]);
             assert!(host.client_calls().is_empty());
@@ -484,8 +542,59 @@ kept         1      40GB
             held_from_run: true,
             ..Fake::default()
         };
-        let why = run(&host, wire::UNIT_START, r#"{"unit":"a.service"}"#).unwrap_err();
+        let why = run(&host, wire::UNIT_START, r#"{"unit":"a.service"}"#, TIME).unwrap_err();
         assert!(why.contains("halted"), "{why}");
         assert!(host.ran().is_empty());
+    }
+
+    const LIST: &str = "podman images --all --quiet --no-trunc";
+    const SIZES: &str = "podman system df -v";
+    const IMAGE_PRUNE: &str = "podman image prune -f";
+    const VOLUME_PRUNE: &str = "podman volume prune -f --filter label=spira.throwaway=1";
+
+    fn taking(command: &str, ms: u64) -> Fake {
+        let mut host = Fake::declaring("podman", "");
+        host.takes.insert(command.into(), ms);
+        host
+    }
+
+    #[test_id(tsl0w1m)]
+    #[test]
+    fn a_list_of_images_slower_than_the_general_limit_still_ends_in_a_prune() {
+        let general: u64 = spira_config::bounded::CALL_TIMEOUT_SECS.parse().unwrap();
+        let host = taking(LIST, general * 1000 + 1);
+        assert_eq!(pruned(&host).unwrap(), "nothing to free");
+        assert_eq!(host.ran(), ["target-reap", IMAGE_PRUNE, VOLUME_PRUNE]);
+    }
+
+    #[test_id(tsl0w2c)]
+    #[test]
+    fn a_prune_that_runs_out_of_time_fails_naming_the_command_it_was_cut_in() {
+        let host = taking(LIST, TIME);
+        let why = pruned(&host).unwrap_err();
+        let cut = format!("{LIST} was cut off after {} ms", TIME - ANSWER_MARGIN_MS);
+        assert!(
+            why.contains(&format!("keeping the offline images: {cut}")),
+            "the answer is inside the deadline: {why}"
+        );
+        assert!(
+            why.contains(&format!("{VOLUME_PRUNE} was not run")),
+            "{why}"
+        );
+        assert_eq!(host.ran(), ["target-reap"]);
+    }
+
+    #[test_id(tsl0w3s)]
+    #[test]
+    fn a_size_listing_that_is_slow_or_fails_does_not_stop_the_prunes() {
+        let slow = taking(SIZES, TIME);
+        assert_eq!(pruned(&slow).unwrap(), "nothing to free");
+        assert_eq!(slow.ran(), ["target-reap", IMAGE_PRUNE, VOLUME_PRUNE]);
+        let failing = Fake {
+            failing: Some("podman".into()),
+            ..Fake::declaring("podman", "")
+        };
+        pruned(&failing).unwrap_err();
+        assert!(failing.ran().contains(&VOLUME_PRUNE.to_string()));
     }
 }

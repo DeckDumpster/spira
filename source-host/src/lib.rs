@@ -164,7 +164,7 @@ fn answer_fact(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<
         "images.read" => said(&read::images(host)?),
         "queue-locks.read" => said(&read::locks(host)),
         wire::UNIT_START | wire::UNIT_ENABLE | wire::DISK_PRUNE | wire::STORE_GC => {
-            steps::run(host, fact, text)
+            steps::run(host, fact, text, request.deadline_ms - late)
         }
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }

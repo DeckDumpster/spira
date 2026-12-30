@@ -44,6 +44,8 @@ pub struct Fake {
     pub failing: Option<String>,
     /// What a command prints, by its whole line; a missing one prints nothing.
     pub prints: BTreeMap<String, String>,
+    /// How long a step's command runs, in ms, by its whole line; a missing one takes no time.
+    pub takes: BTreeMap<String, u64>,
     pub calls: Mutex<Vec<String>>,
     pub memo: Mutex<Memo>,
     /// Where the metrics go; none is a disabled sink.
@@ -75,6 +77,7 @@ impl Default for Fake {
             seams_refused: None,
             failing: None,
             prints: BTreeMap::new(),
+            takes: BTreeMap::new(),
             calls: Mutex::default(),
             memo: Mutex::default(),
             metrics_endpoint: None,
@@ -300,15 +303,29 @@ impl Host for Fake {
         }
     }
 
-    fn output(&self, program: &str, args: &[&str], _: &[&str]) -> Result<String, String> {
+    fn output(
+        &self,
+        program: &str,
+        args: &[&str],
+        _: &[&str],
+        bound: Duration,
+    ) -> Result<String, Failed> {
         let line = format!("{program} {}", args.join(" "))
             .trim_end()
             .to_string();
         // A step's commands are recorded as run; the rest as the readings they are.
         let step = args.contains(&"prune") || program == "target-reap";
         self.call(format!("{} {line}", if step { "run" } else { "output" }));
+        let (takes, bound) = (
+            self.takes.get(&line).copied().unwrap_or_default(),
+            bound.as_millis() as u64,
+        );
+        self.clock.advance(takes.min(bound));
+        if takes > bound {
+            return Err(Failed::Cut { ms: bound });
+        }
         match &self.failing {
-            Some(p) if p == program => Err(format!("{program} failed")),
+            Some(p) if p == program => Err(Failed::Said(format!("{program} failed"))),
             _ => Ok(self.prints.get(&line).cloned().unwrap_or_default()),
         }
     }

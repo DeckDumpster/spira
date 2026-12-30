@@ -416,6 +416,40 @@ mod tests {
         }
     }
 
+    #[test_id(tsl0w4f)]
+    #[test]
+    fn the_incident_calls_a_failed_step_failed_and_one_that_only_missed_the_gap_ineffectual() {
+        let cut = "podman images was cut off after 9000 ms";
+        let (mut carried, mut body) = (Carry::default(), None);
+        for n in 0..60 {
+            let got = looked(&Decide, &config(), n * BACKSTOP_MS, &carried, &short());
+            carried = got.carry.clone();
+            if !incidents(&got.effects).is_empty() {
+                body = Some(body_of(&got.effects));
+                break;
+            }
+            if !steps(&got.effects).is_empty() {
+                let outcome = if carried.keep.steps.len() == 1 {
+                    Outcome::Succeeded("nothing to free".into())
+                } else {
+                    Outcome::Failed(cut.into())
+                };
+                let at = n * BACKSTOP_MS + 2;
+                carried = turn_of(&Decide, &config(), at, &carried, &prune_answered(outcome)).carry;
+            }
+        }
+        let body = body.expect("handed on");
+        assert!(
+            body.contains("handed on after 3 steps (limit 3), 2 of them failed"),
+            "{body}"
+        );
+        assert_eq!(body.matches(", failed\n").count(), 2, "{body}");
+        assert_eq!(body.matches(", ineffectual\n").count(), 1, "{body}");
+        assert_eq!(body.matches(&format!("var: failed: {cut}")).count(), 2);
+        let failed: Vec<_> = carried.keep.steps.iter().map(|s| s.failed).collect();
+        assert_eq!(failed, [false, true, true]);
+    }
+
     #[test_id(tz4h9sb)]
     #[test]
     fn a_later_incident_carries_the_results_of_the_steps_after_the_hand_off() {
