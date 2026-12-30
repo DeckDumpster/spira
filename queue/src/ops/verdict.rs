@@ -2841,7 +2841,11 @@ pub fn mended_inputs(
 /// The members the batch's mender rows of its newest pass returned, with each diagnosis. Err:
 /// the rows cannot be read, or one has not settled.
 fn returned_by_menders<'a>(w: &World, b: &'a Batch) -> Result<Vec<(&'a Member, String)>, String> {
-    let rows = w.lc.mendings(b.name)?;
+    // `b.name` is the repository; mender rows are kept under the batch.
+    let Some(batch) = b.kv.get("batch_id") else {
+        return Ok(Vec::new());
+    };
+    let rows = w.lc.mendings(batch)?;
     let pass = rows.iter().map(|r| r.pass).max().unwrap_or(0);
     let rows: Vec<_> = rows.into_iter().filter(|r| r.pass == pass).collect();
     if rows.iter().any(|r| !r.state.is_terminal()) {
@@ -2890,6 +2894,14 @@ fn mended_red(w: &World, c: &Ctx, b: &Batch, mender: &str, out: &str, bo: &str) 
             return FAIL;
         }
     };
+    // Read before the batch closes, which retires its menders.
+    let batch_id = b.kv.get("batch_id").unwrap_or("");
+    let commits: Vec<String> = returned
+        .iter()
+        .map(|(m, _)| {
+            super::round::mender_commits(w, c, b.path, batch_id, &m.id, &m.tip).unwrap_or_default()
+        })
+        .collect();
     let mut requeued = Vec::new();
     for (m, head) in b.members.iter().zip(heads) {
         if returned.iter().any(|(r, _)| r.id == m.id) {
@@ -2945,11 +2957,11 @@ fn mended_red(w: &World, c: &Ctx, b: &Batch, mender: &str, out: &str, bo: &str) 
     if !lc_requeue(w, c, b, &format!("mender {mender} ended")) {
         return FAIL;
     }
-    for (m, diagnosis) in &returned {
+    for ((m, diagnosis), commits) in returned.iter().zip(commits) {
         w.lib.comment(
             &m.id,
             &format!(
-                "Returned from batch PR {pr}: mender {mender} returned it at {}.\n\n{diagnosis}\n\n{}",
+                "Returned from batch PR {pr}: mender {mender} returned it at {}.\n\n{diagnosis}\n\n{commits}\n\n{}",
                 m.tip,
                 lines.join("\n")
             ),
