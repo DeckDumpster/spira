@@ -58,6 +58,9 @@ pub struct Repo {
     pub files: BTreeMap<String, Option<String>>,
     /// needle → the files naming it.
     pub naming: BTreeMap<String, Vec<String>>,
+    /// The `packages` update command the repository declares at the ref.
+    #[serde(default)]
+    pub packages: Option<String>,
 }
 
 /// What the observe answers: each repository's pin files at its base ref and the files naming

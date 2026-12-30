@@ -13,7 +13,9 @@ every six hours, is what notices the upstream tables moving.
 The same wake files the weekly upgrade jobs (`src/upgrade.rs`): for each `<repository>:<kind>` in
 `SPIRA_UPGRADES` that is registered, one job when none is open and the carried deadline has come, the
 deadline being a week after the last job of that kind landed (the job's row, read by id, says so) and
-absent for a pair that has never had one. A dropped job sets none. A job names the update command and
+absent for a pair that has never had one. A dropped job sets none. The `packages` command is the one the
+repository declares in `.spira/upgrade.toml` (the observe reads it); a repository declaring none gets a log
+line instead of a job. A job names the update command and
 that the tests judge it; it is filed through `file_bump` with its kind.
 
 `src/lib.rs` is the decision; `src/runtime_watch.rs` holds the pin readers, the upstream parsers and

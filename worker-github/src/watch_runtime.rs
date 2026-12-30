@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use deciders::watch_runtime::runtime_watch::urls::*;
-use deciders::watch_runtime::upgrade::{CURRENT, MOVES};
+use deciders::watch_runtime::upgrade::{Kind, CURRENT, DECLARATION, MOVES};
 use deciders::watch_runtime::{
     needles, runtime_watch, Bump, Metrics, NodeTexts, Repo, Snapshot, COMPONENT, FILE_BUMP,
     FILE_DEADLINE_MS, METRICS,
@@ -109,8 +109,31 @@ fn naming(
         .collect())
 }
 
-/// The probe: the registry's repos, each pin file at the base ref, the files naming each pin and
-/// the four upstream documents.
+/// The text of `file` at `ref_`, `None` when the ref has no such file.
+fn at_ref(
+    proc: &dyn runtime::ports::Proc,
+    path: &str,
+    ref_: &str,
+    file: &str,
+) -> Result<Option<String>, String> {
+    if git(proc, path, &["ls-tree", "--name-only", ref_, "--", file])?
+        .trim()
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    git(proc, path, &["show", &format!("{ref_}:{file}")]).map(Some)
+}
+
+/// The command `text` declares for the `packages` upgrade; an unreadable or blank one is none.
+fn packages_command(text: &str) -> Option<String> {
+    let table: toml::Table = text.parse().ok()?;
+    let command = table.get(Kind::Packages.name())?.as_str()?.trim();
+    (!command.is_empty()).then(|| command.to_string())
+}
+
+/// The probe: the registry's repos, each pin file at the base ref, the files naming each pin, the
+/// declared upgrade command and the four upstream documents.
 pub fn observe(
     registry: &spira_config::repos::Registry,
     proc: &dyn runtime::ports::Proc,
@@ -129,24 +152,18 @@ pub fn observe(
         };
         let mut files = BTreeMap::new();
         for f in runtime_watch::PIN_FILES {
-            let present = !git(proc, &path, &["ls-tree", "--name-only", &ref_, "--", f])?
-                .trim()
-                .is_empty();
-            files.insert(
-                f.to_string(),
-                if present {
-                    Some(git(proc, &path, &["show", &format!("{ref_}:{f}")])?)
-                } else {
-                    None
-                },
-            );
+            files.insert(f.to_string(), at_ref(proc, &path, &ref_, f)?);
         }
+        let packages = at_ref(proc, &path, &ref_, DECLARATION)?
+            .as_deref()
+            .and_then(packages_command);
         let mut repo = Repo {
             name: name.clone(),
             path: path.clone(),
             ref_: ref_.clone(),
             files,
             naming: BTreeMap::new(),
+            packages,
         };
         for needle in needles(&repo) {
             let hits = naming(proc, &path, &ref_, &needle)
@@ -322,6 +339,24 @@ mod tests {
     fn a_filing_with_unreadable_input_is_refused_before_the_store_is_reached() {
         let err = file_bump(Path::new("no-store.sock"), "{").unwrap_err();
         assert!(err.starts_with(FILE_BUMP), "{err}");
+    }
+
+    #[test_id(t2lbbd7)]
+    #[test]
+    fn the_packages_command_is_what_the_declaration_names_and_a_blank_or_unreadable_one_is_none() {
+        assert_eq!(
+            packages_command("packages = \"make refresh\"\n").as_deref(),
+            Some("make refresh")
+        );
+        for none in [
+            "",
+            "packages = \" \"",
+            "other = \"make\"",
+            "packages = 1",
+            "packages =",
+        ] {
+            assert_eq!(packages_command(none), None, "{none:?}");
+        }
     }
 
     #[test_id(t8p0mct)]

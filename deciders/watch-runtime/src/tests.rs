@@ -23,6 +23,7 @@ fn repo(name: &str, files: &[(&str, &str)]) -> Repo {
             .map(|(f, t)| (f.to_string(), Some(t.to_string())))
             .collect(),
         naming: BTreeMap::new(),
+        packages: None,
     }
 }
 
@@ -454,7 +455,7 @@ fn a_live_bead_with_no_title_or_repo_as_the_store_prints_it_is_read_and_stops_no
 const WEEK: u64 = upgrade::WEEK_MS;
 
 fn switched_on() -> Config {
-    Config::parse("old:nix old:rust").unwrap()
+    Config::parse("old:nix old:rust old:packages").unwrap()
 }
 
 fn jobs_facts(jobs: &str) -> Facts {
@@ -467,10 +468,16 @@ fn upgrade_turn(config: &Config, carry: &Carry, jobs: &str, now_ms: u64) -> Deci
     upgrade_turn_checked(config, carry, jobs, now_ms, upgrade::MOVES)
 }
 
+/// `old` declares a packages command; `bare` declares none.
+fn upgradable() -> Snapshot {
+    let old = Repo { packages: Some("make refresh".into()), ..repo("old", &[]) };
+    snap(vec![old, repo("bare", &[])])
+}
+
 /// The turn, with each Nix check it asks answered `verdict`.
 fn upgrade_turn_checked(config: &Config, carry: &Carry, jobs: &str, now_ms: u64, verdict: &str) -> Decision<Carry> {
     let facts = jobs_facts(jobs);
-    let mut d = call_with(config, &observed(&snap(vec![repo("old", &[])])), carry, Ok(&facts), now_ms);
+    let mut d = call_with(config, &observed(&upgradable()), carry, Ok(&facts), now_ms);
     let probes: Vec<Request> = d
         .effects
         .iter()
@@ -516,15 +523,22 @@ fn answered(d: &Decision<Carry>, carry: &Carry, id: &str) -> Carry {
 fn a_kind_switched_on_is_filed_at_once_then_at_the_week_after_its_job_lands_and_never_while_one_is_open() {
     let on = switched_on();
     let first = upgrade_turn(&on, &Carry::default(), "[]", TODAY_MS);
-    assert_eq!(filed_kinds(&first), ["nix", "rust"]);
+    assert_eq!(filed_kinds(&first), ["nix", "packages", "rust"]);
     let bodies: Vec<String> = requests(&first, FILE_BUMP)
         .iter()
         .map(|r| serde_json::from_str::<Bump>(&r.input).unwrap().body)
         .collect();
     assert!(bodies.iter().any(|b| b.contains("`nix flake update`")));
     assert!(bodies.iter().any(|b| b.contains("`cargo update`")));
+    assert!(bodies.iter().any(|b| b.contains("`make refresh`")));
 
-    let on = Config::parse("old:nix").unwrap();
+    for kind in upgrade::Kind::ALL {
+        one_job_a_week(kind.name());
+    }
+}
+
+fn one_job_a_week(kind: &str) {
+    let on = Config::parse(&format!("old:{kind}")).unwrap();
     let first = upgrade_turn(&on, &Carry::default(), "[]", TODAY_MS);
     let filed_carry = answered(&first, &first.carry, "sp-job");
     let open = r#"[{"bead_id":"sp-job","state":"WORKING"}]"#;
@@ -539,7 +553,7 @@ fn a_kind_switched_on_is_filed_at_once_then_at_the_week_after_its_job_lands_and_
     let early = upgrade_turn(&on, &settled.carry, "[]", at + WEEK - 1);
     assert!(filed_kinds(&early).is_empty(), "{:?}", early.effects);
     let due = upgrade_turn(&on, &settled.carry, "[]", at + WEEK);
-    assert_eq!(filed_kinds(&due), ["nix"]);
+    assert_eq!(filed_kinds(&due), [kind]);
 }
 
 #[test_id(t6yinb6)]
@@ -570,7 +584,7 @@ fn a_nix_repository_whose_inputs_are_current_is_logged_and_checked_again_in_a_we
 #[test_id(tn1xj6e)]
 #[test]
 fn the_nix_job_body_unpins_hash_pinned_inputs_then_updates_and_the_rust_body_does_not() {
-    let nix = upgrade::body("repo", upgrade::Kind::Nix);
+    let nix = upgrade::body("repo", upgrade::Kind::Nix, "");
     for want in [
         "pinned to a commit hash follow its channel or default branch",
         "nixpkgs follows nixpkgs-unstable",
@@ -581,7 +595,7 @@ fn the_nix_job_body_unpins_hash_pinned_inputs_then_updates_and_the_rust_body_doe
         assert!(nix.contains(want), "{want}: {nix}");
     }
     assert!(nix.find("commit hash").unwrap() < nix.find("Then run `nix flake update`").unwrap());
-    let rust = upgrade::body("repo", upgrade::Kind::Rust);
+    let rust = upgrade::body("repo", upgrade::Kind::Rust, "");
     for not in ["commit hash", "flake.lock", "nixpkgs", "release tag", "/nix/"] { // not a path: text the Rust body must not say
         assert!(!rust.contains(not), "{not}: {rust}");
     }
@@ -620,6 +634,34 @@ fn a_job_closed_as_superseded_or_done_counts_as_landed_and_a_dropped_follow_up_f
         assert_eq!(filed_kinds(&early), ["nix"], "a drop after the week is up files the next");
         let mid = answered(&first, &closed.carry, "sp-next");
         assert!(filed_kinds(&upgrade_turn(&on, &mid, dropped, TODAY_MS + WEEK - 1)).is_empty());
+    }
+}
+
+#[test_id(ty0ild0)]
+#[test]
+fn a_packages_repository_that_declares_no_command_is_named_and_gets_no_job_while_the_rest_file() {
+    let on = Config::parse("bare:packages old:packages").unwrap();
+    let d = upgrade_turn(&on, &Carry::default(), "[]", TODAY_MS);
+    let filed: Vec<String> = requests(&d, FILE_BUMP)
+        .iter()
+        .map(|r| serde_json::from_str::<Bump>(&r.input).unwrap().repo)
+        .collect();
+    assert_eq!(filed, ["old"]);
+    let logs = requests(&d, LOG);
+    let named: Vec<_> = logs.iter().filter(|r| r.input.contains("no update command")).collect();
+    assert_eq!(named.len(), 1, "{:?}", d.effects);
+    assert!(named[0].input.contains("bare: no packages job"), "{}", named[0].input);
+    assert!(named[0].input.contains(".spira/upgrade.toml"), "{}", named[0].input);
+}
+
+#[test_id(tyxj3jg)]
+#[test]
+fn the_packages_job_title_is_not_read_as_an_open_runtime_bump() {
+    let on = Config::parse("old:packages").unwrap();
+    let d = upgrade_turn(&on, &Carry::default(), "[]", TODAY_MS);
+    let title = serde_json::from_str::<Bump>(&requests(&d, FILE_BUMP)[0].input).unwrap().title;
+    for rt in runtime_watch::Runtime::ALL {
+        assert!(!runtime_watch::names_bump(&title, rt), "{title}");
     }
 }
 
