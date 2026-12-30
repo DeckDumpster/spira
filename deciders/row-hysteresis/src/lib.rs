@@ -131,6 +131,9 @@ pub struct StepTaken {
     /// What the step answered it did, one line for each thing it acted on.
     #[serde(default)]
     pub results: Vec<String>,
+    /// Some part of the step failed, so it is not said to have been ineffectual.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 /// One gap's history, from the turn that first saw it to the turn that finds none.
@@ -401,6 +404,7 @@ impl Keep {
             expected_gap,
             judged: None,
             results: Vec::new(),
+            failed: false,
         });
         trim(&mut self.steps, STEPS_KEPT);
         self.awaiting = Some(Awaiting {
@@ -419,6 +423,25 @@ impl Keep {
         if let Some(step) = self.steps.last_mut() {
             step.results.push(result);
         }
+    }
+
+    /// Records that the last step taken failed, and what it answered.
+    pub fn failed(&mut self, result: String) {
+        if let Some(step) = self.steps.last_mut() {
+            step.failed = true;
+        }
+        self.answered(result);
+    }
+
+    /// How many of the steps counted towards the hand-off failed.
+    fn counted_failures(&self) -> usize {
+        self.steps
+            .iter()
+            .rev()
+            .filter(|s| s.judged.is_some())
+            .take(self.ineffectual as usize)
+            .filter(|s| s.failed)
+            .count()
     }
 
     /// Hands the gap on: the incident's title says what is wrong, and `generic` stands in when
@@ -468,11 +491,11 @@ impl Keep {
                 limits.grace_ms
             );
         } else {
-            let _ = writeln!(
-                out,
-                "handed on after {} ineffectual steps (limit {})",
-                self.ineffectual, limits.handoff
-            );
+            let (n, limit) = (self.ineffectual, limits.handoff);
+            let _ = match self.counted_failures() {
+                0 => writeln!(out, "handed on after {n} ineffectual steps (limit {limit})"),
+                f => writeln!(out, "handed on after {n} steps (limit {limit}), {f} of them failed"),
+            };
         }
         let _ = writeln!(out, "\nmeasurements:");
         if self.measurements_dropped > 0 {
@@ -514,7 +537,11 @@ impl Keep {
                         "; judged at {}ms: measured {}, {}",
                         j.at_ms,
                         j.measured_gap,
-                        if j.effective { "effective" } else { "ineffectual" }
+                        match (s.failed, j.effective) {
+                            (true, _) => "failed",
+                            (false, true) => "effective",
+                            (false, false) => "ineffectual",
+                        }
                     );
                 }
                 None => {

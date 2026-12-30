@@ -303,8 +303,14 @@ pub trait Host: Sync {
     /// Runs one step's program without `scrub` in its environment; the error names it and how it
     /// failed.
     fn run(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<(), String>;
-    /// [`Host::run`] for a command whose output the step reads.
-    fn output(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<String, String>;
+    /// [`Host::run`] for a command whose output the step reads, cut off after `bound`.
+    fn output(
+        &self,
+        program: &str,
+        args: &[&str],
+        scrub: &[&str],
+        bound: Duration,
+    ) -> Result<String, Failed>;
     /// The images the registered offline check policies name.
     fn offline_images(&self) -> Result<BTreeSet<String>, String>;
     /// The program a step names, resolved as the reconciler's seams resolve it.
@@ -966,8 +972,14 @@ impl Host for Real {
         reconciler::run_remedy_step_without(program, args, scrub)
     }
 
-    fn output(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<String, String> {
-        reconciler::run_cmd_stdout_without(program, args, scrub)
+    fn output(
+        &self,
+        program: &str,
+        args: &[&str],
+        scrub: &[&str],
+        bound: Duration,
+    ) -> Result<String, Failed> {
+        crate::client_run::run(program, args, scrub, bound, None)
     }
 
     fn offline_images(&self) -> Result<BTreeSet<String>, String> {

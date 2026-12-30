@@ -337,14 +337,13 @@ pub fn turn_with<C>(
                 let path = serde_json::from_str::<PathStep>(&asked.input)
                     .unwrap_or_default()
                     .path;
-                let result = match outcome {
-                    Outcome::Succeeded(said) => said.clone(),
-                    Outcome::Failed(why) => format!("failed: {why}"),
-                    Outcome::TimedOut { .. } | Outcome::Shadowed => {
-                        "no answer; amount freed not known".into()
-                    }
-                };
-                keep.answered(format!("{path}: {result}"));
+                match outcome {
+                    Outcome::Succeeded(said) => keep.answered(format!("{path}: {said}")),
+                    Outcome::Failed(why) => keep.failed(format!("{path}: failed: {why}")),
+                    Outcome::TimedOut { .. } | Outcome::Shadowed => keep.failed(format!(
+                        "{path}: failed: no answer; amount freed not known"
+                    )),
+                }
             }
         }
         Event::Heard { .. } => {}
