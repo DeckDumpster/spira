@@ -20,7 +20,7 @@ const ATTEMPTS: usize = 16;
 /// The most rows one `retry` txn moves.
 const RETRY_CHUNK: usize = 50;
 
-const USAGE: &str = "usage: incidents raise <json> | incidents claim <key> --by <who> --for <secs> | incidents record <key> filed [<bead>] | incidents record <key> refused --reason R [--lanes L] | incidents record <key> unread --reason R --retry-at T | incidents retry [<key>] | incidents list [--state S]";
+const USAGE: &str = "usage: incidents raise <json> | incidents claim <key> --by <who> --for <secs> | incidents record <key> filed [<bead>] | incidents record <key> refused --reason R [--lanes L] | incidents record <key> unread|unowned --reason R --retry-at T | incidents retry [<key>] | incidents list [--state S]";
 
 /// What a write makes of a row: put it, or delete it.
 enum Next {
@@ -183,14 +183,18 @@ fn record<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> Result<
                 lanes: flag(args, "--lanes"),
             }
         }
-        "unread" => {
+        "unread" | "unowned" => {
             let (Some(reason), Some(Ok(retry_at))) = (
                 flag(args, "--reason"),
                 flag(args, "--retry-at").map(|s| s.parse::<i64>()),
             ) else {
                 return usage();
             };
-            Recorded::Unread { reason, retry_at }
+            if how == "unowned" {
+                Recorded::Unowned { reason, retry_at }
+            } else {
+                Recorded::Unread { reason, retry_at }
+            }
         }
         _ => return usage(),
     };

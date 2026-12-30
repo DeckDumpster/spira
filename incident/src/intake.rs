@@ -328,6 +328,8 @@ pub enum Settled {
     Skew,
     /// The row withdrew what was open under its reference.
     Withdrawn,
+    /// The owner's label owed under the reference was written.
+    Labelled,
 }
 
 impl Settled {
@@ -335,7 +337,7 @@ impl Settled {
     pub fn named(self) -> Option<String> {
         match self {
             Settled::Bead(id) => Some(id),
-            Settled::Skew | Settled::Withdrawn => None,
+            Settled::Skew | Settled::Withdrawn | Settled::Labelled => None,
         }
     }
 }
@@ -424,6 +426,7 @@ fn payload_of(
         clear: env.clear.clone(),
         root_cause: false,
         withdraw: None,
+        label_only: false,
     }
 }
 
@@ -470,6 +473,9 @@ fn file_claimed(
     if let Some(evidence) = &p.withdraw {
         return withdraw_claimed(env, rows, bd, key, row, evidence, now);
     }
+    if p.label_only {
+        return label_claimed(env, rows, bd, key, row, now);
+    }
     let mut body = if p.body.is_empty() {
         format!("The intake gathered NO payload for {}.\nsystemctl produced nothing — suspect the unit name.\n", p.reference)
     } else {
@@ -508,6 +514,13 @@ fn file_claimed(
             Ok(Settled::Bead(id)),
         ),
         FileOutcome::Skew => (Recorded::Filed { bead: None }, Ok(Settled::Skew)),
+        FileOutcome::Unowned { id, why } => (
+            Recorded::Unowned {
+                reason: why,
+                retry_at: now + retry_delay(row.tries),
+            },
+            Ok(Settled::Bead(id)),
+        ),
         FileOutcome::LaneRefused(reason) => (
             Recorded::Refused {
                 reason: reason.clone(),
@@ -582,6 +595,65 @@ fn withdraw_claimed(
     match why {
         None => Ok(Settled::Withdrawn),
         Some(why) => Err(format!("{reference} was not withdrawn: {why}")),
+    }
+}
+
+/// Writes the owner's label on what a claimed row's reference has open and lacks it; a refusal
+/// keeps the row for the next try.
+fn label_claimed(
+    env: &Env,
+    rows: &dyn Rows,
+    bd: &dyn Bd,
+    key: &str,
+    row: &Row,
+    now: i64,
+) -> Result<Settled, String> {
+    let reference = &row.payload.reference;
+    let db = env.db.as_deref().unwrap_or_default();
+    let owner = env.root_cause_label.as_str();
+    let mut log = Vec::new();
+    let mut why = None;
+    match bd.list(
+        db,
+        crate::decide::Scope::Unfinished,
+        None,
+        None,
+        Some(reference),
+    ) {
+        Ok(open) => {
+            for item in open.iter().filter(|i| {
+                i.external_ref.as_deref() == Some(reference.as_str())
+                    && !i.labels.iter().any(|l| l == owner)
+            }) {
+                match run::label_owner(bd, db, &item.id, owner, &mut log) {
+                    Ok(()) => log.push(format!("{reference}: labelled {} {owner}", item.id)),
+                    Err(e) => why = Some(e),
+                }
+            }
+        }
+        Err(e) => {
+            log.push(format!(
+                "warning: {reference}: the owner's label is still owed: {e}"
+            ));
+            why = Some(e);
+        }
+    }
+    for l in &log {
+        ilog(l);
+    }
+    let recorded = match &why {
+        None => Recorded::Filed { bead: None },
+        Some(reason) => Recorded::Unowned {
+            reason: reason.clone(),
+            retry_at: now + retry_delay(row.tries),
+        },
+    };
+    if let Err(e) = rows.record(key, &recorded) {
+        ilog(&format!("{reference}: the labelling's end was not recorded on its row ({e}); it is taken again once the claim lapses"));
+    }
+    match why {
+        None => Ok(Settled::Labelled),
+        Some(why) => Err(format!("{reference} was not labelled: {why}")),
     }
 }
 
@@ -842,7 +914,7 @@ pub fn cmd_file(
 pub fn filed_answer(settled: &Settled) -> String {
     match settled {
         Settled::Bead(id) => serde_json::json!({ "id": id }),
-        Settled::Skew | Settled::Withdrawn => serde_json::json!({ "id": null }),
+        Settled::Skew | Settled::Withdrawn | Settled::Labelled => serde_json::json!({ "id": null }),
     }
     .to_string()
 }
@@ -1109,6 +1181,69 @@ mod tests {
         assert!(matches!(settled, Settled::Bead(_)), "{settled:?}");
         let labels = bd.create_labels.borrow().values().next().cloned().unwrap();
         labels.split(',').map(str::to_string).collect()
+    }
+
+    #[test_id(tq7hw2m)]
+    #[test]
+    fn a_refused_owner_label_is_said_and_tried_again_without_counting_a_recurrence() {
+        const WHY: &str = "refused: the store said no";
+        let dir = testkit::TempDir::new("incident-owner-refused");
+        let env = env_in(&dir);
+        let bd = FakeBd::new();
+        let reference = "reconciler:disk";
+        let owed = Payload {
+            root_cause: true,
+            ..payload(reference)
+        };
+        (&bd.incidents).raise(&payload(reference)).unwrap();
+        pass(&env, &bd, "incident", NOW, 1);
+        let id = bd.rows.borrow()[0].id.clone();
+        let owned = || bd.label_list("db", &id).contains(&"rc-probe".to_string());
+
+        *bd.owner_refusal.borrow_mut() = Some(WHY.into());
+        (&bd.incidents).raise(&owed).unwrap();
+        pass(&env, &bd, "incident", NOW + 1, 1);
+        let row = bd.incidents.only();
+        assert_eq!(
+            (row.state, row.reason.as_deref()),
+            (State::Unread, Some(WHY))
+        );
+        let counted = bd.facts.borrow().len();
+
+        let due = row.retry_at.unwrap();
+        pass(&env, &bd, "incident", due, 1);
+        assert!(!owned());
+        let again = bd.incidents.only();
+        assert_eq!(again.reason.as_deref(), Some(WHY));
+
+        *bd.owner_refusal.borrow_mut() = None;
+        pass(&env, &bd, "incident", again.retry_at.unwrap(), 1);
+        assert!(owned());
+        assert!(bd.incidents.held.borrow().is_empty());
+        assert_eq!((counted, bd.facts.borrow().len()), (1, 1));
+
+        *bd.owner_refusal.borrow_mut() = Some(WHY.into());
+        let mut log = Vec::new();
+        let known = vec!["spira".to_string()];
+        let cfg = FileConfig {
+            owner_label: Some("rc-probe"),
+            ..crate::fake::cfg(&known)
+        };
+        run::file_one(
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            &cfg,
+            reference,
+            "t",
+            b"p",
+            "spira,mender",
+            &mut log,
+        );
+        assert!(
+            log.contains(&format!("warning: could not label {id} rc-probe: {WHY}")),
+            "{log:?}"
+        );
     }
 
     #[test_id(tditf1y)]

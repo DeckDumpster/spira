@@ -41,6 +41,11 @@ pub struct FileConfig<'a> {
 #[derive(Debug)]
 pub enum FileOutcome {
     Filed(String),
+    /// The recurrence is on the bead, and its owner's label was refused with `why`.
+    Unowned {
+        id: String,
+        why: String,
+    },
     /// A store read or `bd create` failed, so the filing could not finish; the string says
     /// why. The caller holds the event on its row.
     Unread(String),
@@ -257,11 +262,9 @@ fn bump_and_note(
     let n = ev_n.unwrap_or(0) + 1;
 
     bd.label_add(cfg.db, id, &format!("ref:{}", decide::ref_hash(reference)));
-    if let Some(owner) = cfg.owner_label {
-        if !bd.label_add(cfg.db, id, owner) {
-            log.push(format!("warning: could not label {id} {owner}"));
-        }
-    }
+    let unowned = cfg
+        .owner_label
+        .and_then(|owner| label_owner(bd, cfg.db, id, owner, log).err());
     label_flaky(bd, cfg, id, title, payload, log);
 
     let prev_hash = bd
@@ -356,7 +359,23 @@ fn bump_and_note(
             "{reference} is a FENRIR at {n} recurrences — escalated once"
         ));
     }
-    FileOutcome::Filed(id.to_string())
+    let id = id.to_string();
+    match unowned {
+        Some(why) => FileOutcome::Unowned { id, why },
+        None => FileOutcome::Filed(id),
+    }
+}
+
+pub(crate) fn label_owner(
+    bd: &dyn Bd,
+    db: &str,
+    id: &str,
+    owner: &str,
+    log: &mut Vec<String>,
+) -> Result<(), String> {
+    bd.label_owner(db, id, owner).inspect_err(|why| {
+        log.push(format!("warning: could not label {id} {owner}: {why}"));
+    })
 }
 
 /// `incident_labels` puts the scope first, so the plan label itself is the last one.

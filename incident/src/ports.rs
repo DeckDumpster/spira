@@ -58,6 +58,8 @@ pub trait Bd {
     ) -> Result<String, String>;
 
     fn label_add(&self, db: &str, id: &str, label: &str) -> bool;
+    /// Puts a persona's partition label on an existing item; `Err` is what the refusal said.
+    fn label_owner(&self, db: &str, id: &str, label: &str) -> Result<(), String>;
     fn label_remove(&self, db: &str, id: &str, label: &str) -> bool;
     fn label_list(&self, db: &str, id: &str) -> Vec<String>;
     fn note(&self, db: &str, id: &str, text: &str) -> bool;
