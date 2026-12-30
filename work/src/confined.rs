@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use spira_provider_sdk::env_names;
-use system_paths::boxed::{TEST_REGISTRY, TEST_REGISTRY_COPY};
+use system_paths::boxed::{KEPT_ANSWERS, KEPT_ANSWERS_ENV, TEST_REGISTRY, TEST_REGISTRY_COPY};
 use testenv::confined::{git, Confined, Job, Ran, Source};
 
 /// The rows' PATH: the release before the image's own, as it is before the host's.
@@ -29,6 +29,41 @@ pub struct Session {
     /// The repository's registry name.
     repo: Option<String>,
     runner: Option<Confined>,
+}
+
+/// What one confined run is handed: `mounts`, and the host's kept `deps-lint` answers from
+/// `kept`. The variable naming them is set with or without any: a container has no source to read
+/// one from.
+fn job<'a>(
+    source: &'a Source,
+    bead: &str,
+    argv: Vec<String>,
+    mut mounts: Vec<(PathBuf, String)>,
+    kept: Option<PathBuf>,
+    timeout: Duration,
+) -> Job<'a> {
+    let answers = kept.filter(|d| d.is_dir());
+    mounts.extend(answers.map(|d| (d, KEPT_ANSWERS.to_string())));
+    let env = [
+        (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
+        (env_names::TOML, system_paths::boxed::CONFIG),
+        (gate::engine::BEAD_ENV, bead),
+        (KEPT_ANSWERS_ENV, KEPT_ANSWERS),
+        ("CARGO_NET_OFFLINE", "true"),
+        // The image's user need not be the one the checkout belongs to.
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "safe.directory"),
+        ("GIT_CONFIG_VALUE_0", "*"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .to_vec();
+    Job {
+        source,
+        argv,
+        env,
+        ro_mounts: mounts,
+        timeout,
+    }
 }
 
 fn release_mounts() -> Vec<(PathBuf, String)> {
@@ -208,28 +243,16 @@ impl Session {
         if let Some(copy) = &copy {
             mounts.push((copy.clone(), TEST_REGISTRY_COPY.to_string()));
         }
-        let env = [
-            (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
-            (env_names::TOML, system_paths::boxed::CONFIG),
-            (gate::engine::BEAD_ENV, self.bead.as_str()),
-            ("CARGO_NET_OFFLINE", "true"),
-            // The image's user need not be the one the checkout belongs to.
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "safe.directory"),
-            ("GIT_CONFIG_VALUE_0", "*"),
-        ]
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .to_vec();
         let source = self.source.clone();
-        let ran = self.runner().and_then(|runner| {
-            runner.run(Job {
-                source: &source,
-                argv,
-                env,
-                ro_mounts: mounts,
-                timeout,
-            })
-        });
+        let job = job(
+            &source,
+            &self.bead,
+            argv,
+            mounts,
+            spira_config::toolbox::kept_lint_answers(),
+            timeout,
+        );
+        let ran = self.runner().and_then(|runner| runner.run(job));
         if let Some(copy) = copy {
             let _ = std::fs::remove_file(copy);
         }
@@ -444,6 +467,38 @@ mod tests {
             Some(system_paths::guest::WORK)
         );
         assert!(doc["repo"].get("other").is_none() && !doc.contains_key("persona"));
+    }
+
+    #[test_id(tr4h8mj)]
+    #[test]
+    fn a_job_is_handed_the_hosts_kept_answers_and_told_of_them_even_with_none() {
+        let t = testkit::TempDir::new("confined-answers");
+        let source = Source {
+            repo: t.path().to_path_buf(),
+            commit: String::new(),
+            branch: String::new(),
+            refs: Vec::new(),
+        };
+        let handed = |kept| {
+            let job = job(
+                &source,
+                "sp-x",
+                Vec::new(),
+                Vec::new(),
+                kept,
+                METADATA_TIMEOUT,
+            );
+            let told = job.env.iter().find(|(k, _)| k == KEPT_ANSWERS_ENV);
+            (told.map(|(_, v)| v.clone()), job.ro_mounts)
+        };
+        let at = KEPT_ANSWERS.to_string();
+        assert_eq!(
+            handed(Some(t.path().to_path_buf())),
+            (Some(at.clone()), vec![(t.path().to_path_buf(), at.clone())])
+        );
+        for none in [None, Some(t.path().join("absent"))] {
+            assert_eq!(handed(none), (Some(at.clone()), Vec::new()));
+        }
     }
 
     #[test_id(tn7q2ka)]

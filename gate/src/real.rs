@@ -237,6 +237,8 @@ impl Real {
         if let Some(home) = tree_home(tree) {
             c.env("SPIRA_HOME", home);
         }
+        // The gate reads deps-lint's sources; a rule a boxed check left to it really runs.
+        c.env_remove(system_paths::boxed::KEPT_ANSWERS_ENV);
         c.stdout(Stdio::from(wr)).stderr(Stdio::from(wr2));
         // Caught signals reset to their default at exec, so the trial does not inherit the
         // handler; every descriptor THIS PROCESS opened is close-on-exec (DESIGN.md). That
@@ -3025,6 +3027,44 @@ mod tests {
             );
             assert_eq!(rc, 124, "{end}: {out}");
         }
+    }
+
+    // The boxed check leaves a rule to the gate only if the gate's own lint step runs every rule
+    // and is never told to judge from kept answers.
+    #[test_id(tg5w7kn)]
+    #[test]
+    fn the_trees_lint_step_runs_every_rule_and_reads_sources_whatever_it_inherits() {
+        let t = testkit::TempDir::new("gate-kept-answers");
+        let tree = testkit::manifest_dir().join("..");
+        let def = crate::def::parse(&std::fs::read_to_string(tree.join(crate::def::PATH)).unwrap())
+            .unwrap();
+        let step = def
+            .steps
+            .iter()
+            .find(|s| s.contains("$SPIRA_LINT_BIN"))
+            .expect("the tree's gate has a lint step");
+        let name = system_paths::boxed::KEPT_ANSWERS_ENV;
+        // lint-staged stages a config with `release` before it starts the linter.
+        testkit::write_exe(t.join("release"), "#!/bin/sh\necho layer\n");
+        testkit::write_exe(
+            t.join("lint"),
+            &format!("#!/bin/sh\necho \"kept=[${{{name}-unset}}] args: $*\"\n"),
+        );
+        let env = [
+            (
+                "PATH",
+                format!("{}:{}", t.path().display(), system_paths::SYSTEM_PATH_MIN),
+            ),
+            ("SPIRA_LINT_BIN", t.join("lint").display().to_string()),
+            ("SPIRA_TEST_DENY_LIST", "deny".to_string()),
+            (name, "kept".to_string()),
+        ]
+        .map(|(k, v)| (k.to_string(), v));
+        let (rc, out) = crate::real::Real::new(t.path().to_path_buf())
+            .run_watched(&tree, &env, "60", None, None, step);
+        assert_eq!(rc, 0, "{out}");
+        assert!(out.contains("kept=[unset] args: --deny-list deny"), "{out}");
+        assert!(!out.contains("--only"), "{out}");
     }
 
     #[test_id(t1he15f)]

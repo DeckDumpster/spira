@@ -21,6 +21,9 @@
 //! `--gate-bead <id>` is the item the gate is judging (it passes its `SPIRA_GATE_BEAD`); `test-id-row-orphan` lets that
 //! item delete its own disabled test. An empty value names no item (a gate run by hand); a missing value exits 2.
 //!
+//! With `WORK_KEPT_LINT_ANSWERS` set, a rule that cannot run here is named as not run and left to
+//! the gate. A run ends with one line naming each rule that did not judge.
+//!
 //! `--base` defaults to `SPIRA_GATE_BASE` (the gate sets it). On a clean run the positive
 //! controls go to stderr: one `fence: <rule> checked <n> <unit>` per rule that reports one,
 //! then `fence: spira-lint checked <n> files (<k> rules: …)` (sp-ufbkh).
@@ -223,6 +226,7 @@ fn real_main() -> ExitCode {
                     eprintln!("{}", spira_lint::hint_line(r));
                 }
             }
+            Err(LintError::NotHere(_)) => {}
             Err(e) => {
                 refused = true;
                 eprintln!("{}: error: {e}", r.rule);
@@ -244,26 +248,31 @@ fn real_main() -> ExitCode {
             eprintln!("{c}");
         }
     }
-    if refused {
-        return ExitCode::from(3);
+    let closing = spira_lint::closing_line(&results);
+    let close = || closing.iter().for_each(|l| eprintln!("{l}"));
+    if refused || findings > 0 {
+        close();
+        return ExitCode::from(if refused { 3 } else { 1 });
     }
-    if findings > 0 {
-        return ExitCode::from(1);
-    }
+    let judged: Vec<&str> = results
+        .iter()
+        .filter(|r| r.outcome.is_ok())
+        .map(|r| r.rule)
+        .collect();
     eprintln!(
         "spira-lint: clean — {} rule(s) over {} file(s)",
-        rules.len(),
+        judged.len(),
         tree.entries.len()
     );
     for c in &controls {
         eprintln!("{c}");
     }
-    let names: Vec<&str> = rules.iter().map(|r| r.name()).collect();
     eprintln!(
         "fence: spira-lint checked {} files ({} rules: {})",
         tree.entries.len(),
-        rules.len(),
-        names.join(", ")
+        judged.len(),
+        judged.join(", ")
     );
+    close();
     ExitCode::SUCCESS
 }

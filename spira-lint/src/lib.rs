@@ -564,6 +564,8 @@ pub enum LintError {
     },
     /// The rule cannot check: what it needs is missing (a base, an input). Named, never a pass.
     Refused(String),
+    /// The rule cannot run where it was asked to and is left to the gate. Neither a pass nor red.
+    NotHere(String),
 }
 
 impl LintError {
@@ -582,7 +584,7 @@ impl fmt::Display for LintError {
             LintError::NotARepo(m) | LintError::GitSilent(m) => write!(f, "{m}"),
             LintError::EmptyScope => write!(f, "no files in scope — refusing to report clean"),
             LintError::BadAllow { file, line, reason } => write!(f, "{file}:{line}: {reason}"),
-            LintError::Refused(m) => write!(f, "{m}"),
+            LintError::Refused(m) | LintError::NotHere(m) => write!(f, "{m}"),
         }
     }
 }
@@ -1351,10 +1353,27 @@ pub fn red_summary_of(results: &[RuleResult], scope: Option<&DiffScope>) -> Opti
                     refused.push((r.rule, n));
                 }
             }
+            Err(LintError::NotHere(_)) => {}
             Err(_) => errored.push(r.rule),
         }
     }
     (!refused.is_empty() || !errored.is_empty()).then(|| red_summary(&refused, &errored, &reported))
+}
+
+/// What a run ends with: each rule that did not judge and why, on one line, so that a reader of
+/// the output's last line alone still has them.
+pub fn closing_line(results: &[RuleResult]) -> Option<String> {
+    let said = |r: &RuleResult| {
+        let e = r.outcome.as_ref().err()?;
+        let why = e.to_string().lines().collect::<Vec<_>>().join(" / ");
+        let what = match e {
+            LintError::NotHere(_) => "not run here, left to the gate",
+            _ => "error",
+        };
+        Some(format!("{}: {what}: {why}", r.rule))
+    };
+    let lines: Vec<String> = results.iter().filter_map(said).collect();
+    (!lines.is_empty()).then(|| lines.join("; "))
 }
 
 /// The most threads [`run`] checks rules on.

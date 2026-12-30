@@ -8,6 +8,7 @@ mod capacity_topics;
 mod command_bounds;
 mod container_fences;
 mod container_outlive;
+mod drill_checks;
 mod executor;
 mod fence_calls;
 mod fences;
