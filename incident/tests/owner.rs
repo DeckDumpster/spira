@@ -3,14 +3,21 @@
 #[macro_use]
 extern crate spira_test_id;
 
-use incident::ports::Bd as _;
-use incident::real::{RealBd, RealClock, RealMailer};
+use incident::ports::{Bd as _, Clock};
+use incident::real::{RealBd, RealMailer};
 use incident::run::{file_one, FileConfig, FileOutcome};
 use spira_store::lc_call::LcClient;
 use testkit::filing_store::FilingStore;
 
 const SCOPE: &str = "spira";
 const OWNER: &str = "rc-probe";
+
+struct FixedClock;
+impl Clock for FixedClock {
+    fn now(&self) -> i64 {
+        1_900_000_000
+    }
+}
 
 #[test_id(tw3kp9s)]
 #[test]
@@ -66,7 +73,7 @@ fn a_new_incident_and_an_open_one_without_its_owner_both_end_claimable_by_root_c
         let outcome = file_one(
             &bd,
             &RealMailer,
-            &RealClock,
+            &FixedClock,
             &cfg,
             "reconciler:disk",
             "reconciler row disk: full",
