@@ -33,11 +33,9 @@ const EXECUTOR_NAME: &str = "independent";
 const EXECUTOR_PERSONA: &str = "builder";
 const EXECUTOR_PREFIX: &str = "executor ";
 /// The scratch repository's one crate, added for the box drill's `work test`, with the tool's own
-/// sandbox runner and a cargo config that names it as the target runner. Its one check row has
-/// `deps-lint` ask after a program no release holds, so `checks` and `submit` meet a rule that
-/// reads its sources.
+/// sandbox runner and a cargo config that names it as the target runner.
 const PROBE: &str = "drill-probe";
-const PROBE_FILES: &[(&str, &str)] = &[
+const PROBE_FILES: [(&str, &str); 6] = [
     (".gitignore", "target\n"),
     (
         "Cargo.toml",
@@ -46,22 +44,6 @@ const PROBE_FILES: &[(&str, &str)] = &[
     (
         "Cargo.lock",
         "version = 4\n\n[[package]]\nname = \"drill-probe\"\nversion = \"0.0.0\"\n",
-    ),
-    (
-        "drill-probe/Cargo.toml",
-        "[package]\nname = \"drill-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
-    ),
-    (
-        "drill-probe/src/lib.rs",
-        // Split, or this tree's own deps-lint reads the spawn here.
-        concat!(
-            "pub fn probe_spawn() {\n    let _ = std::process::Command::new",
-            "(\"drill-probe-program\");\n}\n#[test]\nfn probe() {}\n"
-        ),
-    ),
-    (
-        ".spira/checks.toml",
-        "[[check]]\nname = \"spira-lint\"\nrun = \"spira-lint --only deps-lint\"\nbudget_ms = 300000\n",
     ),
     (
         "tools/test-sandbox/runner",
@@ -76,6 +58,43 @@ const PROBE_FILES: &[(&str, &str)] = &[
         include_str!("../../../.cargo/config.toml"),
     ),
 ];
+/// The probe's member crate and check row, written into `repo`. Its spawn of a program no release
+/// holds has the row's `deps-lint` read its sources. Where `home` holds the pinned environment,
+/// its test asks that the sandbox kept that directory on PATH, under the box's other HOME.
+fn write_probe(repo: &Path, home: &Path) -> Result<(), String> {
+    let put = |file: &str, body: &str| {
+        let at = repo.join(file);
+        at.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&at, body))
+            .map_err(|e| format!("{}: {e}", at.display()))
+    };
+    let pinned = PathBuf::from(spira_config::spira_env_bin(&home.display().to_string()));
+    let kept = match pinned.is_dir() {
+        true => format!(
+            "    let path = std::env::var_os(\"PATH\").unwrap_or_default();\n    \
+             assert!(std::env::split_paths(&path).any(|d| d == std::path::Path::new({pinned:?})), \"{{path:?}}\");\n"
+        ),
+        false => String::new(),
+    };
+    put(
+        "drill-probe/Cargo.toml",
+        "[package]\nname = \"drill-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )?;
+    // Split, or this tree's own deps-lint reads the spawn here.
+    let spawn = concat!("std::process::Command::new", "(\"drill-probe-program\")");
+    put(
+        "drill-probe/src/lib.rs",
+        &format!(
+            "pub fn probe_spawn() {{\n    let _ = {spawn};\n}}\n#[test]\nfn probe() {{\n{kept}}}\n"
+        ),
+    )?;
+    put(
+        ".spira/checks.toml",
+        "[[check]]\nname = \"spira-lint\"\nrun = \"spira-lint --only deps-lint\"\nbudget_ms = 300000\n",
+    )
+}
+
 /// How much of a session's own record a failure shows, from the end.
 const SAID_BYTES: usize = 4000;
 /// The container backend the smoke's config declares.
@@ -1067,7 +1086,8 @@ impl Smoke<'_> {
 
     fn add_probe(&self) -> Result<(), String> {
         let repo = self.o.scratch();
-        for &(file, body) in PROBE_FILES {
+        write_probe(&repo, &self.o.home)?;
+        for (file, body) in PROBE_FILES {
             let at = repo.join(file);
             at.parent()
                 .map_or(Ok(()), fs::create_dir_all)

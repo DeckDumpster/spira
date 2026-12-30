@@ -1352,3 +1352,21 @@ fn an_executor_that_refused_the_session_records_no_run_even_when_the_item_landed
         text(&v)
     );
 }
+
+#[test_id(tp7r2mc)]
+#[test]
+fn the_drills_probe_asks_for_the_pinned_environment_only_where_the_host_holds_one() {
+    let t = TempDir::new("smoke-probe");
+    let (repo, home) = (t.join("repo"), t.join("home"));
+    let lib = || std::fs::read_to_string(repo.join("drill-probe/src/lib.rs")).unwrap();
+    super::write_probe(&repo, &home).unwrap();
+    assert!(!lib().contains("split_paths"), "{}", lib());
+    let pinned = home.join(".local/lib/spira-env/bin");
+    std::fs::create_dir_all(&pinned).unwrap();
+    super::write_probe(&repo, &home).unwrap();
+    assert!(
+        lib().contains(&format!("Path::new({pinned:?})")),
+        "{}",
+        lib()
+    );
+}
