@@ -1,8 +1,9 @@
 //! The real Concierge and item verbs: the release's `mail`, `spira-lc` and `bead`.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
+use spira_config::bounded::bounded_for;
 use spira_config::release_env::tool;
 
 use crate::{Concierge, Items};
@@ -10,9 +11,7 @@ use crate::{Concierge, Items};
 /// Runs `program` under a deadline; `stdin` is written to it, or inherited when there is none.
 fn run(secs: &str, program: &str, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
     let said = |e: std::io::Error| format!("{program} {}: {e}", args.join(" "));
-    let mut child = Command::new("timeout")
-        .arg(secs)
-        .arg(program)
+    let mut child = bounded_for(program, secs)
         .args(args)
         .stdin(stdin.map_or_else(Stdio::inherit, |_| Stdio::piped()))
         .stdout(Stdio::piped())
