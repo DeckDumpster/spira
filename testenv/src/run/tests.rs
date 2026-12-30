@@ -2709,7 +2709,11 @@ mod admission_wait {
                 "RUST_TEST_THREADS",
                 "NEXTEST_TEST_THREADS",
             ] {
-                assert_eq!(call.env_value(k), Some("6"), "{k} in {}", call.name);
+                assert!(
+                    call.env.contains(&(k.into(), "6".into())),
+                    "{k} in {}",
+                    call.name
+                );
             }
         }
     }
