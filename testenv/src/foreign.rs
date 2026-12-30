@@ -925,12 +925,6 @@ fn strip_xattrs(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whole cores each of `tiers` concurrent containers may use on a `cores`-core host: the
-/// cores split evenly, never fewer than one.
-pub fn thread_share(cores: usize, tiers: usize) -> usize {
-    (cores / tiers.max(1)).max(1)
-}
-
 const THREAD_ENV: [&str; 3] = [
     "CARGO_BUILD_JOBS",
     "RUST_TEST_THREADS",
@@ -959,9 +953,8 @@ pub struct TierRun<'a> {
     pub key: &'a str,
     pub deadline: Option<Instant>,
     pub log: &'a (dyn Fn(&str) + Sync),
-    /// The host's cores, split across the tiers a run starts together.
-    pub cores: usize,
-    pub concurrent: usize,
+    /// The jobs the run was handed; every tier is told all of them.
+    pub jobs: usize,
     pub pids_limit: u64,
     /// The shared compile cache as a tier's container reaches it.
     pub sccache_endpoint: Option<&'a str>,
@@ -1067,10 +1060,9 @@ impl TierRun<'_> {
                 env.push((k.into(), v.into()));
             }
         }
-        let share = thread_share(self.cores, self.concurrent);
         for k in THREAD_ENV {
             if !tier.env.contains_key(k) {
-                env.push((k.into(), share.to_string()));
+                env.push((k.into(), self.jobs.to_string()));
             }
         }
         let mut mounts = attached
@@ -1138,7 +1130,7 @@ impl TierRun<'_> {
             timeout: tier.timeout.or(self.decl.timeout).map(Duration::from_secs),
             deadline: self.deadline.map(|d| d + *excused),
             output: self.log_path(name),
-            cpus: Some(share.to_string()),
+            cpus: None,
             pids_limit: Some(self.pids_limit),
             ends_itself: true,
             offline: self.isolated.is_some(),
@@ -1475,16 +1467,6 @@ mod tests {
         assert!(held.exists(), "a referenced dir stays");
     }
 
-    #[test_id(tuli1gn)]
-    #[test]
-    fn concurrent_tiers_split_the_cores_and_none_gets_fewer_than_one() {
-        assert_eq!(thread_share(4, 3), 1);
-        assert_eq!(thread_share(8, 2), 4);
-        assert_eq!(thread_share(4, 1), 4);
-        assert_eq!(thread_share(2, 5), 1);
-        assert_eq!(thread_share(4, 0), 4);
-    }
-
     #[test_id(tz25f4l)]
     #[test]
     fn the_run_dir_guard_removes_the_dir_on_drop() {
@@ -1616,8 +1598,7 @@ mod tests {
             key: "k",
             deadline: None,
             log: &log,
-            cores: 4,
-            concurrent: 1,
+            jobs: 4,
             pids_limit: 12345,
             sccache_endpoint: None,
             deny_list: None,
@@ -1744,8 +1725,7 @@ mod tests {
             key: "k",
             deadline: None,
             log,
-            cores: 4,
-            concurrent: 1,
+            jobs: 4,
             pids_limit: 1,
             sccache_endpoint: None,
             deny_list: None,

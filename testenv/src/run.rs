@@ -706,8 +706,7 @@ fn run_foreign(
             }
             pending.lock().unwrap().push(m.to_string())
         },
-        cores: jobs,
-        concurrent: if share.is_some() { 1 } else { tiers.len() },
+        jobs,
         pids_limit: s.pids_limit,
         sccache_endpoint: sccache.as_deref(),
         deny_list: deny.as_ref().map(|(path, _)| path.as_path()),

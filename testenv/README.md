@@ -392,7 +392,9 @@ A registered repository whose tree has no `spira/` directory is tested through t
 
 A tier with `needs` is run on a round VM (`round-vm run --ci-entry`), never in a container on the spira host. Before it starts, each need is checked against the host: one it cannot give ends the run `VERDICT FAULT rc=2 reason=tier-needs`, with a line naming the need and how to get past it; a tier that ran and failed is still red. The VM's own failure is `reason=tier-host`. A tier needing `docker-rootless` is given `SPIRA_CONTAINER_BACKEND=docker` and `SPIRA_DOCKER_HOST` naming the round image's own rootless daemon.
 
-Otherwise each tier is one `podman run --rm` of its image with the tree mounted, and `--suites` names tiers. A tier's
+Otherwise each tier is one `podman run --rm` of its image with the tree mounted, and `--suites` names tiers. No tier
+is given a processor limit; each is told all the jobs the run was handed, as `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`
+and `NEXTEST_TEST_THREADS`, except where its `env` declares its own. A tier's
 output goes to `<results>/<tier>.log`, and a red tier prints its command, its first error and its last 60
 lines. Podman's own failure (exit 125) is `reason=container-run`, never a red. When the run is handed a deny
 list, the file is mounted into the container and `SPIRA_TEST_DENY_LIST` names it there, over any value the
