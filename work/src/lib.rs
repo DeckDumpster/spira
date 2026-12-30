@@ -309,6 +309,19 @@ pub fn bounded_deadline(budget_ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
 
+/// The most of one line [`last_said`] restates.
+const SAID_CHARS: usize = 1200;
+
+/// What failed row `row` ended on: its last line of stderr, else of stdout.
+pub fn last_said(row: &str, stdout: &str, stderr: &str) -> Option<String> {
+    let last = |text: &str| {
+        let line = text.lines().rev().find(|l| !l.trim().is_empty())?;
+        Some(line.trim().chars().take(SAID_CHARS).collect::<String>())
+    };
+    let line = last(stderr).or_else(|| last(stdout))?;
+    Some(format!("  {row}: {line}"))
+}
+
 /// Runs a non-cargo row's program, cutting its whole process tree at `budget_ms`.
 pub fn run_row(
     exe: &Path,

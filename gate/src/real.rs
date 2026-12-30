@@ -237,6 +237,8 @@ impl Real {
         if let Some(home) = tree_home(tree) {
             c.env("SPIRA_HOME", home);
         }
+        // The gate reads deps-lint's sources; a rule a boxed check left to it really runs.
+        c.env_remove(system_paths::boxed::KEPT_ANSWERS_ENV);
         c.stdout(Stdio::from(wr)).stderr(Stdio::from(wr2));
         // Caught signals reset to their default at exec, so the trial does not inherit the
         // handler; every descriptor THIS PROCESS opened is close-on-exec (DESIGN.md). That
@@ -3025,6 +3027,26 @@ mod tests {
             );
             assert_eq!(rc, 124, "{end}: {out}");
         }
+    }
+
+    #[test_id(tg5w7kn)]
+    #[test]
+    fn no_step_of_the_gate_is_told_to_judge_a_rule_from_kept_answers_alone() {
+        let t = testkit::TempDir::new("gate-kept-answers");
+        let name = system_paths::boxed::KEPT_ANSWERS_ENV;
+        let (rc, out) = crate::real::Real::new(t.path().to_path_buf()).run_watched(
+            t.path(),
+            &[
+                ("PATH".into(), system_paths::SYSTEM_PATH_MIN.into()),
+                (name.into(), "kept".into()),
+            ],
+            "60",
+            None,
+            None,
+            &format!("echo \"[${{{name}-unset}}]\""),
+        );
+        assert_eq!(rc, 0, "{out}");
+        assert!(out.contains("[unset]"), "{out}");
     }
 
     #[test_id(t1he15f)]

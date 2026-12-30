@@ -114,19 +114,6 @@ fn json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| format!("unreadable answer: {e}"))
 }
 
-/// The per-user directory answers are kept in. Not a config key: the gate lints under a fixture
-/// config, whose paths do not exist.
-pub(crate) fn kept_dir() -> Option<PathBuf> {
-    let set = |k| {
-        std::env::var_os(k)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    set("XDG_CACHE_HOME")
-        .or_else(|| set("HOME").map(|h| h.join(".cache")))
-        .map(|c| c.join("spira-lint/deps-lint"))
-}
-
 /// A kept answer, or `None` for one that is missing, unreadable or empty.
 fn recall(file: &Path) -> Option<BTreeSet<String>> {
     let names: BTreeSet<String> = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
@@ -154,15 +141,27 @@ pub(crate) struct Sources<'a> {
     tree: &'a Tree,
     run: &'a Run,
     kept: Option<&'a Path>,
+    kept_only: bool,
 }
 
 impl<'a> Sources<'a> {
-    pub(crate) fn new(tree: &'a Tree, run: &'a Run, kept: Option<&'a Path>) -> Self {
-        Sources { tree, run, kept }
+    pub(crate) fn new(
+        tree: &'a Tree,
+        run: &'a Run,
+        kept: Option<&'a Path>,
+        kept_only: bool,
+    ) -> Self {
+        Sources {
+            tree,
+            run,
+            kept,
+            kept_only,
+        }
     }
 
     /// Those of `wanted` found in no source. A source is read only while something is still
-    /// missing, cheapest first; one that cannot be read is a refusal.
+    /// missing, cheapest first; one that cannot be read is a refusal, or, judging from kept
+    /// answers alone, leaves the rule not run.
     pub(crate) fn missing(
         &self,
         mut wanted: BTreeSet<String>,
@@ -196,9 +195,13 @@ impl<'a> Sources<'a> {
             if wanted.is_empty() {
                 break;
             }
-            let found = self
-                .answer(&source)
-                .map_err(|e| LintError::Refused(format!("cannot read {}: {e}", source.what)))?;
+            let found = self.answer(&source).map_err(|e| {
+                let why = format!("cannot read {}: {e}", source.what);
+                match self.kept_only {
+                    true => LintError::NotHere(why),
+                    false => LintError::Refused(why),
+                }
+            })?;
             wanted.retain(|p| !found.contains(p));
         }
         Ok(wanted)
@@ -221,6 +224,9 @@ impl<'a> Sources<'a> {
             .map(|d| d.join(format!("{}-{key}.json", source.id)));
         if let Some(names) = file.as_deref().and_then(recall) {
             return Ok(names);
+        }
+        if self.kept_only {
+            return Err("no answer is kept for this tree's inputs".into());
         }
         let names = (source.read)(self)?;
         if names.is_empty() {

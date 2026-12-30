@@ -674,6 +674,22 @@ mod tests {
             .contains("before it ran: rc=137"));
     }
 
+    #[test_id(tdr9x3m)]
+    #[test]
+    fn a_refused_checks_line_holds_what_the_failed_row_ended_on() {
+        let fences = "fence: x checked 1 files\n".repeat(400);
+        let restated = "  spira-lint: deps-lint: error: cannot read it";
+        let log = format!(
+            "{BEGIN}checks\n{fences}work checks: failed: spira-lint\n{restated}\n{END}checks 1\n"
+        );
+        let lines = report(&log, "rc=1");
+        let (_, why) = lines.iter().find(|(n, _)| *n == "checks").unwrap();
+        assert!(
+            why.as_deref().unwrap().ends_with(restated.trim()),
+            "{why:?}"
+        );
+    }
+
     #[test_id(tdr4u6s)]
     #[test]
     fn a_box_that_ends_before_a_command_runs_gives_its_own_reason() {

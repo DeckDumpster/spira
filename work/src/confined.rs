@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use spira_provider_sdk::env_names;
-use system_paths::boxed::{TEST_REGISTRY, TEST_REGISTRY_COPY};
+use system_paths::boxed::{KEPT_ANSWERS, KEPT_ANSWERS_ENV, TEST_REGISTRY, TEST_REGISTRY_COPY};
 use testenv::confined::{git, Confined, Job, Ran, Source};
 
 /// The rows' PATH: the release before the image's own, as it is before the host's.
@@ -29,6 +29,18 @@ pub struct Session {
     /// The repository's registry name.
     repo: Option<String>,
     runner: Option<Confined>,
+}
+
+/// What a check container is handed of the host's `deps-lint` answers. The variable is set with
+/// or without any: a container has no source to read one from.
+type Handed = ((String, String), Option<(PathBuf, String)>);
+
+fn kept_answers(host: Option<PathBuf>) -> Handed {
+    let env = (KEPT_ANSWERS_ENV.to_string(), KEPT_ANSWERS.to_string());
+    let mount = host
+        .filter(|d| d.is_dir())
+        .map(|d| (d, KEPT_ANSWERS.to_string()));
+    (env, mount)
 }
 
 fn release_mounts() -> Vec<(PathBuf, String)> {
@@ -208,7 +220,9 @@ impl Session {
         if let Some(copy) = &copy {
             mounts.push((copy.clone(), TEST_REGISTRY_COPY.to_string()));
         }
-        let env = [
+        let (kept_env, kept_mount) = kept_answers(spira_config::toolbox::kept_lint_answers());
+        mounts.extend(kept_mount);
+        let mut env = [
             (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
             (env_names::TOML, system_paths::boxed::CONFIG),
             (gate::engine::BEAD_ENV, self.bead.as_str()),
@@ -220,6 +234,7 @@ impl Session {
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec();
+        env.push(kept_env);
         let source = self.source.clone();
         let ran = self.runner().and_then(|runner| {
             runner.run(Job {
@@ -444,6 +459,18 @@ mod tests {
             Some(system_paths::guest::WORK)
         );
         assert!(doc["repo"].get("other").is_none() && !doc.contains_key("persona"));
+    }
+
+    #[test_id(tr4h8mj)]
+    #[test]
+    fn the_hosts_kept_answers_are_mounted_and_the_container_is_told_of_them_even_with_none() {
+        let t = testkit::TempDir::new("confined-answers");
+        let (env, mount) = kept_answers(Some(t.path().to_path_buf()));
+        assert_eq!(env.0, KEPT_ANSWERS_ENV);
+        assert_eq!(mount, Some((t.path().to_path_buf(), env.1.clone())));
+        for none in [None, Some(t.path().join("absent"))] {
+            assert_eq!(kept_answers(none), (env.clone(), None));
+        }
     }
 
     #[test_id(tn7q2ka)]

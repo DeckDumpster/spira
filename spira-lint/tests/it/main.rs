@@ -6,6 +6,7 @@ extern crate spira_test_id;
 use spira_lint::{all_rules, kept_by, run, DiffScope, Tree};
 use std::path::Path;
 
+mod kept_answers;
 mod lockfile_round;
 mod new_shell_suite;
 mod scaling;

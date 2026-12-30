@@ -38,6 +38,19 @@ impl Toolbox {
     }
 }
 
+/// Where `deps-lint` keeps its sources' answers, outside the tree. Not a config key: the gate
+/// lints under a fixture config, whose paths do not exist.
+pub fn kept_lint_answers() -> Option<PathBuf> {
+    let set = |k| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    set("XDG_CACHE_HOME")
+        .or_else(|| set("HOME").map(|h| h.join(".cache")))
+        .map(|c| c.join("spira-lint/deps-lint"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

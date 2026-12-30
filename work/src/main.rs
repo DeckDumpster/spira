@@ -1729,6 +1729,8 @@ fn run_checks(
         flake_shell(root)
     };
     let mut failed = Vec::new();
+    // Each failed row's last line, restated after the last row.
+    let mut said: Vec<String> = Vec::new();
     let mut deferred = false;
     let mut waived_tests = Vec::new();
     let branch = git_line(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
@@ -1965,6 +1967,7 @@ fn run_checks(
                             };
                             println!("-- {}: FAIL ({}){exit}", row.name, o.status);
                             failed.push(row.name.clone());
+                            said.extend(work::last_said(&row.name, &stdout, &err));
                         }
                     }
                 }
@@ -1985,6 +1988,7 @@ fn run_checks(
         (0, waived_tests)
     } else {
         eprintln!("work checks: failed: {}", failed.join(", "));
+        said.iter().for_each(|l| eprintln!("{l}"));
         (REFUSED, Vec::new())
     }
 }

@@ -58,6 +58,35 @@ fn checks_list_names_the_testenv_image_fence_of_this_trees_gate_steps() {
     assert!(said.contains("fence-testenv-image"), "{said}");
 }
 
+#[test_id(tc7d2wn)]
+#[test]
+fn what_a_failed_row_ended_on_is_restated_after_every_other_row() {
+    let d = testkit::TempDir::new("work-checks-said");
+    testkit::git(d.path(), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir(d.path().join(".spira")).unwrap();
+    std::fs::write(
+        d.path().join(".spira/checks.toml"),
+        "[[check]]\nname = \"lint\"\nrun = \"sh lint.sh\"\n[[check]]\nname = \"later\"\nrun = \"seq 2000\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("lint.sh"),
+        "echo 'deps-lint: error: cannot read it' >&2\nexit 3\n",
+    )
+    .unwrap();
+    testkit::git(d.path(), &["add", "-A"]);
+    testkit::git(d.path(), &["commit", "-qm", "base"]);
+    let path = std::path::PathBuf::from(system_paths::SYSTEM_PATH_MIN);
+    let o = work(&d, &[("PATH", &path), ("HOME", d.path())], &["checks"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_ne!(o.status.code(), Some(0), "{err}");
+    assert_eq!(
+        err.lines().last(),
+        Some("  lint: deps-lint: error: cannot read it"),
+        "{err}"
+    );
+}
+
 #[test_id(t5vr2ha)]
 #[test]
 fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {

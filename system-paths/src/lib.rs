@@ -87,6 +87,11 @@ pub mod boxed {
     /// the file of this name in the session's mail directory.
     pub const RAN_ENV: &str = "WORK_RAN";
     pub const RAN_FILE: &str = "spira-ran";
+    /// The host's kept `deps-lint` answers, as mounted in a boxed session's check containers.
+    pub const KEPT_ANSWERS: &str = "/spira/deps-lint";
+    /// Set in those containers: `deps-lint` judges from the answers in the directory it names and
+    /// reads no source itself.
+    pub const KEPT_ANSWERS_ENV: &str = "WORK_KEPT_LINT_ANSWERS";
     /// Present only in a box's root filesystem, which no host session can write.
     pub const MARKER: &str = "/spira/boxed";
 }

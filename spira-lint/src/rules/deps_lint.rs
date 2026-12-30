@@ -7,12 +7,16 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use crate::deps_sources::{kept_dir, Real, Run, Sources};
+use spira_config::toolbox::kept_lint_answers;
+use system_paths::boxed::KEPT_ANSWERS_ENV;
+
+use crate::deps_sources::{Real, Run, Sources};
 use crate::{direct_child, Entry, Finding, LintError, Rule, Tree};
 
 pub struct DepsLint {
     run: Box<Run>,
     kept: Option<PathBuf>,
+    kept_only: bool,
 }
 
 const NAME: &str = "deps-lint";
@@ -93,7 +97,8 @@ impl Rule for DepsLint {
             );
         }
         let wanted: BTreeSet<String> = hits.iter().map(|h| h.3.clone()).collect();
-        let missing = Sources::new(tree, &*self.run, self.kept.as_deref()).missing(wanted)?;
+        let sources = Sources::new(tree, &*self.run, self.kept.as_deref(), self.kept_only);
+        let missing = sources.missing(wanted)?;
         Ok(hits
             .into_iter()
             .filter(|h| missing.contains(&h.3))
@@ -114,9 +119,11 @@ impl Rule for DepsLint {
 }
 
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
+    let handed = std::env::var_os(KEPT_ANSWERS_ENV).filter(|v| !v.is_empty());
     vec![Box::new(DepsLint {
         run: Box::new(Real::run),
-        kept: kept_dir(),
+        kept_only: handed.is_some(),
+        kept: handed.map(PathBuf::from).or_else(kept_lint_answers),
     })]
 }
 
@@ -189,9 +196,13 @@ mod tests {
         t.write("spira/in-scope.sh", "true\n");
         let paths = TREE.iter().map(|f| f.0).chain(["spira/in-scope.sh", file]);
         let tree = Tree::from_paths(t.path(), paths, std::iter::empty::<&str>());
-        DepsLint { run, kept }
-            .check(&tree)
-            .map(|v| v.iter().map(|f| f.to_string()).collect())
+        DepsLint {
+            run,
+            kept,
+            kept_only: false,
+        }
+        .check(&tree)
+        .map(|v| v.iter().map(|f| f.to_string()).collect())
     }
 
     fn spawns(progs: &[&str]) -> String {
@@ -302,6 +313,46 @@ mod tests {
         let (got, calls) = read(&[], "build -q");
         assert!(matches!(got, Err(LintError::Refused(_))), "{got:?}");
         assert!(calls.iter().any(|c| c.contains(" build ")), "{calls:?}");
+    }
+
+    #[test_id(tkw3n8d)]
+    #[test]
+    fn from_kept_answers_alone_a_rule_is_judged_or_not_run_and_reads_no_source() {
+        let t = TempDir::new("deps-only");
+        let kept = t.path().join("kept");
+        let text = spawns(&["envtool", "imgtool", "fartool", PLANT]);
+        let run = fake(&t, "", Arc::default());
+        judge(&t, run, Some(kept.clone()), &[], "src/main.rs", &text).unwrap();
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let only = |changed: &[(&str, &str)]| {
+            for (p, body) in TREE.iter().chain(changed) {
+                t.write(p, body);
+            }
+            let paths = TREE.iter().map(|f| f.0).chain(["src/main.rs"]);
+            let tree = Tree::from_paths(t.path(), paths, std::iter::empty::<&str>());
+            DepsLint {
+                run: fake(&t, "", calls.clone()),
+                kept: Some(kept.clone()),
+                kept_only: true,
+            }
+            .check(&tree)
+        };
+        let judged = only(&[]).unwrap();
+        assert_eq!(judged.len(), 1, "{judged:?}");
+        assert!(judged[0].message.starts_with(PLANT), "{judged:?}");
+        for input in [
+            "flake.nix",
+            "flake.lock",
+            crate::deps_sources::CONTAINERFILE,
+            "rust-toolchain.toml",
+        ] {
+            let Err(LintError::NotHere(why)) = only(&[(input, "\n")]) else {
+                panic!("{input}");
+            };
+            assert!(why.contains("no answer is kept"), "{why}");
+        }
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     #[test_id(twvnly7)]
