@@ -359,13 +359,19 @@ kept         1      40GB
 
     #[test_id(tn8d4wc)]
     #[test]
-    fn a_failed_prune_does_not_say_there_was_nothing_to_free() {
-        let host = Fake {
-            failing: Some("podman".into()),
-            ..Fake::declaring("podman", "")
-        };
-        let why = pruned(&host).unwrap_err();
-        assert!(!why.contains("nothing to free"), "{why}");
+    fn a_failed_prune_names_its_failure_and_what_the_rest_freed_and_never_nothing_to_free() {
+        let mut host = printing("podman", &[("podman system df -v", DF)]);
+        host.failing = Some("target-reap".into());
+        assert_eq!(pruned(&host).unwrap_err(), "target-reap failed");
+
+        host.prints.insert(
+            "podman volume prune -f --filter label=spira.throwaway=1".into(),
+            "scratch-a\n".into(),
+        );
+        assert_eq!(
+            pruned(&host).unwrap_err(),
+            "target-reap failed ; freed 1.5GB"
+        );
     }
 
     #[test_id(tc6y2jn)]
