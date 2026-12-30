@@ -80,13 +80,13 @@ impl Items for Tools {
             &[
                 "close",
                 id,
-                "--reason",
-                why,
+                "--reason-file",
+                "-",
                 "--delivered",
                 "--actor",
                 ACTOR,
             ],
-            None,
+            Some(why),
         )
         .map(drop)
     }
