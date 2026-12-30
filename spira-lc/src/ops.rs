@@ -1097,6 +1097,29 @@ mod tests {
         assert_eq!(transitions(&store, "bead", now).unwrap().len(), 3);
     }
 
+    #[test_id(tm7v4kg)]
+    #[test]
+    fn a_fill_that_ends_on_events_it_does_not_show_is_saved_as_finished() {
+        let now = 1_000_000;
+        let mut log = vec![audit(
+            "sp-a",
+            "Claim",
+            "READY",
+            "WORKING",
+            true,
+            "d",
+            now - 10,
+        )];
+        log.extend(
+            (0..12).map(|_| audit("sp-a", "Renew", "WORKING", "WORKING", true, "d", now - 5)),
+        );
+        let store = logged_store(&log);
+        for _ in 0..2 {
+            store.fold_moves(now, 10).unwrap();
+        }
+        assert_eq!(transitions(&store, "bead", now).unwrap().len(), 1);
+    }
+
     #[test_id(tm7v4kd)]
     #[test]
     fn a_move_older_than_a_day_leaves_the_list() {

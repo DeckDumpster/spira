@@ -199,7 +199,8 @@ impl<B: Backend> Store<B> {
         } else {
             head
         };
-        let filling = cursor.rev < cursor.fill_to;
+        // Readers see the stored cursor, so the step that finishes a fill has to write it.
+        let filling = stored < cursor.fill_to;
         let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
         if let Some(guard) = guard.filter(|_| {
             done.moves == 0
