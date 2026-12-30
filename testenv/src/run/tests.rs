@@ -2017,7 +2017,7 @@ mod admission_wait {
 
     #[test_id(tdkrsel)]
     #[test]
-    fn a_docker_tier_request_carries_the_pids_limit_and_cpu_share_and_none_of_what_is_not_added() {
+    fn a_docker_tier_request_carries_the_pids_limit_and_none_of_what_is_not_added() {
         let s = Scripted::new();
         docker_run("testenv-docker-limits", &s, "", "gate");
         let create = s.calls().into_iter().find(|c| c[0] == "create").unwrap();
@@ -2029,7 +2029,7 @@ mod admission_wait {
         };
         let want = test_settings(&HashMap::new()).pids_limit.to_string();
         assert_eq!(at("--pids-limit"), Some(want));
-        assert!(at("--cpus").is_some_and(|c| c.parse::<usize>().unwrap() >= 1));
+        assert_eq!(at("--cpus"), None);
         for banned in [
             "--privileged",
             "--cap-add",
@@ -2686,6 +2686,36 @@ mod admission_wait {
         let run = foreign_run_env("testenv-tier-no-jobs", "", None, &none);
         assert!(run.calls.is_empty(), "{}", run.seen);
         assert!(run.seen.contains("reason=no-jobs"), "{}", run.seen);
+    }
+
+    #[test_id(tjn4k7w)]
+    #[test]
+    fn every_foreign_tier_is_told_all_the_jobs_and_given_no_processor_limit() {
+        let six = [("CARGO_BUILD_JOBS", "6")];
+        let run = foreign_run_full(
+            "testenv-tier-undivided-jobs",
+            "[tier.other]\nargv = [\"x\"]\n",
+            None,
+            &six,
+            &crate::fixture::fake::NO_HOST,
+            &|_| Ok(None),
+            &["--suites", "gate,other"],
+        );
+        assert_eq!(run.calls.len(), 2, "{}", run.seen);
+        for call in &run.calls {
+            assert_eq!(call.cpus, None, "{}", call.name);
+            for k in [
+                "CARGO_BUILD_JOBS",
+                "RUST_TEST_THREADS",
+                "NEXTEST_TEST_THREADS",
+            ] {
+                assert!(
+                    call.env.contains(&(k.into(), "6".into())),
+                    "{k} in {}",
+                    call.name
+                );
+            }
+        }
     }
 
     #[test_id(t9lo8sh)]
