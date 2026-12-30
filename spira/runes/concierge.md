@@ -87,6 +87,10 @@ The brief holds the symptom as logged, the timeline, what was ruled out, and the
 The report arrives as the bead's `### Root cause` note (`work read <id>`): the cause and its chain,
 why it worked before, the unstick command (yours to run), the fix, and what was ruled out.
 
+**A gap a reconciler row cannot close** reaches `root-cause` as an item titled `reconciler row ...`;
+its report comes to you as an ask. Act on it, file a fix in code as an item of its own, and close the
+incident naming what was done. A row whose gap closes by itself withdraws its item.
+
 ### Watching: one event stream
 
 Deliveries arrive on their own, as `<channel source="plugin:spira-sub:spira-sub" …>` events; there

@@ -107,7 +107,7 @@ fn judge(body: &str, now: u64) -> Result<Judged, String> {
         let judged = seen.units.iter().filter(|u| u.suspended.is_none()).count();
         return Err(format!("{why}; {judged} units not observed"));
     }
-    let (mut gaps, mut unreadable, mut first) = (0.0, None, None);
+    let (mut gaps, mut unreadable, mut first, mut down) = (0.0, None, None, vec![]);
     for unit in &seen.units {
         match one(unit, seen.activation.as_ref()) {
             Seen::Fine | Seen::Deliberate => {}
@@ -116,6 +116,7 @@ fn judge(body: &str, now: u64) -> Result<Judged, String> {
             }
             Seen::Gap(step) => {
                 gaps += 1.0;
+                down.push(unit.name.as_str());
                 if first.is_none() {
                     first = step;
                 }
@@ -126,7 +127,12 @@ fn judge(body: &str, now: u64) -> Result<Judged, String> {
         .map(|(name, input)| wire::step(name, NAME, now, 0, &input))
         .into_iter()
         .collect();
-    Ok(Judged::of(gaps, unreadable, steps))
+    let what = if down.is_empty() {
+        String::new()
+    } else {
+        format!("not running or not enabled: {}", hysteresis::named(&down))
+    };
+    Ok(Judged::of(gaps, unreadable, steps).saying(what))
 }
 
 impl Decider for Decide {
@@ -374,7 +380,7 @@ mod tests {
             raised,
             [(
                 "reconciler:units".to_string(),
-                "reconciler row units: its steps do not close the gap".to_string()
+                "reconciler row units: not running or not enabled: b.service".to_string()
             )]
         );
     }

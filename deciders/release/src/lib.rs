@@ -40,9 +40,18 @@ fn judge(body: &str) -> Result<Judged, String> {
     } else {
         Reading::Gap(1.0)
     };
+    let what = if reading == Reading::Gap(1.0) {
+        format!(
+            "harness home {} is neither the activated release nor a checkout on main",
+            seen.home.as_deref().unwrap_or("unknown")
+        )
+    } else {
+        String::new()
+    };
     Ok(Judged {
         reading,
         steps: vec![],
+        what,
     })
 }
 
@@ -131,7 +140,7 @@ mod tests {
             raised(&late),
             [(
                 "reconciler:release".to_string(),
-                "reconciler row release: a gap with no declared step has stood past grace"
+                "reconciler row release: harness home checkouts/old/spira is neither the activated release nor a checkout on main"
                     .to_string()
             )]
         );

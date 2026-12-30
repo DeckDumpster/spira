@@ -406,6 +406,13 @@ impl Bd for RealBd {
         Ok(id)
     }
 
+    fn close(&self, _db: &str, id: &str, evidence: &str) -> Result<(), String> {
+        self.with_client(|c| {
+            spira_store::lifecycle_row::close_on(c, id, evidence, "incident", &["--cleared"])
+                .map_err(String::from)
+        })
+    }
+
     fn label_add(&self, db: &str, id: &str, label: &str) -> bool {
         self.run(db, &["label", "add", id, label])
             .map(|(rc, ..)| rc == 0)

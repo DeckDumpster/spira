@@ -34,6 +34,8 @@ pub struct FileConfig<'a> {
     pub retired_keys: &'a [String],
     /// The `clear:` label the filing carries, whatever lane it lands in.
     pub clear_label: Option<&'a str>,
+    /// The persona label of an event whose cause is not known, on a new filing and a recurrence.
+    pub owner_label: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -255,6 +257,11 @@ fn bump_and_note(
     let n = ev_n.unwrap_or(0) + 1;
 
     bd.label_add(cfg.db, id, &format!("ref:{}", decide::ref_hash(reference)));
+    if let Some(owner) = cfg.owner_label {
+        if !bd.label_add(cfg.db, id, owner) {
+            log.push(format!("warning: could not label {id} {owner}"));
+        }
+    }
     label_flaky(bd, cfg, id, title, payload, log);
 
     let prev_hash = bd
@@ -461,10 +468,10 @@ fn file_new(
             }
         }
     };
-    let create_labels = match cfg.clear_label {
-        Some(l) => format!("{create_labels},{l}"),
-        None => create_labels,
-    };
+    let create_labels = [cfg.clear_label, cfg.owner_label]
+        .into_iter()
+        .flatten()
+        .fold(create_labels, |all, l| format!("{all},{l}"));
     let id = match bd.create(
         cfg.db,
         title,

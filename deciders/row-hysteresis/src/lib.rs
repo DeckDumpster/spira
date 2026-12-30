@@ -3,6 +3,7 @@
 //! the handoff of a gap the steps do not close to an incident.
 
 use decider::{Effect, Request, Values};
+use incident_pure::ROW_REFERENCE_PREFIX;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -30,9 +31,12 @@ pub const BACKOFF_CAP_MS: u64 = 24 * 3600 * 1000;
 pub const MEASUREMENTS_KEPT: usize = 100;
 pub const STEPS_KEPT: usize = 50;
 
-const REFERENCE_PREFIX: &str = "reconciler:";
 const INCIDENT_KIND: &str = "bug";
 const INCIDENT_CAUSE: &str = "unrecorded";
+/// The row is the detector that ends its own incident.
+const INCIDENT_DETECTOR: &str = "reconciler-row";
+/// The most names a row's one line lists before it counts the rest.
+const NAMED: usize = 5;
 
 /// What every row reads of the config: how often it looks, how many ineffectual steps and how long
 /// a gap it takes before an incident, and what an incident is filed under.
@@ -141,6 +145,11 @@ pub struct Keep {
     pub handed_off_ms: Option<u64>,
     /// Since when the reading has gone unanswered, and whether that was handed on.
     pub unreadable: Option<(u64, bool)>,
+    /// What the row last read wrong, in one line; empty when it has no more to say than the gap.
+    pub what: String,
+    /// Whether an incident raised for this gap may be open. One handed on with this unset has
+    /// no owner's label and is raised again.
+    pub incident: bool,
 }
 
 /// What looking at the gap decided.
@@ -157,10 +166,26 @@ fn trim<T>(items: &mut Vec<T>, kept: usize) -> usize {
     over
 }
 
-/// A store call that raises the incident `reconciler:<row>`; a repeat is a recurrence on one bead.
-pub fn raise(limits: &Limits, row: &Row, at_ms: u64, title: &str, body: &str) -> Effect {
+/// `names` in one line: the first few, then how many more.
+pub fn named<S: AsRef<str>>(names: &[S]) -> String {
+    let shown: Vec<&str> = names.iter().take(NAMED).map(AsRef::as_ref).collect();
+    let mut out = shown.join(", ");
+    if names.len() > NAMED {
+        out.push_str(&format!(" and {} more", names.len() - NAMED));
+    }
+    out
+}
+
+fn incident_call(
+    limits: &Limits,
+    row: &Row,
+    key: String,
+    title: &str,
+    body: &str,
+    withdraw: Option<&str>,
+) -> Effect {
     let payload = json!({
-        "reference": format!("{REFERENCE_PREFIX}{}", row.name),
+        "reference": format!("{ROW_REFERENCE_PREFIX}{}", row.name),
         "title": title,
         "body": body,
         "unit": "",
@@ -174,16 +199,32 @@ pub fn raise(limits: &Limits, row: &Row, at_ms: u64, title: &str, body: &str) ->
         "labels": limits.labels,
         "fenrir_exempt": false,
         "lookback_days": null,
-        "clear": "NoClear",
+        "clear": {"By": INCIDENT_DETECTOR},
+        "root_cause": true,
+        "withdraw": withdraw,
     });
     Effect::Request(Request::store_call(
-        &format!("{}:incident:{at_ms}", row.name),
+        &key,
         &["incidents", "raise", &payload.to_string()],
         CALL_DEADLINE_MS,
     ))
 }
 
-/// Whether `asked` is a call that raised an incident.
+/// A store call that raises the incident `reconciler:<row>`; a repeat is a recurrence on one bead.
+pub fn raise(limits: &Limits, row: &Row, at_ms: u64, title: &str, body: &str) -> Effect {
+    let key = format!("{}:incident:{at_ms}", row.name);
+    incident_call(limits, row, key, title, body, None)
+}
+
+/// A store call that withdraws the row's open incident: its gap reads closed.
+fn withdraw(limits: &Limits, row: &Row, at_ms: u64) -> Effect {
+    let title = format!("reconciler row {}: its gap reads closed", row.name);
+    let why = format!("gap closed: reconciler row {} reads none", row.name);
+    let key = format!("{}:withdraw:{at_ms}", row.name);
+    incident_call(limits, row, key, &title, &why, Some(&why))
+}
+
+/// Whether `asked` is a call that raised or withdrew an incident.
 pub fn is_raise(asked_input: &str) -> bool {
     decider::store_argv(asked_input)
         .is_some_and(|argv| argv.starts_with(&["incidents".to_string(), "raise".to_string()]))
@@ -213,8 +254,10 @@ impl Keep {
         due.into_iter().chain(grace_ends).min()
     }
 
-    /// An incident request that failed: the gap is not handed on yet, and the next turn raises it again.
+    /// An incident request that failed: the gap is not handed on yet, and the next turn raises it
+    /// again. A failed withdrawal is asked again by the next turn that reads no gap.
     pub fn handoff_refused(&mut self) {
+        self.incident = true;
         self.handed_off_ms = None;
         if let Some((_, raised)) = self.unreadable.as_mut() {
             *raised = false;
@@ -232,13 +275,14 @@ impl Keep {
         };
         if let Some((what, why)) = standing {
             let (since, raised) = self.unreadable.get_or_insert((now, false));
-            if !*raised && now.saturating_sub(*since) >= limits.grace_ms {
+            if (!*raised || !self.incident) && now.saturating_sub(*since) >= limits.grace_ms {
                 let title = format!("reconciler row {}: {what} past grace", row.name);
                 let body = format!(
                     "row: {}\nunit: {}\nunreadable since: {}ms\nraised: {now}ms\nlast answer: {why}\n",
                     row.name, row.resource, since
                 );
                 *raised = true;
+                self.incident = true;
                 out.effects.push(raise(limits, row, now, &title, &body));
             }
         }
@@ -246,8 +290,14 @@ impl Keep {
             Reading::Gap(g) if g.is_finite() && g >= 0.0 => g,
             _ => return out,
         };
+        let open = self.incident
+            || self.handed_off_ms.is_some()
+            || self.unreadable.is_some_and(|(_, raised)| raised);
         self.unreadable = None;
         if gap == 0.0 {
+            if open {
+                out.effects.push(withdraw(limits, row, now));
+            }
             *self = Keep::default();
             return out;
         }
@@ -278,11 +328,14 @@ impl Keep {
                 self.next_step_ms = now.saturating_add(self.backoff_ms);
             }
         }
-        if self.handed_off_ms.is_none() && self.ineffectual >= limits.handoff {
-            let title = format!("reconciler row {}: its steps do not close the gap", row.name);
+        let owed = match self.handed_off_ms {
+            None => self.ineffectual >= limits.handoff,
+            Some(_) => !self.incident,
+        };
+        if owed {
+            let generic = "its steps do not close the gap";
             out.effects
-                .push(raise(limits, row, now, &title, &self.handoff_body(row, limits, now, gap)));
-            self.handed_off_ms = Some(now);
+                .push(self.hand_on(row, limits, now, gap, generic));
         }
         if self.handed_off_ms.is_some()
             || self.ineffectual >= limits.handoff
@@ -326,27 +379,73 @@ impl Keep {
         }
     }
 
-    fn handoff_body(&self, row: &Row, limits: &Limits, now: u64, gap: f64) -> String {
+    /// Hands the gap on: the incident's title says what is wrong, and `generic` stands in when
+    /// the row has no line of its own.
+    pub fn hand_on(
+        &mut self,
+        row: &Row,
+        limits: &Limits,
+        now: u64,
+        gap: f64,
+        generic: &str,
+    ) -> Effect {
+        let what = if self.what.is_empty() {
+            generic
+        } else {
+            &self.what
+        };
+        let title = format!("reconciler row {}: {what}", row.name);
+        let body = self.handoff_body(&title, row, limits, now, gap);
+        self.handed_off_ms = Some(now);
+        self.incident = true;
+        raise(limits, row, now, &title, &body)
+    }
+
+    fn handoff_body(
+        &self,
+        title: &str,
+        row: &Row,
+        limits: &Limits,
+        now: u64,
+        gap: f64,
+    ) -> String {
         use std::fmt::Write as _;
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "row: {}\nunit: {}\nfirst seen: {}ms\nraised: {now}ms\ngap now: {gap}",
+            "{title}\n\nrow: {}\nunit: {}\nfirst seen: {}ms\nraised: {now}ms\ngap now: {gap}",
             row.name,
             row.resource,
             self.first_seen_ms.unwrap_or(now)
         );
-        let _ = writeln!(
-            out,
-            "handed on after {} ineffectual steps (limit {})",
-            self.ineffectual, limits.handoff
-        );
+        if self.steps.is_empty() {
+            let _ = writeln!(
+                out,
+                "the row declares no step; the gap stood past grace of {}ms",
+                limits.grace_ms
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "handed on after {} ineffectual steps (limit {})",
+                self.ineffectual, limits.handoff
+            );
+        }
         let _ = writeln!(out, "\nmeasurements:");
         if self.measurements_dropped > 0 {
             let _ = writeln!(out, "  ({} earlier measurements omitted)", self.measurements_dropped);
         }
-        for (at, gap) in &self.measurements {
-            let _ = writeln!(out, "  {at}ms gap {gap}");
+        for equal in self.measurements.chunk_by(|a, b| a.1 == b.1) {
+            let (first, gap) = equal[0];
+            let _ = match equal {
+                [_] => writeln!(out, "  {first}ms gap {gap}"),
+                [.., (last, _)] => writeln!(
+                    out,
+                    "  {first}ms to {last}ms gap {gap} ({} times)",
+                    equal.len()
+                ),
+                [] => Ok(()),
+            };
         }
         let _ = writeln!(out, "\nsteps:");
         for (n, s) in self.steps.iter().enumerate() {
@@ -440,14 +539,30 @@ pub mod fixture {
             .collect()
     }
 
-    /// The incidents raised among `effects`: (reference, title).
-    pub fn incidents(effects: &[Effect]) -> Vec<(String, String)> {
+    /// The payload of each incident call among `effects`.
+    pub fn payloads(effects: &[Effect]) -> Vec<serde_json::Value> {
         calls(effects)
             .into_iter()
             .filter(|argv| argv.starts_with(&["incidents".to_string(), "raise".to_string()]))
-            .map(|argv| {
-                let payload: serde_json::Value =
-                    serde_json::from_str(&argv[2]).expect("the payload is json");
+            .map(|argv| serde_json::from_str(&argv[2]).expect("the payload is json"))
+            .collect()
+    }
+
+    /// The references whose incident `effects` withdraw.
+    pub fn withdrawals(effects: &[Effect]) -> Vec<String> {
+        payloads(effects)
+            .into_iter()
+            .filter(|p| !p["withdraw"].is_null())
+            .map(|p| p["reference"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// The incidents raised among `effects`: (reference, title).
+    pub fn incidents(effects: &[Effect]) -> Vec<(String, String)> {
+        payloads(effects)
+            .into_iter()
+            .filter(|p| p["withdraw"].is_null())
+            .map(|payload| {
                 (
                     payload["reference"].as_str().unwrap_or_default().to_string(),
                     payload["title"].as_str().unwrap_or_default().to_string(),
@@ -558,13 +673,86 @@ mod tests {
                 body = payload["body"].as_str().unwrap().to_string();
                 assert_eq!(payload["priority"], "3");
                 assert_eq!(payload["labels"], "spira-test,incident");
-                assert_eq!(payload["clear"], "NoClear");
+                assert_eq!(payload["clear"]["By"], "reconciler-row");
             }
             now = wake.unwrap_or(now + BACKSTOP_MS);
         }
         assert!(body.contains("handed on after 3 ineffectual steps (limit 3)"), "{body}");
         assert!(body.contains("1. 0ms fix-thing: gap 1 expecting 0; judged at 60000ms"), "{body}");
         assert!(body.contains("unit: things"), "{body}");
+    }
+
+    fn until_raised(keep: &mut Keep) -> (u64, serde_json::Value) {
+        let mut now = 0;
+        for _ in 0..12 {
+            let (effects, wake) = turn(keep, now, Reading::Gap(1.0));
+            if let Some(p) = payloads(&effects).pop() {
+                return (now, p);
+            }
+            now = wake.unwrap_or(now + BACKSTOP_MS);
+        }
+        panic!("never raised")
+    }
+
+    #[test_id(t2rn0aq)]
+    #[test]
+    fn equal_measurements_in_a_row_are_given_once_with_their_count() {
+        let mut keep = Keep {
+            what: "the thing is stuck".into(),
+            ..Keep::default()
+        };
+        let (_, payload) = until_raised(&mut keep);
+        assert_eq!(payload["title"], "reconciler row r: the thing is stuck");
+        let body = payload["body"].as_str().unwrap();
+        assert!(body.starts_with("reconciler row r: the thing is stuck\n"), "{body}");
+        let n = keep.measurements.len();
+        assert!(n > 2, "{n}");
+        assert!(body.contains(&format!("gap 1 ({n} times)")), "{body}");
+        assert_eq!(body.matches("ms gap 1").count(), 1, "{body}");
+    }
+
+    #[test_id(t5wd8ke)]
+    #[test]
+    fn a_gap_that_closes_after_an_incident_withdraws_it_and_one_without_withdraws_nothing() {
+        let mut keep = Keep::default();
+        let (at, _) = until_raised(&mut keep);
+        let (effects, _) = turn(&mut keep, at + 1, Reading::Gap(0.0));
+        assert_eq!(withdrawals(&effects), ["reconciler:r"]);
+        assert_eq!(keep, Keep::default());
+        assert!(turn(&mut keep, at + 2, Reading::Gap(0.0)).0.is_empty());
+
+        turn(&mut keep, 0, Reading::Gap(1.0));
+        let (closed, _) = turn(&mut keep, BACKSTOP_MS, Reading::Gap(0.0));
+        assert!(closed.is_empty(), "no incident was raised: {closed:?}");
+
+        turn(&mut keep, 0, Reading::Unreadable("no answer".into()));
+        turn(&mut keep, GRACE_MS, Reading::Unreadable("no answer".into()));
+        let (answered, _) = turn(&mut keep, GRACE_MS + 1, Reading::Gap(0.0));
+        assert_eq!(withdrawals(&answered), ["reconciler:r"]);
+    }
+
+    #[test_id(t9hc4mz)]
+    #[test]
+    fn a_refused_withdrawal_is_asked_again() {
+        let mut keep = Keep::default();
+        let (at, _) = until_raised(&mut keep);
+        turn(&mut keep, at + 1, Reading::Gap(0.0));
+        keep.handoff_refused();
+        let (effects, _) = turn(&mut keep, at + 2, Reading::Gap(0.0));
+        assert_eq!(withdrawals(&effects), ["reconciler:r"]);
+    }
+
+    #[test_id(t3kp7vb)]
+    #[test]
+    fn a_gap_handed_on_before_incidents_had_an_owner_is_raised_again_once() {
+        let mut keep = Keep {
+            handed_off_ms: Some(1),
+            ineffectual: HANDOFF,
+            ..Keep::default()
+        };
+        let (effects, _) = turn(&mut keep, 5, Reading::Gap(1.0));
+        assert_eq!(incidents(&effects).len(), 1);
+        assert!(turn(&mut keep, 6, Reading::Gap(1.0)).0.is_empty());
     }
 
     #[test_id(tvrerdd)]

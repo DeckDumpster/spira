@@ -246,6 +246,13 @@ impl Bd for FakeBd {
         });
         Ok(id)
     }
+    fn close(&self, _db: &str, id: &str, _evidence: &str) -> Result<(), String> {
+        let mut rows = self.rows.borrow_mut();
+        let row = rows.iter_mut().find(|r| r.id == id).ok_or("no such bead")?;
+        row.status = crate::decide::BeadStatus::Terminal;
+        Ok(())
+    }
+
     fn label_add(&self, _db: &str, id: &str, label: &str) -> bool {
         self.labels
             .borrow_mut()
@@ -383,5 +390,6 @@ pub(crate) fn cfg<'a>(known: &'a [String]) -> FileConfig<'a> {
         provenance: "foo.service on host: ?",
         retired_keys: &[],
         clear_label: None,
+        owner_label: None,
     }
 }

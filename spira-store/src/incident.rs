@@ -58,6 +58,11 @@ pub struct Payload {
     pub lookback_days: Option<i64>,
     /// Whether the filer can see the condition end; `None` is an event raised with no declaration.
     pub clear: Option<Clear>,
+    /// The cause is not known: the filed item also carries the root-cause persona's label.
+    pub root_cause: bool,
+    /// The reference's condition has ended, and this says how: what is open under it is closed
+    /// and nothing is filed.
+    pub withdraw: Option<String>,
 }
 
 /// What a filer declares about the end of the condition it reports: the detector that closes the

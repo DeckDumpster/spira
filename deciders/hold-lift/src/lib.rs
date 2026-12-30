@@ -282,6 +282,8 @@ impl Decide {
         }
         let found = sweep.map(|s| s.found).unwrap_or_default();
         let first = found.first().cloned();
+        let held: Vec<&str> = found.iter().map(|w| w.bead.as_str()).collect();
+        keep.what = format!("waits elapsed and not lifted: {}", hysteresis::named(&held));
         let (effects, due) = hysteresis::advance(
             &mut keep,
             now,
@@ -576,7 +578,7 @@ mod tests {
             raised,
             [(
                 "reconciler:hold-lift".to_string(),
-                "reconciler row hold-lift: its steps do not close the gap".to_string()
+                "reconciler row hold-lift: waits elapsed and not lifted: sp-w".to_string()
             )]
         );
     }

@@ -216,6 +216,8 @@ fn answered(input: &Input<'_, Carry, Limits>, carry: &mut Carry, outcome: &Outco
     };
     (carry.followed, carry.ended) = (looked.followed, looked.ended);
     let gap = looked.stale.len() as f64;
+    let stale: Vec<&String> = looked.stale.iter().collect();
+    carry.keep.what = format!("transitions not heard for {}", hysteresis::named(&stale));
     if gap > 0.0 {
         if let Some(awaiting) = carry.keep.awaiting.as_mut().filter(|a| now >= a.by_ms) {
             // The step is judged by whether its own record was heard, not by the gap's size.
@@ -523,7 +525,7 @@ mod tests {
             raised,
             [(
                 "reconciler:transition-topics".to_string(),
-                "reconciler row transition-topics: its steps do not close the gap".to_string()
+                "reconciler row transition-topics: transitions not heard for sp-a".to_string()
             )]
         );
     }

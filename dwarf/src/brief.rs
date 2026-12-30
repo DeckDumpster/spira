@@ -1174,6 +1174,8 @@ mod tests {
             "Under 400 words",
             "work note - < ./report.md",
             "work done --delivers",
+            "reconciler row <name>",
+            "--to concierge",
             "Read `/proc/<pid>/environ`",
             "`/proc/<pid>/cmdline`",
             "root trace",

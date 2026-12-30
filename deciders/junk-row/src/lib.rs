@@ -127,6 +127,7 @@ impl Decide {
                     ids = joined(&ready);
                     recheck = ids != input.carried.ids;
                     first = found.first().cloned();
+                    keep.what = format!("READY junk rows: {}", hysteresis::named(&found));
                     Reading::Gap(found.len() as f64)
                 }
                 Err(why) => Reading::Unreadable(why),
@@ -365,7 +366,7 @@ mod tests {
             raised,
             [(
                 "reconciler:junk-row".to_string(),
-                "reconciler row junk-row: its steps do not close the gap".to_string()
+                "reconciler row junk-row: READY junk rows: sp-b".to_string()
             )]
         );
     }

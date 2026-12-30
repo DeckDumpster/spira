@@ -8,7 +8,7 @@ pub fn close(input: &str) -> Result<String, String> {
     let env = incident::intake::Env::load()?;
     let reporter = spira_pub::report::Reporter::new("incident");
     let bd = incident::real::RealBd::from_env()?;
-    let closed = incident::clear::close_unheld(&bd, &c.reference, &c.evidence)?;
+    let closed = incident::clear::close_unheld(&bd, "", &c.reference, &c.evidence)?.closed;
     incident::alarm::clear_held(&env, &reporter, &c.reference)?;
     Ok(format!(
         "cleared {}, closed [{}]: {}",

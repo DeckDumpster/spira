@@ -137,6 +137,7 @@ impl Decide {
             Err(why) => Reading::Unreadable(why.to_string()),
             Ok(facts) => match facts.read(DRY_RUN).and_then(dry_run) {
                 Ok(found) => {
+                    keep.what = format!("orphaned rows: {}", hysteresis::named(&found.ids));
                     first = found.ids.first().cloned().map(|id| (id, found.rounds));
                     Reading::Gap(found.ids.len() as f64)
                 }

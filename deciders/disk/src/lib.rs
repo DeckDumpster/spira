@@ -37,7 +37,7 @@ fn judge(body: &str, floor: i64, now: u64) -> Result<Judged, String> {
     if seen.held.is_some() {
         return Ok(Judged::held());
     }
-    let (mut gap, mut unreadable, mut steps) = (0.0, None, vec![]);
+    let (mut gap, mut unreadable, mut steps, mut short) = (0.0, None, vec![], vec![]);
     for p in &seen.paths {
         match p.free_pct {
             None if p.configured => {
@@ -47,6 +47,7 @@ fn judge(body: &str, floor: i64, now: u64) -> Result<Judged, String> {
             Some(free) if free >= floor => {}
             Some(free) => {
                 gap += ((floor - free) as f64).max(1.0);
+                short.push(format!("{} {free}% free", p.path));
                 let name = if p.store {
                     wire::STORE_GC
                 } else {
@@ -62,7 +63,12 @@ fn judge(body: &str, floor: i64, now: u64) -> Result<Judged, String> {
     if let Some(refused) = seen.backend_refused {
         unreadable.get_or_insert(refused);
     }
-    Ok(Judged::of(gap, unreadable, steps))
+    let what = if short.is_empty() {
+        String::new()
+    } else {
+        format!("{}; floor {floor}%", short.join(", "))
+    };
+    Ok(Judged::of(gap, unreadable, steps).saying(what))
 }
 
 impl Decider for Decide {
@@ -261,8 +267,27 @@ mod tests {
             raised,
             [(
                 "reconciler:disk".to_string(),
-                "reconciler row disk: its steps do not close the gap".to_string()
+                "reconciler row disk: var 5% free; floor 17%".to_string()
             )]
+        );
+    }
+
+    #[test_id(t6ny2fd)]
+    #[test]
+    fn the_incidents_line_names_every_path_under_the_floor_its_free_space_and_the_floor() {
+        let answer = answered(
+            wire::DISK_READ,
+            &seen(vec![
+                path("var", Some(5), true, false),
+                path("fine", Some(60), true, false),
+                path("spool", Some(9), true, false),
+            ]),
+        );
+        let turns = standing(&Decide, &config(), BACKSTOP_MS, 3_600_000, &answer);
+        let raised: Vec<_> = turns.iter().flat_map(|d| incidents(&d.effects)).collect();
+        assert_eq!(
+            raised[0].1,
+            "reconciler row disk: var 5% free, spool 9% free; floor 17%"
         );
     }
 

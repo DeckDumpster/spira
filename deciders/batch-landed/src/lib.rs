@@ -110,11 +110,12 @@ fn judge(body: &str, now: u64) -> Result<Judged, String> {
     if let Some(why) = seen.unread {
         return Err(why);
     }
-    let (mut gap, mut unreadable, mut first) = (0.0, None, None);
+    let (mut gap, mut unreadable, mut first, mut owed) = (0.0, None, None, vec![]);
     for b in &seen.batches {
         match b.on_ref {
             Some(true) => {
                 gap += 1.0;
+                owed.push(format!("{} in {}", b.batch.id, b.batch.repo));
                 first.get_or_insert(&b.batch);
             }
             Some(false) => {}
@@ -126,11 +127,16 @@ fn judge(body: &str, now: u64) -> Result<Judged, String> {
             }
         }
     }
-    Ok(Judged::of(
-        gap,
-        unreadable,
-        first.map(|b| land(b, now)).into_iter().collect(),
-    ))
+    let what = if owed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "GREEN batches on their landing ref but not LANDED: {}",
+            hysteresis::named(&owed)
+        )
+    };
+    let steps = first.map(|b| land(b, now)).into_iter().collect();
+    Ok(Judged::of(gap, unreadable, steps).saying(what))
 }
 
 impl Decider for Decide {
@@ -358,7 +364,7 @@ mod tests {
             raised,
             [(
                 "reconciler:batch-landed".to_string(),
-                "reconciler row batch-landed: its steps do not close the gap".to_string()
+                "reconciler row batch-landed: GREEN batches on their landing ref but not LANDED: b2 in r".to_string()
             )]
         );
     }

@@ -122,7 +122,9 @@ impl Decide {
                 .and_then(|judged| Ok((judged, scheduler_room(facts)?)))
             {
                 Ok((judged, room)) => {
-                    Reading::Gap(gap(judged, live, config.ceiling, room) as f64)
+                    let short = gap(judged, live, config.ceiling, room);
+                    keep.what = format!("{short} fewer sessions live than ready work calls for");
+                    Reading::Gap(short as f64)
                 }
                 Err(why) => Reading::Unreadable(why),
             },

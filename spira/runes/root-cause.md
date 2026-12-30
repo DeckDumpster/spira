@@ -103,6 +103,16 @@ files you saved in your worktree. Write it to `./report.md` with Write, then:
     work note - < ./report.md
     work done --delivers "root-cause report on {{BEAD_ID}}"
 
+A brief titled `reconciler row <name>: ...` is a reconciler row's incident, and your report does not
+finish it: the row reading its gap closed does, or the Concierge closing it. `work done` is refused.
+After the note, put it in the Concierge's hands instead, with the command you would have it run as
+the default:
+
+    work blocked "<the fault, in one line>" --default "<the unstick or the fix to file>" --to concierge
+
+A fix in code is filed by the Concierge as an item of its own; name it under **Fix**. If your bead
+already carries a `### Root cause` note, read it and the reply first, and report only what changed.
+
 <!-- task -->
 
 ## The brief

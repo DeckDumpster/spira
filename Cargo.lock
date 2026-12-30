@@ -3521,6 +3521,7 @@ dependencies = [
  "bead",
  "deciders",
  "drafts",
+ "incident-pure",
  "libc",
  "lifecycle",
  "mail",
