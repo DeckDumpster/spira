@@ -18,6 +18,7 @@ const ROW: hysteresis::Row = hysteresis::Row {
     name: NAME,
     resource: "delivery-items",
     verb: "requeue-item",
+    frees: false,
 };
 
 #[derive(Clone, Debug)]

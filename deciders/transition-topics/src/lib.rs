@@ -31,6 +31,7 @@ const ROW: hysteresis::Row = hysteresis::Row {
     name: NAME,
     resource: NAME,
     verb: NAME,
+    frees: false,
 };
 
 /// Carried between turns: the gap's history, when the values awaited were asked for, the records

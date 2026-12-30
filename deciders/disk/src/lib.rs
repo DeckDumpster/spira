@@ -16,6 +16,7 @@ const ROW: HostRow = HostRow {
         name: NAME,
         resource: "disk",
         verb: "prune-path",
+        frees: true,
     },
     read: wire::DISK_READ,
     steps: true,
@@ -114,13 +115,15 @@ impl Decider for Decide {
 
 #[cfg(test)]
 mod tests {
+    use decider::{Asked, Event, Outcome};
     use serde_json::json;
 
     use super::*;
     use crate::host_wire::fixture::*;
     use crate::host_wire::PathSeen;
     use crate::row_hysteresis::fixture::{limits, values, BACKSTOP_MS, GRACE_MS, HANDOFF};
-    use crate::row_hysteresis::Reading;
+    use crate::row_hysteresis::fixture::payloads;
+    use crate::row_hysteresis::{Reading, BACKOFF_CAP_MS};
 
     fn config() -> Config {
         Decide::configure(&values(&[(PATHS_KEY, "var spool"), (FLOOR_KEY, "17")])).unwrap()
@@ -258,8 +261,15 @@ mod tests {
             &seen(vec![path("var", Some(5), true, false)]),
         );
         let turns = standing(&Decide, &config(), BACKSTOP_MS, 3_600_000, &answer);
+        let handed = turns
+            .iter()
+            .position(|d| !incidents(&d.effects).is_empty())
+            .unwrap();
         assert_eq!(
-            turns.iter().flat_map(|d| steps(&d.effects)).count(),
+            turns[..=handed]
+                .iter()
+                .flat_map(|d| steps(&d.effects))
+                .count(),
             HANDOFF as usize
         );
         let raised: Vec<_> = turns.iter().flat_map(|d| incidents(&d.effects)).collect();
@@ -270,6 +280,158 @@ mod tests {
                 "reconciler row disk: var 5% free; floor 17%".to_string()
             )]
         );
+    }
+
+    fn short() -> Event {
+        answered(
+            wire::DISK_READ,
+            &seen(vec![path("var", Some(5), true, false)]),
+        )
+    }
+
+    fn prune_answered(outcome: Outcome) -> Event {
+        Event::Answered {
+            asked: Asked {
+                name: wire::DISK_PRUNE.into(),
+                input: json!({"path": "var"}).to_string(),
+            },
+            outcome,
+        }
+    }
+
+    fn said(text: &str) -> Event {
+        prune_answered(Outcome::Succeeded(text.into()))
+    }
+
+    /// Turns from `from` at each backstop, every prune answering `result`: the turns, as
+    /// (time, decision), and what is carried after them.
+    fn pruning(
+        from: u64,
+        backstops: u64,
+        carried: Carry,
+        result: &str,
+    ) -> (Vec<(u64, Decision<Carry>)>, Carry) {
+        let (mut carried, mut out) = (carried, vec![]);
+        for n in 0..backstops {
+            let now = from + n * BACKSTOP_MS;
+            let got = looked(&Decide, &config(), now, &carried, &short());
+            carried = got.carry.clone();
+            if !steps(&got.effects).is_empty() {
+                carried = turn_of(&Decide, &config(), now + 2, &carried, &said(result)).carry;
+            }
+            out.push((now, got));
+        }
+        (out, carried)
+    }
+
+    fn body_of(effects: &[decider::Effect]) -> String {
+        payloads(effects)[0]["body"].as_str().unwrap().to_string()
+    }
+
+    #[test_id(tf2n6qa)]
+    #[test]
+    fn a_handed_on_gap_is_still_pruned_at_the_backoff_and_raises_nothing_new() {
+        let (turns, carried) = pruning(0, 8_000, Carry::default(), "nothing to free");
+        assert_eq!(
+            turns.iter().flat_map(|(_, d)| incidents(&d.effects)).count(),
+            1
+        );
+        let at: Vec<u64> = turns
+            .iter()
+            .filter(|(_, d)| !steps(&d.effects).is_empty())
+            .map(|(now, _)| *now)
+            .collect();
+        assert!(at.len() > HANDOFF as usize + 2, "{at:?}");
+        let apart: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(apart.windows(2).all(|w| w[0] <= w[1]), "{apart:?}");
+        assert!(apart.last().unwrap() >= &BACKOFF_CAP_MS, "{apart:?}");
+        assert!(carried.keep.handed_off_ms.is_some());
+
+        // Something prunable appears: the next step takes it, and nothing is raised for it.
+        let (more, carried) = pruning(8_000 * BACKSTOP_MS, 1_500, carried, "freed 13.0GB");
+        assert!(more.iter().all(|(_, d)| incidents(&d.effects).is_empty()));
+        assert_eq!(
+            carried.keep.steps.last().unwrap().results,
+            ["var: freed 13.0GB"]
+        );
+    }
+
+    #[test_id(tm7w3xe)]
+    #[test]
+    fn a_gap_handed_on_before_this_is_stepped_on_without_closing_first() {
+        let carried = Carry {
+            keep: serde_json::from_value(json!({
+                "handed_off_ms": 1,
+                "incident": true,
+                "ineffectual": 3,
+                "backoff_ms": 1,
+                "steps": [{"label": "prune-path", "taken_ms": 0, "gap_before": 12.0,
+                           "expected_gap": 11.0, "judged": null}],
+            }))
+            .unwrap(),
+            asked_ms: 0,
+        };
+        let d = looked(&Decide, &config(), BACKSTOP_MS, &carried, &short());
+        assert_eq!(steps(&d.effects).len(), 1);
+        let asked = payloads(&d.effects);
+        assert!(asked.iter().all(|p| p["label_only"] == true), "{asked:?}");
+    }
+
+    #[test_id(ty5c0kr)]
+    #[test]
+    fn what_each_prune_answered_is_in_the_record_and_in_the_incidents_text() {
+        // The gap never shrinks: what was freed was written again, and is still shown.
+        for result in ["freed 2.0GB", "nothing to free"] {
+            let (turns, carried) = pruning(0, 60, Carry::default(), result);
+            let raised = turns
+                .iter()
+                .find(|(_, d)| !incidents(&d.effects).is_empty())
+                .unwrap();
+            let body = body_of(&raised.1.effects);
+            assert_eq!(
+                body.matches(&format!("var: {result}")).count(),
+                HANDOFF as usize,
+                "{body}"
+            );
+            assert_eq!(carried.keep.steps[0].results, [format!("var: {result}")]);
+        }
+    }
+
+    #[test_id(tq8j1dn)]
+    #[test]
+    fn a_prune_that_failed_or_gave_no_answer_says_so() {
+        let stepped = looked(&Decide, &config(), 0, &Carry::default(), &short()).carry;
+        for (outcome, want) in [
+            (Outcome::Failed("podman failed".into()), "podman failed"),
+            (
+                Outcome::TimedOut {
+                    lost_at_restart: false,
+                },
+                "not known",
+            ),
+        ] {
+            let d = turn_of(&Decide, &config(), 2, &stepped, &prune_answered(outcome));
+            let results = &d.carry.keep.steps[0].results;
+            assert!(results[0].contains(want), "{results:?}");
+        }
+    }
+
+    #[test_id(tz4h9sb)]
+    #[test]
+    fn a_later_incident_carries_the_results_of_the_steps_after_the_hand_off() {
+        let (_, carried) = pruning(0, 60, Carry::default(), "nothing to free");
+        let (_, carried) = pruning(60 * BACKSTOP_MS, 600, carried, "freed 7.0GB");
+        let unread = failed(wire::DISK_READ, "source-host did not answer");
+        let first = looked(&Decide, &config(), 660 * BACKSTOP_MS, &carried, &unread);
+        let late = looked(
+            &Decide,
+            &config(),
+            660 * BACKSTOP_MS + GRACE_MS,
+            &first.carry,
+            &unread,
+        );
+        let body = body_of(&late.effects);
+        assert!(body.contains("var: freed 7.0GB"), "{body}");
     }
 
     #[test_id(t6ny2fd)]

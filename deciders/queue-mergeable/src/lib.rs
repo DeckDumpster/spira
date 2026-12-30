@@ -18,6 +18,7 @@ const ROW: HostRow = HostRow {
         name: NAME,
         resource: "certified-branches",
         verb: "eject-branch",
+        frees: false,
     },
     read: wire::MERGES_READ,
     steps: true,

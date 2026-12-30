@@ -21,6 +21,7 @@ const ROW: hysteresis::Row = hysteresis::Row {
     name: NAME,
     resource: "ready-rows",
     verb: "drop-row",
+    frees: false,
 };
 
 #[derive(Clone, Debug)]

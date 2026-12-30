@@ -15,6 +15,7 @@ const ROW: HostRow = HostRow {
         name: NAME,
         resource: "release-checkout",
         verb: "none declared",
+        frees: false,
     },
     read: wire::RELEASE_READ,
     steps: false,

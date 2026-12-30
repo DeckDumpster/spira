@@ -25,6 +25,7 @@ const ROW: hysteresis::Row = hysteresis::Row {
     name: NAME,
     resource: "holds",
     verb: "lift-wait",
+    frees: false,
 };
 
 /// What this row reads besides the limits every row reads: how many no-progress exits inside

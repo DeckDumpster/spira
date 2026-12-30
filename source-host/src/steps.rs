@@ -2,10 +2,13 @@
 //! run whole whether or not an earlier step succeeded. A step asked for while the world is halted
 //! or the remedies lane is stopped is refused, as the reconciler refused it.
 
+use std::collections::BTreeMap;
+
 use deciders::host_wire::{self as wire, UnitStep};
 
 use spira_config::container_backend::{Backend, Cleanup, CLEANUP_KEY, THROWAWAY_LABEL};
 
+use crate::freed::{self, Freed};
 use crate::keep;
 use crate::read::{self, Client, Host};
 
@@ -109,7 +112,8 @@ pub fn argv(
     })
 }
 
-/// Runs `step`; the answer names each program that ran, and a failure every one that failed.
+/// Runs `step`. The disk prune answers what it freed and the store's collection that it cannot
+/// say; another step names each program that ran. A failure names every one that failed.
 pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
     if let Some(why) = host.held() {
         return Err(why);
@@ -124,15 +128,33 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
     )?;
     let mut ran = vec![];
     let mut failed = vec![];
-    if step == wire::DISK_PRUNE {
+    let prune = step == wire::DISK_PRUNE;
+    let mut freed = Freed::default();
+    let mut sizes = BTreeMap::new();
+    let mut notes = vec![];
+    if prune {
         // The pool's service owns its space: a short disk is its cue.
         let bases = spira_config::build_dir::parse_bases(
             &host
                 .cfg(spira_config::build_dir::BASE_ENV)
                 .unwrap_or_default(),
         );
-        if let Err(e) = spira_config::build_dir::pool::signal_low_space(&bases) {
-            failed.push(format!("cannot signal the build pool: {e}"));
+        match spira_config::build_dir::pool::signal_low_space(&bases) {
+            Err(e) => failed.push(format!("cannot signal the build pool: {e}")),
+            Ok(()) if !bases.is_empty() => {
+                notes.push("what the build pool frees is not counted".to_string())
+            }
+            Ok(()) => {}
+        }
+        let podman = plan.cmds.iter().find(|c| {
+            c.keeping
+                .as_ref()
+                .is_some_and(|k| matches!(k.backend, Backend::Podman))
+        });
+        if let Some(c) = podman {
+            // Unlisted sizes cost the amount, never the prune.
+            let listed = host.output(&c.program, &["system", "df", "-v"], c.scrub);
+            sizes = freed::sizes(&listed.unwrap_or_default());
         }
     }
     for Cmd {
@@ -148,16 +170,35 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         ran.push(format!("{program} {}", args.join(" ")).trim().to_string());
-        if let Err(e) = host.run(program, &args, scrub) {
-            failed.push(e);
+        if !prune {
+            if let Err(e) = host.run(program, &args, scrub) {
+                failed.push(e);
+            }
+            continue;
+        }
+        match host.output(program, &args, scrub) {
+            Ok(said) if args.contains(&"prune") => freed.pruned(&said, &sizes),
+            Ok(said) => freed.reaped(&said),
+            Err(e) => failed.push(e),
         }
     }
     failed.extend(plan.refused);
-    ran.extend(plan.left);
-    if failed.is_empty() {
-        Ok(ran.join(" ; "))
-    } else {
+    notes.extend(plan.left);
+    // A failed step never says there was nothing to free: it does not know.
+    if prune && (failed.is_empty() || freed.removed_something()) {
+        notes.insert(0, freed.said());
+    }
+    if step == wire::STORE_GC {
+        ran = vec!["started the store's collection; amount freed not known".to_string()];
+    }
+    if !failed.is_empty() {
+        failed.extend(notes);
         Err(failed.join(" ; "))
+    } else if prune {
+        Ok(notes.join(" ; "))
+    } else {
+        ran.extend(notes);
+        Ok(ran.join(" ; "))
     }
 }
 
@@ -205,6 +246,131 @@ mod tests {
                 "podman image prune -f",
                 "podman volume prune -f --filter label=spira.throwaway=1"
             ]
+        );
+    }
+
+    fn pruned(host: &Fake) -> Result<String, String> {
+        run(host, wire::DISK_PRUNE, r#"{"path":"var"}"#)
+    }
+
+    fn printing(backend: &str, printed: &[(&str, &str)]) -> Fake {
+        let mut host = Fake::declaring(backend, "unix:///run/docker.sock");
+        for (command, said) in printed {
+            host.prints.insert(command.to_string(), said.to_string());
+        }
+        host
+    }
+
+    const DF: &str = "Images space usage:
+
+REPOSITORY  TAG     IMAGE ID      CREATED  SIZE    SHARED SIZE  UNIQUE SIZE  CONTAINERS
+<none>      <none>  0123456789ab  2 days   9GB     7GB          2GB          0
+
+Containers space usage:
+
+CONTAINER ID  IMAGE  COMMAND  LOCAL VOLUMES  SIZE  CREATED  STATUS  NAMES
+
+Local Volumes space usage:
+
+VOLUME NAME  LINKS  SIZE
+scratch-a    0      1.5GB
+kept         1      40GB
+";
+
+    #[test_id(tq1c8vd)]
+    #[test]
+    fn the_prune_answers_the_size_of_what_it_removed_as_listed_before_it_ran() {
+        let host = printing(
+            "podman",
+            &[
+                ("podman system df -v", DF),
+                (
+                    "podman volume prune -f --filter label=spira.throwaway=1",
+                    "scratch-a\n",
+                ),
+            ],
+        );
+        assert_eq!(pruned(&host).unwrap(), "freed 1.5GB");
+    }
+
+    #[test_id(tw4n0hs)]
+    #[test]
+    fn a_removed_image_counts_its_own_layers_and_the_amount_is_said_to_be_a_floor() {
+        let id = "0123456789ab".repeat(6);
+        let host = printing(
+            "podman",
+            &[("podman system df -v", DF), ("podman image prune -f", &id)],
+        );
+        assert_eq!(pruned(&host).unwrap(), "freed at least 2.0GB");
+    }
+
+    #[test_id(tk9r2me)]
+    #[test]
+    fn a_removal_whose_size_was_not_listed_is_not_said_to_be_nothing() {
+        let host = printing(
+            "podman",
+            &[(
+                "podman volume prune -f --filter label=spira.throwaway=1",
+                "late\n",
+            )],
+        );
+        assert_eq!(
+            pruned(&host).unwrap(),
+            "removed something; amount freed not known"
+        );
+    }
+
+    #[test_id(tb6x5jq)]
+    #[test]
+    fn a_prune_that_removed_nothing_says_there_was_nothing_to_free() {
+        let host = printing(
+            "podman",
+            &[(
+                "target-reap",
+                "target-reap: removed 0 target dir(s), 0 MiB; kept 2 unlanded\n",
+            )],
+        );
+        assert_eq!(pruned(&host).unwrap(), "nothing to free");
+    }
+
+    #[test_id(th3f7az)]
+    #[test]
+    fn dockers_totals_and_target_reaps_are_added() {
+        let docker = "docker -H unix:///run/docker.sock";
+        let host = printing(
+            "docker",
+            &[
+                (
+                    "target-reap",
+                    "idle: target-reap: removed 1 target dir(s), 1000 MiB (sp-a); kept 0 unlanded\n",
+                ),
+                (
+                    &format!("{docker} image prune -f"),
+                    "Total reclaimed space: 2GB\n",
+                ),
+                (
+                    &format!("{docker} volume prune -f --filter label=spira.throwaway=1"),
+                    "Total reclaimed space: 0B\n",
+                ),
+            ],
+        );
+        assert_eq!(pruned(&host).unwrap(), "freed 3.0GB");
+    }
+
+    #[test_id(tn8d4wc)]
+    #[test]
+    fn a_failed_prune_names_its_failure_and_what_the_rest_freed_and_never_nothing_to_free() {
+        let mut host = printing("podman", &[("podman system df -v", DF)]);
+        host.failing = Some("target-reap".into());
+        assert_eq!(pruned(&host).unwrap_err(), "target-reap failed");
+
+        host.prints.insert(
+            "podman volume prune -f --filter label=spira.throwaway=1".into(),
+            "scratch-a\n".into(),
+        );
+        assert_eq!(
+            pruned(&host).unwrap_err(),
+            "target-reap failed ; freed 1.5GB"
         );
     }
 
@@ -279,6 +445,8 @@ mod tests {
             ran(wire::STORE_GC, r#"{"path":"dolt"}"#),
             ["systemctl --user start --no-block dolt-store-gc.service"]
         );
+        let said = run(&Fake::default(), wire::STORE_GC, r#"{"path":"dolt"}"#).unwrap();
+        assert!(said.contains("not known"), "{said}");
     }
 
     #[test_id(to29koy)]
