@@ -7,6 +7,7 @@ use state_store::{Backend, MemBackend};
 pub(crate) struct Counting<B = MemBackend> {
     pub inner: B,
     pub reads: std::sync::Mutex<Vec<(&'static str, String, usize)>>,
+    refusal: std::sync::Mutex<Option<String>>,
 }
 
 impl<B> Counting<B> {
@@ -14,7 +15,13 @@ impl<B> Counting<B> {
         Counting {
             inner,
             reads: Default::default(),
+            refusal: Default::default(),
         }
+    }
+    /// Every later commit fails with `why`.
+    #[cfg(test)]
+    pub fn refuse_commits(&self, why: &str) {
+        *self.refusal.lock().unwrap() = Some(why.to_string());
     }
     pub fn note(&self, kind: &'static str, key: &str, limit: usize) {
         self.reads
@@ -78,6 +85,9 @@ impl<B: Backend> Backend for Counting<B> {
         self.inner.range_in_state(prefix, state, after, limit, at)
     }
     fn commit(&self, expect: u64, batch: &[state_store::Write]) -> state_store::Result<u64> {
+        if let Some(why) = self.refusal.lock().unwrap().clone() {
+            return Err(state_store::Error::Backend(why));
+        }
         self.inner.commit(expect, batch)
     }
     fn log(&self, from: u64, max_mains: usize) -> state_store::Result<Vec<state_store::LogEntry>> {

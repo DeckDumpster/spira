@@ -8,7 +8,7 @@ use state_store::Object;
 
 use super::stays::Cursor;
 
-fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -62,6 +62,7 @@ pub(super) struct Idle {
     pub refusals: Slot,
     pub landed: Slot,
     pub moves: Slot,
+    pub moves_fill: Mutex<super::moves::Watch>,
     /// The newest-audit index has reached the start of the log.
     pub newest_built: AtomicBool,
     /// The head the mending rows were read at, and the earliest deadline among them.

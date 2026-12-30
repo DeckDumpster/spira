@@ -2,12 +2,14 @@
 //! audit log. `fold_moves` is its only writer: each applied change of state on a machine the verb
 //! names becomes a key of its own, and a key older than a day is deleted by a later fold.
 
+use std::sync::MutexGuard;
+
 use serde_json::{json, Value};
 use state_store::{Backend, Compare, Item, Object, Request, Result, Txn};
 
 use super::audits::move_of;
 use super::dwell::branch;
-use super::idle::Mark;
+use super::idle::{held, Mark};
 use super::keys;
 use super::landed::Landed;
 use super::stays::{Cursor, DAY_S};
@@ -48,6 +50,28 @@ impl DayMove {
             to_state: s("to_state")?,
             at: v["at"].as_i64()?,
         })
+    }
+}
+
+/// How long a fill's stored position may stand still before it is called stuck.
+const STUCK_S: i64 = 300;
+
+/// The furthest stored position a fill has been seen at and since when, with why the last write
+/// did not land.
+#[derive(Default)]
+pub(super) struct Watch {
+    at: Option<(u64, i64)>,
+    why: Option<String>,
+}
+
+impl Watch {
+    fn seen(&mut self, rev: u64, now: i64) {
+        if self.at.is_none_or(|(best, _)| rev > best) {
+            *self = Watch {
+                at: Some((rev, now)),
+                why: None,
+            };
+        }
     }
 }
 
@@ -96,12 +120,36 @@ impl<B: Backend> Store<B> {
             .and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.value))))
     }
 
+    fn moves_watch(&self) -> MutexGuard<'_, Watch> {
+        held(&self.idle.moves_fill)
+    }
+
+    /// Why the fill that `day_moves` reports is stuck, or `None` while it is still advancing.
+    pub fn moves_stuck(&self, now: i64) -> Result<Option<String>> {
+        let (rev, to) = self
+            .moves_cursor()?
+            .map_or((0, None), |(c, _)| (c.rev, Some(c.fill_to)));
+        let mut watch = self.moves_watch();
+        watch.seen(rev, now);
+        let still = watch.at.map_or(0, |(_, since)| now - since);
+        Ok((still >= STUCK_S).then(|| {
+            let of = to.map_or(String::new(), |to| format!(" of {to}"));
+            let why = watch.why.as_deref();
+            format!(
+                "no progress for {still} s at revision {rev}{of}: {}",
+                why.unwrap_or("the fold has not written since")
+            )
+        }))
+    }
+
     /// Folds the state changes of at most `max_revs` revisions past the cursor into the list and
     /// deletes the entries older than a day, in txns guarded by the cursor.
     pub fn fold_moves(&self, now: i64, max_revs: usize) -> Result<Folded> {
         let mut total = Folded::default();
         loop {
-            let (chunk, capped) = self.fold_moves_chunk(now, max_revs - total.revs)?;
+            let (chunk, capped) = self
+                .fold_moves_chunk(now, max_revs - total.revs)
+                .inspect_err(|e| self.moves_watch().why = Some(e.to_string()))?;
             total = Folded {
                 revs: total.revs + chunk.revs,
                 moves: total.moves + chunk.moves,
@@ -125,14 +173,20 @@ impl<B: Backend> Store<B> {
             Some(m) => (m.cursor, Some(m.guard), m.stored, m.due),
             None => (self.first_fill(floor, head)?, None, 0, Some(i64::MIN)),
         };
+        if guard.is_none() || cursor.rev < cursor.fill_to {
+            self.moves_watch().seen(stored, now);
+        }
         let mut page = self.events_from(cursor.rev + 1, max_revs, head)?;
-        // A full page that starts before the day means the list is far behind: it fills again,
-        // and says so, rather than answer with the recent changes missing.
+        // The server was away only if the day begins past both the fill's target and a whole
+        // unread page: the list then fills again rather than answer with recent changes missing.
+        // One old event proves neither, as the day moves on and events are logged late.
         let behind = page.len() >= max_revs
             && page
                 .iter()
                 .find_map(|i| branch(i).iter().find_map(|a| a["at"].as_i64()))
-                .is_some_and(|at| at < floor);
+                .is_some_and(|at| at < floor)
+            && self.first_rev_within(floor, head)?
+                > cursor.fill_to.max(cursor.rev + max_revs as u64);
         if guard.is_some() && behind {
             cursor = self.first_fill(floor, head)?;
             page = self.events_from(cursor.rev + 1, max_revs, head)?;
@@ -220,14 +274,22 @@ impl<B: Backend> Store<B> {
         }
         t = t.put(keys::MOVES_CURSOR, Object::new(cursor.stored()));
         let req = Request::new(
-            &format!("moves-{}-{}", stored, cursor.rev),
+            // The head makes each attempt its own: a repeated id is answered from the earlier
+            // one and writes nothing.
+            &format!("moves-{head}-{stored}-{}", cursor.rev),
             "spira-lc.moves",
             "fold-moves",
         );
         let result = self.contract().txn(&t, &req)?;
         done.committed = result.succeeded;
         if done.committed {
+            if cursor.rev >= cursor.fill_to {
+                *self.moves_watch() = Watch::default();
+            }
             self.fold_committed(&self.idle.moves, result.rev, cursor, due);
+        } else {
+            self.moves_watch().why =
+                Some("the write was refused: the cursor changed under it".into());
         }
         Ok((done, capped))
     }

@@ -310,7 +310,7 @@ A bead is `LANDED` only on proof. `close-on-land <id> [sha]` acts on rows in `SU
 `ContentOnBase` with the proof, and removes the bead's branch; it always exits 0. `content-landed` answers
 whether a branch's content is already on the base (0 yes, 1 no). The `landed/at/` tally lists the last week's landings by time, each with its repository; `ops-view ops_recent` answers the day's from it and `ops-view ops_landed` the week's.
 
-`ops-transitions` answers from the `moves/` tally, the last day's state changes of each machine it names, so it reads only the changes it prints. A tally that has not yet read the day says it is filling and exits 2.
+`ops-transitions` answers from the `moves/` tally, the last day's state changes of each machine it names, so it reads only the changes it prints. A tally that has not yet read the day says it is filling and exits 2. One whose stored position has not advanced for 5 minutes says instead that it is stuck, and why. It starts over only when the server has been away longer than a day.
 
 ### Closing and reopening
 

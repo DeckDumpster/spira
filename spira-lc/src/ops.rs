@@ -494,14 +494,19 @@ fn transitions<B: Backend>(
     now: i64,
 ) -> Result<Vec<Value>, String> {
     match store.day_moves(machine, now).map_err(|e| e.to_string())? {
-        LandedList::Filling { covered_from, read } => Err(format!(
-            "the day's moves are filling: {}",
-            match (read, covered_from) {
-                (Some((rev, to)), _) if rev < to => format!("read {rev} of {to} revisions"),
-                (_, Some(at)) => format!("covered from {at}"),
-                _ => "covered from none".to_string(),
-            }
-        )),
+        LandedList::Filling { covered_from, read } => {
+            Err(match store.moves_stuck(now).map_err(|e| e.to_string())? {
+                Some(why) => format!("the day's moves are stuck: {why}"),
+                None => format!(
+                    "the day's moves are filling: {}",
+                    match (read, covered_from) {
+                        (Some((rev, to)), _) if rev < to => format!("read {rev} of {to} revisions"),
+                        (_, Some(at)) => format!("covered from {at}"),
+                        _ => "covered from none".to_string(),
+                    }
+                ),
+            })
+        }
         LandedList::Ready(moves) => Ok(moves
             .into_iter()
             .map(|m| transition_row(m.rev, &m.lc_key, &m.event, &m.from_state, &m.to_state, m.at))
@@ -1179,6 +1184,80 @@ mod tests {
         assert!(part.contains("are filling"), "{part}");
         while store.fold_moves(later, 4).unwrap().revs == 4 {}
         assert_eq!(transitions(&store, "bead", later).unwrap().len(), 10);
+    }
+
+    #[test_id(t5lb5bn)]
+    #[test]
+    fn a_fill_meeting_an_older_event_while_the_clock_moves_finishes_without_going_back() {
+        let now = 1_000_000;
+        let claim = |at: i64| audit("sp-a", "Claim", "READY", "WORKING", true, "d", at);
+        let mut log: Vec<Logged> = (0..40).map(|_| claim(now - 10)).collect();
+        log[8] = claim(now - 2 * DAY_S);
+        let store = logged_store(&log);
+        let mut read = 0;
+        for tick in 0..30 {
+            let now = now + tick;
+            store.fold_moves(now, 4).unwrap();
+            let Err(part) = transitions(&store, "bead", now) else {
+                assert_eq!(transitions(&store, "bead", now).unwrap().len(), 39);
+                return;
+            };
+            let at: u64 = part
+                .split_whitespace()
+                .skip_while(|w| *w != "read")
+                .nth(1)
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("{part}"));
+            assert!(at > read, "went from {read} to {at}");
+            read = at;
+        }
+        panic!("never finished, last read {read}");
+    }
+
+    #[test_id(t517nfg)]
+    #[test]
+    fn a_list_started_over_from_a_place_it_has_written_before_is_written_again() {
+        let now = 1_000_000;
+        let store = logged_store(&mostly_unshown(now));
+        store.fold_moves(now, 10).unwrap();
+        let drop_cursor = state_store::Request::new("drop-cursor", "test", "drop");
+        store
+            .contract()
+            .delete(crate::control::keys::MOVES_CURSOR, None, &drop_cursor)
+            .unwrap();
+        // The turn that finds its guard gone, then the one that starts over and repeats a step.
+        assert!(!store.fold_moves(now, 10).unwrap().committed);
+        assert!(store.fold_moves(now, 10).unwrap().committed);
+        assert!(store
+            .contract()
+            .get(crate::control::keys::MOVES_CURSOR)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test_id(t9edc3g)]
+    #[test]
+    fn a_fill_whose_writes_do_not_land_is_stuck_with_why_and_an_advancing_one_is_filling() {
+        let now = 1_000_000;
+        let log = mostly_unshown(now);
+        let txns: Vec<&[Logged]> = log.chunks(1).collect();
+        let store = store_of_txns(crate::counting::Counting::new, &txns);
+        for tick in 0..4 {
+            let now = now + tick * 200;
+            store.fold_moves(now, 10).unwrap();
+            let part = transitions(&store, "bead", now).unwrap_err();
+            assert!(part.contains("are filling: read "), "{part}");
+        }
+        store.contract().backend().refuse_commits("disk is full");
+        for tick in 4..7 {
+            assert!(store.fold_moves(now + tick * 200, 10).is_err());
+        }
+        let stuck = transitions(&store, "bead", now + 6 * 200).unwrap_err();
+        assert!(
+            stuck.contains("are stuck: no progress for 600 s"),
+            "{stuck}"
+        );
+        assert!(stuck.contains("disk is full"), "{stuck}");
     }
 
     #[test_id(tqd2qnu)]
