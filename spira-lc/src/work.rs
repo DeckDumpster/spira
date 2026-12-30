@@ -2170,15 +2170,34 @@ fn cmd_done(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
             Ok(w) => w,
             Err(e) => return (CANNOT_TELL, format!("cannot tell: work done: {e}")),
         };
-        return walk_done(
-            &walks,
-            bead_id,
-            &flag_values(args, "--not-walked"),
-            &delivers,
-            |hold| crate::plane::apply(host, bead_id, &actor, hold),
-        );
+        let missed = match missed_steps(args) {
+            Ok(m) => m,
+            Err(e) => return (REFUSED, e),
+        };
+        return walk_done(&walks, bead_id, &missed, &delivers, |hold| {
+            crate::plane::apply(host, bead_id, &actor, hold)
+        });
     }
     crate::plane::apply(host, bead_id, &actor, BeadEventKind::Done { delivers })
+}
+
+/// The steps `--not-walked` names. One this cannot read is refused: dropped, the walk reads clean.
+fn missed_steps(args: &[String]) -> Result<Vec<String>, String> {
+    let steps = flag_values(args, "--not-walked");
+    let given = args
+        .iter()
+        .filter(|a| a.starts_with("--not-walked"))
+        .count();
+    if given != steps.len()
+        || steps
+            .iter()
+            .any(|s| s.starts_with("--") || s.trim().is_empty())
+    {
+        return Err(
+            "refused: work done: give each step not done as --not-walked \"<step>\"".into(),
+        );
+    }
+    Ok(steps)
 }
 
 /// Records how the walk ended. A walk that filed defects is released by the session's end and
@@ -6846,6 +6865,20 @@ mod tests {
             0
         );
         assert_eq!(held.borrow().len(), 1);
+
+        let args = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::missed_steps(&args(&["--not-walked", "pay"])),
+            Ok(args(&["pay"]))
+        );
+        for bad in [
+            &["--not-walked"][..],
+            &["--not-walked=pay"],
+            &["--not-walked", "--delivers"],
+            &["--not-walked", " "],
+        ] {
+            assert!(super::missed_steps(&args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test_id(t6kzjhm)]
