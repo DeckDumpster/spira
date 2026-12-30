@@ -5260,6 +5260,11 @@ pub(crate) mod verdict_run {
         );
         std::env::set_current_dir(cwd).unwrap();
         res.unwrap();
+        let record = std::fs::read_dir(w.join("run/pilgrimage"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect::<String>();
+        assert!(record.contains("walk_started"), "{record}");
         let envs = cap.0.lock().unwrap();
         assert_eq!(envs.len(), 1);
         let worlds: Vec<String> = ran

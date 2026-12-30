@@ -1907,6 +1907,10 @@ fn cmd_pilgrimage(home: &str, args: &[String]) -> i32 {
         eprintln!("bead: pilgrimage: filing printed no bead id");
         return 1;
     }
+    // The walk is opened here so it shows as waiting; a pilgrim's launch opens it otherwise.
+    if let Err(e) = pilgrimage::Walks::configured().and_then(|w| w.open(&id)) {
+        eprintln!("bead: pilgrimage: {id} is filed; its walk is not yet recorded: {e}");
+    }
     for dep in &after {
         let rc = cmd_dep_add(&[id.clone(), dep.clone()]);
         if rc != 0 {

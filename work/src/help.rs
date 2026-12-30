@@ -419,7 +419,7 @@ pub static ENTRIES: &[Entry] = &[
         verb: "done",
         does: "Closes a bead whose deliverable is not code on this branch (child beads, a document, mail).",
         when: "You produced something other than a commit.",
-        args: &["--delivers \"<what you produced, or where it lives>\"", "verdict flags as for submit", "[--no-verdict \"<why>\"]   (a steward pass that can give no verdict; the why is noted on the item)"],
+        args: &["--delivers \"<what you produced, or where it lives>\"", "[--not-walked \"<step>\"]…   (pilgrim: a step of the user path that could not be done)", "verdict flags as for submit", "[--no-verdict \"<why>\"]   (a steward pass that can give no verdict; the why is noted on the item)"],
         checks: &[
             "the bead is the bound one",
             "a bead with a `Target:` line carries a verdict",

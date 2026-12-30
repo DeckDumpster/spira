@@ -535,3 +535,34 @@ fn a_dwarf_unit_the_manager_says_changed_is_read_again_and_another_unit_is_not()
     pass(&env, Some(&held));
     assert_eq!(reads.take(), Vec::<PathBuf>::new());
 }
+
+#[test_id(th4q9qp)]
+#[test]
+fn a_pass_sends_a_finished_walks_request_and_again_until_the_mail_takes_it_once() {
+    let w = world();
+    let (down, sent) = (w.root.path().join("down"), w.root.path().join("sent"));
+    std::fs::write(&down, "").unwrap();
+    testkit::write_exe(
+        w.root.path().join("release/bin/mail"),
+        &format!(
+            "#!/bin/sh\n[ -e {down} ] && exit 1\ncat >/dev/null\necho sent >>{sent}\n",
+            down = down.display(),
+            sent = sent.display()
+        ),
+    );
+    let walks = pilgrimage::Walks::new(
+        &w.run,
+        spira_config::process::metrics_sink("spira-pilgrimage"),
+        100,
+    );
+    walks.start("sp-walk", 50).unwrap();
+    walks.finish("sp-walk", &[]).unwrap();
+    let env = w.program();
+
+    pass(&env, None);
+    assert!(!sent.exists());
+    std::fs::remove_file(&down).unwrap();
+    pass(&env, None);
+    pass(&env, None);
+    assert_eq!(std::fs::read_to_string(&sent).unwrap(), "sent\n");
+}

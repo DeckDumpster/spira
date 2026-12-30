@@ -267,6 +267,7 @@ name = "bead"
 version = "0.1.0"
 dependencies = [
  "drafts",
+ "pilgrimage",
  "regex",
  "serde_json",
  "sha2",
@@ -805,6 +806,7 @@ dependencies = [
  "libc",
  "lifecycle",
  "mail",
+ "pilgrimage",
  "ports",
  "regex",
  "release",
@@ -2092,6 +2094,7 @@ dependencies = [
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-store",
  "spira-test-id",
  "testkit",
 ]
@@ -3523,6 +3526,7 @@ dependencies = [
  "mail",
  "miniz_oxide",
  "opentelemetry-proto",
+ "pilgrimage",
  "ports",
  "rumqttc",
  "runtime",
@@ -5005,6 +5009,7 @@ dependencies = [
  "incident",
  "libc",
  "mail",
+ "pilgrimage",
  "queue",
  "rebase-stale",
  "reconciler",

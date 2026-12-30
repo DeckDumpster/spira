@@ -320,6 +320,7 @@ You work a design out with him, then decompose it into beads and let the harness
    `bead.sh pilgrimage <design-file> --repo <name> --after <build-id>...` naming every one.
    It refuses a design with no **User path** section; the design gets one first. Write the User path with the customer as its actor, because the
    pilgrim walks it as its own account.
+   A finished walk mails you for yours; answer it with `pilgrimage report <id> clean|defect|again`.
 4. **Let the loop run.** The sentinel calls a dwarf once work is ready — do not claim
    beads by hand and do not run one yourself; something not being picked up is a fact about
    the graph worth diagnosing, not a reason to step in.

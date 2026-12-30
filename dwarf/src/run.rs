@@ -350,6 +350,28 @@ impl<'a> Run<'a> {
     }
 
     /// Every bead the lifecycle record's `claim.blocks` names, read now: the ids the readiness rule judges.
+    pub(crate) fn walks(&self) -> pilgrimage::Walks {
+        let endpoint = self.conf.s("SPIRA_METRICS_ENDPOINT");
+        pilgrimage::Walks::new(
+            self.run_dir(),
+            spira_otel::metrics::MetricsSink::new(
+                Some(endpoint.as_str()).filter(|e| !e.is_empty()),
+                "spira-pilgrimage",
+                std::time::Duration::from_millis(500),
+            ),
+            u64::try_from(self.now()).unwrap_or_default(),
+        )
+    }
+
+    /// Records that this session walks: the build landed when the last blocker did.
+    fn walk_starts(&self, bead: &str) {
+        let landed = self.dependencies().iter().filter_map(|d| d.since).max();
+        let landed = u64::try_from(landed.unwrap_or_else(|| self.now())).unwrap_or_default();
+        if let Err(e) = self.walks().start(bead, landed) {
+            self.log(&format!("{}: {bead}: walk not recorded: {e}", self.f()));
+        }
+    }
+
     fn dependencies(&self) -> Vec<brief::Dep> {
         let show = |id: &str| -> Result<serde_json::Value, String> {
             let o = self.d.exec.exec("spira-lc", &s(&["show", id]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
@@ -3512,6 +3534,9 @@ impl<'a> Run<'a> {
             }
         };
         self.s.session_started = true;
+        if self.rune.name == pilgrim_site::RUNE {
+            self.walk_starts(&bead);
+        }
         let child = env.child();
         let site = (self.rune.name == pilgrim_site::RUNE && tool.is_none())
             .then(|| {

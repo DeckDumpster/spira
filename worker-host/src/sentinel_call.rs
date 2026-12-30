@@ -779,6 +779,23 @@ fn standing_refusals(run: &Path) -> Vec<spira_config::start_refusal::Refusal> {
 }
 
 /// `sentinel-call.observe`: the world, the fleet, the runes and the machine's ready counts.
+/// A finished walk's request to the Concierge is sent from here, and again on the next pass
+/// until the mail takes it.
+fn send_pilgrimage_requests(run_dir: &std::path::Path) {
+    let walks = pilgrimage::Walks::new(
+        run_dir,
+        spira_config::process::metrics_sink("spira-pilgrimage"),
+        spira_config::vtime::now_epoch(),
+    );
+    for e in walks
+        .send_pending(&pilgrimage::Mail)
+        .into_iter()
+        .filter_map(Result::err)
+    {
+        eprintln!("sentinel-call: pilgrimage request not sent: {e}");
+    }
+}
+
 pub fn observe(e: &Env, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
     if let Some(runes) = &req.recheck {
@@ -809,6 +826,7 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
             now_s,
         );
     }
+    send_pilgrimage_requests(&e.run_dir);
     let pinned = &req.pinned;
     // One claim view and one read of the config for every verb of the pass.
     let _one_view = sentinel::claim::TickView::begin();
