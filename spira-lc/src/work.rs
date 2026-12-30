@@ -2164,7 +2164,55 @@ fn cmd_done(host: &Host, bead_id: &str, args: &[String]) -> (i32, String) {
         Some(settled) => format!("{delivers} (after ask: {settled})"),
         None => delivers,
     };
+    // A pilgrimage is never DONE by its pilgrim: the Concierge's report ends it.
+    if actor == "pilgrim" {
+        let walks = match pilgrimage::Walks::configured() {
+            Ok(w) => w,
+            Err(e) => return (CANNOT_TELL, format!("cannot tell: work done: {e}")),
+        };
+        return walk_done(
+            &walks,
+            bead_id,
+            &flag_values(args, "--not-walked"),
+            |hold| crate::plane::apply(host, bead_id, &actor, hold),
+        );
+    }
     crate::plane::apply(host, bead_id, &actor, BeadEventKind::Done { delivers })
+}
+
+/// Records how the walk ended. A walk that filed defects is released by the session's end and
+/// waits on them; any other is held until the Concierge reports.
+fn walk_done(
+    walks: &pilgrimage::Walks,
+    bead_id: &str,
+    missed: &[String],
+    hold: impl FnOnce(BeadEventKind) -> (i32, String),
+) -> (i32, String) {
+    match walks.finish(bead_id, missed) {
+        Err(e) => (CANNOT_TELL, format!("cannot tell: work done: {e}")),
+        Ok(pilgrimage::Finish::Waits) => (
+            0,
+            format!(
+                "{bead_id} waits on the defects this walk filed and is walked again when they land"
+            ),
+        ),
+        Ok(pilgrimage::Finish::Held) => {
+            let held = hold(BeadEventKind::Hold {
+                kind: HoldKind::Manual,
+                cause: HoldCause::Sequencing,
+                detail: Some(format!(
+                    "awaiting the Concierge's walk: `pilgrimage report {bead_id} clean|defect|again` ends the wait"
+                )),
+            });
+            match held {
+                (0, _) => (
+                    0,
+                    format!("walk recorded; {bead_id} stays open until the Concierge reports"),
+                ),
+                refused => refused,
+            }
+        }
+    }
 }
 
 /// A bead leaves WORKING only by an exit its claiming rune declares (`RUNE_WORKING_EXITS`);
@@ -2951,14 +2999,23 @@ fn cmd_file(host: &Host, bead_id: &str, args: &[String], verb: &str) -> (i32, St
             )
         };
     let note = |id: &str, text: &str| crate::bd::note(host, id, text).map(|_| ());
-    file_and_bind(
+    let done = file_and_bind(
         &filing,
         file,
         note,
         register,
         crate::bd::label_add,
         crate::bd::add_blocker,
-    )
+    );
+    if done.0 == 0 && blocking_edge(filing.verb, filing.actor, (), ()).is_some() {
+        if let Err(e) = pilgrimage::Walks::configured().and_then(|w| w.defect(filing.bound)) {
+            eprintln!(
+                "work: {} filed; the walk's record was not moved: {e}",
+                done.1
+            );
+        }
+    }
+    done
 }
 
 /// What a `file-followup` files at, and the filer's reason when it names one.
@@ -6752,6 +6809,34 @@ mod tests {
         );
         assert_eq!(code, super::REFUSED, "{out}");
         assert!(out.contains("work split --prerequisite"), "{out}");
+    }
+
+    #[test_id(tehq771)]
+    #[test]
+    fn a_pilgrims_done_holds_the_item_for_the_concierge_unless_the_walk_filed_defects() {
+        let tmp = testkit::TempDir::new("work-walk-done");
+        let sink =
+            spira_otel::metrics::MetricsSink::new(None, "t", std::time::Duration::from_secs(1));
+        let walks = pilgrimage::Walks::new(tmp.path(), sink, 100);
+        let held = std::cell::RefCell::new(Vec::new());
+        let hold = |k: BeadEventKind| {
+            held.borrow_mut().push(k);
+            (0, String::new())
+        };
+
+        walks.start("sp-clean", 50).unwrap();
+        assert_eq!(super::walk_done(&walks, "sp-clean", &[], hold).0, 0);
+        assert!(matches!(
+            held.borrow().as_slice(),
+            [BeadEventKind::Hold {
+                kind: HoldKind::Manual,
+                ..
+            }]
+        ));
+
+        walks.defect("sp-red").unwrap();
+        assert_eq!(super::walk_done(&walks, "sp-red", &[], hold).0, 0);
+        assert_eq!(held.borrow().len(), 1);
     }
 
     #[test_id(t6kzjhm)]

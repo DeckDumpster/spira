@@ -3,27 +3,34 @@
 `pilgrimage` records the state of one feature walk. A pilgrimage is the check that follows a feature's
 build: the pilgrim persona uses the shipped feature the way a customer would and files what is broken,
 then repeats after the fixes land until a walk is clean, at which point the operator's Concierge session is
-asked to walk it too. This crate is the state machine for that loop and nothing else: it accepts only legal
-moves and keeps the history. It is a small library and a program of the same name; it calls the `mail`
-program once, on a clean walk.
+asked to walk it too. This crate is the state machine for that loop: it accepts only legal moves, keeps the
+history and hands the finished walk to the Concierge. It is a library the harness calls and a program of the
+same name for the Concierge's answer.
 
 ## Interface
 
-`pilgrimage <verb> <bead> [flags]`, with `--run <dir>` to override the run directory.
+Nothing records a move by hand:
 
-| Verb | Event recorded | Legal from |
-|---|---|---|
-| `open` | `opened` | no record |
-| `walk --landed-at <epoch>` | `walk_started` with the walk number and when the build landed | `waiting` |
-| `defects --count <n>` | `defects_filed` (n must be above zero) | `walking` |
-| `wait` | `waiting` | `defects-filed` |
-| `clean` | `clean`, then the hand-off question | `walking` |
-| `handoff` | retries the hand-off question | `clean` |
-| `done` | `done` | `concierge-walk` |
-| `status [--json] [<bead>]` | none; prints the state | any |
+| Move | Recorded by |
+|---|---|
+| `opened` | `bead.sh pilgrimage`, or the first walk of an item filed without it |
+| `walk_started` | the dwarf launching a pilgrim; "landed" is when the last blocker did |
+| `defects_filed` | the pilgrim's `work file-followup` |
+| `waiting`, `clean`, `steps_missed` | the pilgrim's `work done`, which takes `--not-walked "<step>"` |
+| `concierge_walk_asked` | the scheduler's `sentinel-call` pass, once the mail takes the request |
+| `done`, or back to `waiting` | the Concierge's `pilgrimage report` |
 
-Exit codes: 0 done, 1 refused, 2 usage. Metrics are published under `spira_pilgrimage_*` (transitions,
-walks, defects filed, seconds from landing to clean).
+`pilgrimage <verb>`:
+
+| Verb | Does |
+|---|---|
+| `report <bead> clean` | closes the item as delivered and records `done` |
+| `report <bead> defect "<title>" --repo <name> --body-file <file\|->` | files a builder item, blocks the pilgrimage on it, lifts the hold |
+| `report <bead> again` | the path or access was changed: lifts the hold, a pilgrim walks again |
+| `status [--json] [<bead>]` | prints the state |
+
+`report` is taken only in `concierge-walk`. Exit codes: 0 done, 1 refused, 2 usage. Metrics are published
+under `spira_pilgrimage_*` (transitions, walks, defects, seconds from landing to clean, started, closed).
 
 ## State it owns
 
@@ -32,32 +39,34 @@ list written to a temporary file and renamed. The current state is the fold of t
 
 ## How it works
 
-The states are `waiting`, `walking`, `defects-filed`, `clean`, `concierge-walk` and `done`. Each verb
+The states are `waiting`, `walking`, `defects-filed`, `clean`, `concierge-walk` and `done`. Each move
 loads the record, checks that the event is legal from the current state, appends it and writes the file.
 An illegal move writes nothing.
 
-`clean` does two things in order: it records the event, then mails a question to the Concierge asking for
-its own walk, with a five-second limit. Only when the mail succeeds is `concierge_walk_asked` recorded,
-carrying the question's id. If the mail fails the record stays `clean`, and `handoff` retries the mail
-alone.
+A walk that filed defects ends in `waiting`: the item is released and its blockers hold it back. A walk
+that filed none holds the item with a manual hold and owes the Concierge a request. A walk that left a
+step undone is `waiting` on the Concierge and is never recorded `clean`; its request names the steps.
+
+A request is owed while the record's last event is `clean` or `steps_missed`. Each pass sends what is
+owed and records it only when the mail succeeded, so a failed send is retried and a sent one is not
+repeated.
 
 A bead id containing `/` or `.` is refused before any file is opened, so an id can never name a path.
 
 ## How it fails
 
-| Trigger | Printed | Exit | Clears with |
-|---|---|---|---|
-| Illegal move | `<id> is <state>; it cannot take <event>` (the state reads `unrecorded` when there is no record) | 1 | Use the verb legal from that state. |
-| `defects --count 0`, or a walk out of sequence | the same line, ending ` (a walk is numbered after the last, and defects are at least one)` | 1 | Use `clean` for a walk with no defects. |
-| Id contains `/` or `.` | `'<id>' is not a bead id` | 1 | Pass a bead id. |
-| `status <bead>` with no record | `pilgrimage: <id> has no recorded events` | 1 | `pilgrimage open <bead>`. |
-| Hand-off mail fails or times out | `mail send concierge: exit <n>: <stderr>`; state stays `clean` | 1 | `pilgrimage handoff <bead>`. |
-| Missing or unknown verb or flag | usage | 2 | Correct the call. |
+| Trigger | Result | Clears with |
+|---|---|---|
+| Illegal move | `<id> is <state>; it cannot take <event>` | the move legal from that state |
+| Mail fails or times out | the pass logs it; the record is unchanged | the next pass |
+| `report` outside `concierge-walk` | refused, nothing changed | waiting for the request |
+| A store or filing command fails during `report` | its error, exit 1; nothing recorded | running the same `report` again |
 
 ## How it is tested
 
-`src/tests.rs` holds three unit tests over a temporary directory: the full path from `open` to `done`, an
-illegal move leaving the file untouched, and the id check. The binary's argument parsing and the mail call
+`src/tests.rs` drives the library over a temporary directory with a fixture metrics sink: a walk with a
+defect and a clean second walk (with the mail failing once, and every series the dashboard reads), a
+Concierge defect, a missed step, illegal moves and the id check. The `mail`, `spira-lc` and `bead` calls
 are not tested.
 
 See also [the group document](../docs/components/dwarves-and-work.md).

@@ -23,7 +23,7 @@ grading its own work.
 
    Your only writes to the production store are `work file-followup` (step 4) and `work done`
    (step 6). A step that can only be walked by inventing work in production, or that needs a
-   surface your session cannot reach, is not walkable: name it as such in `work done`.
+   surface your session cannot reach, is not walkable: name it with `--not-walked` in `work done`.
 3. **Do the user path**, step by step, as written. A step that cannot be done as written is a
    defect, not something to route around; one that is not walkable (step 2) is reported, not
    routed around.
@@ -45,8 +45,9 @@ grading its own work.
 5. **Release what the walk created** — tenants' scratch rows, sessions, tokens. The next walk
    starts from the seeded state.
 6. **Exit.** `work done --delivers "<defects filed, or: clean walk of <path>, with what you
-   checked>"`. The pilgrimage is called again when its defects land and closes only on a
-   walk that files none.
+   checked>"`, with `--not-walked "<step>"` for each step of the path you did not do. The
+   pilgrimage is called again when its defects land; with none, it waits for the Concierge's
+   own walk.
 
 ## Rules
 

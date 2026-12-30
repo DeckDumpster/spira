@@ -62,7 +62,7 @@ session feedback, and supply the specialised personas that tend the graph itself
 Around this flow, the tending personas work on the graph rather than on code. A mender session judges a red round through
 [`mender`](../../mender/README.md). A pilgrim session walks a shipped feature, signed in by
 [`pilgrim-login`](../../pilgrim-login/README.md), with the walk's state kept by
-[`pilgrimage`](../../pilgrimage/README.md).
+[`pilgrimage`](../../pilgrimage/README.md). The Concierge ends it with `pilgrimage report`.
 
 ## Members
 

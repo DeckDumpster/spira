@@ -49,6 +49,11 @@ pub enum Event {
     /// The filed defects are the pilgrimage's dependencies now; it waits for them to land.
     Waiting,
     Clean,
+    /// The walk filed nothing but left these steps of the user path undone: it is not clean, and
+    /// the Concierge is sent them.
+    StepsMissed {
+        steps: Vec<String>,
+    },
     ConciergeWalkAsked {
         ask: String,
     },
@@ -63,6 +68,7 @@ impl Event {
             Event::DefectsFiled { .. } => "defects_filed",
             Event::Waiting => "waiting",
             Event::Clean => "clean",
+            Event::StepsMissed { .. } => "steps_missed",
             Event::ConciergeWalkAsked { .. } => "concierge_walk_asked",
             Event::Done => "done",
         }
@@ -70,7 +76,7 @@ impl Event {
 
     pub fn to(&self) -> State {
         match self {
-            Event::Opened | Event::Waiting => State::Waiting,
+            Event::Opened | Event::Waiting | Event::StepsMissed { .. } => State::Waiting,
             Event::WalkStarted { .. } => State::Walking,
             Event::DefectsFiled { .. } => State::DefectsFiled,
             Event::Clean => State::Clean,
@@ -79,16 +85,28 @@ impl Event {
         }
     }
 
-    #[allow(clippy::wrong_self_convention)]
-    fn from_state(&self) -> Option<State> {
+    /// Whether a record whose last event is `last` takes this one.
+    fn follows(&self, last: Option<&Event>) -> bool {
+        use State::*;
+        let Some(last) = last else {
+            return matches!(self, Event::Opened);
+        };
+        let at = last.to();
         match self {
-            Event::Opened => None,
-            Event::WalkStarted { .. } => Some(State::Waiting),
-            Event::DefectsFiled { .. } | Event::Clean => Some(State::Walking),
-            Event::Waiting => Some(State::DefectsFiled),
-            Event::ConciergeWalkAsked { .. } => Some(State::Clean),
-            Event::Done => Some(State::ConciergeWalk),
+            Event::Opened => false,
+            Event::WalkStarted { .. } => at == Waiting,
+            Event::Clean | Event::StepsMissed { .. } => at == Walking,
+            // A defect of the Concierge's walk is filed on the pilgrimage like the pilgrim's.
+            Event::DefectsFiled { .. } => matches!(at, Walking | DefectsFiled | ConciergeWalk),
+            Event::Waiting => matches!(at, DefectsFiled | Clean | ConciergeWalk),
+            Event::ConciergeWalkAsked { .. } => last.wants_concierge(),
+            Event::Done => at == ConciergeWalk,
         }
+    }
+
+    /// A walk that ended on this event still owes the Concierge its request.
+    pub fn wants_concierge(&self) -> bool {
+        matches!(self, Event::Clean | Event::StepsMissed { .. })
     }
 
     fn to_json(&self, at: u64) -> Value {
@@ -100,6 +118,7 @@ impl Event {
             }
             Event::DefectsFiled { count } => v["count"] = json!(count),
             Event::ConciergeWalkAsked { ask } => v["ask"] = json!(ask),
+            Event::StepsMissed { steps } => v["steps"] = json!(steps),
             _ => {}
         }
         v
@@ -118,6 +137,15 @@ impl Event {
             },
             "waiting" => Event::Waiting,
             "clean" => Event::Clean,
+            "steps_missed" => Event::StepsMissed {
+                steps: v
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect(),
+            },
             "concierge_walk_asked" => Event::ConciergeWalkAsked {
                 ask: v
                     .get("ask")
@@ -153,7 +181,11 @@ impl Pilgrimage {
     }
 
     pub fn state(&self) -> Option<State> {
-        self.events.last().map(|r| r.event.to())
+        self.last().map(Event::to)
+    }
+
+    pub fn last(&self) -> Option<&Event> {
+        self.events.last().map(|r| &r.event)
     }
 
     pub fn walks(&self) -> u32 {
@@ -189,12 +221,13 @@ impl Pilgrimage {
     pub fn clean_at(&self) -> Option<u64> {
         self.events
             .iter()
+            .rev()
             .find(|r| r.event == Event::Clean)
             .map(|r| r.at)
     }
 
     pub fn ask(&self) -> Option<&str> {
-        self.events.iter().find_map(|r| {
+        self.events.iter().rev().find_map(|r| {
             if let Event::ConciergeWalkAsked { ask } = &r.event {
                 Some(ask.as_str())
             } else {
@@ -205,11 +238,7 @@ impl Pilgrimage {
 
     pub fn refusal(&self, event: &Event) -> Option<String> {
         let state = self.state();
-        let legal = match (event.from_state(), state) {
-            (None, None) => true,
-            (Some(want), Some(have)) => want == have,
-            _ => false,
-        };
+        let legal = event.follows(self.last());
         let numbered = match event {
             Event::WalkStarted { n, .. } => *n == self.walks() + 1,
             Event::DefectsFiled { count } => *count > 0,

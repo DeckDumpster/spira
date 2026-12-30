@@ -1,18 +1,21 @@
 //! The pilgrimage workflow: the recorded machine, its file store, the OTLP points each move
-//! pushes, and the clean-close hand-off to the Concierge.
+//! pushes, and the hand-off to the Concierge. Nothing records a move by hand: filing, the
+//! pilgrim's launch, `work file-followup` and `work done` call [`Walks`], and the scheduler's
+//! pass calls [`Walks::send_pending`] until the Concierge has the request.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
 pub mod machine;
 pub mod store;
+pub mod tools;
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::path::Path;
 
-use machine::{Event, Pilgrimage};
+use machine::{Event, Pilgrimage, State};
 use spira_otel::metrics::{MetricsSink, Point};
 pub use store::FileStore;
+pub use tools::{Mail, Tools};
 
 pub const TRANSITIONS: &str = "spira_pilgrimage_transitions";
 pub const STARTED: &str = "spira_pilgrimage_started";
@@ -22,71 +25,241 @@ pub const WALKS: &str = "spira_pilgrimage_walks";
 pub const DEFECTS: &str = "spira_pilgrimage_defects";
 pub const CLEAN_SECONDS: &str = "spira_pilgrimage_clean_seconds";
 
-/// Where a clean pilgrimage's Concierge-walk ask goes.
+/// Where a request for the Concierge's walk goes.
 pub trait Concierge {
-    /// Files the ask; returns what names it.
-    fn ask(&self, id: &str, subject: &str, body: &str) -> Result<String, String>;
+    /// Sends the request; returns what names it.
+    fn ask(&self, id: &str, subject: &str, body: &str, default: &str) -> Result<String, String>;
 }
 
-pub struct Mail;
+/// What a Concierge report does to the item.
+pub trait Items {
+    /// Ends the item as delivered.
+    fn close(&self, id: &str, why: &str) -> Result<(), String>;
+    /// Lifts the hold `work done` placed, so the item is claimable once nothing blocks it.
+    fn release(&self, id: &str) -> Result<(), String>;
+    /// Files a defect for a builder and returns its id; a repeat of the same title answers it.
+    fn file(&self, repo: &str, title: &str, body_file: &str) -> Result<String, String>;
+    fn block(&self, id: &str, on: &str) -> Result<(), String>;
+}
 
-impl Concierge for Mail {
-    fn ask(&self, id: &str, subject: &str, body: &str) -> Result<String, String> {
-        let default = "Walk the same user path on the concierge tenant; if it is clean, tell the operator the feature is ready to use.";
-        let mut child = Command::new("timeout")
-            .args([
-                "5",
-                spira_config::release_env::tool("mail")?.as_str(),
-                "send",
-                "concierge",
-                "--from",
-                "Pilgrimage <pilgrimage@spira>",
-                "--subject",
-                subject,
-                "--kind",
-                "question",
-                "--default",
-                default,
-                "--bead",
-                id,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("mail send concierge: {e}"))?;
-        let text = format!("## Question\n{body}\n\n## Default\n{default}\n");
-        child
-            .stdin
-            .take()
-            .ok_or("mail send concierge: no stdin")?
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("mail send concierge: {e}"))?;
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("mail send concierge: {e}"))?;
-        if !out.status.success() {
+/// How a finished walk leaves its item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finish {
+    /// Its defects block it; it is walked again when they land.
+    Waits,
+    /// The Concierge is owed a request, so no pilgrim takes it until the Concierge reports.
+    Held,
+}
+
+/// The Concierge's answer to a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    Clean,
+    Defect {
+        repo: String,
+        title: String,
+        body_file: String,
+    },
+    /// The path was changed or the missing access given: the pilgrim walks again.
+    Again,
+}
+
+pub struct Walks {
+    store: FileStore,
+    sink: MetricsSink,
+    now: u64,
+}
+
+impl Walks {
+    pub fn new(run_dir: &Path, sink: MetricsSink, now: u64) -> Walks {
+        Walks {
+            store: FileStore::new(run_dir.join("pilgrimage")),
+            sink,
+            now,
+        }
+    }
+
+    /// Under the configured run directory and metrics endpoint.
+    pub fn configured() -> Result<Walks, String> {
+        let run = spira_config::process::cfg("SPIRA_RUN")?;
+        if run.is_empty() {
+            return Err("SPIRA_RUN is not set".into());
+        }
+        Ok(Walks::new(
+            Path::new(&run),
+            spira_config::process::metrics_sink("spira-pilgrimage"),
+            spira_config::vtime::now_epoch(),
+        ))
+    }
+
+    pub fn load(&self, id: &str) -> Option<Pilgrimage> {
+        self.store.load(id)
+    }
+
+    pub fn all(&self) -> Vec<Pilgrimage> {
+        self.store.all()
+    }
+
+    fn record(&self, id: &str, event: Event) -> Result<(), String> {
+        let p = self.store.record(id, event.clone(), self.now)?;
+        push(&self.sink, &p, &event);
+        Ok(())
+    }
+
+    pub fn open(&self, id: &str) -> Result<(), String> {
+        match self.store.load(id) {
+            Some(_) => Ok(()),
+            None => self.record(id, Event::Opened),
+        }
+    }
+
+    /// A pilgrim is about to walk: `landed_at` is when the last thing it waited on landed. A
+    /// walk already under way (a session that died) is carried on.
+    pub fn start(&self, id: &str, landed_at: u64) -> Result<(), String> {
+        self.open(id)?;
+        let p = self.load(id).ok_or_else(|| format!("{id}: unreadable"))?;
+        match p.state() {
+            Some(State::Walking) => return Ok(()),
+            Some(State::Waiting) => {}
+            _ => self.record(id, Event::Waiting)?,
+        }
+        self.record(
+            id,
+            Event::WalkStarted {
+                n: p.walks() + 1,
+                landed_at,
+            },
+        )
+    }
+
+    fn ensure_walking(&self, id: &str) -> Result<(), String> {
+        match self.load(id).and_then(|p| p.state()) {
+            Some(State::Walking | State::DefectsFiled) => Ok(()),
+            _ => self.start(id, self.now),
+        }
+    }
+
+    /// The walk filed a defect its item now waits on.
+    pub fn defect(&self, id: &str) -> Result<(), String> {
+        self.ensure_walking(id)?;
+        self.record(id, Event::DefectsFiled { count: 1 })
+    }
+
+    /// The pilgrim's session says it is over. Asked again, it answers the same.
+    pub fn finish(&self, id: &str, missed: &[String]) -> Result<Finish, String> {
+        if let Some(p) = self.load(id) {
+            match p.events.as_slice() {
+                [.., a, b]
+                    if b.event == Event::Waiting
+                        && matches!(a.event, Event::DefectsFiled { .. }) =>
+                {
+                    return Ok(Finish::Waits)
+                }
+                [.., last] if last.event.wants_concierge() => return Ok(Finish::Held),
+                [.., last] if last.event.to() == State::ConciergeWalk => return Ok(Finish::Held),
+                _ => {}
+            }
+        }
+        self.ensure_walking(id)?;
+        if self.load(id).and_then(|p| p.state()) == Some(State::DefectsFiled) {
+            self.record(id, Event::Waiting)?;
+            return Ok(Finish::Waits);
+        }
+        let event = match missed {
+            [] => Event::Clean,
+            steps => Event::StepsMissed {
+                steps: steps.to_vec(),
+            },
+        };
+        self.record(id, event)?;
+        Ok(Finish::Held)
+    }
+
+    /// Whether the last session's walk was reported over, so its item's release is owed no charge.
+    pub fn over(&self, id: &str) -> bool {
+        self.load(id)
+            .and_then(|p| p.last().cloned())
+            .is_some_and(|e| {
+                !matches!(
+                    e,
+                    Event::Opened | Event::WalkStarted { .. } | Event::DefectsFiled { .. }
+                )
+            })
+    }
+
+    /// Sends each request still owed. A send that fails leaves its record as it was, so the next
+    /// call sends it; one that succeeded is recorded, so no second request follows.
+    pub fn send_pending(&self, concierge: &dyn Concierge) -> Vec<Result<String, String>> {
+        self.all()
+            .into_iter()
+            .filter(|p| p.last().is_some_and(Event::wants_concierge))
+            .map(|p| {
+                let (subject, body, default) = request(&p);
+                let ask = concierge.ask(&p.id, &subject, &body, &default)?;
+                self.record(&p.id, Event::ConciergeWalkAsked { ask })?;
+                Ok(p.id)
+            })
+            .collect()
+    }
+
+    pub fn report(&self, id: &str, report: Report, items: &dyn Items) -> Result<String, String> {
+        let state = self.load(id).and_then(|p| p.state());
+        if state != Some(State::ConciergeWalk) {
             return Err(format!(
-                "mail send concierge: exit {}: {}",
-                out.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&out.stderr).trim()
+                "{id} is {}; a report answers a request for the Concierge's walk",
+                state.map_or("unrecorded", State::name)
             ));
         }
-        Ok("mail:concierge".into())
+        match report {
+            Report::Clean => {
+                items.close(id, "walked clean by the pilgrim and the Concierge")?;
+                self.record(id, Event::Done)?;
+                Ok(format!("{id} done"))
+            }
+            Report::Defect {
+                repo,
+                title,
+                body_file,
+            } => {
+                let new = items.file(&repo, &title, &body_file)?;
+                items.block(id, &new)?;
+                items.release(id)?;
+                self.record(id, Event::DefectsFiled { count: 1 })?;
+                self.record(id, Event::Waiting)?;
+                Ok(format!("{id} waiting on {new}"))
+            }
+            Report::Again => {
+                items.release(id)?;
+                self.record(id, Event::Waiting)?;
+                Ok(format!("{id} waiting; a pilgrim walks it again"))
+            }
+        }
     }
 }
 
-/// Records `event` and pushes its points. A refusal writes nothing and pushes nothing.
-pub fn record(
-    store: &FileStore,
-    sink: &MetricsSink,
-    id: &str,
-    event: Event,
-    now: u64,
-) -> Result<Pilgrimage, String> {
-    let p = store.record(id, event.clone(), now)?;
-    push(sink, &p, &event);
-    Ok(p)
+/// The subject, body and default of the request a finished walk owes.
+fn request(p: &Pilgrimage) -> (String, String, String) {
+    let id = &p.id;
+    let report = format!(
+        "Report it with one of:\n  pilgrimage report {id} clean\n  pilgrimage report {id} defect \"<title>\" --repo <name> --body-file <file>\n  pilgrimage report {id} again   (the path was changed or access given: the pilgrim walks it again)"
+    );
+    if let Some(Event::StepsMissed { steps }) = p.last() {
+        let list: String = steps.iter().map(|s| format!("- {s}\n")).collect();
+        return (
+            format!("Concierge walk: {id} has steps the pilgrim could not walk"),
+            format!("Pilgrimage {id} filed no defect but is not clean: these steps of its user path were not done.\n\n{list}\nChange the path, have the missing access given, or walk those steps yourself. It does not close until you report.\n\n{report}"),
+            format!("Walk the missed steps yourself, then `pilgrimage report {id} clean`."),
+        );
+    }
+    (
+        format!("Concierge walk: {id} walked clean by the pilgrim — walk it last, then tell the operator"),
+        format!(
+            "Pilgrimage {id} walked clean after {} walk(s) and {} defect(s) filed. Walk the same user path from the pilgrimage item on your own tenant; the pilgrim never touches the operator's.\n\n{report}",
+            p.walks(),
+            p.defects()
+        ),
+        format!("Walk the same user path on the concierge tenant; if it is clean, `pilgrimage report {id} clean` and tell the operator the feature is ready to use."),
+    )
 }
 
 fn push(sink: &MetricsSink, p: &Pilgrimage, event: &Event) {
@@ -119,11 +292,11 @@ fn push(sink: &MetricsSink, p: &Pilgrimage, event: &Event) {
             name: DEFECTS_FILED,
             value: u64::from(*count),
         }),
+        Event::Done => points.push(Point::Count {
+            name: CLOSED,
+            value: 1,
+        }),
         Event::Clean => {
-            points.push(Point::Count {
-                name: CLOSED,
-                value: 1,
-            });
             if let (Some(landed), Some(clean)) = (p.landed_at(), p.clean_at()) {
                 points.push(Point::Seconds {
                     name: CLEAN_SECONDS,
@@ -134,53 +307,6 @@ fn push(sink: &MetricsSink, p: &Pilgrimage, event: &Event) {
         _ => {}
     }
     sink.push(&points, &labels);
-}
-
-/// Files the Concierge-walk ask for a clean pilgrimage and records it. Safe to repeat: a
-/// pilgrimage already past `clean` is refused, so no second ask is filed.
-pub fn hand_off(
-    store: &FileStore,
-    sink: &MetricsSink,
-    concierge: &dyn Concierge,
-    id: &str,
-    now: u64,
-) -> Result<String, String> {
-    let p = store
-        .load(id)
-        .ok_or_else(|| format!("{id} has no recorded events"))?;
-    if let Some(e) = p.refusal(&Event::ConciergeWalkAsked { ask: String::new() }) {
-        return Err(e);
-    }
-    let subject = format!(
-        "Concierge walk: {id} walked clean by the pilgrim — walk it last, then tell the operator"
-    );
-    let body = format!(
-        "Pilgrimage {id} closed clean after {} walk(s) and {} defect(s) filed. Walk the same user path from the pilgrimage bead on your own tenant; the pilgrim never touches the operator's.",
-        p.walks(),
-        p.defects()
-    );
-    let ask = concierge.ask(id, &subject, &body)?;
-    record(
-        store,
-        sink,
-        id,
-        Event::ConciergeWalkAsked { ask: ask.clone() },
-        now,
-    )?;
-    Ok(ask)
-}
-
-/// A clean walk: records `clean`, then hands off. If the ask cannot be filed the pilgrimage
-/// stays `clean` and the error says so; `hand_off` retries it.
-pub fn close_clean(
-    store: &FileStore,
-    sink: &MetricsSink,
-    concierge: &dyn Concierge,
-    id: &str,
-    now: u64,
-) -> Result<String, String> {
-    record(store, sink, id, Event::Clean, now)?;
-    hand_off(store, sink, concierge, id, now).map_err(|e| format!("{id} is clean but the Concierge-walk ask was not filed (retry with `pilgrimage handoff {id}`): {e}"))
 }
 
 #[cfg(test)]

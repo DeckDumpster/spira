@@ -955,9 +955,7 @@ impl Run<'_> {
                 return self.finish(rc, &status);
             }
             NoteKey::HandedOn => {
-                self.log(&format!(
-                    "{f}: {id} has its cover sheet — released to the builders"
-                ));
+                self.log(&format!("{f}: {id} is handed on — releasing it"));
                 self.release();
                 return self.finish(0, &status);
             }

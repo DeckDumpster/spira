@@ -73,9 +73,13 @@ impl Run<'_> {
         spira_store::lc_state::parse_show(&o.stdout).ok().flatten()
     }
 
-    /// Whether this Skuld session moved its item out of Skuld's partition. `work sheet` does that
-    /// and leaves the release to the session's end, so no builder starts in this worktree first.
+    /// Whether this session handed its item on and left the release to its end: a Skuld that
+    /// moved it out of Skuld's partition (`work sheet`), or a pilgrim whose walk was recorded
+    /// over (`work done`).
     pub(crate) fn handed_on(&self, id: &str) -> bool {
+        if self.f() == crate::pilgrim_site::RUNE {
+            return self.walks().over(id);
+        }
         let skuld = self.conf.s("SPIRA_SKULD_LABEL");
         self.f() == "skuld"
             && bd::show(self.d.bd, id)
