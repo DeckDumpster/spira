@@ -14187,6 +14187,54 @@ fn open_admits_a_text_only_member_that_has_fallen_behind_the_landing_ref() {
     assert!(!t.err().contains("text-only"), "{}", t.err());
 }
 
+#[test_id(tm8d4qk)]
+#[test]
+fn a_member_its_mender_returned_is_ejected_with_the_menders_commits_on_its_note() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    let mut row = lifecycle::mending::MendingRow::failed(&batch, 1, "unit-tests");
+    row.state = lifecycle::mending::MendingState::Returned;
+    row.returned = vec!["sp-a".into()];
+    *t.lc.mendings.borrow_mut() = vec![row];
+    t.git.set("refs/heads/spira/sp-a", "fixa");
+    *t.git.log.borrow_mut() = vec![RangeCommit {
+        sha: "c0ffee1".into(),
+        parents: vec!["ta".into()],
+        subject: format!("sp-a: round {batch}: the fix"),
+    }];
+    let eject = [
+        "--reason",
+        "returned",
+        "--no-rebuild",
+        "--suites",
+        "unit-tests",
+    ];
+    for id in ["sp-a", "sp-b"] {
+        let args = [&["round", "eject", &batch, id], &eject[..]].concat();
+        assert_eq!(t.run(&args), 0, "{id}: {}", t.err());
+    }
+    let calls = t.lib.calls.borrow();
+    let note = |id: &str| -> String {
+        calls
+            .iter()
+            .filter(|c| c.starts_with(&format!("comment {id}")))
+            .cloned()
+            .collect()
+    };
+    assert!(
+        note("sp-a").contains("c0ffee1 (spira/sp-a)"),
+        "{}",
+        note("sp-a")
+    );
+    assert!(!note("sp-b").contains("mender"), "{}", note("sp-b"));
+}
+
 #[test_id(t12zgp3)]
 #[test]
 fn ejecting_every_member_on_an_integration_test_red_returns_each_red_and_logs_each() {

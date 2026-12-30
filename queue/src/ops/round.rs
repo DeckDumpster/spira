@@ -1224,6 +1224,71 @@ pub(super) fn retire_failure_mender(
     }
 }
 
+/// The note's account of the commits made for `member`, whose red tip is `tip`, by the menders
+/// that returned it; `None` when no mender did. A refused `mender move` leaves them on the mender's
+/// own branch, so that is read too.
+pub(super) fn mender_commits(
+    w: &World,
+    c: &Ctx,
+    path: &Path,
+    batch: &str,
+    member: &str,
+    tip: &str,
+) -> Option<String> {
+    let rows = match w.lc.mendings(batch) {
+        Ok(r) => r,
+        Err(e) => {
+            w.err(format!(
+                "queue: the mender rows of {batch} cannot be read, so {member}'s note lists no mender commit: {e}"
+            ));
+            return None;
+        }
+    };
+    let returned: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            r.state == lifecycle::mending::MendingState::Returned
+                && r.returned.iter().any(|id| id == member)
+        })
+        .collect();
+    if returned.is_empty() {
+        return None;
+    }
+    let menders = returned.iter().filter_map(|r| {
+        let marker = mender_marker(&rounds_dir(c), batch, r.pass, &r.suite);
+        let id = fs::read_to_string(marker).ok()?;
+        Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    });
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for owner in std::iter::once(member.to_string()).chain(menders) {
+        let branch = format!("refs/heads/spira/{owner}");
+        if w.git.rev_parse(path, &branch).is_none() {
+            continue;
+        }
+        match w.git.log_range(path, &format!("{tip}..{branch}")) {
+            Ok(log) => {
+                for commit in log {
+                    // A mender's own branch can carry the round's tree: only its mends count there.
+                    let mend = owner == member
+                        || (commit.subject.contains(batch)
+                            && commit.subject.split([':', ' ']).any(|t| t == member));
+                    if mend && !seen.contains(&commit.sha) {
+                        lines.push(format!("{} (spira/{owner}) {}", commit.sha, commit.subject));
+                        seen.push(commit.sha);
+                    }
+                }
+            }
+            Err(e) => lines.push(format!("spira/{owner} cannot be read: {e}")),
+        }
+    }
+    Some(if lines.is_empty() {
+        "The mender made no commit.".into()
+    } else {
+        format!("The mender's commits:\n{}", lines.join("\n"))
+    })
+}
+
 /// Keeps the red evidence of an eject (the failing tests' names, each red suite's first FAIL line,
 /// the mender's excerpt) and each red suite's whole `.out` beside it, under the send-back store,
 /// which the next pass's wipe of the round's results does not reach, and names where it is kept
@@ -6952,6 +7017,14 @@ fn eject(
             &[("repo", c.r.name.as_str()), ("bead", id)],
         );
     }
+    // Read before the loop, which can move the member's branch.
+    let tip_of = |bead: &str| {
+        members
+            .iter()
+            .find(|m| m.id == bead)
+            .map_or("", |m| m.tip.as_str())
+    };
+    let commits = mender_commits(w, &c, &path, batch, id, tip_of(id));
     let mut unreturned: Vec<&str> = Vec::new();
     for (bead, why_text, own_cause) in
         std::iter::once((id, reason.clone(), cause)).chain(stacked.iter().map(|m| {
@@ -6964,14 +7037,11 @@ fn eject(
         }))
     {
         restore_own_branch(w, label, &c, &path, bead, batch);
-        let tip = members
-            .iter()
-            .find(|m| m.id == bead)
-            .map(|m| m.tip.as_str())
-            .unwrap_or("");
         let forced = gate::forced::forced(
             suites,
-            w.git.file_at(&path, tip, gate::def::PATH).as_deref(),
+            w.git
+                .file_at(&path, tip_of(bead), gate::def::PATH)
+                .as_deref(),
         );
         let forced = forced.as_str();
         if !w.lib.bead_reopen(bead, own_cause.as_str(), forced) {
@@ -6993,6 +7063,9 @@ fn eject(
             }
         }
         let mut comment = format!("Ejected from round {batch} in {}.\n\n{why_text}", c.r.name);
+        if let Some(commits) = commits.as_ref().filter(|_| bead == id) {
+            comment.push_str(&format!("\n\n{commits}"));
+        }
         comment.push_str("\n\nFix the failing issue and re-certify before rejoining the queue.");
         if !forced.is_empty() {
             comment.push_str(&format!(

@@ -2574,8 +2574,13 @@ impl Lc for FLc {
     fn live_mends(&self, _: &str) -> Result<Vec<(u32, String)>, String> {
         Ok(self.live_mends.borrow().clone())
     }
-    fn mendings(&self, _: &str) -> Result<Vec<lifecycle::mending::MendingRow>, String> {
-        Ok(self.mendings.borrow().clone())
+    fn mendings(&self, batch: &str) -> Result<Vec<lifecycle::mending::MendingRow>, String> {
+        let rows = self.mendings.borrow();
+        Ok(rows
+            .iter()
+            .filter(|r| r.batch_id == batch)
+            .cloned()
+            .collect())
     }
     fn mend_tips(&self, batch: &str, _: &[String]) -> Result<BTreeMap<String, String>, String> {
         Ok(self

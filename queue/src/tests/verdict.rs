@@ -4450,6 +4450,64 @@ pub(in crate::tests) mod on_spira_lcs_rules {
         assert_eq!(rc, 0, "{}", t.err());
     }
 
+    /// The mender's row and its commit, at the clock of a red whose mender ran out of time: the
+    /// fix is committed and leaned to `return`, and the deadline passes before any answer.
+    fn expired_on_a_provisional_return(t: &T, id: &str) {
+        use lifecycle::mending::{apply, MendingEvent, MendingEventKind, MendingRow, Provisional};
+        let mut row = MendingRow::failed("spira-1", 1, "test-a.sh");
+        for kind in [
+            MendingEventKind::Pickup {
+                at: 1798669082,
+                deadline_s: 300,
+            },
+            MendingEventKind::Provisional {
+                verdict: Provisional::Return {
+                    members: vec![id.into()],
+                },
+                diagnosis: "the mender's diagnosis".into(),
+            },
+            MendingEventKind::Expire { at: 1798669382 },
+        ] {
+            let ev = MendingEvent {
+                expect: row.state,
+                version: row.version,
+                kind,
+                actor: "test".into(),
+            };
+            let out = apply(&row, &ev);
+            assert!(out.applied, "{:?}", out.refusal);
+            row = out.row;
+        }
+        *t.lc.mendings.borrow_mut() = vec![row];
+        let rounds = t.s().run.join("rounds");
+        fs::create_dir_all(&rounds).unwrap();
+        fs::write(rounds.join("spira-1.mender-1-test-a.sh"), "sp-j1\n").unwrap();
+    }
+
+    #[test_id(tv7q2md)]
+    #[test]
+    fn a_member_returned_at_the_menders_deadline_goes_to_rework_with_its_red_tip_barred() {
+        let t = mended_store_world(FIXED);
+        expired_on_a_provisional_return(&t, "sp-a");
+        *t.git.log.borrow_mut() = vec![RangeCommit {
+            sha: FIXED.into(),
+            parents: vec![TIP_A.into()],
+            subject: "sp-a: round spira-1: the sample map has the page".into(),
+        }];
+
+        assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+
+        settled_batch(&t);
+        let a = the_row(&t, "sp-a");
+        assert_eq!(a.state, "REWORK", "{a:?} / {} / {}", t.out(), t.err());
+        assert_eq!(a.ejected_red_tip.as_deref(), Some(TIP_A), "{a:?}");
+        let note = note_on(&t, "sp-a");
+        assert!(
+            note.contains("the mender's diagnosis") && note.contains(FIXED),
+            "{note}"
+        );
+    }
+
     #[test_id(tl9xr2k)]
     #[test]
     fn a_member_a_batch_red_names_ends_the_pass_in_rework_with_its_ejected_tip_on_spira_lcs_rules()
@@ -4648,6 +4706,36 @@ fn a_member_the_mender_returned_in_a_one_member_batch_goes_to_rework_with_the_ev
         t.out().contains("sp-a REWORK") && t.out().contains("sp-j1"),
         "{}",
         t.out()
+    );
+}
+
+#[test_id(tc5n8wr)]
+#[test]
+fn a_returned_members_note_lists_the_commits_a_refused_move_left_on_the_menders_branch() {
+    let t = T::new(LandMode::Queue);
+    mended_batch(&t, "sp-a:ta", "DONE");
+    mender_returns(&t, &["sp-a"]);
+    let rounds = t.s().run.join("rounds");
+    fs::create_dir_all(&rounds).unwrap();
+    fs::write(rounds.join("spira-1.mender-1-test-a.sh"), "sp-j1\n").unwrap();
+    t.git.set("refs/heads/spira/sp-j1", "fixm");
+    let commit = |sha: &str, subject: &str| RangeCommit {
+        sha: sha.into(),
+        parents: vec!["ta".into()],
+        subject: subject.into(),
+    };
+    *t.git.log.borrow_mut() = vec![
+        commit("c0ffee1", "sp-a: round spira-1: the fix"),
+        commit("c0ffee2", "sp-b: another member's work"),
+    ];
+    // The member's own branch is unmoved: only the mender's holds anything past the red tip.
+    t.git.refs.borrow_mut().remove("refs/heads/spira/sp-a");
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    let note = note_on(&t, "sp-a");
+    assert!(
+        note.contains("c0ffee1 (spira/sp-j1)") && !note.contains("c0ffee2"),
+        "{note}"
     );
 }
 
