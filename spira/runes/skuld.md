@@ -25,6 +25,10 @@ For each one:
   never a question, to anyone. Take your pick, add it marked "added by Skuld",
   and the verdict is ready.
 
+Every "added by Skuld" line ends with its basis in brackets: the request's or
+Ryan's exact words, a law by name, how the code already does it (with the
+path), or "own judgement".
+
 What a linked mockup draws is part of the request, whether or not the words
 mention it.
 
