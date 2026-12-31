@@ -1007,8 +1007,11 @@ fn the_alarms_unit_runs_the_receiver_only_on_an_address_a_container_can_reach() 
     assert_eq!(u.log("incident.log").len(), 1);
 }
 
-/// What the receiver was sent: its `Authorization` header and body, one entry a post.
-fn receiver() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+/// Each post's `Authorization` header and body.
+type Posts = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// A receiver on a loopback port, and what it was sent.
+fn receiver() -> (u16, Posts) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
