@@ -260,8 +260,8 @@ exit 0
     fn command(&self, args: &[&str]) -> Command {
         let spira = testkit::manifest_dir().join("../spira");
         let part = *args.iter().find(|a| **a != "stop").unwrap();
-        // The receiver is no container, so its unit has no ExecStop.
-        if part != "alarms" {
+        // The receiver is no container and the probe no unit: neither has an ExecStop.
+        if part != "alarms" && part != "probe" {
             std::fs::write(
                 self.dir.join("execstop.sh"),
                 exec_stop(part, &self.dir.join("prod")),
@@ -1012,6 +1012,10 @@ type Posts = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
 
 /// A receiver on a loopback port, and what it was sent.
 fn receiver() -> (u16, Posts) {
+    receiver_answering("200 OK")
+}
+
+fn receiver_answering(status: &'static str) -> (u16, Posts) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1038,7 +1042,10 @@ fn receiver() -> (u16, Posts) {
                 .push((bearer, String::from_utf8(body).unwrap()));
             reader
                 .get_mut()
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
                 .unwrap();
         }
     });
@@ -1136,6 +1143,44 @@ fn grafana_is_not_started_when_no_address_reaches_the_receiver_from_a_container(
         !calls.iter().any(|c| c.contains("--name grafana ")),
         "{calls:?}"
     );
+}
+
+#[test_id(t4vh8ks)]
+#[test]
+fn the_probe_posts_from_the_running_grafana_to_the_address_it_was_given_literal_or_not() {
+    let (port, posts) = receiver();
+    let u = Unit::new("podman", "exit 0");
+    std::fs::create_dir_all(u.dir.join("data")).unwrap();
+    let token = u.dir.join("data/grafana-alarm.credential");
+    std::fs::write(&token, "tok").unwrap();
+    // `exec grafana` runs the launcher's script with the container's own token and address.
+    let client = |url: String| {
+        testkit::write_exe(
+            u.dir.join("bin/podman"),
+            &format!(
+                r#"#!/bin/sh
+while :; do case "$1" in --*) shift 2 ;; *) break ;; esac; done
+[ "$1 $2 $3 $4" = "exec grafana sh -c" ] || exit 125
+script="$(printf '%s' "$5" | sed "s#/run/alarm-token#{}#")"
+SPIRA_ALARM_URL={url} exec sh -c "$script"
+"#,
+                token.display()
+            ),
+        );
+    };
+
+    client(format!("http://127.0.0.1:{port}/grafana"));
+    let out = u.run(&["probe"]);
+
+    assert_eq!(out.stdout, b"taken\n", "{}", stderr(&out));
+    assert_eq!(
+        *posts.lock().unwrap(),
+        [("Bearer tok".to_string(), r#"{"alerts":[]}"#.to_string())]
+    );
+    let (refusing, _) = receiver_answering("401 Unauthorized");
+    client(format!("http://127.0.0.1:{refusing}/grafana"));
+    let out = u.run(&["probe"]);
+    assert_eq!(out.stdout, b"refused\n", "{}", stderr(&out));
 }
 
 const BUS_CONTACT: &str = "spira-page";

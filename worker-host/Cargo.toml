@@ -68,6 +68,7 @@ spira-claim = { path = "../spira-claim" }
 spira-pub = { path = "../spira-pub" }
 runtime-host = { path = "../runtime-host" }
 unit-model = { path = "../unit-model" }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 task-kernel = { path = "../task-kernel" }
 reconciler = { path = "../reconciler" }
 reconciler-engine = { path = "../reconciler-engine" }

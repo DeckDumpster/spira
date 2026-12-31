@@ -640,6 +640,7 @@ dependencies = [
  "conditions",
  "cut-limits",
  "decider",
+ "desired-state-pure",
  "drafts",
  "incident-pure",
  "lifecycle",
@@ -5039,6 +5040,7 @@ dependencies = [
  "tsd",
  "tsd-lifecycle-export",
  "unit-model",
+ "ureq",
  "watchtower",
 ]
 
