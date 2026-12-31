@@ -253,6 +253,53 @@ impl Pty {
     }
 }
 
+/// The browser step's program and arguments: podman under `timeout`, with `dir` mounted.
+fn browser_command(
+    t: &Tools,
+    dir: &Path,
+    id_origin: &str,
+    site_login: &str,
+) -> (&'static str, Vec<String>) {
+    let retry = Retry::default();
+    let v = PLAYWRIGHT_VERSION;
+    let inner = format!(
+        "cd /tmp && npm install --no-audit --no-fund --silent playwright@{v} >&2 && node /w/authorize.mjs"
+    );
+    // Killing the podman client can leave its container running, so podman is given the limit too.
+    let limit = t.browser_limit.as_secs_f64();
+    let args = [
+        "-k",
+        "10",
+        &limit.to_string(),
+        &t.podman,
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "host",
+        "--timeout",
+        &(limit.ceil() as u64).to_string(),
+        "-v",
+        &format!("{}:/w:ro", dir.display()),
+        "-e",
+        "PLAYWRIGHT_MODULE=/tmp/node_modules/playwright",
+        "-e",
+        &format!("ID_ORIGIN={id_origin}"),
+        "-e",
+        &format!("SITE_LOGIN_URL={site_login}"),
+        "-e",
+        &format!("RETRIES={}", retry.tries - 1),
+        "-e",
+        &format!("RETRY_PAUSE_MS={}", retry.pause.as_millis()),
+        &format!("mcr.microsoft.com/playwright:v{v}-noble"),
+        "sh",
+        "-c",
+        &inner,
+    ]
+    .map(str::to_string);
+    ("timeout", args.to_vec())
+}
+
 // batch-job: image pull, install and browser, all ended by `timeout` at `Tools::browser_limit`.
 fn browser_step(
     t: &Tools,
@@ -261,33 +308,15 @@ fn browser_step(
     id_origin: &str,
     site_login: &str,
 ) -> Result<String, String> {
-    let retry = Retry::default();
     let dir = std::env::temp_dir().join(format!("pilgrim-login-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let guard = Cleanup(dir.clone());
     std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .map_err(|e| e.to_string())?;
     std::fs::write(dir.join("authorize.mjs"), AUTHORIZE_JS).map_err(|e| e.to_string())?;
-    let v = PLAYWRIGHT_VERSION;
-    let inner = format!(
-        "cd /tmp && npm install --no-audit --no-fund --silent playwright@{v} >&2 && node /w/authorize.mjs"
-    );
-    // Killing the podman client can leave its container running, so podman is given the limit too.
-    let limit = t.browser_limit.as_secs_f64();
-    let mut child = Command::new("timeout")
-        .args(["-k", "10", &limit.to_string()])
-        .arg(&t.podman)
-        .args(["run", "--rm", "-i", "--network", "host", "--timeout"])
-        .arg((limit.ceil() as u64).to_string())
-        .arg("-v")
-        .arg(format!("{}:/w:ro", dir.display()))
-        .args(["-e", "PLAYWRIGHT_MODULE=/tmp/node_modules/playwright", "-e"])
-        .arg(format!("ID_ORIGIN={id_origin}"))
-        .args(["-e", &format!("SITE_LOGIN_URL={site_login}")])
-        .args(["-e", &format!("RETRIES={}", retry.tries - 1)])
-        .args(["-e", &format!("RETRY_PAUSE_MS={}", retry.pause.as_millis())])
-        .arg(format!("mcr.microsoft.com/playwright:v{v}-noble"))
-        .args(["sh", "-c", &inner])
+    let (program, args) = browser_command(t, &dir, id_origin, site_login);
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -310,6 +339,7 @@ fn browser_step(
     eprint!("{said}");
     // 124: ended by the term signal; no code: `timeout` had to kill, and died with its group.
     if matches!(out.status.code(), Some(124 | 137) | None) {
+        let limit = t.browser_limit.as_secs_f64();
         return Err(format!("the browser step was ended, its limit is {limit}s"));
     }
     let redirect = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -521,21 +551,56 @@ mod tests {
         assert!(e.contains("holds no token for b"), "{e}");
     }
 
-    #[test_id(tg5yvcn)]
+    #[test_id(tzwmhir)]
     #[test]
-    fn a_browser_step_that_hangs_is_ended_and_says_so() {
-        let dir = testkit::TempDir::new("pilgrim-hang");
-        let podman = dir.path().join("podman");
-        testkit::write_exe(&podman, "#!/bin/sh\nexec sleep 600\n");
+    fn the_browser_step_runs_podman_under_timeout_and_gives_podman_the_limit_too() {
+        assert_eq!(Tools::default().browser_limit, Duration::from_secs(900));
         let t = Tools {
-            podman: podman.display().to_string(),
-            browser_limit: Duration::from_millis(100),
+            browser_limit: Duration::from_secs(1234),
             ..Tools::default()
         };
-        // More than a pipe holds: the write is still blocked when the step is ended.
+        let (program, args) = browser_command(&t, Path::new("d"), "id", "site");
+        assert_eq!(program, "timeout");
+        assert_eq!(args[..5], ["-k", "10", "1234", "podman", "run"]);
+        assert!(
+            args.windows(2).any(|w| w == ["--timeout", "1234"]),
+            "{args:?}"
+        );
+    }
+
+    /// What `browser_step` says of a podman that runs `script` and never reads its input.
+    fn podman_that(script: &str) -> String {
+        let dir = testkit::TempDir::new("pilgrim-podman");
+        let podman = dir.path().join("podman");
+        testkit::write_exe(&podman, &format!("#!/bin/sh\n{script}\n"));
+        let t = Tools {
+            podman: podman.display().to_string(),
+            ..Tools::default()
+        };
+        // More than a pipe holds, so the write always breaks and the exit status must still judge.
         let login = "x".repeat(1 << 20);
-        let e = browser_step(&t, &login, "auth", "id", "site").unwrap_err();
-        assert_eq!(e, "the browser step was ended, its limit is 0.1s");
+        browser_step(&t, &login, "auth", "id", "site").unwrap_err()
+    }
+
+    #[test_id(tttuzp0)]
+    #[test]
+    fn a_browser_step_ended_at_its_limit_says_so() {
+        for status in [124, 137] {
+            assert_eq!(
+                podman_that(&format!("exit {status}")),
+                "the browser step was ended, its limit is 900s",
+                "exit {status}"
+            );
+        }
+    }
+
+    #[test_id(tbrn8ix)]
+    #[test]
+    fn a_browser_step_that_fails_says_its_last_line() {
+        assert_eq!(
+            podman_that("echo no such image >&2; exit 1"),
+            "the browser step did not return a redirect: no such image"
+        );
     }
 
     #[test_id(tovt48o)]
