@@ -23,6 +23,7 @@ spira-otel = { path = "../spira-otel" }
 libc = "0.2"
 regex = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

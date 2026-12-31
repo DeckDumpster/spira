@@ -97,7 +97,7 @@ fn sign_in(exec: &dyn Exec, to: &SignIn) -> Result<String, String> {
         exec,
         to,
         "env",
-        &[&rune, &bead, to.login, to.name, &work],
+        &[&rune, &bead, to.login, to.name, &work, to.url],
         "pilgrim-login",
     )
 }
@@ -222,7 +222,7 @@ mod tests {
             *exec.calls.lock().unwrap(),
             [
                 "claude mcp add --transport http --scope local dumpstar https://x.test/mcp @wt",
-                "env SPIRA_RUNE=pilgrim SPIRA_WORK_BEAD_ID=sp-walk pilgrim-login dumpstar wt @wt",
+                "env SPIRA_RUNE=pilgrim SPIRA_WORK_BEAD_ID=sp-walk pilgrim-login dumpstar wt https://x.test/mcp @wt",
             ]
         );
         exec.calls.lock().unwrap().clear();
@@ -250,7 +250,7 @@ mod tests {
             *exec.calls.lock().unwrap(),
             [
                 "env CLAUDE_CONFIG_DIR=acct claude mcp add --transport http --scope local dumpstar https://x.test/mcp @wt",
-                "env CLAUDE_CONFIG_DIR=acct env SPIRA_RUNE=pilgrim SPIRA_WORK_BEAD_ID=sp-walk pilgrim-login dumpstar wt @wt",
+                "env CLAUDE_CONFIG_DIR=acct env SPIRA_RUNE=pilgrim SPIRA_WORK_BEAD_ID=sp-walk pilgrim-login dumpstar wt https://x.test/mcp @wt",
                 "env CLAUDE_CONFIG_DIR=acct claude mcp remove --scope local dumpstar @wt",
             ]
         );
