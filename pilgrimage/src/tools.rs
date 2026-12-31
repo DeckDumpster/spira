@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::process::Stdio;
 
+use serde_json::Value;
 use spira_config::bounded::bounded_for;
 use spira_config::release_env::tool;
 
@@ -41,6 +42,22 @@ fn run(secs: &str, program: &str, args: &[&str], stdin: Option<&str>) -> Result<
 pub struct Mail;
 
 impl Concierge for Mail {
+    fn title(&self, id: &str) -> Result<String, String> {
+        let shown = run(
+            "5",
+            &tool("spira-lc")?,
+            &["content", "show", id, "--json"],
+            None,
+        )?;
+        let v: Value = serde_json::from_str(&shown).map_err(|e| format!("{id}: {e}"))?;
+        v.get(0)
+            .unwrap_or(&v)
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("{id}: the content store shows no title"))
+    }
+
     fn ask(&self, id: &str, subject: &str, body: &str, default: &str) -> Result<String, String> {
         let text = format!("## Question\n{body}\n\n## Default\n{default}\n");
         run(

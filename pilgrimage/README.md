@@ -30,7 +30,8 @@ Nothing records a move by hand:
 | `status [--json] [<bead>]` | prints the state |
 
 `report` is taken only in `concierge-walk`. Exit codes: 0 done, 1 refused, 2 usage. Metrics are published
-under `spira_pilgrimage_*` (transitions, walks, defects, seconds from landing to clean, started, closed).
+under `spira_pilgrimage_*` (transitions, walks, defects, seconds from landing to clean, started, closed,
+request refused).
 
 ## State it owns
 
@@ -46,10 +47,12 @@ An illegal move writes nothing.
 A walk that filed defects ends in `waiting`: the item is released and its blockers hold it back. A walk
 that filed none holds the item with a manual hold and owes the Concierge a request. A walk that left a
 step undone is `waiting` on the Concierge and is never recorded `clean`; its request names the steps.
+Every request names the walked feature by the item's title.
 
 A request is owed while the record's last event is `clean` or `steps_missed`. Each pass sends what is
 owed and records it only when the mail succeeded, so a failed send is retried and a sent one is not
-repeated.
+repeated. Each try sets `spira_pilgrimage_request_refused` (1 refused, 0 sent), and the alert
+`spira-pilgrimage-request-unsent` fires while it is 1.
 
 A bead id containing `/` or `.` is refused before any file is opened, so an id can never name a path.
 
@@ -58,7 +61,7 @@ A bead id containing `/` or `.` is refused before any file is opened, so an id c
 | Trigger | Result | Clears with |
 |---|---|---|
 | Illegal move | `<id> is <state>; it cannot take <event>` | the move legal from that state |
-| Mail fails or times out | the pass logs it; the record is unchanged | the next pass |
+| Mail refuses, fails or times out, or the title is unread | the pass logs it and the alert fires; the record is unchanged | the next pass that sends it |
 | `report` outside `concierge-walk` | refused, nothing changed | waiting for the request |
 | A store or filing command fails during `report` | its error, exit 1; nothing recorded | running the same `report` again |
 
@@ -66,7 +69,7 @@ A bead id containing `/` or `.` is refused before any file is opened, so an id c
 
 `src/tests.rs` drives the library over a temporary directory with a fixture metrics sink: a walk with a
 defect and a clean second walk (with the mail failing once, and every series the dashboard reads), a
-Concierge defect, a missed step, illegal moves and the id check. The `mail`, `spira-lc` and `bead` calls
-are not tested.
+Concierge defect, a missed step, illegal moves and the id check. `tests/it.rs` sends both forms of the request
+through the real `mail`, with titles read by the real `spira-lc`. The `bead` calls are not tested.
 
 See also [the group document](../docs/components/dwarves-and-work.md).

@@ -1,0 +1,36 @@
+# The series is 1 at each refused try and 0 once sent; the lookback is a few passes.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: pilgrimage-request
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-pilgrimage-request-unsent
+        title: A finished walk's request to the Concierge is not being sent
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max by (pilgrimage) (last_over_time(spira_pilgrimage_request_refused[10m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-pilgrimage-request-unsent
+        annotations:
+          summary: 'pilgrimage {{ $labels.pilgrimage }} is finished and its request to the Concierge is not sent; the reason is on the "pilgrimage request not sent" line of spira-runtime.log'
+          runbook: alarm-pilgrimage-request-unsent

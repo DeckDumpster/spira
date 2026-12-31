@@ -3,7 +3,11 @@ name = "pilgrimage"
 license.workspace = true
 version = "0.1.0"
 edition = "2021"
+autotests = false
 description = "pilgrimage — the state machine of a feature's walk (waiting, walking, defects-filed, clean, concierge-walk, done): every move a recorded event, a clean close handing the feature to the Concierge, every transition an OTLP point."
+
+[package.metadata.spira]
+test-bins = ["bead", "mail", "spira-config", "spira-lc", "testenv"]
 
 [lib]
 name = "pilgrimage"
@@ -13,6 +17,11 @@ path = "src/lib.rs"
 name = "pilgrimage"
 path = "src/main.rs"
 test = false
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+required-features = ["integration"]
 
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
