@@ -1,7 +1,7 @@
 // `spira/metrics-stack.sh` against a scripted container client on PATH.
 
 use std::io::{BufRead, BufReader};
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use testkit::ClearedEnv as _;
 
 use crate::alert_drill::declared;
@@ -575,6 +575,39 @@ exit 0
             .any(|c| c.contains("KILL") || c.contains(" stop ") || c.contains(" rm ")),
         "{calls:?}"
     );
+}
+
+#[test_id(tgdha4k)]
+#[test]
+fn a_stop_of_a_ready_podman_grafana_is_left_to_exec_stop() {
+    let u = Unit::new(
+        "podman",
+        "echo 'HTTP Server Listen'; echo serving; exec cat",
+    );
+    let mut child = u
+        .command(&["grafana"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let open = child.stdin.take();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    // Printed by the launcher only after it has reported ready.
+    assert!(
+        lines.any(|l| l.unwrap() == "serving"),
+        "the launcher ended before its container was ready"
+    );
+    assert!(Command::new("kill")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap()
+        .success());
+    drop(open);
+
+    assert_eq!(child.wait().unwrap().signal(), Some(15));
+    let calls = u.log("client.log");
+    assert!(!calls.iter().any(|c| c.contains("kill ")), "{calls:?}");
 }
 
 #[test_id(taloj2e)]
