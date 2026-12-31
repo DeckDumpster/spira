@@ -377,7 +377,7 @@ impl Machine<'_> {
         match open.filter(|b| same_members(&self.rc.members, b.members.iter().map(String::as_str)))
         {
             Some(b) if b.pr != 0 => {
-                self.batch_opened();
+                self.adopt(b.pr, &b.head);
                 self.shots(Opened {
                     pr: b.pr.to_string(),
                     head: b.head.clone(),
@@ -472,8 +472,10 @@ impl Machine<'_> {
         }
         // Ahead of `unsent`: a PR opened just before a restart is adopted, not cut again.
         // A record with no PR is an open cut short, not one to adopt.
-        if self.rc.state == State::Opening && self.recorded(repo).is_some_and(|b| b.pr != 0) {
-            self.batch_opened();
+        if self.rc.state == State::Opening {
+            if let Some(b) = self.recorded(repo).filter(|b| b.pr != 0) {
+                self.adopt(b.pr, &b.head);
+            }
         }
         if self.rc.state == State::Opening && self.rc.holding {
             if !enabled {
@@ -514,6 +516,12 @@ impl Machine<'_> {
         self.go(Trigger::BatchOpened);
         self.rc.holding = false;
         self.unstick();
+    }
+
+    /// A batch the store holds, whose open never answered: `queue.step` is told of it here or not at all.
+    fn adopt(&mut self, pr: u64, head: &str) {
+        self.batch_opened();
+        self.settle_wanted(pr, head);
     }
 
     fn unstick(&mut self) {

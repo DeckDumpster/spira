@@ -1,0 +1,43 @@
+# The answer to the open of a forge repository's last batch is lost, after queue.step has had the
+# certification's wake: the batch is adopted from the store, and only the adoption can bring its
+# settlement to queue.step.
+id = "t3r55um"
+driver = "loop"
+goal = "sp-fg2:LANDED"
+until = 5400000
+
+[[repo]]
+name = "sp-forge"
+lands = "forge"
+
+[[bead]]
+id = "sp-fg1"
+repo = "sp-forge"
+at = 300000
+certified = true
+
+[[bead]]
+id = "sp-fg2"
+repo = "sp-forge"
+at = 720000
+certified = true
+
+[[fail]]
+on = "batcher.forge.observe"
+at = 720000
+failure = "no-answer"
+
+[[fail]]
+on = "batcher.forge.observe"
+at = 720000
+failure = "no-answer"
+
+[[fail]]
+on = "batcher.forge.observe"
+at = 720000
+failure = "no-answer"
+
+[[fail]]
+on = "batcher.forge.batch_open"
+at = 720000
+failure = "answer-lost"
