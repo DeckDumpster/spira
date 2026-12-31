@@ -62,7 +62,7 @@ Every failure is printed with the `pilgrim-login: ` prefix and exits 1.
 ## How it is tested
 
 Unit tests in `src/lib.rs` cover the authenticated call, the 502/503 retries and the token lookup against a
-local stand-in, and drive one refused run and one hung browser step with stand-in programs. The browser script
-and the cache edit have no automated test.
+local stand-in, check the browser step's `timeout` and `--timeout` arguments, and drive one refused run and the
+browser step's failing exits with stand-in programs. The browser script and the cache edit have no automated test.
 
 See also [the group document](../docs/components/dwarves-and-work.md).
