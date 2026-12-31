@@ -51,7 +51,7 @@ fields on `intake::Env`:
 | `SPIRA_INCIDENT_DELIVERS` | Which `delivers:` label an incident-lane bead gets: `note` asks for `delivers:note:<ledger>`, where the ledger is `SPIRA_SOP_LEDGER` (default `<run>/sop/applied.jsonl`); unset or `action` gives `delivers:action`. |
 
 Config keys: `SPIRA_DB`, `SPIRA_RUN`, `SPIRA_INCIDENT_LABEL`, `SPIRA_INCIDENT_DRAIN_BATCH`,
-`SPIRA_WATCHER_INTERVAL_S`, `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_PLAN_LABEL`.
+`SPIRA_WATCHER_INTERVAL_S`, `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_PLAN_LABEL`, `SPIRA_SKULD_LABEL`.
 
 Scheduler tasks that call the library: `incident.file` (on changes under `incidents/`), `incident.alarms`
 and `incident.probe`.
@@ -105,7 +105,8 @@ goes there when another process files it. A filed row is deleted, unless a newer
 row was claimed: then it is pending again and files as a recurrence. No file is written at any step, so a
 system with no findings does no work.
 
-An incident-lane bead is given a `delivers:` label when it is created. `delivers:note:<ledger>` is written
+An incident-lane bead is given a `delivers:` label when it is created, unless it carries `SPIRA_SKULD_LABEL`:
+that one is builder work once it has its cover sheet, so its commit delivers it. `delivers:note:<ledger>` is written
 only when the ledger lies under the run directory and its directory can be created; otherwise the label
 falls back to `delivers:action`. A plan-lane bead takes no such label, because its commit delivers it.
 

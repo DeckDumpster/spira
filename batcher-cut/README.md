@@ -76,7 +76,8 @@ leaves too; the rest are certified again once it passes. A red it cannot tie to 
 own commit, any failure of the attribution) ends the round `round-unjudged`, so those members at those tips are not cut
 again on that base. If the base fails it too, the round goes on and one
 item is filed for the scenario and promise (`incident.sh file`, its reference `sim-mistake:<scenario>:<promise>`), carrying
-each seed, its detail and the replay command; a later seed breaking the same promise in the same world is a note on the open
+each seed, its detail and the replay command. Every item the batcher files (this one, a local red, a release not
+activated, an undriven round, an unlanded round) carries `SPIRA_SKULD_LABEL`, so Skuld writes its cover sheet and a builder takes it; a later seed breaking the same promise in the same world is a note on the open
 item with that seed, the replay command and the start of its detail. The row's `sim_filed` names each item's id; an answer
 naming no item is a failed filing. At most `SPIRA_SIM_FILE_MAX` are filed in a
 round; the rest are named in the round's `sim-round` row, which also lists the seeds played, those left unplayed (the

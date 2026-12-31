@@ -395,6 +395,7 @@ pub(crate) fn cfg<'a>(known: &'a [String]) -> FileConfig<'a> {
         known_repos: known,
         ask_label: "needs-ryan", // literal-ok: test fixture value, not a config default read at runtime.
         incident_label: "incident",
+        skuld_label: "draft",
         express: false,
         provenance: "foo.service on host: ?",
         retired_keys: &[],

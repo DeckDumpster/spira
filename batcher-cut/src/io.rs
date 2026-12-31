@@ -3920,30 +3920,15 @@ pub fn file_local_red_incident(
         suites.join(",")
     );
     let body = batcher::core::base_fail_body(&repo.name, round_branch, suites, evidence);
-    let tmp_dir = env.run.join("tmp");
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
-    let tmp = tmp_dir.join(format!("local-red-{}-{}.txt", repo.name, now()));
-    fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let out = run(
-        // FORK-EDGE: needs an incident library filing entry that takes the per-call SPIRA_INCIDENT_* fields; intake::file_payload reads them from the process environment only
-        Command::new("incident.sh")
-            .arg("file")
-            .arg(&title)
-            .arg(&tmp)
-            .env("SPIRA_INCIDENT_TYPE", "bug")
-            .env("SPIRA_INCIDENT_PRIORITY", "1")
-            .env("SPIRA_INCIDENT_ACTOR", "batcher")
-            .env("SPIRA_INCIDENT_REPO", &repo.name)
-            .env(
-                "SPIRA_INCIDENT_REF",
-                local_red_ref(&repo.name, suites, reason),
-            )
-            .env("SPIRA_INCIDENT_CAUSE", local_red_cause(reason)),
-        "incident.sh file",
-    );
-    let _ = fs::remove_file(&tmp);
-    let out = out?;
-    filed_id(&out)
+    file_bug(
+        env,
+        repo,
+        &title,
+        &body,
+        &local_red_ref(&repo.name, suites, reason),
+        local_red_cause(reason),
+        "1",
+    )
 }
 
 /// A round landed green at `head`: the repo's open local-red incidents are over, and
@@ -4063,30 +4048,16 @@ pub fn file_deploy_fault_incident(env: &Env, repo: &Repo, head: &str) -> Result<
     let body = format!(
         "queue land-local exited {LAND_DEPLOY_FAULT_EXIT} for {head}: the landing is recorded and every member is LANDED, but the release build, verify or activate failed and `current` was not moved. See the queue land-local stderr in the batcher log. Fix the release path; do not reopen the members."
     );
-    let tmp_dir = env.run.join("tmp");
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
-    let tmp = tmp_dir.join(format!("deploy-fault-{}-{}.txt", repo.name, now()));
-    fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let out = run(
-        // FORK-EDGE: needs an incident library filing entry that takes the per-call SPIRA_INCIDENT_* fields; intake::file_payload reads them from the process environment only
-        Command::new("incident.sh")
-            .arg("file")
-            .arg(&title)
-            .arg(&tmp)
-            .env("SPIRA_INCIDENT_TYPE", "bug")
-            .env("SPIRA_INCIDENT_PRIORITY", "1")
-            .env("SPIRA_INCIDENT_ACTOR", "batcher")
-            .env("SPIRA_INCIDENT_REPO", &repo.name)
-            .env(
-                "SPIRA_INCIDENT_REF",
-                format!("land-deploy-fault:{}:{head}", repo.name),
-            )
-            .env("SPIRA_INCIDENT_CAUSE", "land-deploy-fault"),
-        "incident.sh file",
-    );
-    let _ = fs::remove_file(&tmp);
-    let out = out?;
-    filed_id(&out)
+    let reference = format!("land-deploy-fault:{}:{head}", repo.name);
+    file_bug(
+        env,
+        repo,
+        &title,
+        &body,
+        &reference,
+        "land-deploy-fault",
+        "1",
+    )
 }
 
 /// The bead `incident file` answered with in `id`; an answer naming none filed nothing.
@@ -5332,30 +5303,8 @@ pub fn file_orphan_round_incident(
         env.orphan_redrive_after,
         repo.name
     );
-    let tmp_dir = env.run.join("tmp");
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
-    let tmp = tmp_dir.join(format!("round-orphan-{}-{}.txt", repo.name, now()));
-    fs::write(&tmp, &body).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let out = run(
-        // FORK-EDGE: needs an incident library filing entry that takes the per-call SPIRA_INCIDENT_* fields; intake::file_payload reads them from the process environment only
-        Command::new("incident.sh")
-            .arg("file")
-            .arg(&title)
-            .arg(&tmp)
-            .env("SPIRA_INCIDENT_TYPE", "bug")
-            .env("SPIRA_INCIDENT_PRIORITY", "1")
-            .env("SPIRA_INCIDENT_ACTOR", "batcher")
-            .env("SPIRA_INCIDENT_REPO", &repo.name)
-            .env(
-                "SPIRA_INCIDENT_REF",
-                format!("round-orphan:{}:{batch}", repo.name),
-            )
-            .env("SPIRA_INCIDENT_CAUSE", "round-orphan"),
-        "incident.sh file",
-    );
-    let _ = fs::remove_file(&tmp);
-    let out = out?;
-    filed_id(&out)
+    let reference = format!("round-orphan:{}:{batch}", repo.name);
+    file_bug(env, repo, &title, &body, &reference, "round-orphan", "1")
 }
 
 /// The repo's local verdict as `write_local_verdict` recorded it: (verdict, at).
@@ -6087,7 +6036,8 @@ pub fn file_land_unverified_incident(
     )
 }
 
-/// Files `body` as a bug through `incident.sh`, which deduplicates on `reference`.
+/// Files `body` as a bug through `incident.sh`, which deduplicates on `reference`, under Skuld's
+/// label: a builder's work once it has its cover sheet.
 fn file_bug(
     env: &Env,
     repo: &Repo,
@@ -6100,6 +6050,7 @@ fn file_bug(
     let tmp_dir = env.run.join("tmp");
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
     let tmp = tmp_dir.join(format!("{cause}-{}-{}.txt", repo.name, now()));
+    let skuld = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
     fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let out = run(
         // FORK-EDGE: needs an incident library filing entry that takes the per-call SPIRA_INCIDENT_* fields; intake::file_payload reads them from the process environment only
@@ -6112,7 +6063,8 @@ fn file_bug(
             .env("SPIRA_INCIDENT_ACTOR", "batcher")
             .env("SPIRA_INCIDENT_REPO", &repo.name)
             .env("SPIRA_INCIDENT_REF", reference)
-            .env("SPIRA_INCIDENT_CAUSE", cause),
+            .env("SPIRA_INCIDENT_CAUSE", cause)
+            .env(spira_config::INCIDENT_LABELS_ENV, skuld),
         "incident.sh file",
     );
     let _ = fs::remove_file(&tmp);

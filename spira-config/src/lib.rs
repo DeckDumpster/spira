@@ -29,6 +29,9 @@ pub fn cockpit_view_dir(runtime_dir: &std::path::Path) -> std::path::PathBuf {
     runtime_dir.join("spira-cockpit")
 }
 
+/// The labels one incident filing carries: a per-call hand-off from a filer to the intake.
+pub const INCIDENT_LABELS_ENV: &str = "SPIRA_INCIDENT_LABELS";
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;

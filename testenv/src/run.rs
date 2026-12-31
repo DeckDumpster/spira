@@ -3958,6 +3958,20 @@ fn build(
     None
 }
 
+/// The repeat-refused item, filed under Skuld's label: a builder's work once it has its cover sheet.
+pub fn file_repeat_refused(incident: &Path, skuld_label: &str, repo: &str, br: &str, body: &str) {
+    let env = [
+        ("SPIRA_INCIDENT_REF", format!("repeat-refused:{br}")),
+        ("SPIRA_INCIDENT_REPO", repo.to_string()),
+        ("SPIRA_INCIDENT_TYPE", "task".into()),
+        ("SPIRA_INCIDENT_CAUSE", "repeat-refused".into()),
+        ("SPIRA_INCIDENT_PRIORITY", "3".into()),
+        (spira_config::INCIDENT_LABELS_ENV, skuld_label.to_string()),
+    ];
+    let title = format!("repeat attempt: no change — {br}");
+    let _ = helper(incident, &["file", &title, "-"], &env, Some(body));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn refuse_repeat(
     deps: &Deps,
@@ -4027,16 +4041,7 @@ fn refuse_repeat(
         if let Some(p) = prior_override {
             body.push_str(&format!("Prior override attempted: {p}\n"));
         }
-        let env = [
-            ("SPIRA_INCIDENT_REF", format!("repeat-refused:{br}")),
-            ("SPIRA_INCIDENT_REPO", repo.name.clone()),
-            ("SPIRA_INCIDENT_TYPE", "task".into()),
-            ("SPIRA_INCIDENT_CAUSE", "repeat-refused".into()),
-            ("SPIRA_INCIDENT_PRIORITY", "3".into()),
-            ("SPIRA_INCIDENT_DELIVERS", "action".into()),
-        ];
-        let title = format!("repeat attempt: no change — {br}");
-        let _ = helper(&incident, &["file", &title, "-"], &env, Some(&body));
+        file_repeat_refused(&incident, &s.skuld_label, &repo.name, br, &body);
     }
 }
 

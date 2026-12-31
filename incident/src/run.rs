@@ -29,6 +29,8 @@ pub struct FileConfig<'a> {
     pub ask_label: &'a str,
     /// The label whose beads are held as alarms.
     pub incident_label: &'a str,
+    /// `SPIRA_SKULD_LABEL`: a filing carrying it is builder work after its cover sheet.
+    pub skuld_label: &'a str,
     pub express: bool,
     pub provenance: &'a str,
     pub retired_keys: &'a [String],
@@ -535,8 +537,9 @@ fn file_new(
         }
     }
 
-    // A plan filing is builder work: its commit delivers it, so it takes no `delivers:` label.
-    if lane == Lane::Incident {
+    // Builder work, planned or bound for a cover sheet: its commit delivers it, so it takes no
+    // `delivers:` label.
+    if lane == Lane::Incident && !create_labels.split(',').any(|l| l == cfg.skuld_label) {
         label_delivers(bd, cfg, &id, log);
     }
     bd.label_add(cfg.db, &id, &format!("ref:{}", decide::ref_hash(reference)));
