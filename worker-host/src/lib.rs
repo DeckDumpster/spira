@@ -7,6 +7,7 @@
 extern crate spira_test_id;
 
 pub mod acts;
+pub mod alarm_delivery;
 pub mod asks_verify;
 pub mod attempts;
 pub mod backup_age;

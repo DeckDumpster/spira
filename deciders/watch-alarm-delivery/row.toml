@@ -1,0 +1,5 @@
+stream = "watch.alarm_delivery"
+
+[period]
+duty = "sampler"
+why = "a Grafana that is down or cannot post says so to nobody"

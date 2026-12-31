@@ -640,6 +640,7 @@ dependencies = [
  "conditions",
  "cut-limits",
  "decider",
+ "desired-state-pure",
  "drafts",
  "incident-pure",
  "lifecycle",
@@ -1482,6 +1483,7 @@ dependencies = [
  "libc",
  "lifecycle",
  "mail",
+ "ports",
  "regex",
  "runtime",
  "serde",
@@ -1493,6 +1495,7 @@ dependencies = [
  "spira-provider-sdk",
  "spira-pub",
  "spira-store",
+ "spira-sub",
  "spira-test-id",
  "system-paths",
  "testkit",
@@ -5039,6 +5042,7 @@ dependencies = [
  "tsd",
  "tsd-lifecycle-export",
  "unit-model",
+ "ureq",
  "watchtower",
 ]
 

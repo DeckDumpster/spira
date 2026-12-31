@@ -21,7 +21,7 @@ path = "tests/owner.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["decider/integration", "lifecycle/integration", "spira-pub/integration", "bead/integration", "mail/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "incident-pure/integration", "spira-provider-sdk/integration"]
+integration = ["decider/integration", "lifecycle/integration", "spira-pub/integration", "bead/integration", "mail/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "incident-pure/integration", "spira-provider-sdk/integration", "ports/integration", "spira-sub/integration"]
 [dependencies]
 spira-provider-sdk = { path = "../spira-provider-sdk" }
 incident-pure = { path = "../incident-pure" }
@@ -58,4 +58,6 @@ test = false
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 serde_yaml = "0.9"
+ports = { path = "../ports" }
+spira-sub = { path = "../spira-sub" }
 testkit = { path = "../testkit" }

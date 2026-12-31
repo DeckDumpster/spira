@@ -4,7 +4,8 @@ The host program: it starts, stops, restarts and reads systemd units, and runs t
 run, for the scheduler. It runs the shared unit verbs (`unit.start`, `unit.stop`, `unit.restart`,
 `unit.facts`, `unit.start_installed`), `sentinel-call`'s dwarf starts and preemptions and its
 hold-file write, `broker.exec`'s work requests, `asks.verify`'s
-check commands, `overrides`'s apply pass and `watch.store_unit`'s unit read. It reads the host
+check commands, `overrides`'s apply pass, `watch.store_unit`'s unit read and
+`watch.alarm_delivery`'s read of Grafana's send counters. It reads the host
 for the watchers: the cgroup counters `watch.dwarf_usage` and `watch.unit_usage` sample and push
 (the unit sampler's running totals are in `$SPIRA_RUN/unit-usage.json`), the backup stamps of `watch.backup_age`, the
 alarm-attempt record of `incident.probe`, the design pages and mail of `design-asks`, the store's

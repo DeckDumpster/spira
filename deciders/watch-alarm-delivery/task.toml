@@ -1,0 +1,4 @@
+name = "watch.alarm_delivery"
+mode = "act"
+effects = ["watch.alarm_delivery.observe", "watch.publish"]
+keys = ["SPIRA_METRICS_GRAFANA_ADDR", "SPIRA_METRICS_DATA"]

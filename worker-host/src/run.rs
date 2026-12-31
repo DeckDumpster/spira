@@ -131,6 +131,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::watch_backup_age::OBSERVE, |_env, _input| {
         crate::backup_age::observe()
     }),
+    (deciders::watch_alarm_delivery::OBSERVE, |_env, _input| {
+        crate::alarm_delivery::observe()
+    }),
     (deciders::design_asks::OBSERVE, |env, input| {
         crate::design_pages::observe(&env.wiki, &env.mail, &env.run_dir, input)
     }),

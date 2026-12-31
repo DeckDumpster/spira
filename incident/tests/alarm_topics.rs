@@ -153,7 +153,7 @@ fn the_command_line_clears_the_alarm_a_detector_names_and_takes_no_new_one() {
 
 /// `incident grafana-alarms` on a loopback port over `broker`, with its state under `dir`.
 struct GrafanaReceiver {
-    _child: testkit::ChildGuard,
+    child: testkit::ChildGuard,
     addr: String,
 }
 
@@ -202,10 +202,7 @@ impl GrafanaReceiver {
             .strip_prefix("grafana-alarms: listening on ")
             .unwrap_or_else(|| panic!("not listening: {line:?}"))
             .to_string();
-        GrafanaReceiver {
-            _child: child,
-            addr,
-        }
+        GrafanaReceiver { child, addr }
     }
 
     /// The status of one webhook POST carrying `alerts`.
@@ -711,4 +708,51 @@ fn activation_on_the_shipped_list_clears_the_deploy_fault_queue_stall_throttle_a
 
     assert!(out.status.success(), "{out:?}");
     assert_eq!(activated.held(), ["reconciler:kept-example"]);
+}
+
+#[test_id(t8fj2ws)]
+#[test]
+fn a_stopped_receiver_is_told_gone_to_a_subscription_to_alarms() {
+    use spira_sub::core::{Core, Mode, Saved, TopicRow};
+
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-gone"));
+    let mut heard = testkit::broker::Subscriber::to(broker.socket(), &["publisher/grafana-alarms"]);
+    let mut receiver = GrafanaReceiver::start(&broker, &d);
+    let up = heard.recv();
+    let record: Value = serde_json::from_slice(&up.payload).unwrap();
+    assert_eq!(record["state"], "up", "{record}");
+
+    receiver.child.kill();
+    let gone = heard.recv();
+
+    let clock = ports::VirtualClock::new(1_000_000);
+    let mut subscriber = Core::new(
+        Arc::new(clock.clone()),
+        Saved::default(),
+        Duration::from_secs(30),
+    );
+    // As the store records it: the families the receiver's own record names it resident for.
+    let rows = record["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|family| {
+            serde_json::from_value::<TopicRow>(
+                serde_json::json!({"family": family, "resident": ["grafana-alarms"]}),
+            )
+            .unwrap()
+        })
+        .collect();
+    subscriber.set_topics(rows);
+    subscriber
+        .add("alarm/#", "", false, Mode::Spending)
+        .unwrap();
+    subscriber.message(&up.topic, &up.payload, true, Mode::Spending);
+    subscriber.message(&gone.topic, &gone.payload, true, Mode::Spending);
+    clock.advance(30_000);
+
+    assert_eq!(
+        subscriber.gone_notices(Mode::Spending).lines,
+        ["[publisher] publisher/grafana-alarms state=gone — blinds s1"]
+    );
 }
