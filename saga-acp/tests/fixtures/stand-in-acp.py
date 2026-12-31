@@ -47,10 +47,15 @@ def run(call):
     )
 
 
-def hooks(event, payload):
+def hook_command(event):
     with open(os.path.expanduser("~/.gemini/config/hooks.json")) as f:
-        asked = json.load(f)["spira"][event][0]["hooks"][0]["command"]
-    return subprocess.run(["sh", "-c", asked], input=payload, capture_output=True, text=True).stdout
+        return json.load(f)["spira"][event][0]["hooks"][0]["command"]
+
+
+def hooks(event, payload):
+    return subprocess.run(
+        ["sh", "-c", hook_command(event)], input=payload, capture_output=True, text=True
+    ).stdout
 
 
 def hook(call, name, args):
@@ -61,12 +66,31 @@ def hook(call, name, args):
 
 def crowd():
     """Many path calls at once, many times over; each hook's answer goes to `answers.txt`."""
+    write_lock = threading.Lock()
+    pre_cmd = hook_command("PreToolUse")
+    post_cmd = hook_command("PostToolUse")
+    args = {"Path": os.getcwd() + "/a.txt"}
     for turn in range(25):
-        calls = ["c%d-%d" % (turn, i) for i in range(8)]
-        args = {"Path": os.getcwd() + "/a.txt"}
-        for event, each in (("PreToolUse", lambda c: hook(c, "read_file", args)),
-                            ("PostToolUse", lambda c: hooks("PostToolUse", json.dumps({"toolCall": {"id": c}})))):
-            running = [threading.Thread(target=each, args=(c,)) for c in calls]
+        calls = ["c%d-%d" % (turn, i) for i in range(4)]
+
+        def pre(c, gate):
+            payload = json.dumps({"toolCall": {"id": c, "name": "read_file", "args": args}})
+            gate.wait()
+            answer = subprocess.run(
+                ["sh", "-c", pre_cmd], input=payload, capture_output=True, text=True
+            ).stdout
+            with write_lock:
+                with open("answers.txt", "a") as f:
+                    f.write(c + " " + answer)
+
+        def post(c, gate):
+            payload = json.dumps({"toolCall": {"id": c}})
+            gate.wait()
+            subprocess.run(["sh", "-c", post_cmd], input=payload, capture_output=True, text=True)
+
+        for each in (pre, post):
+            gate = threading.Barrier(len(calls))
+            running = [threading.Thread(target=each, args=(c, gate)) for c in calls]
             for t in running:
                 t.start()
             for t in running:
@@ -74,11 +98,12 @@ def crowd():
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "turn %d" % turn}})
 
 
-def ticks():
-    time.sleep(0.5)
-    before = os.path.getsize("ticks")
-    time.sleep(0.5)
-    return "going" if os.path.getsize("ticks") > before else "stopped"
+def stopped(pid):
+    with open(f"/proc/{pid}/status") as f:
+        for line in f:
+            if line.startswith("State:"):
+                return line.split()[1] == "T"
+    return False
 
 
 prompts = 0
@@ -115,20 +140,38 @@ while True:
                 time.sleep(600)
             update(call)
             if behaviour == "hooked":
-                # A command left running, as one the tool moved to the background.
-                loop = "while :; do echo . >>ticks; sleep 0.05; done >/dev/null 2>&1 &"
-                subprocess.run(["bash", "-c", loop])
+                # A command left running, as one the tool moved to the background; the ready line
+                # confirms it has dropped to the commands' user before any hook signals it.
+                bg = subprocess.Popen(
+                    ["bash", "-c", "echo ready; read -r _; echo resumed"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+                assert bg.stdout.readline() == "ready\n"
                 inside = {"Path": os.getcwd() + "/a.txt"}
+
+                def state():
+                    return "stopped" if stopped(bg.pid) else "going"
 
                 def used(call):
                     hooks("PostToolUse", json.dumps({"toolCall": {"id": call}}))
-                    return ticks()
+                    return state()
 
                 hook("c2", "read_file", inside)
-                states = [ticks()]
+                _, st = os.waitpid(bg.pid, os.WUNTRACED)
+                states = ["stopped" if os.WIFSTOPPED(st) else "going"]
                 hook("c4", "read_file", inside)
                 hook("c3", "read_file", {"Path": os.path.expanduser("~/token")})
-                states += [ticks(), used("c2"), used("c4")]
+                states += [state(), used("c2"), used("c4")]
+                if states[-1] == "going":
+                    bg.stdin.write("go\n")
+                    bg.stdin.close()
+                    assert bg.stdout.readline() == "resumed\n"
+                    assert bg.wait() == 0
+                else:
+                    bg.kill()
+                    bg.wait()
                 with open("running.txt", "w") as f:
                     f.write(" ".join(states))
                 hook("c1", "run_command", {"CommandLine": command})

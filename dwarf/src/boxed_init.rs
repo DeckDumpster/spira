@@ -629,7 +629,10 @@ mod tests {
         let answer = calls.judged(said, |_| panic!("an unstopped path was put to the fences"));
         let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(answer["decision"], "deny", "{answer}");
-        assert!(answer["reason"].as_str().unwrap().contains("signal"));
+        assert!(
+            answer["reason"].as_str().unwrap().contains("deadline"),
+            "{answer}"
+        );
     }
 
     fn inside_with(usage: &Path, command: &str, prog: &str) -> Inside {

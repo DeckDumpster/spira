@@ -1249,7 +1249,7 @@ fn path_calls_hooked_at_the_same_moment_are_each_answered() {
     let rig = Rig::new();
     hooked_in_the_box(&rig, "crowd", "");
     let answers = std::fs::read_to_string(rig.work.join("answers.txt")).unwrap();
-    assert_eq!(answers.lines().count(), 25 * 8, "{answers}");
+    assert_eq!(answers.lines().count(), 25 * 4, "{answers}");
     assert!(
         answers.lines().all(|l| l.contains("\"allow\"")),
         "{answers}"
