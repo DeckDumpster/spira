@@ -767,7 +767,7 @@ pub(super) fn call_mender(
     batch: &str,
     suite: &str,
     attribution: &str,
-    output: Option<&str>,
+    forge: Option<&super::verdict::ForgeRed>,
 ) {
     let Some((pass, _)) = w.lc.batch_pass(batch) else {
         w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: spira-lc cannot say which pass it is on"));
@@ -789,12 +789,13 @@ pub(super) fn call_mender(
         return;
     }
     let results = rounds_dir(c).join(format!("{batch}.results"));
-    let output = output
-        .map(str::to_string)
+    let output = forge
+        .map(|f| f.output.clone())
         .or_else(|| phase_evidence(&results, suite, failure_excerpt))
         .or_else(|| suite_output(&results, suite, 0).map(|o| failure_excerpt(&o)))
         .unwrap_or_else(|| "(the suite left no output in the round's results)".into());
-    if let Some(cause) = repo_config_refusal(&output) {
+    // A GitHub log that quotes a refusal is the run's evidence, not this box's refusal.
+    if let Some(cause) = repo_config_refusal(&output).filter(|_| forge.is_none()) {
         let why = format!(
             "{} was refused for a repo-config reason ({cause}) that no mend can fix",
             c.r.name
@@ -827,6 +828,7 @@ pub(super) fn call_mender(
         "tree": kv.get("worktree").filter(|t| !t.is_empty()),
         "probes": rounds_dir(c).join(format!("{batch}.probes")).display().to_string(),
         "members": members,
+        "github": forge.map(|f| serde_json::json!({"tests": f.tests, "sent_back": f.sent_back})),
     });
     if let Err(e) = write_atomic(&spec_path, &spec.to_string()) {
         missed(format!("the failure spec could not be written: {e}"));
@@ -1579,7 +1581,13 @@ pub(super) fn load_failed_batch(w: &World, label: &str, c: &Ctx, batch: &str) ->
 
 /// A queue.forge batch's red suites get the Failed event and mender bead a queue.local round's do.
 /// The mender beads of the red suites, named by their markers; empty when any suite has none.
-pub(super) fn raise_forge_reds(w: &World, c: &Ctx, kv: &Kv, suites_csv: &str) -> Vec<String> {
+pub(super) fn raise_forge_reds(
+    w: &World,
+    c: &Ctx,
+    kv: &Kv,
+    suites_csv: &str,
+    red: &super::verdict::ForgeRed,
+) -> Vec<String> {
     let Some(batch) = kv.get("batch_id").filter(|b| !b.is_empty()) else {
         return Vec::new();
     };
@@ -1595,7 +1603,7 @@ pub(super) fn raise_forge_reds(w: &World, c: &Ctx, kv: &Kv, suites_csv: &str) ->
         if !marker().exists() {
             let sent = send_failed(w, batch, kv.get("head").unwrap_or(""), suite);
             match sent {
-                Ok(()) => call_mender(w, c, kv, batch, suite, "", None),
+                Ok(()) => call_mender(w, c, kv, batch, suite, "", Some(red)),
                 Err((rc, e)) => w.err(format!("verdict {}: WARNING — no mender for {suite} of {batch}: the Failed event was refused (rc={rc}): {e}", c.r.name)),
             }
         }

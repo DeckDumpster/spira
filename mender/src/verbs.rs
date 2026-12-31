@@ -2,7 +2,7 @@
 //! function of what the world answers and a test hands in a recorder.
 
 use crate::outcome::{self, Answer, Kind};
-use crate::pack::{Member, MemberSpec, MergePack, Moved, Pack, Spec};
+use crate::pack::{GithubRed, Member, MemberSpec, MergePack, Moved, Pack, Spec};
 use crate::probe::{self, ProbeAnswer, ProbeRequest};
 use crate::signature;
 use lifecycle::mending::{ProbeRecord, TestOutside, TestReview};
@@ -376,10 +376,34 @@ fn await_answer(
     }
 }
 
+fn github_rerun_refusal(spec: &Spec, red: &GithubRed) -> String {
+    let what = if red.tests.is_empty() {
+        format!(
+            "{} pass {} {} lists no failing test to run: the GitHub run named none",
+            spec.batch, spec.pass, spec.suite
+        )
+    } else {
+        format!(
+            "{} cannot be run here: {} is a GitHub batch",
+            red.tests.join(", "),
+            spec.batch
+        )
+    };
+    let next = if red.sent_back {
+        "The members the red names are already sent back, and the others go to a new batch with its own GitHub run."
+    } else {
+        "A flaky or environment answer leads to one fresh GitHub run."
+    };
+    format!("rerun: {what}. Decide from the output in the spec and the members' diffs. {next}")
+}
+
 /// Runs the failing tests on the round's tree without `without` (and the members stacked on them), through the round.
 pub fn rerun(w: &dyn World, spec_path: &str, without: &[&str]) -> Reply {
     let spec = load_spec(w, spec_path)?;
     let removed = probe::removal(&spec, without)?;
+    if let Some(red) = &spec.github {
+        return Err(github_rerun_refusal(&spec, red));
+    }
     let tests = probe::failing_tests(&spec.output);
     if tests.is_empty() {
         return Err(format!(
@@ -1432,6 +1456,38 @@ mod tests {
                 && records[0].contains("sp-iudkox"),
             "{records:?}"
         );
+    }
+
+    #[test_id(tn8v3qc)]
+    #[test]
+    fn a_rerun_on_a_github_batch_answers_at_once_and_asks_the_round_for_nothing() {
+        let test = "tests/test_box.py::test_the_picker";
+        let cases = [
+            (
+                serde_json::json!({"tests": [test], "sent_back": false}),
+                vec![test, "cannot be run here", "one fresh GitHub run"],
+            ),
+            (
+                serde_json::json!({"tests": [], "sent_back": false}),
+                vec!["lists no failing test to run", "one fresh GitHub run"],
+            ),
+            (
+                serde_json::json!({"tests": [test], "sent_back": true}),
+                vec![test, "cannot be run here", "already sent back"],
+            ),
+        ];
+        for (github, wanted) in cases {
+            let mut w = round("Failed step: gate / Run CI\n");
+            let mut spec: serde_json::Value = serde_json::from_str(&w.files["spec"]).unwrap();
+            spec["github"] = github;
+            w.files.insert("spec".into(), spec.to_string());
+            let said = rerun(&w, "spec", &["sp-iudkox"]).unwrap_err();
+            for part in wanted {
+                assert!(said.contains(part), "{part} missing: {said}");
+            }
+            assert!(w.asked.borrow().is_empty() && w.lc_calls().is_empty());
+            assert_eq!(w.now(), 1000, "it did not wait");
+        }
     }
 
     #[test_id(t1xyll4)]

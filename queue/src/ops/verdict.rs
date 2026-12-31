@@ -2320,10 +2320,129 @@ fn members_changing(w: &World, b: &Batch, hits: &[(String, String)]) -> Vec<(Mem
     faulty
 }
 
+/// What a mender of a GitHub batch is given: there is no round to read results from or to rerun in.
+pub(super) struct ForgeRed {
+    pub output: String,
+    pub tests: Vec<String>,
+    /// The members the red names were sent back already, so this mender's answer starts no run.
+    pub sent_back: bool,
+}
+
+/// Keeps the spec and the mender's item, which carry the output, to one argument's size.
+const REPORT_MAX: usize = 40_000;
+
+/// The end of `text` within `max` bytes, saying so when the start was cut.
+fn last_part(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut from = text.len() - max;
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    format!("... (the start is in the run log)\n{}", &text[from..])
+}
+
+#[derive(Default)]
+struct Step<'a> {
+    head: String,
+    tail: Vec<&'a str>,
+    excerpt: Vec<&'a str>,
+}
+
+/// Each failed step of a check-status answer with its output, or why its log was not read, then
+/// `evidence` and the tests the run named. Every step keeps its name.
+fn forge_red(out: &str, evidence: &str) -> ForgeRed {
+    let mut tests: Vec<String> = Vec::new();
+    let mut steps: Vec<Step> = Vec::new();
+    for l in out.lines() {
+        if let Some(name) = l.strip_prefix("failed-step: ") {
+            steps.push(Step {
+                head: format!("Failed step: {name}\n"),
+                ..Step::default()
+            });
+            continue;
+        }
+        if let Some(why) = l.strip_prefix(STEP_LOG_UNREAD) {
+            if let Some(s) = steps.last_mut() {
+                s.head
+                    .push_str(&format!("The log of this step could not be read: {why}\n"));
+            }
+            continue;
+        }
+        let (line, excerpt) = match (
+            l.strip_prefix("step-log: "),
+            l.strip_prefix("fail-evidence: "),
+        ) {
+            (Some(line), _) => (line, false),
+            (_, Some(line)) => (line, true),
+            _ => continue,
+        };
+        if let Some(s) = steps.last_mut() {
+            if excerpt { &mut s.excerpt } else { &mut s.tail }.push(line);
+        }
+        let t = line.trim();
+        let named = pytest_id(t)
+            .map(str::to_string)
+            .or_else(|| nextest_red_in(line).map(|(binary, test)| format!("{binary} {test}")));
+        if let Some(test) = named.filter(|n| !tests.contains(n)) {
+            tests.push(test);
+        }
+    }
+    let mut text = String::new();
+    if steps.is_empty() {
+        text.push_str("The forge named no failed step.\n");
+    }
+    let share = REPORT_MAX / steps.len().max(1);
+    let cut = |l: &&str| l.chars().take(FLIP_LINE_MAX).collect::<String>() + "\n";
+    for s in &steps {
+        // The excerpt picks lines by pattern, so the step's last words may be in the tail alone.
+        let unsaid: String = s
+            .tail
+            .iter()
+            .filter(|l| !s.excerpt.contains(l))
+            .map(cut)
+            .collect();
+        let mut body: String = s.excerpt.iter().map(cut).collect();
+        if !unsaid.is_empty() {
+            if !body.is_empty() {
+                body.push_str("Also in the log's last lines:\n");
+            }
+            body.push_str(&unsaid);
+        }
+        text.push_str(&s.head);
+        text.push_str(&last_part(&body, share));
+    }
+    if !evidence.is_empty() {
+        text.push_str(&format!("\n{}\n", last_part(evidence, SECTION_MAX)));
+    }
+    if tests.is_empty() {
+        text.push_str("\nNo failing test was named by the run.");
+    } else {
+        let listed = capped(tests.iter().map(String::as_str));
+        text.push_str(&format!(
+            "\nFailing tests of the run:\n{}",
+            listed.join("\n")
+        ));
+    }
+    ForgeRed {
+        output: text,
+        tests,
+        sent_back: false,
+    }
+}
+
 /// A red forge-batch step is judged like a red VM-round suite: the Failed event opens the
 /// mending row and a mender bead names the member and the step. The member's red tip stays
 /// barred, so the next batch carries only a mended tip.
-fn call_forge_mender(w: &World, c: &Ctx, b: &Batch, faulty: &[(Member, Vec<String>)], step: &str) {
+fn call_forge_mender(
+    w: &World,
+    c: &Ctx,
+    b: &Batch,
+    faulty: &[(Member, Vec<String>)],
+    step: &str,
+    out: &str,
+) {
     let batch_id = b.kv.get("batch_id").unwrap_or("");
     if batch_id.is_empty() {
         return;
@@ -2362,7 +2481,10 @@ fn call_forge_mender(w: &World, c: &Ctx, b: &Batch, faulty: &[(Member, Vec<Strin
             "Forge batch PR {} step {suite} is red in member code: {members}",
             b.pr
         ),
-        Some(&evidence),
+        Some(&ForgeRed {
+            sent_back: true,
+            ..forge_red(out, &evidence)
+        }),
     );
 }
 
@@ -2374,10 +2496,11 @@ fn eject_red_members(
     c: &Ctx,
     b: &Batch,
     faulty: &[(Member, Vec<String>)],
-    step: &str,
+    out: &str,
     bo: &str,
 ) -> i32 {
     let (name, pr) = (b.name, &b.pr);
+    let step = first_failed_step(out);
     let batch_id = b.kv.get("batch_id").unwrap_or("").to_string();
     let mut failed = false;
     for (m, lines) in faulty {
@@ -2409,7 +2532,7 @@ fn eject_red_members(
         let _ = super::batch::try_return(w, &m.id, true);
     }
     // After the ejects: its Failed event leaves a forge row running, where Eject is refused.
-    call_forge_mender(w, c, b, faulty, step);
+    call_forge_mender(w, c, b, faulty, &step, out);
     lc_requeue(
         w,
         c,
@@ -2546,7 +2669,7 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
         lines.reverse();
         lines.insert(0, format!("failed step: {shown}"));
         lines.extend(unread.lines().map(str::to_string));
-        return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], &step, bo);
+        return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], out, bo);
     }
     let failing = if tagged(out, "fail-evidence: ").is_empty() {
         String::new()
@@ -3021,7 +3144,7 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
         }
         let faulty = member_lint_reds(w, b, out);
         if !faulty.is_empty() {
-            return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
+            return eject_red_members(w, c, b, &faulty, out, bo);
         }
         return setup_red(w, c, b, out, bo);
     }
@@ -3030,9 +3153,9 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     }
     let faulty = member_test_reds(w, b, out);
     if !faulty.is_empty() {
-        return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
+        return eject_red_members(w, c, b, &faulty, out, bo);
     }
-    let menders = super::round::raise_forge_reds(w, c, &b.kv, &suites);
+    let menders = super::round::raise_forge_reds(w, c, &b.kv, &suites, &forge_red(out, ""));
     for m in &b.members {
         if let Err(e) = super::round::record_batch_red(c, &m.id, &m.tip) {
             w.err(format!(

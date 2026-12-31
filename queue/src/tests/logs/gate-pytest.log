@@ -1,0 +1,35 @@
+2026-12-31 01:32:30.851972972 [W:onnxruntime:Default, device_discovery.cc:164 DiscoverDevicesForPlatform] GPU device discovery failed: device_discovery.cc:89 ReadFileContents Failed to open file: "/sys/class/drm/card0/device/vendor"
+time="2026-12-31T01:32:52Z" level=warning msg="StopSignal SIGTERM failed to stop container app-export-1 in 10 seconds, resorting to SIGKILL"
+==> PASS — the --test bring-up wrote nothing to Podman's default store.
+==> Wait for server
+==> Lint
+All checks passed!
+==> Unit tests output
+==> Unit tests FAILED (exit 1)
+bringing up nodes...
+........................................................................ [  1%]
+..................................                                       [100%]
+==================================== ERRORS ====================================
+________ ERROR at teardown of test_the_deck_picker_offers_no_boxed_copy ________
+[gw5] linux -- Python 3.12.16 /work/app/.venv/bin/python
+tests/test_box_controls_page.py:66: in page
+    assert not errors, errors
+E   AssertionError: ["Cannot read properties of undefined (reading 'state')"]
+E   assert not ["Cannot read properties of undefined (reading 'state')"]
+=================================== FAILURES ===================================
+__________________ test_the_deck_picker_offers_no_boxed_copy ___________________
+[gw5] linux -- Python 3.12.16 /work/app/.venv/bin/python
+tests/test_box_controls_page.py:182: in test_the_deck_picker_offers_no_boxed_copy
+    page.fill("#picker-search", "bolt")
+.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:11295: in fill
+    self._sync(
+.venv/lib/python3.12/site-packages/playwright/_impl/_page.py:928: in fill
+    return await self._main_frame.fill(**locals_to_params(locals()))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10.49s call     tests/test_deck_status_filter.py::test_the_builder_starts_a_commander_deck_and_plans_it
+7.69s call     tests/test_design_lint.py::test_the_tree_as_it_stands_passes
+=========================== short test summary info ============================
+FAILED tests/test_box_controls_page.py::test_the_deck_picker_offers_no_boxed_copy
+ERROR tests/test_box_controls_page.py::test_the_deck_picker_offers_no_boxed_copy
+1 failed, 3461 passed, 1 error in 212.40s
+##[error]Process completed with exit code 1.

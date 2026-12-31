@@ -1,0 +1,5 @@
+runner-deps: uv 0.14.0
+runner-deps: mcp-conformance 0.1.9
+runner-deps: MISSING dumpster-kit-materializer 0.2.0 -- tests/test_friends_copy.py runs it against real files
+runner-deps: still missing after install: dumpster-kit-materializer 0.2.0
+##[error]Process completed with exit code 1.
