@@ -56,7 +56,7 @@ pub fn observe_at(grafana: &str, data: &str, test_post: impl FnOnce() -> Option<
     let metrics = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(5))
         .build()
-        .get(&format!("http://{addr}/metrics")) // not a path: a URL path
+        .get(&format!("http://{addr}/metrics"))
         .call()
         .ok()
         .and_then(|reply| reply.into_string().ok());
@@ -102,6 +102,14 @@ mod tests {
         addr
     }
 
+    /// A port that is held and closes every connection unanswered.
+    fn hanging_up() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || listener.incoming().for_each(drop));
+        addr
+    }
+
     #[test_id(t5nd7qe)]
     #[test]
     fn the_counters_are_summed_as_grafana_writes_them_and_an_unanswered_address_is_down() {
@@ -122,11 +130,10 @@ mod tests {
                 test_post: Some(false)
             }
         );
+        let dead = hanging_up();
         assert_eq!(
-            observe_at("127.0.0.1:9", "data", || unreachable!("Grafana is down")),
-            Snapshot::Down {
-                addr: "127.0.0.1:9".into()
-            }
+            observe_at(&dead, "data", || unreachable!("Grafana is down")),
+            Snapshot::Down { addr: dead.clone() }
         );
         assert_eq!(
             observe_at(&addr, "", || unreachable!("no Grafana")),

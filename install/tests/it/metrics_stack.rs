@@ -1012,6 +1012,10 @@ type Posts = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
 
 /// A receiver on a loopback port, and what it was sent.
 fn receiver() -> (u16, Posts) {
+    receiver_answering("200 OK")
+}
+
+fn receiver_answering(status: &'static str) -> (u16, Posts) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1038,7 +1042,10 @@ fn receiver() -> (u16, Posts) {
                 .push((bearer, String::from_utf8(body).unwrap()));
             reader
                 .get_mut()
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
                 .unwrap();
         }
     });
@@ -1170,7 +1177,8 @@ SPIRA_ALARM_URL={url} exec sh -c "$script"
         *posts.lock().unwrap(),
         [("Bearer tok".to_string(), r#"{"alerts":[]}"#.to_string())]
     );
-    client("http://127.0.0.1:9/grafana".into());
+    let (refusing, _) = receiver_answering("401 Unauthorized");
+    client(format!("http://127.0.0.1:{refusing}/grafana"));
     let out = u.run(&["probe"]);
     assert_eq!(out.stdout, b"refused\n", "{}", stderr(&out));
 }
