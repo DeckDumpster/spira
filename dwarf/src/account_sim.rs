@@ -1,7 +1,7 @@
 //! The account pick proven over random accounts, costs, noise and loads, and judged against the
 //! rules it replaces.
 
-use crate::account_pick::{choose, Acct, Params, TEST_PARAMS};
+use crate::account_pick::{choose, highest, Acct, Params, TEST_PARAMS};
 use crate::builder_load::{ended, observe, Costs, State};
 use spira_config::claude_usage::{Held, Reading};
 use spira_test_id::test_id;
@@ -53,6 +53,7 @@ fn random_acct(r: &mut Rng) -> Acct {
         } else {
             Costs::default()
         },
+        last: (r.next() < 0.8).then(|| r.below(4) as u64),
     }
 }
 
@@ -94,6 +95,26 @@ fn violations(accts: &[Acct], picked: Option<usize>) -> Vec<String> {
     }) {
         v.push(format!("none picked while {i} is eligible"));
     }
+    let eligible = |a: &Acct| {
+        let held = a.five.is_some_and(|f| f >= 0.9 || a.costs.five.is_none());
+        a.week.is_some() && pays(a) && (a.running == 0 || !held)
+    };
+    let plenty = |a: &Acct| {
+        let (cw, ch) = cost(a);
+        let week = a
+            .week
+            .is_some_and(|w| 1.0 - w - a.running as f64 * cw >= (a.week_hours / WEEK).min(1.0));
+        let five = a.five.is_none_or(|f| {
+            1.0 - f - a.running as f64 * ch * (a.five_hours / 0.75).min(1.0) >= P.plenty_five
+        });
+        eligible(a) && week && five
+    };
+    let turn = (0..accts.len())
+        .filter(|i| plenty(&accts[*i]))
+        .min_by_key(|i| (accts[*i].running, accts[*i].last, *i));
+    if turn.is_some() && picked != turn {
+        v.push(format!("{picked:?} picked when it is the turn of {turn:?}"));
+    }
     v
 }
 
@@ -111,10 +132,24 @@ fn a_check_of_the_invariants_finds_a_planted_offender() {
             week: Some(0.01),
             ..Costs::default()
         },
+        last: None,
     };
     assert!(!violations(&[near], Some(0)).is_empty());
     let idle = Acct { running: 0, ..near };
     assert!(!violations(&[idle], None).is_empty());
+    let fresh = Acct {
+        week_hours: 100.0,
+        five: Some(0.1),
+        ..idle
+    };
+    let had = Acct {
+        last: Some(1),
+        ..fresh
+    };
+    assert!(
+        !violations(&[had, fresh], Some(0)).is_empty(),
+        "out of turn"
+    );
 }
 
 #[test_id(tas0002)]
@@ -162,6 +197,7 @@ fn pooled(five: Option<f64>) -> Vec<usize> {
             five_hours: 3.0,
             running: 0,
             costs: Costs::default(),
+            last: None,
         };
         3
     ];
@@ -189,6 +225,8 @@ struct SimAcct {
     fu: f64,
     beads: Vec<(f64, f64, f64)>,
     learned: State,
+    /// When each rune was last given a session here.
+    last: [Option<u64>; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -196,7 +234,10 @@ enum Rule {
     Before,
     Room,
     FixedCosts,
-    Averages,
+    /// The highest score alone, with the averages.
+    Score,
+    /// The rule as shipped: turns among those with plenty, else the highest score.
+    Turns,
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -223,7 +264,7 @@ fn reading(a: &SimAcct) -> Reading {
     }
 }
 
-fn choose_for(rule: Rule, accts: &[SimAcct], now: f64) -> Option<usize> {
+fn choose_for(rule: Rule, accts: &[&SimAcct], now: f64, rune: usize) -> Option<usize> {
     let seen: Vec<Acct> = accts
         .iter()
         .map(|a| Acct {
@@ -233,13 +274,14 @@ fn choose_for(rule: Rule, accts: &[SimAcct], now: f64) -> Option<usize> {
             five_hours: a.five_reset.map_or(0.0, |r| r - now),
             running: a.beads.len(),
             costs: match rule {
-                Rule::Averages => a.learned.costs,
+                Rule::Score | Rule::Turns => a.learned.costs,
                 _ => Costs {
                     five: Some(0.07),
                     week: Some(0.01),
                     ..Costs::default()
                 },
             },
+            last: a.last[rune],
         })
         .collect();
     match rule {
@@ -272,8 +314,50 @@ fn choose_for(rule: Rule, accts: &[SimAcct], now: f64) -> Option<usize> {
             }
             best.map(|(i, _)| i)
         }
-        Rule::FixedCosts | Rule::Averages => choose(&seen, &P).0,
+        Rule::FixedCosts | Rule::Score => highest(&choose(&seen, &P).1),
+        Rule::Turns => choose(&seen, &P).0,
     }
+}
+
+/// Moves one account on by `dt` hours to `t`: its windows reset, its sessions use it and end.
+fn advance(a: &mut SimAcct, t: f64, dt: f64, out: &mut Outcome) {
+    if t >= a.week_reset {
+        out.expired += 1.0 - a.wu;
+        a.wu = 0.0;
+        a.week_reset += WEEK;
+    }
+    if a.five_reset.is_some_and(|f| t >= f) {
+        a.fu = 0.0;
+        a.five_reset = a.five_reset.map(|f| f + FIVE);
+    }
+    for b in &mut a.beads {
+        a.wu += a.cw * b.2 * dt / b.1;
+        if a.five_reset.is_some() {
+            a.fu += a.ch * b.2 * dt / b.1;
+        }
+        b.0 -= dt;
+    }
+    if a.wu >= 1.0 || a.fu >= 1.0 {
+        out.cut += a.beads.len() as f64;
+        a.wu = a.wu.min(1.0);
+        a.fu = a.fu.min(1.0);
+        a.beads.clear();
+    } else {
+        let before = a.beads.len();
+        a.beads.retain(|b| b.0 > 0.0);
+        for _ in a.beads.len()..before {
+            out.finished += 1.0;
+            ended(&mut a.learned);
+        }
+        let rd = reading(a);
+        observe(&mut a.learned, &rd, P.samples);
+    }
+}
+
+fn start(a: &mut SimAcct, dur: f64, mult: f64) {
+    let rd = reading(a);
+    observe(&mut a.learned, &rd, P.samples);
+    a.beads.push((dur, dur, mult));
 }
 
 fn run_world(seed: u64, rule: Rule) -> Outcome {
@@ -290,56 +374,27 @@ fn run_world(seed: u64, rule: Rule) -> Outcome {
                 fu: r.between(0.0, 0.5),
                 beads: vec![],
                 learned: State::default(),
+                last: [None; 2],
             }
         })
         .collect();
     let load = 2 + r.below(7);
     let mut out = Outcome::default();
     let mut t = 0.0;
+    let mut count = 0;
     while t < WEEK {
         for a in &mut accts {
-            if t >= a.week_reset {
-                out.expired += 1.0 - a.wu;
-                a.wu = 0.0;
-                a.week_reset += WEEK;
-            }
-            if a.five_reset.is_some_and(|f| t >= f) {
-                a.fu = 0.0;
-                a.five_reset = a.five_reset.map(|f| f + FIVE);
-            }
-            for b in &mut a.beads {
-                a.wu += a.cw * b.2 * DT / b.1;
-                if a.five_reset.is_some() {
-                    a.fu += a.ch * b.2 * DT / b.1;
-                }
-                b.0 -= DT;
-            }
-            if a.wu >= 1.0 || a.fu >= 1.0 {
-                out.cut += a.beads.len() as f64;
-                a.wu = a.wu.min(1.0);
-                a.fu = a.fu.min(1.0);
-                a.beads.clear();
-            } else {
-                let before = a.beads.len();
-                a.beads.retain(|b| b.0 > 0.0);
-                for _ in a.beads.len()..before {
-                    out.finished += 1.0;
-                    ended(&mut a.learned);
-                }
-                let rd = reading(a);
-                observe(&mut a.learned, &rd, P.samples);
-            }
+            advance(a, t, DT, &mut out);
         }
         while accts.iter().map(|a| a.beads.len()).sum::<usize>() < load {
-            let Some(i) = choose_for(rule, &accts, t) else {
+            let Some(i) = choose_for(rule, &accts.iter().collect::<Vec<_>>(), t, 0) else {
                 break;
             };
             let dur = r.between(0.25, 1.25);
             let mult = r.between(0.7, 1.3);
-            let a = &mut accts[i];
-            let rd = reading(a);
-            observe(&mut a.learned, &rd, P.samples);
-            a.beads.push((dur, dur, mult));
+            count += 1;
+            accts[i].last[0] = Some(count);
+            start(&mut accts[i], dur, mult);
         }
         t += DT;
     }
@@ -363,22 +418,172 @@ fn judged(rule: Rule) -> (f64, f64, f64) {
 
 #[test_id(tas0003)]
 #[test]
-fn the_rule_with_averages_cuts_off_fewer_than_every_older_rule_and_expires_and_finishes_more_than_the_two_it_replaces(
-) {
-    let figures: Vec<_> = [Rule::Before, Rule::Room, Rule::FixedCosts, Rule::Averages]
-        .into_iter()
-        .map(|r| (r, judged(r)))
-        .collect();
+fn the_shipped_rule_cuts_off_no_more_than_the_score_alone_and_beats_every_older_rule() {
+    let figures: Vec<_> = [
+        Rule::Before,
+        Rule::Room,
+        Rule::FixedCosts,
+        Rule::Score,
+        Rule::Turns,
+    ]
+    .into_iter()
+    .map(|r| (r, judged(r)))
+    .collect();
     eprintln!(
         "(cut off share, account-weeks expired unused, sessions finished) per world: {figures:#?}"
     );
     let of = |r: Rule| figures.iter().find(|f| f.0 == r).expect("judged").1;
-    let new = of(Rule::Averages);
-    for old in [Rule::Before, Rule::Room, Rule::FixedCosts] {
-        assert!(new.0 < of(old).0, "cut off vs {old:?}: {figures:?}");
+    let (score, turns) = (of(Rule::Score), of(Rule::Turns));
+    for new in [score, turns] {
+        for old in [Rule::Before, Rule::Room, Rule::FixedCosts] {
+            assert!(new.0 < of(old).0, "cut off vs {old:?}: {figures:?}");
+        }
+        for old in [Rule::Before, Rule::Room] {
+            assert!(new.1 < of(old).1, "expired vs {old:?}: {figures:?}");
+            assert!(new.2 > of(old).2, "finished vs {old:?}: {figures:?}");
+        }
     }
-    for old in [Rule::Before, Rule::Room] {
-        assert!(new.1 < of(old).1, "expired vs {old:?}: {figures:?}");
-        assert!(new.2 > of(old).2, "finished vs {old:?}: {figures:?}");
+    assert!(turns.0 <= score.0, "cut off: {figures:?}");
+}
+
+const BUILDER: usize = 0;
+const OTHER: usize = 1;
+/// builder, builder2, builder3 and agy, as they stood on the day turns were asked for.
+const FOUR: usize = 4;
+const AGY: usize = 3;
+const STEP: f64 = 0.05;
+
+fn four() -> Vec<SimAcct> {
+    let acct = |wu: f64, week_reset: f64, cw: f64, ch: f64, five_reset: Option<f64>| SimAcct {
+        week_reset,
+        five_reset,
+        cw,
+        ch,
+        wu,
+        fu: 0.0,
+        beads: vec![],
+        learned: State::default(),
+        last: [None; 2],
+    };
+    vec![
+        acct(0.12, 58.0, 0.002, 0.0, None),
+        acct(0.0, 164.0, 0.002, 0.0, None),
+        acct(0.0, 168.0, 0.002, 0.0, None),
+        acct(0.0, 131.0, 0.03, 0.22, Some(FIVE)),
+    ]
+}
+
+#[derive(Default, Debug)]
+struct Balance {
+    /// Per rune, the longest any account it may use went without one of its sessions, in hours,
+    /// averaged over the runs.
+    gap: [f64; 2],
+    /// Most sessions in a row on one account.
+    row: usize,
+    share: [f64; FOUR],
+    agy_gap: f64,
+    cut: f64,
+}
+
+/// A week on the four accounts: `rate` sessions asked for an hour, or `None` for six at once and
+/// a queue that is never empty. Half are the builder's, which alone may use agy.
+fn balance(rule: Rule, rate: Option<f64>) -> Balance {
+    const RUNS: u64 = 24;
+    let mut sum = Balance::default();
+    let mut shares = [0usize; FOUR];
+    let mut out = Outcome::default();
+    for seed in 0..RUNS {
+        let mut r = Rng(seed);
+        let mut accts = four();
+        let mut waiting: Vec<usize> = vec![];
+        let (mut count, mut row, mut prev) = (0, 0, FOUR);
+        let mut since = [[0.0f64; FOUR]; 2];
+        let mut gap = [[0.0f64; FOUR]; 2];
+        let (mut agy_since, mut agy_gap) = (0.0f64, 0.0f64);
+        let mut t = 0.0;
+        let kind = |r: &mut Rng| if r.next() < 0.5 { BUILDER } else { OTHER };
+        while t < WEEK {
+            for a in &mut accts {
+                advance(a, t, STEP, &mut out);
+            }
+            if let Some(rate) = rate {
+                if r.next() < rate * STEP {
+                    waiting.push(kind(&mut r));
+                }
+            }
+            while accts.iter().map(|a| a.beads.len()).sum::<usize>() < 6 {
+                if rate.is_none() && waiting.is_empty() {
+                    waiting.push(kind(&mut r));
+                }
+                let Some(&rune) = waiting.first() else {
+                    break;
+                };
+                let may: Vec<usize> = (0..FOUR).filter(|i| rune == BUILDER || *i != AGY).collect();
+                let seen: Vec<&SimAcct> = may.iter().map(|i| &accts[*i]).collect();
+                let Some(i) = choose_for(rule, &seen, t, rune).map(|i| may[i]) else {
+                    break;
+                };
+                waiting.remove(0);
+                count += 1;
+                accts[i].last[rune] = Some(count);
+                shares[i] += 1;
+                row = if prev == i { row + 1 } else { 1 };
+                prev = i;
+                sum.row = sum.row.max(row);
+                gap[rune][i] = gap[rune][i].max(t - since[rune][i]);
+                since[rune][i] = t;
+                if i == AGY {
+                    agy_gap = agy_gap.max(t - agy_since);
+                    agy_since = t;
+                }
+                let dur = r.between(0.375, 1.35);
+                let mult = r.between(0.5, 1.5);
+                start(&mut accts[i], dur, mult);
+            }
+            t += STEP;
+        }
+        for rune in [BUILDER, OTHER] {
+            let longest = (0..FOUR)
+                .filter(|i| rune == BUILDER || *i != AGY)
+                .map(|i| gap[rune][i].max(WEEK - since[rune][i]))
+                .fold(0.0, f64::max);
+            sum.gap[rune] += longest / RUNS as f64;
+        }
+        sum.agy_gap += agy_gap.max(WEEK - agy_since) / RUNS as f64;
+    }
+    let total: usize = shares.iter().sum();
+    sum.share = shares.map(|n| n as f64 / total as f64);
+    sum.cut = out.cut / (out.cut + out.finished);
+    sum
+}
+
+fn unbalanced(b: &Balance) -> Vec<String> {
+    let mut v = vec![];
+    for rune in [BUILDER, OTHER] {
+        if b.gap[rune] > 24.0 {
+            v.push(format!(
+                "rune {rune} left an account out for {} h",
+                b.gap[rune]
+            ));
+        }
+    }
+    if b.row > 10 {
+        v.push(format!("{} sessions in a row on one account", b.row));
+    }
+    v
+}
+
+#[test_id(tas0005)]
+#[test]
+fn with_room_everywhere_no_account_is_left_out_for_long_nor_takes_a_long_run_of_sessions() {
+    for (load, rate) in [("quiet", Some(1.5)), ("busy", None)] {
+        let before = balance(Rule::Score, rate);
+        let now = balance(Rule::Turns, rate);
+        eprintln!("{load}, score alone: {before:?}\n{load}, turns: {now:?}");
+        assert!(
+            !unbalanced(&before).is_empty(),
+            "the check finds nothing in the score alone: {before:?}"
+        );
+        assert_eq!(unbalanced(&now), Vec::<String>::new(), "{load}: {now:?}");
     }
 }

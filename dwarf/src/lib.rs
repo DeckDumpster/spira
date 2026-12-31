@@ -7,6 +7,7 @@ extern crate spira_test_id;
 pub mod account_pick;
 #[cfg(test)]
 mod account_sim;
+pub mod account_turns;
 pub mod acp;
 pub mod bash_stdin;
 pub mod bd;

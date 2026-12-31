@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=sessions
+DOC=SPIRA_ACCOUNT_PLENTY_FIVE_PCT — percent of its 5h window an account must have left to have plenty, and so take turns with the other accounts that do.
+SCHEMA=percent of its 5h window an account must have left to have plenty, and so take turns with the other accounts that do (default 25).
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_ACCOUNT_PLENTY_FIVE_PCT:=25}"
+SPIRA_CONF_DEFAULT_EOF

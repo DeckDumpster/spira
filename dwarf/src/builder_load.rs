@@ -81,7 +81,7 @@ fn running_dir(run: &Path, entry: &str) -> PathBuf {
     run.join("builders-running.d").join(key(entry))
 }
 
-fn alive(pid: &str) -> bool {
+pub(crate) fn alive(pid: &str) -> bool {
     pid.parse::<i32>().is_ok_and(|p| {
         // SAFETY: signal 0 only checks that the process exists.
         unsafe {
@@ -92,7 +92,7 @@ fn alive(pid: &str) -> bool {
 }
 
 /// The pids of the live builders on `entry`.
-fn live_pids(run: &Path, entry: &str) -> Vec<String> {
+pub(crate) fn live_pids(run: &Path, entry: &str) -> Vec<String> {
     let dir = running_dir(run, entry);
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return vec![];
