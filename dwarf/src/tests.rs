@@ -4839,7 +4839,9 @@ pub(crate) mod verdict_run {
                 let reading = |util: f64| {
                     (
                         None,
-                        Some(serde_json::json!({"utilization": util, "resetsAt": now + 3600})),
+                        Some(
+                            serde_json::json!({"utilization": util, "resetsAt": now + 100 * 3600}),
+                        ),
                     )
                 };
                 std::fs::create_dir_all(r.run_dir()).unwrap();
@@ -4858,7 +4860,9 @@ pub(crate) mod verdict_run {
         assert!(
             picks[0].contains(&format!("signing in on {}", b.display()))
                 && picks[0].contains("week 3% left")
-                && picks[0].contains("week 60% left"),
+                && picks[0].contains("week 60% left")
+                && picks[0].contains("(its turn)")
+                && picks[0].contains("not plenty: less of its week left"),
             "{}",
             picks[0]
         );
@@ -4910,8 +4914,12 @@ pub(crate) mod verdict_run {
         }
     }
 
-    /// `Run::session` for `rune` signing in on either of two directories.
-    fn quiet_session(rune: &str, speaks_at: usize) -> (Result<(), Abort>, Halting, MendingStore) {
+    /// `Run::session` for `rune` signing in on either of two directories, and whether each had a
+    /// turn, the first listed first.
+    fn quiet_session(
+        rune: &str,
+        speaks_at: usize,
+    ) -> (Result<(), Abort>, Halting, MendingStore, [Option<u64>; 2]) {
         let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let root = testkit::TempDir::new("dwarf-quiet");
         let w = root.path().to_path_buf();
@@ -4959,18 +4967,27 @@ pub(crate) mod verdict_run {
                     &bin.display().to_string(),
                 );
                 r.resolve_sign_in().unwrap();
-                r.session(&w)
+                let res = r.session(&w);
+                let turns = crate::account_turns::read(r.run_dir(), rune);
+                let last =
+                    [&a, &b].map(|d| turns.last(&format!("claude:{}", d.display()), Some(0)));
+                (res, last)
             },
         );
         std::env::set_current_dir(cwd).unwrap();
-        (res, launcher, store)
+        (res.0, launcher, store, res.1)
     }
 
     #[test_id(tiiit9d)]
     #[test]
     fn a_silent_start_is_started_again_on_the_other_sign_in() {
-        let (res, launcher, _) = quiet_session("builder", 2);
+        let (res, launcher, _, turns) = quiet_session("builder", 2);
         assert_eq!(res, Ok(()));
+        assert_eq!(
+            turns,
+            [Some(1), Some(2)],
+            "each launch is that account's turn"
+        );
         let dirs = launcher.dirs.into_inner().unwrap();
         assert_eq!(dirs.len(), 2);
         assert_ne!(dirs[0], dirs[1]);
@@ -4979,7 +4996,7 @@ pub(crate) mod verdict_run {
     #[test_id(tbn7y8i)]
     #[test]
     fn the_third_silent_start_ends_the_run_and_tells_a_menders_round_when_it_was_taken() {
-        let (res, launcher, store) = quiet_session("mender", 0);
+        let (res, launcher, store, _) = quiet_session("mender", 0);
         assert_eq!(res, Err(Abort::Silent));
         let dirs = launcher.dirs.into_inner().unwrap();
         assert_eq!(dirs.len(), 3);
@@ -5000,7 +5017,7 @@ pub(crate) mod verdict_run {
     #[test_id(t6jejy0)]
     #[test]
     fn a_menders_failure_is_picked_up_at_its_first_line_with_the_declared_deadline() {
-        let (res, _, store) = quiet_session("mender", 1);
+        let (res, _, store, _) = quiet_session("mender", 1);
         assert_eq!(res, Ok(()));
         assert_eq!(
             store.0.into_inner().unwrap(),
@@ -6521,6 +6538,50 @@ pub(crate) mod verdict_run {
         };
         assert_eq!(room(2_000), Some(0), "the scheduler asks the same rule");
         assert_eq!(room(reset), Some(100), "a week at the default 1% a session");
+    }
+
+    #[test_id(tat0002)]
+    #[test]
+    fn two_sessions_starting_at_once_take_different_turns_and_the_turns_outlive_the_process() {
+        let dir = testkit::TempDir::new("dwarf-turns");
+        let run = dir.path();
+        let entries: Vec<_> = ["claude:accounts/a", "claude:accounts/b"]
+            .iter()
+            .map(|e| SignInEntry::parse(e).unwrap())
+            .collect();
+        let pick = |me: u32| {
+            crate::restrict::sign_in_taking(
+                "builder",
+                "",
+                &entries,
+                run,
+                &run.join("capacity-pause"),
+                0,
+                None,
+                false,
+                &crate::restrict::NoReaders,
+                &crate::account_pick::TEST_PARAMS,
+                Some(me),
+            )
+            .unwrap_or_else(|e| panic!("{}", e.text))
+            .unwrap()
+        };
+        // This process and init: two that are running.
+        let (me, other) = (std::process::id(), 1);
+        let first = pick(me);
+        let second = pick(other);
+        assert_ne!(first.dir, second.dir);
+        let line = second.pick_line.unwrap();
+        assert!(line.contains("(its turn)"), "{line}");
+        assert_eq!(pick(me).dir, first.dir, "a pick again moves no turn");
+
+        let give = |me, entry: &SignInEntry| {
+            crate::account_turns::give(run, "builder", me, Some(&entry.to_string()))
+        };
+        give(me, &entries[1]);
+        give(other, &entries[0]);
+        // A new process reads the turns from the run directory: b has waited longest.
+        assert_eq!(pick(me).dir, entries[1].path);
     }
 
     #[test_id(tsg5a2k)]
