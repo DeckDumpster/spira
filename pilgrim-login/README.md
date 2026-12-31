@@ -16,7 +16,7 @@ The base URL defaults to the config key `SPIRA_IDENTITY_LOGIN_URL`. Exit 0 signe
 
 ## State it owns
 
-A temporary directory `pilgrim-login-<pid>`, removed on exit. It reads the token the login stored in
+A temporary directory `pilgrim-login-<pid>-<n>`, removed on exit. It reads the token the login stored in
 `.credentials.json` of the agent's config directory, and never writes or prints it. It also removes the server's entry from the
 agent's needs-authentication cache in the home directory after a successful sign-in.
 

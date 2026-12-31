@@ -7,6 +7,7 @@ use std::io::Write as _;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub const PLAYWRIGHT_VERSION: &str = "1.64.1";
@@ -308,7 +309,13 @@ fn browser_step(
     id_origin: &str,
     site_login: &str,
 ) -> Result<String, String> {
-    let dir = std::env::temp_dir().join(format!("pilgrim-login-{}", std::process::id()));
+    // Numbered as well: two steps in one process must not remove each other's directory.
+    static STEP: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "pilgrim-login-{}-{}",
+        std::process::id(),
+        STEP.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let guard = Cleanup(dir.clone());
     std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
