@@ -293,12 +293,17 @@ fn browser_step(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", t.podman))?;
-    child
+    let fed = child
         .stdin
         .take()
         .unwrap()
-        .write_all(format!("{login}\n{auth}\n").as_bytes())
-        .map_err(|e| e.to_string())?;
+        .write_all(format!("{login}\n{auth}\n").as_bytes());
+    // A step that ended before reading is judged by its exit status, not by the broken pipe.
+    if let Err(e) = fed {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            return Err(e.to_string());
+        }
+    }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     drop(guard);
     let said = mask(&String::from_utf8_lossy(&out.stderr));
@@ -527,7 +532,9 @@ mod tests {
             browser_limit: Duration::from_millis(100),
             ..Tools::default()
         };
-        let e = browser_step(&t, "login", "auth", "id", "site").unwrap_err();
+        // More than a pipe holds: the write is still blocked when the step is ended.
+        let login = "x".repeat(1 << 20);
+        let e = browser_step(&t, &login, "auth", "id", "site").unwrap_err();
         assert_eq!(e, "the browser step was ended, its limit is 0.1s");
     }
 
