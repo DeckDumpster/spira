@@ -36,7 +36,8 @@ agent's needs-authentication cache in the home directory after a successful sign
    The whole step, image pull and install included, is ended after 900 seconds.
 5. It types the captured redirect URL into the pseudo-terminal, where the login command is waiting for it,
    and waits up to 90 seconds for success and 30 more for the command to exit.
-6. It sends the server one `initialize` with the stored token. Only a success status is a sign-in.
+6. It sends the server one `initialize` with the stored token. Only a success status is a sign-in; a redirect
+   is not followed.
 7. It clears the server's entry in the needs-authentication cache so the next session does not prompt.
 
 ## How it fails
@@ -61,6 +62,7 @@ Every failure is printed with the `pilgrim-login: ` prefix and exits 1.
 ## How it is tested
 
 Unit tests in `src/lib.rs` cover the authenticated call, the 502/503 retries and the token lookup against a
-local stand-in. The pseudo-terminal exchange, the container step and the cache edit have no automated test.
+local stand-in, and drive one refused run and one hung browser step with stand-in programs. The browser script
+and the cache edit have no automated test.
 
 See also [the group document](../docs/components/dwarves-and-work.md).

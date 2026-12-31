@@ -39,6 +39,8 @@ pub struct Tools {
     pub claude: String,
     pub podman: String,
     pub browser_limit: Duration,
+    /// Where the client keeps its state.
+    pub config_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for Tools {
@@ -48,6 +50,10 @@ impl Default for Tools {
             claude: "claude".into(),
             podman: "podman".into(),
             browser_limit: BROWSER_LIMIT,
+            config_dir: client_config_dir(
+                std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            ),
         }
     }
 }
@@ -77,7 +83,8 @@ pub fn mask(text: &str) -> String {
 fn ask(url: &str, token: Option<&str>, retry: Retry) -> Result<ureq::Response, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(REQUEST_WAIT)
-        .redirect_auth_headers(ureq::RedirectAuthHeaders::SameHost)
+        // A redirect to a sign-in page answering 200 must not pass for the server's own 2xx.
+        .redirects(0)
         .build();
     let mut tried = 0;
     loop {
@@ -111,19 +118,13 @@ pub fn await_server(url: &str, retry: Retry) -> Result<(), String> {
     ask(url, None, retry).map(drop)
 }
 
-/// The server's own words for a refusal: its JSON body, else its challenge, else the body.
-fn server_message(body: &str, challenge: Option<&str>) -> String {
+/// The server's own words for a refusal: its JSON message, else the body.
+fn server_message(body: &str) -> String {
     let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let said = |v: &serde_json::Value| v.as_str().map(str::to_string);
-    said(&json["message"])
-        .or_else(|| said(&json["error_description"]))
-        .or_else(|| said(&json["error"]["message"]))
-        .or_else(|| {
-            let after = challenge?.split_once("error_description=\"")?.1;
-            Some(after.split_once('"')?.0.to_string())
-        })
-        .or_else(|| said(&json["error"]))
-        .unwrap_or_else(|| body.trim().chars().take(300).collect())
+    json["message"]
+        .as_str()
+        .or_else(|| json["error_description"].as_str())
+        .map_or_else(|| body.trim().chars().take(300).collect(), str::to_string)
 }
 
 /// One authenticated call: a token the site will not serve is a failed sign-in.
@@ -134,9 +135,8 @@ pub fn check_sign_in(url: &str, token: &str, retry: Retry) -> Result<(), String>
     if (200..300).contains(&status) {
         return Ok(());
     }
-    let challenge = response.header("www-authenticate").map(str::to_string);
     let body = response.into_string().unwrap_or_default();
-    let said = server_message(&body, challenge.as_deref()).replace(token, "<x>");
+    let said = server_message(&body).replace(token, "<x>");
     Err(format!(
         "{url} refused the signed-in call ({status}): {}",
         mask(&said)
@@ -404,13 +404,13 @@ pub fn run(t: &Tools, name: &str, project: &Path, server: &str, base: &str) -> R
     match status {
         Some(s) if s.success() => {
             println!("pilgrim-login: claude mcp login succeeded\n{tail}");
-            let named = std::env::var_os("CLAUDE_CONFIG_DIR");
-            let home = std::env::var_os("HOME");
-            let dir = client_config_dir(named.as_deref(), home.as_deref())
+            let dir = t
+                .config_dir
+                .as_deref()
                 .ok_or("neither CLAUDE_CONFIG_DIR nor HOME is set")?;
-            check_sign_in(server, &stored_token(&dir, name, server)?, Retry::default())?;
+            check_sign_in(server, &stored_token(dir, name, server)?, Retry::default())?;
             println!("pilgrim-login: {name} accepted an authenticated call");
-            if clear_needs_auth(&dir, name) {
+            if clear_needs_auth(dir, name) {
                 println!("pilgrim-login: cleared the cached needs-auth for {name}");
             }
             Ok(())
@@ -500,13 +500,6 @@ mod tests {
         served.join().unwrap();
     }
 
-    #[test_id(tlbt0xp)]
-    #[test]
-    fn a_challenges_description_is_the_message_when_the_body_has_none() {
-        let challenge = r#"Bearer error_description="sign in first", resource_metadata="x""#;
-        assert_eq!(server_message("", Some(challenge)), "sign in first");
-    }
-
     #[test_id(tzcx50q)]
     #[test]
     fn the_token_is_the_one_stored_for_this_server_and_url() {
@@ -536,5 +529,40 @@ mod tests {
         };
         let e = browser_step(&t, "login", "auth", "id", "site").unwrap_err();
         assert_eq!(e, "the browser step was ended, its limit is 0.1s");
+    }
+
+    #[test_id(tovt48o)]
+    #[test]
+    fn a_login_the_site_then_refuses_fails_the_run_with_the_sites_message() {
+        let (url, served) = stand_in(&[(401, ""), (403, UNKNOWN)]);
+        let dir = testkit::TempDir::new("pilgrim-run");
+        let at = |name: &str| dir.path().join(name);
+        testkit::write_exe(at("broker"), "#!/bin/sh\necho code\n");
+        testkit::write_exe(
+            at("claude"),
+            "#!/bin/sh\necho https://id.test/authorize?x=1\nread -r redirect\n",
+        );
+        testkit::write_exe(
+            at("podman"),
+            "#!/bin/sh\necho \"$@\" >\"$0.args\"\ncat >/dev/null\necho http://localhost/cb\n",
+        );
+        std::fs::write(
+            at(".credentials.json"),
+            format!(r#"{{"mcpOAuth":{{"a":{{"serverName":"a","serverUrl":"{url}","accessToken":"tok"}}}}}}"#),
+        )
+        .unwrap();
+        let t = Tools {
+            broker: at("broker").display().to_string(),
+            claude: at("claude").display().to_string(),
+            podman: at("podman").display().to_string(),
+            config_dir: Some(dir.path().to_path_buf()),
+            ..Tools::default()
+        };
+        let e = run(&t, "a", dir.path(), &url, "https://id.test/login?code=").unwrap_err();
+        assert!(e.contains("refused the signed-in call (403)"), "{e}");
+        assert_eq!(served.join().unwrap(), ["", "Authorization: Bearer tok"]);
+        let args = std::fs::read_to_string(at("podman.args")).unwrap();
+        let site = format!("SITE_LOGIN_URL={}/auth/login", origin(&url).unwrap());
+        assert!(args.contains(&site), "{args}");
     }
 }
