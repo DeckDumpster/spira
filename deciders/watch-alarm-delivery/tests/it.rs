@@ -75,7 +75,7 @@ fn minutes(reads: Vec<Snapshot>) -> Vec<Vec<String>> {
 #[test]
 fn a_grafana_that_stays_down_is_said_once_within_ten_minutes_and_cleared_when_it_delivers() {
     let mut reads = vec![down(); 9];
-    reads.push(UP(1, 0));
+    reads.push(probed(0, 0, true));
 
     let said = minutes(reads);
 
