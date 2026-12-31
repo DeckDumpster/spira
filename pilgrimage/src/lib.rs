@@ -24,9 +24,13 @@ pub const DEFECTS_FILED: &str = "spira_pilgrimage_defects_filed";
 pub const WALKS: &str = "spira_pilgrimage_walks";
 pub const DEFECTS: &str = "spira_pilgrimage_defects";
 pub const CLEAN_SECONDS: &str = "spira_pilgrimage_clean_seconds";
+/// 1 while a walk's request is refused, 0 once it is sent; the alert reads it.
+pub const REQUEST_REFUSED: &str = "spira_pilgrimage_request_refused";
 
 /// Where a request for the Concierge's walk goes.
 pub trait Concierge {
+    /// The item's title: the feature that was walked.
+    fn title(&self, id: &str) -> Result<String, String>;
     /// Sends the request; returns what names it.
     fn ask(&self, id: &str, subject: &str, body: &str, default: &str) -> Result<String, String>;
 }
@@ -194,9 +198,18 @@ impl Walks {
             .into_iter()
             .filter(|p| p.last().is_some_and(Event::wants_concierge))
             .map(|p| {
-                let (subject, body, default) = request(&p);
-                let ask = concierge.ask(&p.id, &subject, &body, &default)?;
-                self.record(&p.id, Event::ConciergeWalkAsked { ask })?;
+                let sent = concierge.title(&p.id).and_then(|title| {
+                    let (subject, body, default) = request(&p, &title);
+                    concierge.ask(&p.id, &subject, &body, &default)
+                });
+                self.sink.push(
+                    &[Point::Gauge {
+                        name: REQUEST_REFUSED,
+                        value: f64::from(u8::from(sent.is_err())),
+                    }],
+                    &[("pilgrimage", p.id.as_str())],
+                );
+                self.record(&p.id, Event::ConciergeWalkAsked { ask: sent? })?;
                 Ok(p.id)
             })
             .collect()
@@ -238,24 +251,29 @@ impl Walks {
 }
 
 /// The subject, body and default of the request a finished walk owes.
-fn request(p: &Pilgrimage) -> (String, String, String) {
+fn request(p: &Pilgrimage, title: &str) -> (String, String, String) {
     // `mail` refuses the same question on one item for a day, so each walk's subject is its own.
     let (id, walk) = (&p.id, p.walks());
+    // `mail` refuses a body line naming an item beside fewer than four other words.
     let report = format!(
-        "Report it with one of:\n  pilgrimage report {id} clean\n  pilgrimage report {id} defect \"<title>\" --repo <name> --body-file <file>\n  pilgrimage report {id} again   (the path was changed or access given: the pilgrim walks it again)"
+        "Report it with one of:\n  pilgrimage report {id} clean   (the walk was clean: closes the item)\n  pilgrimage report {id} defect \"<title>\" --repo <name> --body-file <file>\n  pilgrimage report {id} again   (the path was changed or access given: the pilgrim walks it again)"
     );
     if let Some(Event::StepsMissed { steps }) = p.last() {
-        let list: String = steps.iter().map(|s| format!("- {s}\n")).collect();
+        let list: String = steps
+            .iter()
+            .flat_map(|s| s.lines())
+            .map(|line| format!("- not done by the pilgrim: {line}\n"))
+            .collect();
         return (
-            format!("Concierge walk: {id} walk {walk} left steps the pilgrim could not do"),
-            format!("Pilgrimage {id} filed no defect but is not clean: these steps of its user path were not done.\n\n{list}\nChange the path, have the missing access given, or walk those steps yourself. It does not close until you report.\n\n{report}"),
+            format!("Concierge walk: {title} ({id}) walk {walk} left steps the pilgrim could not do"),
+            format!("Feature walked: {title}\n\nPilgrimage {id} filed no defect but is not clean: these steps of its user path were not done.\n\n{list}\nChange the path, have the missing access given, or walk those steps yourself. It does not close until you report.\n\n{report}"),
             format!("Walk the missed steps yourself, then `pilgrimage report {id} clean`."),
         );
     }
     (
-        format!("Concierge walk: {id} walk {walk} was clean — walk it last, then tell the operator"),
+        format!("Concierge walk: {title} ({id}) walk {walk} was clean — walk it last, then tell the operator"),
         format!(
-            "Pilgrimage {id} walked clean after {} walk(s) and {} defect(s) filed. Walk the same user path from the pilgrimage item on your own tenant; the pilgrim never touches the operator's.\n\n{report}",
+            "Feature walked: {title}\n\nPilgrimage {id} walked clean after {} walk(s) and {} defect(s) filed. Walk the same user path from the pilgrimage item on your own tenant; the pilgrim never touches the operator's.\n\n{report}",
             p.walks(),
             p.defects()
         ),

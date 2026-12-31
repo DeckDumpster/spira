@@ -83,6 +83,10 @@ struct World {
 }
 
 impl Concierge for World {
+    fn title(&self, id: &str) -> Result<String, String> {
+        Ok(format!("Pilgrimage: the feature of {id}"))
+    }
+
     fn ask(&self, _: &str, subject: &str, body: &str, _: &str) -> Result<String, String> {
         if self.mail_down.get() {
             return Err("mail is down".into());
@@ -189,6 +193,7 @@ fn a_walk_with_a_defect_then_a_clean_one_reaches_the_concierge_once_and_charts()
     assert_eq!(values(&samples, CLOSED), [1.0]);
     assert_eq!(values(&samples, DEFECTS_FILED), [1.0]);
     assert_eq!(values(&samples, CLEAN_SECONDS), [460.0]);
+    assert_eq!(values(&samples, REQUEST_REFUSED), [1.0, 0.0]);
     assert!(values(&samples, WALKS).contains(&2.0));
     assert!(values(&samples, DEFECTS).contains(&1.0));
     let sent: BTreeSet<&str> = samples.iter().map(|s| s.name.as_str()).collect();
@@ -244,7 +249,9 @@ fn a_walk_with_a_step_not_done_is_not_clean_and_the_concierge_is_sent_the_step()
     assert_eq!(state(&w), "waiting");
     assert!(w.over("sp-p"));
     w.send_pending(&world);
-    assert!(world.mail.borrow()[0].1.contains("- pay with a card"));
+    assert!(world.mail.borrow()[0]
+        .1
+        .contains("- not done by the pilgrim: pay with a card"));
     assert_eq!(state(&w), "concierge-walk");
     assert!(world.items.borrow().is_empty());
     let (asked, samples) = cap.wait_until(

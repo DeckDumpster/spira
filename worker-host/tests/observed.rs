@@ -550,6 +550,16 @@ fn a_pass_sends_a_finished_walks_request_and_again_until_the_mail_takes_it_once(
             sent = sent.display()
         ),
     );
+    // This store holds no content, so the title read is answered here and the rest passed on.
+    let lc = w.root.path().join("release/bin/spira-lc");
+    std::fs::remove_file(&lc).unwrap();
+    testkit::write_exe(
+        &lc,
+        &format!(
+            "#!/bin/sh\n[ \"$1 $2\" = 'content show' ] && exec echo '[{{\"title\":\"A walk\"}}]'\nexec {real} \"$@\"\n",
+            real = testkit::bin_exe("spira-lc").display()
+        ),
+    );
     let walks = pilgrimage::Walks::new(
         &w.run,
         spira_config::process::metrics_sink("spira-pilgrimage"),

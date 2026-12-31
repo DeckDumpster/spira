@@ -357,6 +357,11 @@ impl FilingStore {
         }
     }
 
+    /// The config the store is served under, for a client run in this process.
+    pub fn toml(&self) -> &Path {
+        &self.toml
+    }
+
     /// The fixture's own directory: `repo`, `repos`, `release`, `home` and `run` are under it.
     pub fn dir(&self) -> &TempDir {
         &self.dir
