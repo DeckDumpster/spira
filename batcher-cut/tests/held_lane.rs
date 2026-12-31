@@ -1,10 +1,10 @@
 //! The batcher's incidents of the home repository, filed through the `incident.sh` it runs.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use batcher_cut::io::{self, Land, Repo};
 use batcher_cut::seeds::Mistake;
-use spira_config::runes::{bucket_match, rune_predicate, split_csv};
+use spira_config::runes::{partitions, taking};
 use testkit::held_lane::HeldLane;
 
 #[macro_use]
@@ -80,9 +80,14 @@ fn a_local_red_an_unverified_land_and_a_sim_mistake_file_beads_and_hold_no_alarm
     assert_eq!(beads.len(), 5, "{beads:?}");
     let local_red_id = ids[1].clone();
     ids.push(first.clone());
+    let rostered = partitions(&home, None, "", "").unwrap();
     for id in &ids {
         let labels = lane.labels(id);
-        assert_eq!(claimers(&home, &labels), ["skuld"], "{id}: {labels:?}");
+        assert_eq!(
+            taking(&labels, &rostered, ""),
+            ["skuld"],
+            "{id}: {labels:?}"
+        );
         assert!(
             !labels.iter().any(|l| l.starts_with("delivers:")),
             "{labels:?}"
@@ -102,19 +107,4 @@ fn a_local_red_an_unverified_land_and_a_sim_mistake_file_beads_and_hold_no_alarm
     let row = lane.store.ok(&["show", &local_red_id, "--json"]);
     let row: serde_json::Value = serde_json::from_str(&row).unwrap();
     assert_eq!(row["bead"]["state"], "DROPPED", "{row}");
-}
-
-/// The rostered personas whose shipped rune takes an item carrying `labels`.
-fn claimers(home: &Path, labels: &[String]) -> Vec<String> {
-    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-    spira_config::process::cfg("SPIRA_RUNES")
-        .unwrap()
-        .split_whitespace()
-        .filter(|rune| {
-            let p = rune_predicate(home, rune).unwrap();
-            let inc = split_csv(&p.labels);
-            !inc.is_empty() && bucket_match(&labels, &inc, &split_csv(&p.exclude_labels), &[], rune)
-        })
-        .map(str::to_string)
-        .collect()
 }
