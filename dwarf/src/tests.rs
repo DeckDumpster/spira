@@ -3140,7 +3140,7 @@ pub(crate) mod verdict_run {
     /// `Run::session` for a builder whose persona names a tool, whose launch exits `rc`.
     fn tool_session(root: &Path, rc: i32) -> (Result<(), String>, Vec<SessionSpec>) {
         let launched = Specs(Default::default(), rc);
-        let res = tool_run(root, &launched, &NoBd, |r, done| {
+        let res = tool_run(root, &launched, &NoBd, |_r, done| {
             done.map_err(|a| format!("{a:?}"))
         });
         let seen = launched.0.lock().unwrap().clone();
