@@ -5005,11 +5005,11 @@ impl RedRun {
                 r#"[{"databaseId":7,"attempt":1,"status":"completed","conclusion":"failure"}]"#
                     .into(),
             ),
-            ["api", url, ..] if url.ends_with("/runs/7/jobs") => said(format!(
+            ["api", url, ..] if url.ends_with("runs/7/jobs") => said(format!(
                 r#"{{"jobs":[{{"id":11,"name":"gate","conclusion":"failure","steps":[{{"name":"{}","conclusion":"failure"}}]}}]}}"#,
                 self.step
             )),
-            ["api", url, ..] if url.ends_with("/jobs/11/logs") => match self.log {
+            ["api", url, ..] if url.ends_with("jobs/11/logs") => match self.log {
                 Ok(log) => said(log.into()),
                 Err(code) => forge::ports::GhOut {
                     code,
