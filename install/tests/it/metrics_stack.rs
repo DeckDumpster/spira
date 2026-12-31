@@ -926,6 +926,11 @@ fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
     let token = std::fs::read_to_string(&credential).unwrap();
     assert!(token.len() >= 24 && !run.contains(&token), "{run}");
     assert!(!calls.iter().any(|c| c.contains(DEAD_ADDRESS)), "{calls:?}");
+    // A literal address is the operator's word: nothing is tried.
+    assert!(
+        !calls.iter().any(|c| c.contains("--entrypoint")),
+        "{calls:?}"
+    );
 }
 
 #[test_id(t6y79f4)]
@@ -1002,28 +1007,131 @@ fn the_alarms_unit_runs_the_receiver_only_on_an_address_a_container_can_reach() 
     assert_eq!(u.log("incident.log").len(), 1);
 }
 
-#[test_id(tybk6to)]
-#[test]
-fn an_auto_address_reaches_grafana_as_the_receiver_resolves_it() {
-    let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
+/// What the receiver was sent: its `Authorization` header and body, one entry a post.
+fn receiver() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = posts.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut reader = BufReader::new(stream.unwrap());
+            let (mut line, mut bearer, mut length) = (String::new(), String::new(), 0);
+            while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                if let Some((name, value)) = line.split_once(':') {
+                    match name.to_ascii_lowercase().as_str() {
+                        "authorization" => bearer = value.trim().to_string(),
+                        "content-length" => length = value.trim().parse().unwrap(),
+                        _ => {}
+                    }
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            seen.lock()
+                .unwrap()
+                .push((bearer, String::from_utf8(body).unwrap()));
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        }
+    });
+    (port, posts)
+}
+
+/// A client whose containers reach the host only by the name `reaches`: a probe of it runs the
+/// launcher's own script, with the mounted token, against the receiver on `port`.
+fn container_network(backend: &'static str, reaches: &str, port: u16) -> Unit {
+    let u = Unit::new(
+        backend,
+        &format!(
+            r#"case "$*" in *' probe http://'*)
+  prev=""
+  for a; do
+    [ "$prev" != -c ] || script="$a"
+    case "$a" in *:/run/alarm-token:ro) token="${{a%:/run/alarm-token:ro}}" ;; esac
+    prev="$a"
+  done
+  case "$prev" in "http://{reaches}:9433/grafana") ;; *) exit 7 ;; esac
+  script="$(printf '%s' "$script" | sed "s#/run/alarm-token#$token#")"
+  exec sh -c "$script" probe http://127.0.0.1:{port}/grafana ;;
+esac
+echo 'HTTP Server Listen'; exit 0"#
+        ),
+    );
     testkit::write_exe(
         u.dir.join("bin/incident"),
         "#!/bin/sh\n[ \"$*\" = 'grafana-alarms address' ] && echo 192.0.2.9:9433\n",
     );
+    u
+}
 
+fn start_on_auto(u: &Unit) -> (Output, Vec<String>) {
     let out = u
         .command(&["grafana"])
         .env("SPIRA_METRICS_ALARM_ADDR", "auto:9433")
         .output()
         .unwrap();
+    (out, u.log("client.log"))
+}
 
-    let calls = u.log("client.log");
-    assert!(
-        calls
+#[test_id(tybk6to)]
+#[test]
+fn an_auto_address_gives_grafana_the_one_its_container_reaches_the_receiver_at() {
+    for (backend, reaches) in [
+        ("podman", "192.0.2.9"),
+        ("podman", "host.containers.internal"),
+        ("docker", "192.0.2.9"),
+        ("docker", "host.docker.internal"),
+    ] {
+        let (port, posts) = receiver();
+        let u = container_network(backend, reaches, port);
+
+        let (out, calls) = start_on_auto(&u);
+
+        let grafana = calls
             .iter()
-            .any(|c| c.contains("-e SPIRA_ALARM_URL=http://192.0.2.9:9433/grafana ")),
-        "{calls:?} {}",
+            .find(|c| c.contains("--name grafana "))
+            .unwrap_or_else(|| panic!("{backend} {reaches}: {calls:?} {}", stderr(&out)));
+        assert!(
+            grafana.contains(&format!(
+                "-e SPIRA_ALARM_URL=http://{reaches}:9433/grafana "
+            )),
+            "{grafana}"
+        );
+        assert_eq!(
+            grafana.contains("--add-host host.docker.internal:host-gateway"),
+            backend == "docker",
+            "{grafana}"
+        );
+        let token = std::fs::read_to_string(u.dir.join("data/grafana-alarm.credential")).unwrap();
+        assert_eq!(
+            *posts.lock().unwrap(),
+            [(format!("Bearer {token}"), r#"{"alerts":[]}"#.to_string())]
+        );
+        assert!(!calls.iter().any(|c| c.contains(&token)), "{calls:?}");
+    }
+}
+
+#[test_id(t2n5q0c)]
+#[test]
+fn grafana_is_not_started_when_no_address_reaches_the_receiver_from_a_container() {
+    let u = container_network("podman", "nowhere", 9);
+
+    let (out, calls) = start_on_auto(&u);
+
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("192.0.2.9:9433 host.containers.internal:9433"),
+        "{}",
         stderr(&out)
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("--name grafana ")),
+        "{calls:?}"
     );
 }
 
