@@ -37,6 +37,26 @@ pub enum Mode {
     Directed(crate::direct::Direct),
 }
 
+/// The adapter's reason for ending a session its tool had opened; `None` when none was opened.
+fn why_the_session_ended(saga: &Path, mark: &str) -> Option<String> {
+    let entries = saga::read_attempt(saga, mark).ok()??;
+    let opened = entries
+        .iter()
+        .rposition(|e| matches!(e.body, saga::Body::SessionOpened { .. }))?;
+    match &entries[opened].body {
+        saga::Body::SessionOpened { session, .. } if session.value().is_some() => {}
+        _ => return None,
+    }
+    entries[opened..].iter().rev().find_map(|e| match &e.body {
+        saga::Body::TurnEnded {
+            why: saga::Why::Error,
+            detail,
+            ..
+        } => detail.value().cloned(),
+        _ => None,
+    })
+}
+
 /// Ranked ids to try in order, which of them are resumable, and the rank's tier label.
 type Candidates = (Vec<String>, Vec<String>, Option<String>);
 
@@ -130,6 +150,8 @@ pub struct State {
     /// The box ended before its tool started: the sign-in's usage is used up or unreadable.
     pub usage_refusal: Option<spira_config::tool_usage::Gate>,
     pub harness_red: Option<String>,
+    /// The harness red ended a session its tool had opened.
+    pub session_broke: bool,
     /// Why the run failed with no session launched.
     pub pre_session_why: Option<String>,
     pub lease_refused: Option<String>,
@@ -3479,9 +3501,15 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         if acp && rc == i32::from(saga_acp::HARNESS_EXIT) {
-            self.stop.fail_executor(
-                "the tool exited, stopped answering or sent what is not ACP; the session's log says which",
-            );
+            match why_the_session_ended(&logged, &self.conf.trace_mark()) {
+                Some(why) if self.stop.executor_failure().is_none() => {
+                    self.s.session_broke = true;
+                    self.stop.fail_executor(&why);
+                }
+                _ => self.stop.fail_executor(
+                    "the tool exited, stopped answering or sent what is not ACP; the session's log says which",
+                ),
+            }
         }
         if let Some(why) = self.stop.executor_failure() {
             return Err(Abort::Harness(format!("{}: {bead}: {why}", self.f())));

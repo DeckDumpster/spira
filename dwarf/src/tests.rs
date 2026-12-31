@@ -3139,8 +3139,22 @@ pub(crate) mod verdict_run {
 
     /// `Run::session` for a builder whose persona names a tool, whose launch exits `rc`.
     fn tool_session(root: &Path, rc: i32) -> (Result<(), String>, Vec<SessionSpec>) {
-        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let launched = Specs(Default::default(), rc);
+        let res = tool_run(root, &launched, &NoBd, |r, done| {
+            done.map_err(|a| format!("{a:?}"))
+        });
+        let seen = launched.0.lock().unwrap().clone();
+        (res, seen)
+    }
+
+    /// [`tool_session`] on `launched`, handing how the session ended to `then`.
+    fn tool_run<T>(
+        root: &Path,
+        launched: &dyn Launcher,
+        bd: &dyn Bd,
+        then: impl FnOnce(&mut Run, Result<(), Abort>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let release = root.join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
         for name in ["saga-adapter", "dwarf"] {
@@ -3160,13 +3174,13 @@ pub(crate) mod verdict_run {
         let cwd = std::env::current_dir().unwrap();
         let res = with_run_launching(
             vars,
-            &NoBd,
+            bd,
             Dirty(vec![]),
             &Lc,
             &|| 0,
             &Seams(Default::default()),
             &Mute::default(),
-            &launched,
+            launched,
             "",
             |r| {
                 r.s.logf = Some(root.join("log"));
@@ -3188,12 +3202,12 @@ pub(crate) mod verdict_run {
                 }
                 kept_usage(&r.conf.run, "builder", &r.conf.s("SPIRA_TOML"), 0);
                 r.resolve_sign_in()?;
-                r.session(root).map_err(|a| format!("{a:?}"))
+                let done = r.session(root);
+                then(r, done)
             },
         );
         std::env::set_current_dir(cwd).unwrap();
-        let seen = launched.0.lock().unwrap().clone();
-        (res, seen)
+        res
     }
 
     // covers: UC-safety-fences-39
@@ -3233,6 +3247,69 @@ pub(crate) mod verdict_run {
             said.starts_with("Harness") && said.contains("stopped answering"),
             "{said}"
         );
+    }
+
+    /// An adapter whose session opened and then ended for `.0`.
+    struct Broke(&'static str);
+    impl Launcher for Broke {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            let opened = saga::Body::SessionOpened {
+                version: saga::VERSION,
+                tool: "a".into(),
+                model: saga::Told::Not,
+                session: saga::Told::Full("s1".into()),
+                declares: Default::default(),
+            };
+            let ended = saga::Body::TurnEnded {
+                outcome: saga::Outcome::Failed,
+                why: saga::Why::Error,
+                label: saga::Told::Not,
+                detail: saga::Told::Full(self.0.into()),
+                spent: None,
+            };
+            let lines: String = [opened, ended]
+                .map(|body| saga::Entry::new(0, body).line())
+                .concat();
+            let mut saga = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(saga::saga_path(&spec.log))
+                .unwrap();
+            std::io::Write::write_all(&mut saga, lines.as_bytes()).unwrap();
+            i32::from(saga_acp::HARNESS_EXIT)
+        }
+    }
+
+    // covers: UC-safety-fences-39
+    #[test_id(tsp0o03)]
+    #[test]
+    fn a_session_that_had_started_is_noted_as_ended_for_the_adapters_reason() {
+        const WHY: &str = "the tool ran call c1 without its hook asking the fences";
+        let root = testkit::TempDir::new("dwarf-tool-broke");
+        let bd = Notes(Default::default());
+        tool_run(root.path(), &Broke(WHY), &bd, |r, done| {
+            r.ledger = Ledger {
+                path: root.path().join("dwarf-ledger.log"),
+                dry: false,
+            };
+            r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            let rc = r.work_ended(done);
+            r.teardown(rc);
+            Ok(())
+        })
+        .unwrap();
+        let bd = bd.0.lock().unwrap();
+        let note = bd
+            .iter()
+            .filter(|a| a[0] == "note")
+            .map(|a| a[2].as_str())
+            .find(|n| n.starts_with("Harness red"))
+            .expect("a harness red note");
+        assert!(
+            note.contains("the session ended") && note.contains(WHY),
+            "{note}"
+        );
+        assert!(!note.contains("could not start"), "{note}");
     }
 
     struct Launched(Mutex<Vec<(String, Vec<String>)>>);

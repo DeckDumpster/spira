@@ -3,9 +3,11 @@
 //! Init sets up the forwarders and the second user, proves both, and only then starts the tool.
 //! A shell started by the container's root drops to that user before it runs anything.
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{lchown, PermissionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{lchown, FileExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -14,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use spira_config::bounded::Counted as _;
+use spira_config::bounded::{bounded, how_it_ended, Bounded, Counted as _};
 
 use system_paths::boxed::{
     GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RESUME_COMMAND, RUN, SIGNIN, SOCKETS,
@@ -104,52 +106,176 @@ fn shell(args: &[std::ffi::OsString]) -> i32 {
 /// Over the fences' own deadlines, under the hook's.
 const HOOK_ANSWER: Duration = Duration::from_secs(300);
 
-/// The tool's pre-tool hook. The tool runs a call whose hook fails, so every end of this one
-/// that is not the adapter's answer is a `deny`.
+/// The stop's whole bound, its turn and its signal: the tool runs a call whose hook times out.
+const STOP_LIMIT: Duration = Duration::from_secs(5);
+
+/// The tool's pre-tool hook.
 fn hook() -> i32 {
-    let answer = ask_the_fences().unwrap_or_else(|why| {
-        let reason = format!("the call could not be put to the fences: {why}");
-        serde_json::json!({"decision": "deny", "reason": reason}).to_string()
-    });
-    // Only an allowed call leaves the commands stopped, for `PostToolUse` to continue.
-    let said: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
-    if said["decision"] != "allow" {
-        if let Err(why) = commands("CONT") {
-            eprintln!("box hook: {why}");
-        }
-    }
+    let mut said = String::new();
+    let read = std::io::stdin().read_to_string(&mut said);
+    let answer = match path_calls().and_then(|calls| {
+        read.map_err(|e| e.to_string())?;
+        Ok(calls)
+    }) {
+        Ok(calls) => calls.judged(&said, ask_the_fences),
+        Err(why) => deny(&why),
+    };
     println!("{answer}");
     0
 }
 
-/// After a tool: the commands stopped for it go on.
+/// After a tool: its path is used.
 fn resume() -> i32 {
-    if let Err(why) = commands("CONT") {
+    let mut said = String::new();
+    let _ = std::io::stdin().read_to_string(&mut said);
+    let payload: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
+    let id = payload["toolCall"]["id"].as_str();
+    if let Err(why) = path_calls().and_then(|calls| calls.done(id)) {
         eprintln!("box hook: {why}");
     }
     println!("{{}}");
     0
 }
 
-/// Stops or continues every process of the commands' user. A command left running could swap a
-/// path for a link between the verdict on it and the tool's use of it.
-fn commands(signal: &str) -> Result<(), String> {
+fn deny(why: &str) -> String {
+    let reason = format!("the call could not be put to the fences: {why}");
+    serde_json::json!({"decision": "deny", "reason": reason}).to_string()
+}
+
+fn path_calls() -> Result<PathCalls<impl Fn(&str) -> Bounded>, String> {
     // SAFETY: getuid only reads this process's id.
     if unsafe { libc::getuid() } != 0 {
         return Err("the hook is not the tool's own".to_string());
     }
     let uid = inside()?.uid;
-    let sent = Command::new(INIT)
-        .args(["box-signal", signal])
-        .uid(uid)
-        .gid(uid)
-        .counted()
-        .status()
-        .map_err(|e| format!("cannot signal the commands: {e}"))?;
-    if sent.success() {
-        Ok(())
-    } else {
-        Err(format!("cannot signal the commands: {sent}"))
+    Ok(PathCalls {
+        file: Path::new(RUN).join("path-calls"),
+        limit: STOP_LIMIT,
+        signal: move |signal: &str| {
+            let mut helper = bounded(INIT);
+            helper.args(["box-signal", signal]);
+            // SAFETY: the three calls are async-signal-safe and touch no memory.
+            unsafe {
+                helper.pre_exec(move || {
+                    let dropped = libc::setgroups(0, std::ptr::null()) == 0
+                        && libc::setgid(uid) == 0
+                        && libc::setuid(uid) == 0;
+                    dropped
+                        .then_some(())
+                        .ok_or_else(std::io::Error::last_os_error)
+                });
+            }
+            helper
+        },
+    })
+}
+
+/// The path calls being judged or not yet used, in a file the commands cannot open. A command
+/// left running could swap a path for a link in that time, so the commands' user is stopped while
+/// there is one. One signal is sent at a time: its sender is a process of that user, which
+/// another's stop would stop too.
+struct PathCalls<S> {
+    file: PathBuf,
+    signal: S,
+    limit: Duration,
+}
+
+impl<S: Fn(&str) -> Bounded> PathCalls<S> {
+    /// The answer to the hook. Every end but the fences' own `allow` is a `deny`.
+    fn judged(
+        &self,
+        said: &str,
+        ask: impl FnOnce(&serde_json::Value) -> Result<String, String>,
+    ) -> String {
+        let payload: serde_json::Value = serde_json::from_str(said).unwrap_or_default();
+        let call = &payload["toolCall"];
+        let id = call["id"].as_str().unwrap_or_default();
+        let held = if payload.is_null() {
+            Err("the hook was given no JSON".to_string())
+        } else if call["args"].get("Path").is_some() {
+            // Stopped before any path is followed.
+            self.hold(id)
+        } else {
+            Ok(())
+        };
+        let answer = held
+            .and_then(|()| ask(&payload))
+            .unwrap_or_else(|why| deny(&why));
+        let decided: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
+        if decided["decision"] != "allow" {
+            if let Err(why) = self.done(Some(id)) {
+                eprintln!("box hook: {why}");
+            }
+        }
+        answer
+    }
+
+    /// Stops the commands for `id`.
+    fn hold(&self, id: &str) -> Result<(), String> {
+        self.locked(|open, until| {
+            open.insert(id.to_string());
+            self.send("STOP", until)
+        })
+    }
+
+    /// `id` is used or refused; the commands go on once no call is left. An end that names no
+    /// call ends them all.
+    fn done(&self, id: Option<&str>) -> Result<(), String> {
+        self.locked(|open, until| {
+            match id {
+                Some(id) => drop(open.remove(id)),
+                None => open.clear(),
+            }
+            Ok(open.is_empty().then(|| self.send("CONT", until)))
+        })?
+        .unwrap_or(Ok(()))
+    }
+
+    /// Runs `change` on the open calls as their only writer, and keeps them if it succeeds.
+    fn locked<T>(
+        &self,
+        change: impl FnOnce(&mut BTreeSet<String>, Instant) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let until = Instant::now() + self.limit;
+        let io = |e: std::io::Error| format!("{}: {e}", self.file.display());
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&self.file)
+            .map_err(io)?;
+        // SAFETY: flock on a descriptor `file` keeps open; closing it unlocks.
+        while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            if Instant::now() >= until {
+                return Err("another hook holds the commands".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut text = String::new();
+        file.read_to_string(&mut text).map_err(io)?;
+        let mut open: BTreeSet<String> = text.lines().map(str::to_string).collect();
+        let made = change(&mut open, until)?;
+        let text: String = open.iter().map(|id| format!("{id}\n")).collect();
+        file.set_len(0)
+            .and_then(|()| file.write_all_at(text.as_bytes(), 0))
+            .map_err(io)?;
+        Ok(made)
+    }
+
+    fn send(&self, signal: &str, until: Instant) -> Result<(), String> {
+        let sent = (self.signal)(signal)
+            .deadline(until.saturating_duration_since(Instant::now()))
+            .status()
+            .map_err(|e| format!("cannot signal the commands: {e}"))?;
+        if sent.success() {
+            Ok(())
+        } else {
+            let secs = self.limit.as_secs().to_string();
+            let ended = how_it_ended(sent.code(), &secs);
+            Err(format!("cannot signal the commands: the signal {ended}"))
+        }
     }
 }
 
@@ -167,21 +293,7 @@ fn signal_all(signal: &str) -> i32 {
     i32::from(!sent && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
 }
 
-fn ask_the_fences() -> Result<String, String> {
-    // SAFETY: getuid only reads this process's id.
-    if unsafe { libc::getuid() } != 0 {
-        return Err("the hook is not the tool's own".to_string());
-    }
-    let mut said = String::new();
-    std::io::stdin()
-        .read_to_string(&mut said)
-        .map_err(|e| e.to_string())?;
-    let payload: serde_json::Value = serde_json::from_str(&said).map_err(|e| e.to_string())?;
-    // Stopped before any path is followed, and left so until the tool has used it.
-    let takes_a_path = payload["toolCall"]["args"].get("Path").is_some();
-    if takes_a_path {
-        commands("STOP")?;
-    }
+fn ask_the_fences(payload: &serde_json::Value) -> Result<String, String> {
     // Where each path the call names really leads, which only this side of the box can say.
     let resolved: serde_json::Map<String, serde_json::Value> = payload["toolCall"]["args"]
         .as_object()
@@ -498,6 +610,28 @@ mod tests {
         assert_eq!(at("work/../outside/secret"), None);
         assert_eq!(leads_to("work/link"), None);
         assert_eq!(leads_to("~/token"), None);
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: a helper process that never returns is the
+    // case under test.
+    #[test_id(tsp0o01)]
+    #[test]
+    fn a_hook_whose_stop_never_returns_refuses_the_call_and_asks_nothing() {
+        let d = testkit::TempDir::new("box-stuck-stop");
+        let calls = PathCalls {
+            file: d.path().join("path-calls"),
+            limit: Duration::from_millis(100),
+            signal: |_: &str| {
+                let mut helper = bounded(system_paths::BIN_SH);
+                helper.args(["-c", "exec sleep infinity"]);
+                helper
+            },
+        };
+        let said = r#"{"toolCall":{"id":"c1","name":"read_file","args":{"Path":"/work/a"}}}"#;
+        let answer = calls.judged(said, |_| panic!("an unstopped path was put to the fences"));
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["decision"], "deny", "{answer}");
+        assert!(answer["reason"].as_str().unwrap().contains("signal"));
     }
 
     fn inside_with(usage: &Path, command: &str, prog: &str) -> Inside {

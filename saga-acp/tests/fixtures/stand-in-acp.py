@@ -5,7 +5,7 @@
 It offers one mode, and on its first prompt acts as `behaviour` says: `asks` asks before running
 `command` and runs it only when allowed; `works` runs `command` without asking; `hooked` puts a read
 of the work tree, one of its own home and then `command` to its pre-tool hook, as `agy` does, and
-leaves the hook's answers in `answers.txt`; `exits`, `silent`
+leaves the hook's answers in `answers.txt`; `crowd` puts many reads to the hook at once; `exits`, `silent`
 and `nonsense` fail mid-turn. Every prompt it hears is printed back as its own words.
 """
 
@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 behaviour = sys.argv[1]
@@ -58,6 +59,21 @@ def hook(call, name, args):
         f.write(call + " " + answer)
 
 
+def crowd():
+    """Many path calls at once, many times over; each hook's answer goes to `answers.txt`."""
+    for turn in range(25):
+        calls = ["c%d-%d" % (turn, i) for i in range(8)]
+        args = {"Path": os.getcwd() + "/a.txt"}
+        for event, each in (("PreToolUse", lambda c: hook(c, "read_file", args)),
+                            ("PostToolUse", lambda c: hooks("PostToolUse", json.dumps({"toolCall": {"id": c}})))):
+            running = [threading.Thread(target=each, args=(c,)) for c in calls]
+            for t in running:
+                t.start()
+            for t in running:
+                t.join()
+        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "turn %d" % turn}})
+
+
 def ticks():
     time.sleep(0.5)
     before = os.path.getsize("ticks")
@@ -86,6 +102,10 @@ while True:
                 "status": "pending",
                 "rawInput": {"CommandLine": command},
             }
+            if behaviour == "crowd":
+                crowd()
+                send({"id": m["id"], "result": {"stopReason": "end_turn"}})
+                continue
             if behaviour == "exits":
                 sys.exit(3)
             if behaviour == "silent":
@@ -98,13 +118,19 @@ while True:
                 # A command left running, as one the tool moved to the background.
                 loop = "while :; do echo . >>ticks; sleep 0.05; done >/dev/null 2>&1 &"
                 subprocess.run(["bash", "-c", loop])
-                hook("c2", "read_file", {"Path": os.getcwd() + "/a.txt"})
-                held = ticks()
-                hooks("PostToolUse", "{}")
-                resumed = ticks()
+                inside = {"Path": os.getcwd() + "/a.txt"}
+
+                def used(call):
+                    hooks("PostToolUse", json.dumps({"toolCall": {"id": call}}))
+                    return ticks()
+
+                hook("c2", "read_file", inside)
+                states = [ticks()]
+                hook("c4", "read_file", inside)
                 hook("c3", "read_file", {"Path": os.path.expanduser("~/token")})
+                states += [ticks(), used("c2"), used("c4")]
                 with open("running.txt", "w") as f:
-                    f.write(held + " " + resumed + " " + ticks())
+                    f.write(" ".join(states))
                 hook("c1", "run_command", {"CommandLine": command})
                 run("c1")
             elif behaviour == "asks":
