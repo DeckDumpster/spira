@@ -284,7 +284,7 @@ pub fn sign_in_dir(
             "{rune}: persona.{rune}.sign_ins lists no {CLAUDE_TOOL}:<dir> sign-in, and this call runs on Claude Code alone"
         ));
     }
-    sign_in_checked(
+    sign_in_taking(
         rune,
         spec,
         &claude,
@@ -295,6 +295,7 @@ pub fn sign_in_dir(
         true,
         &NoReaders,
         &crate::account_pick::Params::read(&spira_config::process::cfg)?,
+        None,
     )
     .map_err(|e| e.text)
 }
@@ -429,7 +430,8 @@ fn read_usage(
     usage
 }
 
-/// The pick as `entries` stand, each with `more` sessions on top of those running on it.
+/// The pick as `entries` stand, each with `more` sessions on top of those running on it, turns
+/// as `turns` has them for the process `me`.
 #[allow(clippy::too_many_arguments)]
 fn pick_among(
     rune: &str,
@@ -440,6 +442,8 @@ fn pick_among(
     now: i64,
     params: &crate::account_pick::Params,
     more: &[usize],
+    turns: &crate::account_turns::Turns,
+    me: Option<u32>,
 ) -> crate::account_pick::Pick {
     let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
     let open = |d: &std::path::Path| {
@@ -470,18 +474,27 @@ fn pick_among(
                 _ => "no usage reading: the call failed, was unreadable, or has not answered yet",
             },
             running: &|d| {
-                by_path(d).map_or(0, |e| crate::builder_load::running(run, &e.to_string()))
-                    + paths
-                        .iter()
-                        .position(|p| p == d)
-                        .and_then(|i| more.get(i))
-                        .map_or(0, |n| *n)
+                by_path(d).map_or(0, |e| {
+                    let entry = e.to_string();
+                    // A holder is counted as running from its pick, before it registers.
+                    let mut pids: std::collections::BTreeSet<String> =
+                        crate::builder_load::live_pids(run, &entry)
+                            .into_iter()
+                            .collect();
+                    pids.extend(turns.holders(&entry, me).map(|p| p.to_string()));
+                    pids.len()
+                }) + paths
+                    .iter()
+                    .position(|p| p == d)
+                    .and_then(|i| more.get(i))
+                    .map_or(0, |n| *n)
             },
             costs: &|d| {
                 by_path(d).map_or_else(Default::default, |e| {
                     crate::builder_load::costs(run, &e.to_string())
                 })
             },
+            last: &|d| by_path(d).and_then(|e| turns.last(&e.to_string(), me)),
             params: *params,
         },
         now,
@@ -519,6 +532,9 @@ pub fn sessions_room(
             now,
             params,
             &more,
+            // Which account takes a session changes no count, so room asks no turns.
+            &Default::default(),
+            None,
         );
         let Some(i) = picked.index else {
             break;
@@ -530,9 +546,9 @@ pub fn sessions_room(
 }
 
 /// The sign-in a session takes of `entries`: `None` when there are none (the default Claude
-/// sign-in); [`crate::account_pick::pick_with`] takes the open one whose capacity is worth most;
-/// with none able to carry a session it is an
-/// `Err`. With `check`, the chosen one must hold its
+/// sign-in); [`crate::account_pick::pick_with`] chooses among the open ones; with none able to
+/// carry a session it is an `Err`. The chosen one is held for this process until
+/// [`crate::account_turns::give`]. With `check`, the chosen one must hold its
 /// tool's sign-in, else an `Err` refusal: it never moves on to the next. `tools` asks a podman
 /// volume; it is not needed for a directory. Never read from the dwarf's own environment.
 #[allow(clippy::too_many_arguments)]
@@ -548,6 +564,36 @@ pub fn sign_in_checked(
     readers: &dyn UsageReaders,
     params: &crate::account_pick::Params,
 ) -> Result<Option<SignIn>, SignInRefused> {
+    sign_in_taking(
+        rune,
+        spec,
+        entries,
+        run,
+        default_pause,
+        now,
+        tools,
+        check,
+        readers,
+        params,
+        Some(std::process::id()),
+    )
+}
+
+/// [`sign_in_checked`] for the process `me`; `None` starts no session and holds no turn.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sign_in_taking(
+    rune: &str,
+    spec: &str,
+    entries: &[SignInEntry],
+    run: &std::path::Path,
+    default_pause: &std::path::Path,
+    now: i64,
+    tools: Option<&dyn Exec>,
+    check: bool,
+    readers: &dyn UsageReaders,
+    params: &crate::account_pick::Params,
+    me: Option<u32>,
+) -> Result<Option<SignIn>, SignInRefused> {
     let untyped = |text: String| SignInRefused {
         text,
         refusal: None,
@@ -556,7 +602,30 @@ pub fn sign_in_checked(
         return Ok(None);
     }
     let usage = read_usage(entries, spec, run, now, readers);
-    let picked = pick_among(rune, entries, &usage, run, default_pause, now, params, &[]);
+    let pick = |turns: &crate::account_turns::Turns| {
+        pick_among(
+            rune,
+            entries,
+            &usage,
+            run,
+            default_pause,
+            now,
+            params,
+            &[],
+            turns,
+            me,
+        )
+    };
+    let picked = match me {
+        Some(me) if entries.len() > 1 => crate::account_turns::locked(run, rune, |turns| {
+            let picked = pick(turns);
+            if let Some(i) = picked.index {
+                turns.hold(me, &entries[i].to_string());
+            }
+            picked
+        }),
+        _ => pick(&crate::account_turns::read(run, rune)),
+    };
     let no_room = || {
         let labels: Vec<std::path::PathBuf> =
             entries.iter().map(|e| e.to_string().into()).collect();

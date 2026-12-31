@@ -910,6 +910,18 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// A session starts: the sign-in it runs on has had its turn.
+    fn give_turn(&self) {
+        if self.s.sign_ins.len() > 1 {
+            crate::account_turns::give(
+                self.run_dir(),
+                self.f(),
+                std::process::id(),
+                self.running_sign_in().map(|e| e.to_string()).as_deref(),
+            );
+        }
+    }
+
     /// The first picks after an activation go to the Concierge, once, for the operator to read.
     fn show_pick(&self, line: &str) {
         let home = std::env::var(spira_config::RELEASE_ENV).unwrap_or_default();
@@ -3696,6 +3708,7 @@ impl<'a> Run<'a> {
         let watch = session::FirstLine::of(watched);
         let trace = session::FirstLine::of(spec.log.clone());
         self.stop.expect_first_line(watch.clone());
+        self.give_turn();
         let rc = self.picking_up(&watch, || match &self.s.executor {
             None if acp.is_some() => self.d.launcher.run(&spec, &self.stop),
             None => self.run_translating(&spec),

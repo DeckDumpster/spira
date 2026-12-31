@@ -1,5 +1,6 @@
-//! Which of a rune's sign-ins a session starts on: the open one whose remaining capacity is worth
-//! most, valuing it more the nearer its window is to resetting unused.
+//! Which of a rune's sign-ins a session starts on. Those with plenty left take turns; with none,
+//! it is the one whose remaining capacity is worth most, valuing it more the nearer its window is
+//! to resetting unused.
 
 use crate::builder_load::Costs;
 use spira_config::claude_usage::{Held, Reading};
@@ -26,6 +27,8 @@ pub struct Params {
     pub near_cap: f64,
     /// Samples an average is kept over.
     pub samples: f64,
+    /// Share of a 5h window an account must keep to have plenty.
+    pub plenty_five: f64,
 }
 
 impl Params {
@@ -33,6 +36,7 @@ impl Params {
     pub const FIVE_KEY: &'static str = "SPIRA_ACCOUNT_FIVE_COST_PCT";
     pub const NEAR_KEY: &'static str = "SPIRA_ACCOUNT_NEAR_CAP_PCT";
     pub const SAMPLES_KEY: &'static str = "SPIRA_ACCOUNT_AVG_SAMPLES";
+    pub const PLENTY_FIVE_KEY: &'static str = "SPIRA_ACCOUNT_PLENTY_FIVE_PCT";
 
     pub fn read(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Params, String> {
         let num = |k: &str| -> Result<f64, String> {
@@ -48,6 +52,7 @@ impl Params {
             five_cost: num(Self::FIVE_KEY)? / 100.0,
             near_cap: num(Self::NEAR_KEY)? / 100.0,
             samples: num(Self::SAMPLES_KEY)?.max(1.0),
+            plenty_five: num(Self::PLENTY_FIVE_KEY)? / 100.0,
         })
     }
 }
@@ -64,6 +69,8 @@ pub struct Acct {
     /// Sessions given out and not ended.
     pub running: usize,
     pub costs: Costs,
+    /// How recently it was given a session of this rune, higher being later; `None` for never.
+    pub last: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +82,23 @@ pub struct Scored {
     pub week_hours: f64,
     /// Share left and cost per session of the 5h window, when the account has one.
     pub five: Option<(f64, f64)>,
+    /// Share of the week still to run.
+    pub week_to_run: f64,
+    pub five_floor: f64,
+}
+
+impl Scored {
+    /// Why the account is not one that takes turns: it is using its week faster than the week
+    /// allows, or its 5h window is low.
+    pub fn short_of(&self) -> Option<&'static str> {
+        if self.week_left < self.week_to_run {
+            Some("less of its week left than is still to run")
+        } else if self.five.is_some_and(|(h, _)| h < self.five_floor) {
+            Some("its 5h window is below the floor")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,13 +112,27 @@ pub enum DirScore {
     Skipped(&'static str),
 }
 
-/// The account whose capacity is worth most, or `None`. Each account's value is its share of the
-/// week left, after the sessions running on it, over the hours until the week resets, times
-/// `1 - exp(-left/near_cap)` for its 5h window. An account is refused when it cannot pay for one
-/// more session by its averages (the default costs until it has them), or has a session out and
-/// either a 5h window with no 5h average yet or less than `near_cap` left of that window.
+/// The account a session goes to, or `None`. Of those with plenty ([`Scored::short_of`]), the one
+/// with the fewest sessions running, then the one longest without a session of this rune, then
+/// list order. With none, the highest score: the share of its week left, after the sessions
+/// running on it, over the hours until the week resets, times `1 - exp(-left/near_cap)` for its
+/// 5h window. An account is refused when it cannot pay for one more session by its averages (the
+/// default costs until it has them), or has a session out and either a 5h window with no 5h
+/// average yet or less than `near_cap` left of that window.
 pub fn choose(accts: &[Acct], p: &Params) -> (Option<usize>, Vec<Result<Scored, &'static str>>) {
     let verdicts: Vec<_> = accts.iter().map(|a| score(a, p)).collect();
+    let turn = accts
+        .iter()
+        .zip(&verdicts)
+        .enumerate()
+        .filter(|(_, (_, v))| v.as_ref().is_ok_and(|s| s.short_of().is_none()))
+        .min_by_key(|(_, (a, _))| (a.running, a.last))
+        .map(|(i, _)| i);
+    (turn.or_else(|| highest(&verdicts)), verdicts)
+}
+
+/// The highest score, the first listed of equals.
+pub(crate) fn highest(verdicts: &[Result<Scored, &'static str>]) -> Option<usize> {
     let mut best: Option<(f64, usize)> = None;
     for (i, v) in verdicts.iter().enumerate() {
         if let Ok(s) = v {
@@ -103,7 +141,7 @@ pub fn choose(accts: &[Acct], p: &Params) -> (Option<usize>, Vec<Result<Scored, 
             }
         }
     }
-    (best.map(|(_, i)| i), verdicts)
+    best.map(|(_, i)| i)
 }
 
 fn score(a: &Acct, p: &Params) -> Result<Scored, &'static str> {
@@ -139,6 +177,8 @@ fn score(a: &Acct, p: &Params) -> Result<Scored, &'static str> {
         week_cost: cw,
         week_hours: a.week_hours,
         five,
+        week_to_run: (a.week_hours / 168.0).min(1.0),
+        five_floor: p.plenty_five,
     })
 }
 
@@ -150,8 +190,8 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// The one log line: the chosen sign-in, then every sign-in's score with the figures it came
-    /// from, or why it was skipped.
+    /// The one log line: the chosen sign-in and whether by turn or score, then every sign-in's
+    /// score with the figures it came from and whether it had plenty, or why it was skipped.
     pub fn describe(&self, dirs: &[PathBuf]) -> String {
         let each: Vec<String> = dirs
             .iter()
@@ -161,14 +201,20 @@ impl Pick {
                     let five = s.five.map_or(String::new(), |(h, c)| {
                         format!(", 5h {:.0}% left at {:.1}% a session", h * 100.0, c * 100.0)
                     });
+                    let plenty = s.short_of().map_or_else(
+                        || "plenty".to_string(),
+                        |why| format!("not plenty: {why}"),
+                    );
                     format!(
-                        "{} score {:.4} (week {:.0}% left at {:.1}% a session, resets in {:.1}h{five}; {} running)",
+                        "{} score {:.4} (week {:.0}% left at {:.1}% a session, resets in {:.1}h{five}; {} running; {:.0}% of the week to run, 5h floor {:.0}%; {plenty})",
                         d.display(),
                         s.score,
                         s.week_left * 100.0,
                         s.week_cost * 100.0,
                         s.week_hours,
-                        s.running
+                        s.running,
+                        s.week_to_run * 100.0,
+                        s.five_floor * 100.0
                     )
                 }
                 DirScore::Unmeasured { running, why } => {
@@ -181,7 +227,13 @@ impl Pick {
             })
             .collect();
         let head = match self.index {
-            Some(i) => format!("signing in on {} (the highest score)", dirs[i].display()),
+            Some(i) => {
+                let by = match &self.scores[i] {
+                    DirScore::Scored(s) if s.short_of().is_none() => "its turn",
+                    _ => "the highest score",
+                };
+                format!("signing in on {} ({by})", dirs[i].display())
+            }
             None => "no sign-in has room to carry a session".to_string(),
         };
         format!("ACCOUNT: {head} — {}", each.join("; "))
@@ -235,6 +287,8 @@ pub struct Basis<'a> {
     pub why_unknown: &'a dyn Fn(&Path) -> &'static str,
     pub running: &'a dyn Fn(&Path) -> usize,
     pub costs: &'a dyn Fn(&Path) -> Costs,
+    /// [`Acct::last`] of a directory.
+    pub last: &'a dyn Fn(&Path) -> Option<u64>,
     pub params: Params,
 }
 
@@ -259,6 +313,7 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
         let week = live(r.seven_day, lasting, r.held_at, now);
         let five = live(r.five_hour, lasting, r.held_at, now);
         let costs = (b.costs)(d);
+        let last = (b.last)(d);
         accts.push(match (week, five) {
             (Some(w), _) => Acct {
                 week: Some(w.util),
@@ -267,6 +322,7 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
                 five_hours: five.map_or(0.0, |h| hours(h, now)),
                 running,
                 costs,
+                last,
             },
             (None, Some(f)) => Acct {
                 week: Some(0.0),
@@ -275,6 +331,7 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
                 five_hours: hours(f, now),
                 running,
                 costs,
+                last,
             },
             (None, None) => Acct {
                 week: (b.first_by_session)(d).then_some(0.0),
@@ -283,6 +340,7 @@ pub fn pick_with(dirs: &[PathBuf], b: &Basis, now: i64) -> Pick {
                 five_hours: 0.0,
                 running,
                 costs,
+                last,
             },
         });
     }
@@ -316,6 +374,7 @@ pub const TEST_PARAMS: Params = Params {
     five_cost: 0.07,
     near_cap: 0.10,
     samples: 20.0,
+    plenty_five: 0.25,
 };
 
 #[cfg(test)]
@@ -335,6 +394,7 @@ pub fn pick(
             why_unknown: &|_| "test",
             running: &|_| 0,
             costs: &|_| Costs::default(),
+            last: &|_| None,
             params: TEST_PARAMS,
         },
         now,
@@ -360,6 +420,7 @@ mod tests {
                 week: Some(0.01),
                 ..Costs::default()
             },
+            last: None,
         }
     }
 
@@ -459,6 +520,7 @@ mod tests {
                 why_unknown: &|_| "test",
                 running: &|_| 0,
                 costs: &|_| Costs::default(),
+                last: &|_| None,
                 params: P,
             },
             NOW,
@@ -529,6 +591,7 @@ mod tests {
                 why_unknown: &|_| "test",
                 running: &|_| 0,
                 costs: &|_| Costs::default(),
+                last: &|_| None,
                 params: P,
             },
             now,
@@ -561,7 +624,7 @@ mod tests {
     #[test_id(tap0010)]
     #[test]
     fn a_lasting_reading_is_scored_at_any_age_until_its_week_resets() {
-        let a = Some(reading(None, held(0.8, 0, FAR)));
+        let a = Some(reading(None, held(0.9, 0, FAR)));
         let old = Some(reading(None, held(0.1, 100_000, NOW + 3_600)));
         assert_eq!(
             pick_on(&[("acc/a", a), ("acc/b", old)], &["acc/b"], &[], NOW).index,
