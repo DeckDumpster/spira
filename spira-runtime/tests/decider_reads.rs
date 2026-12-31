@@ -201,11 +201,60 @@ fn seed(store: &LcStore) -> Vec<String> {
         r#"{"Claim":{"holder":"dwarf-3","lease_until":4102444800,"persona":"builder"}}"#,
     );
     store.ok(&["set-carrier", "sp-seed-carried", "--by", "sp-seed-working"]);
+    orphan(store, &tip);
     vec![
         "sp-seed-claimed".into(),
         "sp-seed-member".into(),
         "sp-seed-working".into(),
     ]
+}
+
+/// A member left IN_DELIVERY by a round that ended outside the cascade: no unfinished round
+/// names it, so `requeue-orphans` reads its delivery.
+fn orphan(store: &LcStore, tip: &str) {
+    let id = "sp-seed-orphan";
+    store.ok(&["create-bead", id, "--repo", "spira", "--ready"]);
+    event(
+        store,
+        id,
+        "READY",
+        0,
+        r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800}}"#,
+    );
+    event(
+        store,
+        id,
+        "WORKING",
+        1,
+        &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#),
+    );
+    store.ok(&[
+        "cut",
+        "b-seed-orphan",
+        "--repo",
+        "spira",
+        "--head",
+        "h",
+        "--base",
+        "b",
+        "--members",
+        &format!("{id}:{tip}"),
+        "--actor",
+        "t",
+    ]);
+    store.ok(&[
+        "event",
+        "batch",
+        "b-seed-orphan",
+        "--expect",
+        "OPEN",
+        "--version",
+        "1",
+        "--actor",
+        "t",
+        "--kind",
+        r#"{"Abandon":{"reason":"r","uncharged":false}}"#,
+    ]);
 }
 
 /// One read the scheduler made for a task, and what the store answered.
@@ -576,6 +625,7 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
     let read = read_by_task(&store);
     for (task, prefix) in [
         ("asks", "locks/lifecycle/"),
+        ("lc-orphans", "deliveries/"),
         ("lc-orphans", "locks/lifecycle/"),
         ("lc-orphans", "locks/round/"),
     ] {

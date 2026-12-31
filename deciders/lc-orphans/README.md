@@ -6,6 +6,9 @@ orphan's round to its repository. Before the apply, the host program is asked wh
 have a live leg or pass scope (`unit.live_rounds`); each round that does, and each whose liveness
 was not delivered, is spared with `--live-round`. A dry run that cannot be read applies nothing.
 
+The dry run reads `deliveries/` for each bead no open batch names and leaves out one delivering outside a
+round, so the row wakes on it.
+
 The dry run also looks at `locks/lifecycle/` (the lease of a WORKING member that left a round that
 never began) and `locks/round/` (a round's lease). Neither changes what it decides from, so it does
 not wake on them.
