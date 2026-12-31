@@ -181,7 +181,7 @@ impl Env {
                 .unwrap_or(1800),
             cause: decide::sanitize_cause(&env_or("SPIRA_INCIDENT_CAUSE", "unrecorded")),
             labels: decide::incident_labels(
-                env("SPIRA_INCIDENT_LABELS").as_deref(),
+                env(spira_config::INCIDENT_LABELS_ENV).as_deref(),
                 env("SPIRA_SCOPE_LABEL").as_deref(),
                 &incident_label,
             ),

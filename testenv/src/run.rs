@@ -3966,7 +3966,7 @@ pub fn file_repeat_refused(incident: &Path, skuld_label: &str, repo: &str, br: &
         ("SPIRA_INCIDENT_TYPE", "task".into()),
         ("SPIRA_INCIDENT_CAUSE", "repeat-refused".into()),
         ("SPIRA_INCIDENT_PRIORITY", "3".into()),
-        ("SPIRA_INCIDENT_LABELS", skuld_label.to_string()),
+        (spira_config::INCIDENT_LABELS_ENV, skuld_label.to_string()),
     ];
     let title = format!("repeat attempt: no change — {br}");
     let _ = helper(incident, &["file", &title, "-"], &env, Some(body));

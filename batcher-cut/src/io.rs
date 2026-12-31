@@ -6064,7 +6064,7 @@ fn file_bug(
             .env("SPIRA_INCIDENT_REPO", &repo.name)
             .env("SPIRA_INCIDENT_REF", reference)
             .env("SPIRA_INCIDENT_CAUSE", cause)
-            .env("SPIRA_INCIDENT_LABELS", skuld),
+            .env(spira_config::INCIDENT_LABELS_ENV, skuld),
         "incident.sh file",
     );
     let _ = fs::remove_file(&tmp);
