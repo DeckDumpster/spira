@@ -546,13 +546,25 @@ impl FakeSystemctl {
             .map(|e| e.unwrap().path())
             .filter(|p| fs::read_to_string(p).is_ok_and(|t| t.lines().any(|l| l == line)))
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .filter(|n| self.shown(n).active == "active")
+            .filter(|n| matches!(self.shown(n).active.as_str(), "active" | "activating"))
             .collect();
         for p in parts {
             self.order.borrow_mut().push(format!("carried {p}"));
             self.cycle(&p);
-            let fails = self.restart_fails.contains(&p);
-            self.say_now(&p, None, if fails { "failed" } else { "active" });
+            let slow = self
+                .slow_starts
+                .borrow_mut()
+                .get_mut(&p)
+                .is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0);
+            let active = match (self.restart_fails.contains(&p), slow) {
+                (true, _) => "failed",
+                (false, true) => "activating",
+                (false, false) => "active",
+            };
+            self.say_now(&p, None, active);
+            if let Some(st) = self.states.borrow_mut().get_mut(&p) {
+                st.active = active.into();
+            }
         }
     }
 
@@ -7847,6 +7859,24 @@ fn an_undone_activation_restarts_a_failed_grafana_that_the_receiver_does_not_car
         "restart spira-metrics-grafana-prod.service",
     ]);
     assert_eq!(*sc.order.borrow(), want);
+}
+
+#[test_id(tflzb0j)]
+#[test]
+fn a_rollbacks_second_pass_does_not_restart_a_grafana_still_starting_with_the_receiver() {
+    let (w, sc) = world_activating_the_receiver_and_grafana();
+    fs::create_dir_all(w.cfg.releases.join(B)).unwrap();
+    std::os::unix::fs::symlink(B, w.cfg.releases.join("current")).unwrap();
+    let state = w.cfg.state_dir().unwrap();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("history"), format!("{A} landed\n{B} landed\n")).unwrap();
+    for (unit, slow) in [("alarms", 1), ("grafana", 2)] {
+        sc.slow_starts
+            .borrow_mut()
+            .insert(format!("spira-metrics-{unit}-prod.service"), slow);
+    }
+    let _still_starting = rollback_with(&w, &sc);
+    assert_eq!(*sc.order.borrow(), ONE_GRAFANA_RESTART.repeat(2));
 }
 
 #[test_id(tdf3pk0)]

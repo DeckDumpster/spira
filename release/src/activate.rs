@@ -1043,6 +1043,7 @@ fn switch(
             &out.restarted,
             &attempted,
             &failed,
+            &up,
             &mut timings,
             &mut watch,
         );
@@ -1458,6 +1459,7 @@ fn restart_again_under_target(
     restarted: &[String],
     attempted: &[String],
     failed: &[String],
+    up_units: &[(String, String)],
     timings: &mut Timings,
     watch: &mut Watch,
 ) -> Vec<Down> {
@@ -1475,21 +1477,31 @@ fn restart_again_under_target(
         if up {
             continue;
         }
-        eprintln!("release: restarting {u} once more under the rollback target");
-        timings.issue(u);
-        match watch
-            .mark(u)
-            .and_then(|()| ctx.sc.reset_failed(u))
-            .and_then(|()| restart_unit(ctx.sc, watch, u))
-        {
+        let cycle: Vec<String> = std::iter::once(u.clone())
+            .chain(
+                carried_by(ctx.sc, u, up_units)
+                    .into_iter()
+                    .filter(|m| restarted.contains(m) || attempted.contains(m))
+                    .filter(|m| seen.insert(m.clone())),
+            )
+            .collect();
+        let mut marked = Ok(());
+        for m in &cycle {
+            eprintln!("release: restarting {m} once more under the rollback target");
+            timings.issue(m);
+            marked = marked.and_then(|()| watch.mark(m).and_then(|()| ctx.sc.reset_failed(m)));
+        }
+        match marked.and_then(|()| restart_unit(ctx.sc, watch, u)) {
             Ok(()) => {
-                timings.returned(u);
-                waiting.push(u.clone());
+                for m in cycle {
+                    timings.returned(&m);
+                    waiting.push(m);
+                }
             }
-            Err(e) => down.push(Down {
-                unit: u.clone(),
+            Err(e) => down.extend(cycle.into_iter().map(|unit| Down {
+                unit,
                 state: format!("restart failed: {e}"),
-            }),
+            })),
         }
     }
     for settled in watch.settle(ctx.sc, &waiting, ctx.settle) {

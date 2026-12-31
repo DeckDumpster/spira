@@ -455,7 +455,7 @@ pub fn start_when_changed(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The units `text` orders itself after, pulls in (`After=`, `Requires=`, `Wants=`).
+/// The units `text` orders itself after or pulls in (`After=`, `Requires=`, `Wants=`).
 fn dependencies(text: &str) -> BTreeSet<String> {
     text.lines()
         .filter_map(|l| l.trim().split_once('='))
