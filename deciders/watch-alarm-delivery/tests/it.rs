@@ -4,7 +4,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use deciders::watch_alarm_delivery::{Decide, Snapshot, DOWN_AFTER_MS, EVERY_MS, OBSERVE};
+use deciders::watch_alarm_delivery::{
+    Decide, Snapshot, DOWN_AFTER_MS, EVERY_MS, OBSERVE, QUIET_MS,
+};
 use runtime::taskrig::TaskRig;
 use task_kernel::answers::WATCH_PUBLISH;
 
@@ -84,16 +86,13 @@ fn a_grafana_that_stays_down_is_said_once_within_ten_minutes_and_cleared_when_it
 
 #[test_id(t9wm4ha)]
 #[test]
-fn posts_that_fail_with_grafana_up_are_one_notice_until_one_is_taken() {
-    let said = minutes(vec![
-        UP(4, 0),
-        UP(5, 1),
-        UP(9, 5),
-        UP(9, 5),
-        down(),
-        UP(12, 8),
-        UP(13, 8),
-    ]);
+fn posts_that_fail_with_grafana_up_are_one_notice_until_one_is_taken_and_none_fails_for_a_while() {
+    let quiet = (QUIET_MS / EVERY_MS) as usize;
+    let mut reads = vec![UP(4, 0), UP(5, 1), UP(9, 5), down(), UP(10, 5), UP(12, 6)];
+    let last_lost = reads.len() - 1;
+    reads.extend(vec![UP(13, 6); quiet + 1]);
+
+    let said = minutes(reads);
 
     assert!(said[0].is_empty(), "posts that are taken say nothing");
     assert_eq!(said[1].len(), 1, "the first failed minute says it");
@@ -103,19 +102,26 @@ fn posts_that_fail_with_grafana_up_are_one_notice_until_one_is_taken() {
         said[1][0]
     );
     assert_eq!(
-        said[5].len(),
+        said[last_lost + quiet - 1].len(),
         1,
-        "more failures, a quiet minute and a blip add nothing: {:?}",
-        said[5]
+        "more failures, a blip and a success between failures add nothing"
     );
-    assert!(said[6][1].contains(r#""clear":["all"]"#), "{:?}", said[6]);
+    let cleared = &said[last_lost + quiet];
+    assert!(cleared[1].contains(r#""clear":["all"]"#), "{cleared:?}");
 }
 
 #[test_id(t6hr2cn)]
 #[test]
-fn a_restarted_grafanas_counters_are_read_from_nothing() {
-    let said = minutes(vec![UP(50, 0), UP(2, 2), UP(1, 0)]);
+fn a_restarted_grafanas_counters_are_read_from_nothing_and_failures_beside_successes_count() {
+    let said = minutes(vec![UP(50, 0), UP(3, 1)]);
 
-    assert_eq!(said[1].len(), 1, "both posts of the new process failed");
-    assert!(said[2][1].contains(r#""clear":["all"]"#), "{:?}", said[2]);
+    assert_eq!(said[1].len(), 1, "{:?}", said[1]);
+}
+
+#[test_id(t4ze1pb)]
+#[test]
+fn a_quiet_grafana_that_has_taken_nothing_since_a_failure_keeps_the_notice() {
+    let said = minutes(vec![UP(1, 1); 2 * (QUIET_MS / EVERY_MS) as usize]);
+
+    assert_eq!(said.last().unwrap().len(), 1);
 }

@@ -14,6 +14,8 @@ pub const ROW: &str = "alarm-delivery";
 pub const EVERY_MS: u64 = 60_000;
 /// A restart of Grafana is not an outage.
 pub const DOWN_AFTER_MS: u64 = 300_000;
+/// Longer than Grafana waits between tries of a failed post, so one retrying is not yet working.
+pub const QUIET_MS: u64 = 600_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,8 @@ pub struct Stored {
     /// `(made, failed)` at the last read.
     pub counted: Option<(u64, u64)>,
     pub failing_since_ms: Option<u64>,
+    pub lost_at_ms: u64,
+    pub taken_since_lost: bool,
     pub watch: Watching,
 }
 
@@ -87,9 +91,14 @@ pub fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<Effec
                 .unwrap_or_default();
             let lost = failed - was_failed;
             let taken = (made - was_made).saturating_sub(lost);
-            if lost > 0 && taken == 0 {
+            if lost > 0 {
                 next.failing_since_ms.get_or_insert(now_ms);
-            } else if taken > 0 && lost == 0 {
+                next.lost_at_ms = now_ms;
+                next.taken_since_lost = false;
+            } else if taken > 0 {
+                next.taken_since_lost = true;
+            }
+            if next.taken_since_lost && now_ms.saturating_sub(next.lost_at_ms) >= QUIET_MS {
                 next.failing_since_ms = None;
             }
             next.counted = Some((made, failed));

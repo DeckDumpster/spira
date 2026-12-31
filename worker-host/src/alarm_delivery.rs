@@ -73,11 +73,14 @@ mod tests {
     #[test_id(t5nd7qe)]
     #[test]
     fn the_counters_are_summed_as_grafana_writes_them_and_an_unanswered_address_is_down() {
+        // As grafana 11.2.0 wrote them after one failed post.
         let addr = serving(
             "# TYPE grafana_alerting_notification_requests_total counter\n\
-             grafana_alerting_notification_requests_total{integration=\"webhook\",org=\"1\"} 7\n\
+             grafana_alerting_notification_requests_failed_total{integration=\"webhook\",org=\"1\"} 3\n\
              grafana_alerting_notification_requests_total{integration=\"email\",org=\"1\"} 1\n\
-             grafana_alerting_notification_requests_failed_total{integration=\"webhook\",org=\"1\"} 3\n",
+             grafana_alerting_notification_requests_total{integration=\"webhook\",org=\"1\"} 7\n\
+             grafana_alerting_notifications_failed_total{integration=\"webhook\",org=\"1\"} 2\n\
+             grafana_alerting_notifications_total{integration=\"webhook\",org=\"1\"} 5\n",
         );
         assert_eq!(
             observe_at(&addr, "data"),
