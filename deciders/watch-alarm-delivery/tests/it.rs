@@ -133,9 +133,14 @@ fn a_restarted_grafanas_counters_are_read_from_nothing_and_failures_beside_succe
 #[test_id(t4ze1pb)]
 #[test]
 fn a_quiet_grafana_that_has_taken_nothing_since_a_failure_keeps_the_notice() {
-    let said = minutes(vec![UP(1, 1); 2 * (QUIET_MS / EVERY_MS) as usize]);
+    let mut reads = vec![UP(0, 0)];
+    reads.extend(vec![UP(1, 1); 2 * (QUIET_MS / EVERY_MS) as usize]);
+
+    let said = minutes(reads);
 
     assert_eq!(said.last().unwrap().len(), 1);
+    let old = minutes(vec![UP(9, 1); 2]);
+    assert!(old[1].is_empty(), "a failure from before the first read: {old:?}");
 }
 
 #[test_id(t7gd4ws)]

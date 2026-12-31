@@ -108,11 +108,13 @@ pub fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<Effec
             test_post,
         } => {
             next.down_since_ms = None;
-            // Counters that went back are a restarted Grafana's, counting from nothing.
-            let (was_made, was_failed) = stored
-                .counted
-                .filter(|(m, f)| made >= *m && failed >= *f)
-                .unwrap_or_default();
+            // The first read is where counting starts; counters that went back are a restarted
+            // Grafana's, counting from nothing.
+            let (was_made, was_failed) = match stored.counted {
+                None => (made, failed),
+                Some((m, f)) if made >= m && failed >= f => (m, f),
+                Some(_) => (0, 0),
+            };
             let lost = failed - was_failed;
             let taken = (made - was_made).saturating_sub(lost);
             if lost > 0 {

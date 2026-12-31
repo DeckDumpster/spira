@@ -1,6 +1,7 @@
 //! `watch.alarm_delivery.observe`: the webhook requests Grafana says it has made and failed, and
 //! a test post from it.
 
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -29,8 +30,8 @@ fn verdict(said: &str) -> Option<bool> {
     }
 }
 
-fn test_post() -> Option<bool> {
-    let ran = spira_config::bounded::bounded_for("metrics-stack.sh", "15")
+fn test_post(program: &Path) -> Option<bool> {
+    let ran = spira_config::bounded::bounded_for(program, "15")
         .arg("probe")
         .stdin(Stdio::null())
         .output();
@@ -74,7 +75,7 @@ pub fn observe() -> Result<String, String> {
     let snap = observe_at(
         &cfg("SPIRA_METRICS_GRAFANA_ADDR")?,
         &cfg("SPIRA_METRICS_DATA")?,
-        test_post,
+        || test_post(Path::new("metrics-stack.sh")),
     );
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
@@ -139,7 +140,20 @@ mod tests {
             observe_at(&addr, "", || unreachable!("no Grafana")),
             Snapshot::NotInstalled
         );
-        assert_eq!(verdict("taken\n"), Some(true));
-        assert_eq!(verdict(""), None);
+    }
+
+    #[test_id(tq4mz7d)]
+    #[test]
+    fn the_test_post_is_the_launchers_probe_and_only_its_two_words_are_a_verdict() {
+        let dir = testkit::TempDir::new("alarm-probe");
+        let program = dir.join("metrics-stack.sh");
+        for (says, verdict) in [("taken", Some(true)), ("refused", Some(false)), ("", None)] {
+            testkit::write_exe(
+                &program,
+                &format!("#!/bin/sh\n[ \"$*\" = probe ] && echo {says}\n"),
+            );
+            assert_eq!(test_post(&program), verdict, "{says}");
+        }
+        assert_eq!(test_post(&dir.join("absent")), None);
     }
 }
