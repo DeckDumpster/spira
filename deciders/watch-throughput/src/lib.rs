@@ -170,15 +170,6 @@ fn stand(row: &str, published: &mut Published, held: &[Standing], now_ms: u64) -
     change.map(Effect::Publish)
 }
 
-/// One repo's rounds over the day.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RepoRounds {
-    pub repo: String,
-    pub cut: u64,
-    pub abandoned: u64,
-    pub landed: u64,
-}
-
 /// A round that passed CI and has not reached a landed state, and how long it has sat there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unlanded {
@@ -266,7 +257,6 @@ fn undated(l: &RepoLanding) -> bool {
 pub struct Snapshot {
     pub readable: bool,
     pub landings: Vec<RepoLanding>,
-    pub repos: Vec<RepoRounds>,
     pub unlanded: Vec<Unlanded>,
     pub records: Records,
     #[serde(default)]
@@ -1134,7 +1124,6 @@ fn complete(
         }
     }
     Completion::Whole(Box::new(Snapshot {
-        repos: rows::round_counts(&batches),
         unlanded: rows::unlanded_rounds(&batches, now),
         oldest_round: batches.iter().filter_map(rows::last_at).min(),
         rounds,

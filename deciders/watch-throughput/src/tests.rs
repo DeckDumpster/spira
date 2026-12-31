@@ -374,14 +374,8 @@ fn a_record_refused_clearing_is_held_and_published() {
 
 #[test_id(tvsahm8)]
 #[test]
-fn abandoned_rounds_and_a_low_landed_ratio_hold_nothing_and_drop_what_was_held() {
+fn a_condition_an_earlier_release_held_and_nothing_stands_for_is_dropped() {
     let mut snap = readable(vec![]);
-    snap.repos = vec![RepoRounds {
-        repo: "r".into(),
-        cut: 40,
-        abandoned: 39,
-        landed: 0,
-    }];
     let held = |id: &str| Standing {
         id: id.into(),
         subject: "r".into(),
@@ -958,9 +952,6 @@ fn the_counts_are_made_from_the_declared_reads_with_held_rework_and_parked_rows_
     );
     assert_eq!(l.oldest.as_ref().map(|o| o.bead.as_str()), Some("b2"));
     assert_eq!(l.last_landing, 9900, "stamped from the newest LANDED round");
-    let r = snap.repos.iter().find(|r| r.repo == "r").unwrap();
-    assert_eq!((r.cut, r.abandoned, r.landed), (5, 2, 2));
-    assert_eq!(snap.repos.len(), 2);
     assert_eq!(
         snap.unlanded,
         [Unlanded {

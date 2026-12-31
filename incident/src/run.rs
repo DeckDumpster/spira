@@ -578,25 +578,33 @@ fn claimable(
         ));
         return Err(FileOutcome::Refused);
     }
+    // Skuld's partition may require the scope label too, which a filer of its own labels can
+    // omit, and refuses what it excludes and another persona's `rune:`.
+    let skulds = roster
+        .iter()
+        .find(|p| p.inc.iter().any(|l| l == cfg.skuld_label));
+    let (wanted, barred) = skulds.map_or((&[][..], &[][..]), |p| (&p.inc[..], &p.exc[..]));
+    let mut routed: Vec<String> = carried
+        .iter()
+        .filter(|l| *l != cfg.incident_label && !barred.contains(l) && !l.starts_with("rune:"))
+        .cloned()
+        .collect();
+    for label in wanted.iter().map(String::as_str).chain([cfg.skuld_label]) {
+        if !routed.iter().any(|l| l == label) {
+            routed.push(label.to_string());
+        }
+    }
+    if taking(&routed, &roster, "").is_empty() {
+        log.push(format!(
+            "no rostered persona takes {labels}, nor under {} — {reference} stays unfiled",
+            cfg.skuld_label
+        ));
+        return Err(FileOutcome::Refused);
+    }
     log.push(format!(
         "{reference}: no rostered persona takes {labels}; filed under {}",
         cfg.skuld_label
     ));
-    // Skuld's partition may require the scope label too, which a filer of its own labels can omit.
-    let wanted = roster
-        .iter()
-        .find(|p| p.inc.iter().any(|l| l == cfg.skuld_label))
-        .map_or(&[][..], |p| p.inc.as_slice());
-    let mut routed: Vec<&str> = carried
-        .iter()
-        .map(String::as_str)
-        .filter(|l| *l != cfg.incident_label)
-        .collect();
-    for label in wanted.iter().map(String::as_str).chain([cfg.skuld_label]) {
-        if !routed.contains(&label) {
-            routed.push(label);
-        }
-    }
     Ok(routed.join(","))
 }
 
@@ -839,6 +847,83 @@ mod tests {
             _ => panic!("expected Filed"),
         }
         assert_eq!(bd.created.borrow().len(), 1);
+    }
+
+    /// One filing under `spira,incident` against `roster`, with `skuld` as Skuld's label: how it
+    /// ended, the labels created, and the log.
+    fn filed_against(
+        roster: &dyn Fn() -> Result<Vec<Partition>, String>,
+        skuld: &str,
+        labels: &str,
+    ) -> (FileOutcome, Vec<String>, Vec<String>) {
+        let bd = FakeBd::new();
+        let known = vec!["spira".to_string()];
+        let c = FileConfig {
+            roster,
+            skuld_label: skuld,
+            ..cfg(&known)
+        };
+        let mut log = vec![];
+        let out = file_one(
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(1_000_000),
+            &c,
+            "incident:x",
+            "x failed",
+            b"payload",
+            labels,
+            &mut log,
+        );
+        let created = bd.create_labels.borrow().values().cloned().collect();
+        (out, created, log)
+    }
+
+    fn skuld_only() -> Result<Vec<Partition>, String> {
+        Ok(vec![Partition {
+            name: "skuld".into(),
+            inc: vec!["spira".into(), "draft".into()],
+            exc: vec!["ci".into()],
+        }])
+    }
+
+    #[test_id(tk0eff1)]
+    #[test]
+    fn a_roster_that_cannot_be_read_keeps_the_event_and_files_nothing() {
+        let unreadable = || Err("no runes".to_string());
+        let (out, created, _) = filed_against(&unreadable, "draft", "spira,incident");
+        assert!(
+            matches!(&out, FileOutcome::Unread(why) if why.contains("no runes")),
+            "{out:?}"
+        );
+        assert!(created.is_empty(), "{created:?}");
+    }
+
+    #[test_id(t00oogy)]
+    #[test]
+    fn a_filing_nobody_would_take_even_under_skuld_is_refused_and_files_nothing() {
+        let nobody = || Ok(vec![]);
+        for (roster, skuld) in [
+            (&skuld_only as &dyn Fn() -> _, ""),
+            (&nobody as &dyn Fn() -> _, "draft"),
+        ] {
+            let (out, created, log) = filed_against(roster, skuld, "spira,incident");
+            assert!(matches!(out, FileOutcome::Refused), "{out:?} {log:?}");
+            assert!(created.is_empty(), "{created:?}");
+        }
+    }
+
+    #[test_id(tfq0mrj)]
+    #[test]
+    fn what_bars_skuld_from_an_item_is_dropped_as_it_is_routed() {
+        let (_, created, _) = filed_against(&skuld_only, "draft", "incident,ci,rune:gone,kept");
+        let labels: Vec<&str> = created[0].split(',').collect();
+        for gone in ["incident", "ci", "rune:gone"] {
+            assert!(!labels.contains(&gone), "{labels:?}");
+        }
+        for held in ["kept", "spira", "draft"] {
+            assert!(labels.contains(&held), "{labels:?}");
+        }
     }
 
     #[test_id(t01b66x)]

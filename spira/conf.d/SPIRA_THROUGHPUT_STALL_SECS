@@ -1,6 +1,6 @@
 TYPE=u32
 GROUP=batch
-DOC=Seconds without a landing on a repo, while beads sit SUBMITTED or IN_DELIVERY there, before watch.throughput files a stall incident.
+DOC=Seconds without a landing on a repo, while beads sit SUBMITTED or IN_DELIVERY there, before watch.throughput holds a stall condition; Grafana's spira-landing-stalled reports the same.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_THROUGHPUT_STALL_SECS:=600}"
 SPIRA_CONF_DEFAULT_EOF
