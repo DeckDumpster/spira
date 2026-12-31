@@ -2331,19 +2331,42 @@ pub(super) struct ForgeRed {
 /// Keeps the spec and the mender's item, which carry the output, to one argument's size.
 const REPORT_MAX: usize = 40_000;
 
+/// The end of `text` within `max` bytes, saying so when the start was cut.
+fn last_part(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut from = text.len() - max;
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    format!("... (the start is in the run log)\n{}", &text[from..])
+}
+
+#[derive(Default)]
+struct Step<'a> {
+    head: String,
+    tail: Vec<&'a str>,
+    excerpt: Vec<&'a str>,
+}
+
 /// Each failed step of a check-status answer with its output, or why its log was not read, then
-/// `evidence` and the tests the run named. The end is kept when it is cut.
+/// `evidence` and the tests the run named. Every step keeps its name.
 fn forge_red(out: &str, evidence: &str) -> ForgeRed {
     let mut tests: Vec<String> = Vec::new();
-    let mut steps: Vec<(String, Vec<&str>, Vec<&str>)> = Vec::new();
+    let mut steps: Vec<Step> = Vec::new();
     for l in out.lines() {
-        if let Some(step) = l.strip_prefix("failed-step: ") {
-            steps.push((format!("Failed step: {step}"), Vec::new(), Vec::new()));
+        if let Some(name) = l.strip_prefix("failed-step: ") {
+            steps.push(Step {
+                head: format!("Failed step: {name}\n"),
+                ..Step::default()
+            });
             continue;
         }
         if let Some(why) = l.strip_prefix(STEP_LOG_UNREAD) {
             if let Some(s) = steps.last_mut() {
-                s.0.push_str(&format!("\nThe log of this step could not be read: {why}"));
+                s.head
+                    .push_str(&format!("The log of this step could not be read: {why}\n"));
             }
             continue;
         }
@@ -2356,15 +2379,12 @@ fn forge_red(out: &str, evidence: &str) -> ForgeRed {
             _ => continue,
         };
         if let Some(s) = steps.last_mut() {
-            if excerpt { &mut s.2 } else { &mut s.1 }.push(line);
+            if excerpt { &mut s.excerpt } else { &mut s.tail }.push(line);
         }
         let t = line.trim();
-        if quoted(line) {
-            continue;
-        }
         let named = pytest_id(t)
             .map(str::to_string)
-            .or_else(|| nextest_red_in(t).map(|(binary, test)| format!("{binary} {test}")));
+            .or_else(|| nextest_red_in(line).map(|(binary, test)| format!("{binary} {test}")));
         if let Some(test) = named.filter(|n| !tests.contains(n)) {
             tests.push(test);
         }
@@ -2373,15 +2393,28 @@ fn forge_red(out: &str, evidence: &str) -> ForgeRed {
     if steps.is_empty() {
         text.push_str("The forge named no failed step.\n");
     }
-    for (head, tail, excerpt) in &steps {
-        text.push_str(&format!("{head}\n"));
-        for l in if excerpt.is_empty() { tail } else { excerpt } {
-            text.extend(l.chars().take(FLIP_LINE_MAX));
-            text.push('\n');
+    let share = REPORT_MAX / steps.len().max(1);
+    let cut = |l: &&str| l.chars().take(FLIP_LINE_MAX).collect::<String>() + "\n";
+    for s in &steps {
+        // The excerpt picks lines by pattern, so the step's last words may be in the tail alone.
+        let unsaid: String = s
+            .tail
+            .iter()
+            .filter(|l| !s.excerpt.contains(l))
+            .map(cut)
+            .collect();
+        let mut body: String = s.excerpt.iter().map(cut).collect();
+        if !unsaid.is_empty() {
+            if !body.is_empty() {
+                body.push_str("Also in the log's last lines:\n");
+            }
+            body.push_str(&unsaid);
         }
+        text.push_str(&s.head);
+        text.push_str(&last_part(&body, share));
     }
     if !evidence.is_empty() {
-        text.push_str(&format!("\n{evidence}\n"));
+        text.push_str(&format!("\n{}\n", last_part(evidence, SECTION_MAX)));
     }
     if tests.is_empty() {
         text.push_str("\nNo failing test was named by the run.");
@@ -2391,13 +2424,6 @@ fn forge_red(out: &str, evidence: &str) -> ForgeRed {
             "\nFailing tests of the run:\n{}",
             listed.join("\n")
         ));
-    }
-    if text.len() > REPORT_MAX {
-        let mut from = text.len() - REPORT_MAX;
-        while !text.is_char_boundary(from) {
-            from += 1;
-        }
-        text = format!("... (the start is in the run log)\n{}", &text[from..]);
     }
     ForgeRed {
         output: text,
@@ -2643,7 +2669,7 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
         lines.reverse();
         lines.insert(0, format!("failed step: {shown}"));
         lines.extend(unread.lines().map(str::to_string));
-        return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], &step, bo);
+        return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], out, bo);
     }
     let failing = if tagged(out, "fail-evidence: ").is_empty() {
         String::new()

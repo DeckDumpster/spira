@@ -5177,3 +5177,55 @@ fn the_mender_of_a_member_sent_back_for_a_red_step_is_given_the_step_too() {
         &["Failed step: gate / Lint", "Found 1 error.", "Member sp-a"],
     );
 }
+
+#[test_id(tk2v9sd)]
+#[test]
+fn the_mender_of_a_one_member_setup_red_is_given_the_step_and_its_output() {
+    let t = T::new(LandMode::Queue);
+    t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n");
+    t.git.set("refs/remotes/origin/main", "b0");
+    refused_setup_red(&t);
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    let spec = mender_spec(&t);
+    assert_eq!(spec["suite"], "gate-run-bash-tests-x-sh");
+    holds(
+        spec["output"].as_str().unwrap(),
+        &["Failed step: gate / Run bash tests/x.sh", "boom"],
+    );
+}
+
+#[test_id(tm6h4xb)]
+#[test]
+fn every_failed_step_keeps_its_name_and_last_words_however_long_the_output() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    let mut red = String::from("red\nred-suite: unit\n");
+    for step in ["one", "two"] {
+        red.push_str(&format!("failed-step: gate / {step}\n"));
+        red.push_str(&format!("step-log: the real error of {step}\n"));
+        for n in 0..300 {
+            red.push_str(&format!("fail-evidence: assert {n} {}\n", "x".repeat(200)));
+        }
+    }
+    // A repo-config refusal quoted by the run is not this box's, and still gets a mender.
+    red.push_str("fail-evidence: assert 'declares no ci_entry' in said\n");
+    red.push_str("fail-evidence: FAILED tests/test_a.py::test_x[a-long-parameter] - boom\n");
+    pass_with(&t, &red);
+    let spec = mender_spec(&t);
+    assert_eq!(
+        spec["github"]["tests"],
+        serde_json::json!(["tests/test_a.py::test_x[a-long-parameter]"])
+    );
+    let output = spec["output"].as_str().unwrap();
+    holds(
+        output,
+        &[
+            "Failed step: gate / one",
+            "Failed step: gate / two",
+            "the real error of one",
+            "the real error of two",
+            "declares no ci_entry",
+        ],
+    );
+    assert!(output.len() < 50_000, "{}", output.len());
+}
