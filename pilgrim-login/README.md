@@ -33,7 +33,7 @@ agent's needs-authentication cache in the home directory after a successful sign
    then `/auth/login` on the server URL's origin, so the site learns the account (a 404 there means the site
    has no sign-in page), then the authorization URL, approves the request, and captures the redirect to the
    callback address. A page answering 502 or 503 is opened again, within two minutes of waiting in all.
-   The step is bounded at 360 seconds.
+   The whole step, image pull and install included, is ended after 900 seconds.
 5. It types the captured redirect URL into the pseudo-terminal, where the login command is waiting for it,
    and waits up to 90 seconds for success and 30 more for the command to exit.
 6. It sends the server one `initialize` with the stored token. Only a success status is a sign-in.
@@ -50,6 +50,7 @@ agent's needs-authentication cache in the home directory after a successful sign
 | Broker cannot be run, or refuses | `cannot run <broker>: …`, or `<broker> identity-login-code refused (<status>)` | The broker's policy admitting the pilgrim. |
 | Broker output is not one token | `the broker returned no single-token login code` | Check the broker. |
 | Login command prints no authorization URL in 60 seconds | `claude printed no authorization URL:` and the masked tail of its output | Check the server name and that the server is reachable. |
+| Browser step runs past its limit | `the browser step was ended, its limit is 900s` | Check the registry, the package source and the identity provider. |
 | Browser step returns no redirect | `the browser step did not return a redirect:` and the step's last line | Check the identity provider and the container runtime. |
 | Login command does not report success | `claude mcp login did not succeed (<status>)` and the masked tail | Rerun; each run mints a new code. |
 | No token was stored for the server | `<file> holds no token for <name> at <url>` | Check where the agent keeps its MCP tokens. |

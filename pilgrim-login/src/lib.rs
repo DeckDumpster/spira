@@ -14,6 +14,8 @@ const AUTHORIZE_JS: &str = include_str!("../authorize.mjs");
 const URL_WAIT: Duration = Duration::from_secs(60);
 const EXIT_WAIT: Duration = Duration::from_secs(90);
 const REQUEST_WAIT: Duration = Duration::from_secs(30);
+/// The whole browser step: a first run pulls the image.
+const BROWSER_LIMIT: Duration = Duration::from_secs(900);
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"pilgrim-login","version":"1"}}}"#;
 
 /// How long a 502 or 503 is waited out: `tries` requests, `pause` apart. A deploy restarts a site.
@@ -36,6 +38,7 @@ pub struct Tools {
     pub broker: String,
     pub claude: String,
     pub podman: String,
+    pub browser_limit: Duration,
 }
 
 impl Default for Tools {
@@ -44,6 +47,7 @@ impl Default for Tools {
             broker: "broker".into(),
             claude: "claude".into(),
             podman: "podman".into(),
+            browser_limit: BROWSER_LIMIT,
         }
     }
 }
@@ -249,7 +253,7 @@ impl Pty {
     }
 }
 
-// batch-job: the browser step is bounded inside the container by `timeout 360`.
+// batch-job: image pull, install and browser, all ended by `timeout` at `Tools::browser_limit`.
 fn browser_step(
     t: &Tools,
     login: &str,
@@ -266,10 +270,16 @@ fn browser_step(
     std::fs::write(dir.join("authorize.mjs"), AUTHORIZE_JS).map_err(|e| e.to_string())?;
     let v = PLAYWRIGHT_VERSION;
     let inner = format!(
-        "cd /tmp && npm install --no-audit --no-fund --silent playwright@{v} >&2 && timeout 360 node /w/authorize.mjs"
+        "cd /tmp && npm install --no-audit --no-fund --silent playwright@{v} >&2 && node /w/authorize.mjs"
     );
-    let mut child = Command::new(&t.podman)
-        .args(["run", "--rm", "-i", "--network", "host", "-v"])
+    // Killing the podman client can leave its container running, so podman is given the limit too.
+    let limit = t.browser_limit.as_secs_f64();
+    let mut child = Command::new("timeout")
+        .args(["-k", "10", &limit.to_string()])
+        .arg(&t.podman)
+        .args(["run", "--rm", "-i", "--network", "host", "--timeout"])
+        .arg((limit.ceil() as u64).to_string())
+        .arg("-v")
         .arg(format!("{}:/w:ro", dir.display()))
         .args(["-e", "PLAYWRIGHT_MODULE=/tmp/node_modules/playwright", "-e"])
         .arg(format!("ID_ORIGIN={id_origin}"))
@@ -293,6 +303,10 @@ fn browser_step(
     drop(guard);
     let said = mask(&String::from_utf8_lossy(&out.stderr));
     eprint!("{said}");
+    // 124: ended by the term signal; no code: `timeout` had to kill, and died with its group.
+    if matches!(out.status.code(), Some(124 | 137) | None) {
+        return Err(format!("the browser step was ended, its limit is {limit}s"));
+    }
     let redirect = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || redirect.is_empty() {
         return Err(format!(
@@ -507,5 +521,20 @@ mod tests {
         assert_eq!(stored_token(dir.path(), "a", "u").unwrap(), "yes");
         let e = stored_token(dir.path(), "b", "u").unwrap_err();
         assert!(e.contains("holds no token for b"), "{e}");
+    }
+
+    #[test_id(tg5yvcn)]
+    #[test]
+    fn a_browser_step_that_hangs_is_ended_and_says_so() {
+        let dir = testkit::TempDir::new("pilgrim-hang");
+        let podman = dir.path().join("podman");
+        testkit::write_exe(&podman, "#!/bin/sh\nexec sleep 600\n");
+        let t = Tools {
+            podman: podman.display().to_string(),
+            browser_limit: Duration::from_millis(100),
+            ..Tools::default()
+        };
+        let e = browser_step(&t, "login", "auth", "id", "site").unwrap_err();
+        assert_eq!(e, "the browser step was ended, its limit is 0.1s");
     }
 }
