@@ -41,6 +41,8 @@ body names the failure spec (`spec: <path>`); every verb below takes that path a
      tree without those members and the members stacked on them. It answers green, red (with
      the tests that failed) or no verdict (with why, "deadline" if your deadline came first),
      and where the output is kept. A rerun already made in this pass is answered from it.
+     On a GitHub batch it cannot run anything and says so at once: decide from the failed step's
+     output in the pack and the members' diffs.
    Each call and its answer is recorded on the failure; quote them in your diagnosis. They
    report, they do not decide.
    When you have decided, `work mender triaged <spec>` — this stamps the end of triage, which

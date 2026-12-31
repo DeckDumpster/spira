@@ -412,7 +412,9 @@ tests is first matched against the members' own diffs: each pytest `FAILED <file
 log tail or the failure excerpt, ejects every member that changed `<file>`, with those lines on its bead, and
 requeues the others. A nextest red names no file and is not attributed. When no member changed a named file,
 the red bars each member's tip and each red suite gets the Failed event and a mender bead, as a `queue.local`
-round's red does, whatever the number of members; the bead ids are written to the record as `mender=`. A red
+round's red does, whatever the number of members; the bead ids are written to the record as `mender=`. The
+mender is given the run's failed steps with their output, or why a log was not read, and the tests the run
+named; `rerun` there runs nothing. A red
 whose mender bead cannot be filed exits 1 and is raised again next pass. A setup red's abandon mail and pull-request comment carry the failure excerpt. Where the forge answers no
 failing lines for a publish red, its fix-forward bead carries the `FAILED` lines. Those lines are cut one by
 one and in total, because each of these travels as a single argument.

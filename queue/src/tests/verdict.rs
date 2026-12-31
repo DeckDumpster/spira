@@ -4980,3 +4980,200 @@ fn a_hand_cut_batch_whose_mender_ended_is_settled_the_same_way() {
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(t.lc.has("submit_only sp-a fixa") && !t.qfile("open").exists());
 }
+
+// ------------------------------------------------------------ what a GitHub batch's mender is given
+
+// Job logs recorded from two red runs, paths made generic. The pytest log's closing summary
+// lines were cut from the record and are written here in pytest's own format.
+const PYTEST_LOG: &str = include_str!("logs/gate-pytest.log");
+const RUNNER_DEPS_LOG: &str = include_str!("logs/gate-runner-deps.log");
+
+/// The forge holding one failed run of one job, whose log is `log`, or the exit of reading it.
+struct RedRun {
+    step: &'static str,
+    log: Result<&'static str, i32>,
+}
+
+impl RedRun {
+    fn answer(&self, args: &[&str]) -> forge::ports::GhOut {
+        let said = |text: String| forge::ports::GhOut {
+            stdout: text.into_bytes(),
+            ..Default::default()
+        };
+        match args {
+            ["run", "list", ..] => said(
+                r#"[{"databaseId":7,"attempt":1,"status":"completed","conclusion":"failure"}]"#
+                    .into(),
+            ),
+            ["api", url, ..] if url.ends_with("/runs/7/jobs") => said(format!(
+                r#"{{"jobs":[{{"id":11,"name":"gate","conclusion":"failure","steps":[{{"name":"{}","conclusion":"failure"}}]}}]}}"#,
+                self.step
+            )),
+            ["api", url, ..] if url.ends_with("/jobs/11/logs") => match self.log {
+                Ok(log) => said(log.into()),
+                Err(code) => forge::ports::GhOut {
+                    code,
+                    ..Default::default()
+                },
+            },
+            _ => said(String::new()),
+        }
+    }
+
+    /// What the real `check-status` says of the run.
+    fn status(&self) -> String {
+        forge::cmds::check_status(
+            self,
+            self,
+            Path::new("repo"),
+            "Gate",
+            "spira/queue/x",
+            &forge::finished::Finished::new(),
+        )
+        .lines
+        .join("\n")
+            + "\n"
+    }
+}
+
+impl forge::ports::Gh for RedRun {
+    fn call(&self, _: Option<&Path>, args: &[&str]) -> forge::ports::GhOut {
+        self.answer(args)
+    }
+    fn call_merged(
+        &self,
+        _: Option<&Path>,
+        args: &[&str],
+        _: Option<&[u8]>,
+    ) -> forge::ports::GhOut {
+        self.answer(args)
+    }
+    fn change(&self, _: Option<&Path>, args: &[&str]) -> forge::ports::GhOut {
+        self.answer(args)
+    }
+    fn change_merged(
+        &self,
+        _: Option<&Path>,
+        args: &[&str],
+        _: Option<&[u8]>,
+    ) -> forge::ports::GhOut {
+        self.answer(args)
+    }
+}
+
+impl forge::ports::Proc for RedRun {
+    fn run(&self, _: &str, _: &[&str], _: Option<&[u8]>) -> (i32, Vec<u8>) {
+        (1, Vec::new())
+    }
+}
+
+fn mender_spec(t: &T) -> serde_json::Value {
+    let spec = fs::read_dir(t.s().run.join("rounds"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().contains(".spec-"))
+        .unwrap_or_else(|| panic!("no mender spec: {} {}", t.out(), t.err()));
+    serde_json::from_str(&fs::read_to_string(spec).unwrap()).unwrap()
+}
+
+fn holds(text: &str, wanted: &[&str]) {
+    for w in wanted {
+        assert!(text.contains(w), "{w} missing: {text}");
+    }
+}
+
+#[test_id(tg7m4ry)]
+#[test]
+fn the_mender_of_a_red_github_run_is_given_the_failing_test_and_its_output() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    let run = RedRun {
+        step: "Run CI",
+        log: Ok(PYTEST_LOG),
+    };
+    pass_with(&t, &run.status());
+    let spec = mender_spec(&t);
+    let test = "tests/test_box_controls_page.py::test_the_deck_picker_offers_no_boxed_copy";
+    assert_eq!(
+        spec["github"],
+        serde_json::json!({"tests": [test], "sent_back": false})
+    );
+    holds(
+        spec["output"].as_str().unwrap(),
+        &[
+            "Failed step: gate / Run CI",
+            test,
+            "tests/test_box_controls_page.py:182",
+            "Cannot read properties of undefined (reading 'state')",
+        ],
+    );
+}
+
+#[test_id(th3x9pd)]
+#[test]
+fn a_failing_step_that_is_not_a_test_is_given_with_its_name_and_output() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    let run = RedRun {
+        step: "Install runner dependencies",
+        log: Ok(RUNNER_DEPS_LOG),
+    };
+    // The suite name the forge's annotations give the red.
+    pass_with(&t, &format!("{}red-suite: runner-deps\n", run.status()));
+    let spec = mender_spec(&t);
+    assert_eq!(spec["github"]["tests"], serde_json::json!([]));
+    holds(
+        spec["output"].as_str().unwrap(),
+        &[
+            "Failed step: gate / Install runner dependencies",
+            "still missing after install: dumpster-kit-materializer 0.2.0",
+            "No failing test was named by the run.",
+        ],
+    );
+}
+
+#[test_id(tw5c8ne)]
+#[test]
+fn a_mender_is_told_the_log_was_unread_and_why() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    let run = RedRun {
+        step: "Run CI",
+        log: Err(124),
+    };
+    let status = format!("{}red-suite: unit\n", run.status());
+    pass_with(&t, &status);
+    past_the_unread_bound(&t);
+    pass_with(&t, &status);
+    let spec = mender_spec(&t);
+    let output = spec["output"].as_str().unwrap();
+    holds(
+        output,
+        &[
+            "Failed step: gate / Run CI",
+            "The log of this step could not be read: gate / Run CI (gh exit 124)",
+        ],
+    );
+    assert!(!output.contains("left no output"), "{output}");
+}
+
+#[test_id(tf4j6rb)]
+#[test]
+fn the_mender_of_a_member_sent_back_for_a_red_step_is_given_the_step_too() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    t.git.stats.borrow_mut().insert(
+        ("b0".into(), "ta".into()),
+        vec![("mtg_collector/cli/data_cmd.py".into(), 1, 0)],
+    );
+    pass_with(
+        &t,
+        "red\nfailed-step: gate / Lint\nstep-log: mtg_collector/cli/data_cmd.py:3:1: I001 unsorted\nstep-log: Found 1 error.\n",
+    );
+    let spec = mender_spec(&t);
+    assert_eq!(spec["github"]["sent_back"], true);
+    holds(
+        spec["output"].as_str().unwrap(),
+        &["Failed step: gate / Lint", "Found 1 error.", "Member sp-a"],
+    );
+}

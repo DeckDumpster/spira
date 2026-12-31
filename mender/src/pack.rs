@@ -47,6 +47,14 @@ pub struct MergeSpec {
     pub hunks: Vec<Hunk>,
 }
 
+/// A red GitHub run: the tests it named, which no round here can rerun.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct GithubRed {
+    pub tests: Vec<String>,
+    /// The members the red names were sent back before this mender was called.
+    pub sent_back: bool,
+}
+
 /// The failure as the calls states it. Every field is a fact about the pass; nothing in it
 /// is the mender's to set.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -68,6 +76,9 @@ pub struct Spec {
     /// The directory a rerun request is left in for the round to run.
     #[serde(default)]
     pub probes: Option<String>,
+    /// Present for a GitHub batch; `output` then holds the run's failed steps.
+    #[serde(default)]
+    pub github: Option<GithubRed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +223,11 @@ impl Pack<'_> {
         out.push_str(
             "Input, not a verdict: disagree with any of it.\n\n## Suite output (tail)\n\n```\n",
         );
-        out.push_str(&tail(self.output, 120));
+        // A GitHub red is already cut to size, and its traceback is early in it.
+        match &s.github {
+            Some(_) => out.push_str(self.output),
+            None => out.push_str(&tail(self.output, 120)),
+        }
         out.push_str("\n```\n\n## Environment signatures\n\n");
         if self.hits.is_empty() {
             out.push_str("none found in the output\n");
@@ -280,6 +295,7 @@ mod tests {
             members: vec![],
             merge: None,
             probes: None,
+            github: None,
         }
     }
 

@@ -2320,10 +2320,103 @@ fn members_changing(w: &World, b: &Batch, hits: &[(String, String)]) -> Vec<(Mem
     faulty
 }
 
+/// What a mender of a GitHub batch is given: there is no round to read results from or to rerun in.
+pub(super) struct ForgeRed {
+    pub output: String,
+    pub tests: Vec<String>,
+    /// The members the red names were sent back already, so this mender's answer starts no run.
+    pub sent_back: bool,
+}
+
+/// Keeps the spec and the mender's item, which carry the output, to one argument's size.
+const REPORT_MAX: usize = 40_000;
+
+/// Each failed step of a check-status answer with its output, or why its log was not read, then
+/// `evidence` and the tests the run named. The end is kept when it is cut.
+fn forge_red(out: &str, evidence: &str) -> ForgeRed {
+    let mut tests: Vec<String> = Vec::new();
+    let mut steps: Vec<(String, Vec<&str>, Vec<&str>)> = Vec::new();
+    for l in out.lines() {
+        if let Some(step) = l.strip_prefix("failed-step: ") {
+            steps.push((format!("Failed step: {step}"), Vec::new(), Vec::new()));
+            continue;
+        }
+        if let Some(why) = l.strip_prefix(STEP_LOG_UNREAD) {
+            if let Some(s) = steps.last_mut() {
+                s.0.push_str(&format!("\nThe log of this step could not be read: {why}"));
+            }
+            continue;
+        }
+        let (line, excerpt) = match (
+            l.strip_prefix("step-log: "),
+            l.strip_prefix("fail-evidence: "),
+        ) {
+            (Some(line), _) => (line, false),
+            (_, Some(line)) => (line, true),
+            _ => continue,
+        };
+        if let Some(s) = steps.last_mut() {
+            if excerpt { &mut s.2 } else { &mut s.1 }.push(line);
+        }
+        let t = line.trim();
+        if quoted(line) {
+            continue;
+        }
+        let named = pytest_id(t)
+            .map(str::to_string)
+            .or_else(|| nextest_red_in(t).map(|(binary, test)| format!("{binary} {test}")));
+        if let Some(test) = named.filter(|n| !tests.contains(n)) {
+            tests.push(test);
+        }
+    }
+    let mut text = String::new();
+    if steps.is_empty() {
+        text.push_str("The forge named no failed step.\n");
+    }
+    for (head, tail, excerpt) in &steps {
+        text.push_str(&format!("{head}\n"));
+        for l in if excerpt.is_empty() { tail } else { excerpt } {
+            text.extend(l.chars().take(FLIP_LINE_MAX));
+            text.push('\n');
+        }
+    }
+    if !evidence.is_empty() {
+        text.push_str(&format!("\n{evidence}\n"));
+    }
+    if tests.is_empty() {
+        text.push_str("\nNo failing test was named by the run.");
+    } else {
+        let listed = capped(tests.iter().map(String::as_str));
+        text.push_str(&format!(
+            "\nFailing tests of the run:\n{}",
+            listed.join("\n")
+        ));
+    }
+    if text.len() > REPORT_MAX {
+        let mut from = text.len() - REPORT_MAX;
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        text = format!("... (the start is in the run log)\n{}", &text[from..]);
+    }
+    ForgeRed {
+        output: text,
+        tests,
+        sent_back: false,
+    }
+}
+
 /// A red forge-batch step is judged like a red VM-round suite: the Failed event opens the
 /// mending row and a mender bead names the member and the step. The member's red tip stays
 /// barred, so the next batch carries only a mended tip.
-fn call_forge_mender(w: &World, c: &Ctx, b: &Batch, faulty: &[(Member, Vec<String>)], step: &str) {
+fn call_forge_mender(
+    w: &World,
+    c: &Ctx,
+    b: &Batch,
+    faulty: &[(Member, Vec<String>)],
+    step: &str,
+    out: &str,
+) {
     let batch_id = b.kv.get("batch_id").unwrap_or("");
     if batch_id.is_empty() {
         return;
@@ -2362,7 +2455,10 @@ fn call_forge_mender(w: &World, c: &Ctx, b: &Batch, faulty: &[(Member, Vec<Strin
             "Forge batch PR {} step {suite} is red in member code: {members}",
             b.pr
         ),
-        Some(&evidence),
+        Some(&ForgeRed {
+            sent_back: true,
+            ..forge_red(out, &evidence)
+        }),
     );
 }
 
@@ -2374,10 +2470,11 @@ fn eject_red_members(
     c: &Ctx,
     b: &Batch,
     faulty: &[(Member, Vec<String>)],
-    step: &str,
+    out: &str,
     bo: &str,
 ) -> i32 {
     let (name, pr) = (b.name, &b.pr);
+    let step = first_failed_step(out);
     let batch_id = b.kv.get("batch_id").unwrap_or("").to_string();
     let mut failed = false;
     for (m, lines) in faulty {
@@ -2409,7 +2506,7 @@ fn eject_red_members(
         let _ = super::batch::try_return(w, &m.id, true);
     }
     // After the ejects: its Failed event leaves a forge row running, where Eject is refused.
-    call_forge_mender(w, c, b, faulty, step);
+    call_forge_mender(w, c, b, faulty, &step, out);
     lc_requeue(
         w,
         c,
@@ -3021,7 +3118,7 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
         }
         let faulty = member_lint_reds(w, b, out);
         if !faulty.is_empty() {
-            return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
+            return eject_red_members(w, c, b, &faulty, out, bo);
         }
         return setup_red(w, c, b, out, bo);
     }
@@ -3030,9 +3127,9 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     }
     let faulty = member_test_reds(w, b, out);
     if !faulty.is_empty() {
-        return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
+        return eject_red_members(w, c, b, &faulty, out, bo);
     }
-    let menders = super::round::raise_forge_reds(w, c, &b.kv, &suites);
+    let menders = super::round::raise_forge_reds(w, c, &b.kv, &suites, &forge_red(out, ""));
     for m in &b.members {
         if let Err(e) = super::round::record_batch_red(c, &m.id, &m.tip) {
             w.err(format!(
