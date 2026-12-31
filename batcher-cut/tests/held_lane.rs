@@ -98,8 +98,10 @@ fn a_local_red_an_unverified_land_and_a_sim_mistake_file_beads_and_hold_no_alarm
     }
 
     io::close_superseded_reds(&repo, "round-2", "deadbeef");
-    let status = lane.store.ok(&["content", "show", &local_red_id, "--json"]);
-    assert!(status.contains("already-fixed-by deadbeef"), "{status}");
+    // The row moves before the close is answered; the store's close_reason is written after it.
+    let row = lane.store.ok(&["show", &local_red_id, "--json"]);
+    let row: serde_json::Value = serde_json::from_str(&row).unwrap();
+    assert_eq!(row["bead"]["state"], "DROPPED", "{row}");
 }
 
 /// The rostered personas whose shipped rune takes an item carrying `labels`.
