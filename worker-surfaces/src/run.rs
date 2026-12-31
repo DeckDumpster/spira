@@ -124,9 +124,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::publish::ARCHIVE_NOTES, |env, input, _| {
         mail::archive_notes(env, input)
     }),
-    (deciders::watch_throughput::FILE, |_, input, _| {
-        crate::throughput::file(input)
-    }),
     (deciders::watch_throughput::CLOSE, |_, input, _| {
         crate::throughput::close(input)
     }),

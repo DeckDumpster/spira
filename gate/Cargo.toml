@@ -12,9 +12,9 @@ path = "src/main.rs"
 test = false
 
 # The stop test signals a real supervisor, to read back the record testenv writes; the
-# check-crates test runs this crate's own binary.
+# check-crates test runs this crate's own binary; held_lane files through the real store.
 [package.metadata.spira]
-test-bins = ["testenv", "gate", "spira-config", "spira-pub"]
+test-bins = ["testenv", "gate", "spira-config", "spira-pub", "bead", "incident", "spira-lc"]
 
 [features]
 integration = ["alert-routes/integration", "batcher/integration", "incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration", "source-reads/integration", "lifecycle/integration", "spira-lc/integration", "spira-store/integration", "spira-provider-sdk/integration"]
@@ -50,4 +50,10 @@ spira-lc = { path = "../spira-lc" }
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
+required-features = ["integration"]
+
+# one-test-program: it sets the process environment
+[[test]]
+name = "held_lane"
+path = "tests/held_lane.rs"
 required-features = ["integration"]

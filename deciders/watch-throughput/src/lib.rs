@@ -2,16 +2,17 @@
 //!
 //! Every minute, per registered repo: an unheld bead SUBMITTED, CERTIFIED or IN_DELIVERY there that
 //! has waited `SPIRA_THROUGHPUT_STALL_SECS` with nothing landing (counted from the latest of its
-//! entering that state, its last hold being lifted and the last landing) is a stall, named by its oldest bead. A stall raises one express P0 incident
-//! (hourly landings, the repo's rounds, the last landing), held as an alarm; the stall is held on
-//! its topic whether or not that filing succeeded, so the Concierge is told once per episode. The episode is cleared by the
+//! entering that state, its last hold being lifted and the last landing) is a stall, named by its oldest bead. A stall is held on
+//! its topic, so the Concierge is told once per episode, and files no item: Grafana's
+//! `spira-landing-stalled` reports it, and a fix filed for a repository that cannot land would wait
+//! behind the stall. The episode is cleared by the
 //! next landing; a bead parked IN_DELIVERY as `delivered-certifies-nothing` is deliberate and never waiting; a stall older than the 24 h landing window is one episode. A low trailing-day rate alone triggers nothing, and nothing here halts the world.
 //!
 //! A stall whose every waiting bead is held back by a prerequisite (its row's `blocked_by`, or the
 //! batcher's refusal) that is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is a dependency
-//! wait: no incident, one report per episode, and the row's `waiting_on`. The rule is
+//! wait: no page, one report per episode, and the row's `waiting_on`. The rule is
 //! [`dependency`]; a waiting bead with no live blocker
-//! (an idle prerequisite, or none) files as any stall, naming the oldest bead's prerequisite.
+//! (an idle prerequisite, or none) stalls as any other, naming the oldest bead's prerequisite.
 //!
 //! An open round that has progressed within the stall bound holds the page back: its store row,
 //! the phase, step, test counts or build log its pass records there, a land step or certify leg it
@@ -43,18 +44,18 @@
 //!
 //! A landing is a commit naming a bead on a repo's landing ref (resolved as `spira_landref` does,
 //! never the lane name): the ref is the authority on what landed. A count that cannot be read
-//! files nothing, and holds BLIND once it has stayed unreadable past `SPIRA_THROUGHPUT_STALL_SECS`, until the next good read. A store read that fails inside an activation's restart window
+//! raises nothing, and holds BLIND once it has stayed unreadable past `SPIRA_THROUGHPUT_STALL_SECS`, until the next good read. A store read that fails inside an activation's restart window
 //! (`SPIRA_ACTIVATION_STORE_BOUND`) says nothing; if the store is still unreadable on a later pass past that bound, BLIND is held at once, naming the activation and the bound. A git
 //! failure is never put down to the restart. A git ref read is retried once in the same pass; store reads are not.
 //!
-//! A filed stall episode, an undated waiting bead and an
+//! A stall episode, an undated waiting bead and an
 //! unlanded passed round are held on `watch/throughput/<repo>`, BLIND and a refused record on
 //! `watch/throughput/all`, each in the words it was first held with. Conditions past the stored
 //! row's bound are counted (`and N more`), not named. A dependency wait is a report on
 //! `watch/throughput/event`, not a condition.
 //!
-//! It does no input or output: the observe and the clear are `worker-git`'s, the filing and the
-//! close `worker-surfaces`'s. The batchers' refusals arrive as their carries, and the live rows, the
+//! It does no input or output: the observe and the clear are `worker-git`'s, the close of an
+//! item an earlier release filed is `worker-surfaces`'s. The batchers' refusals arrive as their carries, and the live rows, the
 //! idle prerequisites' rows and the day's rounds as declared reads. The prerequisites are read by
 //! the ids the last turn carried: until that read covers every idle prerequisite the turn carries
 //! them and asks the observe again, and no wait is judged on a state not read. A bead that would stall
@@ -86,7 +87,6 @@ pub const TICK: &str = "watch.throughput.tick";
 pub const STATE: &str = "watch.throughput.state";
 pub const HEARD: &str = "watch.throughput.heard";
 pub const OBSERVE: &str = "watch.throughput.observe";
-pub const FILE: &str = "watch.throughput.file";
 pub const CLEAR: &str = "watch.throughput.clear";
 pub const CLOSE: &str = "watch.throughput.close";
 /// The declared reads: the live rows, the rows of the idle prerequisites the last turn carried, and the day's rounds.
@@ -95,7 +95,7 @@ pub const PREREQUISITES: &str = "prerequisites";
 pub const ROUNDS: &str = "rounds";
 /// Stands for no id until the carry holds the prerequisites to read.
 pub const NO_IDS: &str = "none";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE, CLEAR, CLOSE, PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, CLEAR, CLOSE, PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_THROUGHPUT_STALL_SECS",
     "SPIRA_THROUGHPUT_PASSED_GRACE",
@@ -107,7 +107,7 @@ const ROUNDS_WINDOW_S: &str = "86400";
 /// The least time between two looks.
 pub const CADENCE_MS: u64 = 60_000;
 pub const DEADLINE_MS: u64 = 60_000;
-const FILE_DEADLINE_MS: u64 = 120_000;
+const CLOSE_DEADLINE_MS: u64 = 120_000;
 const TAG: &str = "throughput";
 /// The batchers whose carries name the pool members each refused for an unlanded prerequisite.
 pub const BATCHERS: [&str; 2] = ["batcher.local", "batcher.forge"];
@@ -170,15 +170,6 @@ fn stand(row: &str, published: &mut Published, held: &[Standing], now_ms: u64) -
     change.map(Effect::Publish)
 }
 
-/// One repo's rounds over the day.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RepoRounds {
-    pub repo: String,
-    pub cut: u64,
-    pub abandoned: u64,
-    pub landed: u64,
-}
-
 /// A round that passed CI and has not reached a landed state, and how long it has sat there.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unlanded {
@@ -212,12 +203,10 @@ pub struct Records {
     pub held: Vec<String>,
 }
 
-/// One repo's landings over the day: beads per hour (oldest first), the time of the last, and
-/// the beads waiting to land.
+/// One repo's landings over the day: the time of the last, and the beads waiting to land.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoLanding {
     pub repo: String,
-    pub hourly: Vec<u64>,
     /// Epoch seconds of the last landing inside the day; 0 when the day holds none.
     pub last_landing: u64,
     /// Unheld beads SUBMITTED, CERTIFIED or IN_DELIVERY for this repo.
@@ -268,7 +257,6 @@ fn undated(l: &RepoLanding) -> bool {
 pub struct Snapshot {
     pub readable: bool,
     pub landings: Vec<RepoLanding>,
-    pub repos: Vec<RepoRounds>,
     pub unlanded: Vec<Unlanded>,
     pub records: Records,
     #[serde(default)]
@@ -384,26 +372,10 @@ pub struct RunAsk {
     pub branch: String,
 }
 
-/// What `watch.throughput.file` is handed: one stall episode and the incident that names it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Filing {
-    pub repo: String,
-    pub last_landing: u64,
-    pub title: String,
-    pub body: String,
-    pub line: String,
-}
-
-impl Filing {
-    /// The incident's dedup reference: one per repo and stall episode, an episode being the
-    /// stretch since one landing.
-    pub fn reference(&self) -> String {
-        Self::episode_reference(&self.repo, self.last_landing)
-    }
-
-    fn episode_reference(repo: &str, last_landing: u64) -> String {
-        format!("incident:throughput-stall:{repo}:{last_landing}")
-    }
+/// The dedup reference of the incident an episode (the stretch since one landing) was filed
+/// under, which its end closes.
+pub fn episode_reference(repo: &str, last_landing: u64) -> String {
+    format!("incident:throughput-stall:{repo}:{last_landing}")
 }
 
 /// An episode's incident to close: its reference, and the reading that ended the episode.
@@ -422,7 +394,7 @@ pub struct Carry {
     pub blind_since_ms: Option<u64>,
     /// The activation whose restart the store was last seen down for; none once a read is good.
     pub restarting: Option<Activation>,
-    /// Repo → the last landing of the stall episode already filed.
+    /// Repo → the last landing of the stall episode already held.
     pub stalled: BTreeMap<String, u64>,
     /// Reference → an ended episode's close, until the store has taken it.
     pub closing: BTreeMap<String, Closing>,
@@ -617,28 +589,18 @@ fn freshest<'a>(
         .min_by_key(|(_, quiet)| *quiet)
 }
 
-fn stall_filing(
+fn stall_line(
     l: &RepoLanding,
     snap: &Snapshot,
     seen: &BTreeMap<String, Seen>,
     now_ms: u64,
-    cfg: &Config,
-) -> Filing {
+) -> String {
     let stuck = freshest(l, snap, seen, now_ms).map_or(String::new(), |(r, quiet)| {
         format!(
-            "round {} stuck in {}, no progress for {quiet}s",
+            ", round {} stuck in {}, no progress for {quiet}s",
             r.batch, r.phase
         )
     });
-    let also = |sep: &str| {
-        if stuck.is_empty() {
-            String::new()
-        } else {
-            format!("{sep}{stuck}")
-        }
-    };
-    let rounds = snap.repos.iter().find(|r| r.repo == l.repo);
-    let hourly: Vec<String> = l.hourly.iter().map(u64::to_string).collect();
     let since = if l.last_landing == 0 {
         "no landing in the last 24h".to_string()
     } else {
@@ -648,12 +610,6 @@ fn stall_filing(
             (now_ms / 1000).saturating_sub(l.last_landing)
         )
     };
-    let rounds = rounds.map_or("none".to_string(), |r| {
-        format!(
-            "cut {} abandoned {} landed {}",
-            r.cut, r.abandoned, r.landed
-        )
-    });
     let oldest = l.oldest.as_ref().map_or(String::new(), |o| {
         let held =
             dependency::blocker_of(&o.bead, &snap.blocked, &|id| snap.states.get(id).cloned())
@@ -666,21 +622,10 @@ fn stall_filing(
             waited_s(l, now_ms).unwrap_or(0)
         )
     });
-    let title = format!(
-        "landing stalled on {}: {} beads waiting, {oldest}{}",
-        l.repo,
-        l.waiting,
-        also("; ")
-    );
-    let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit unheld in SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}{}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, also("\n- "), hourly.join(" "));
-    let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}{}; raised as an alarm", l.repo, l.waiting, also(", "));
-    Filing {
-        repo: l.repo.clone(),
-        last_landing: l.last_landing,
-        title,
-        body,
-        line,
-    }
+    format!(
+        "P0 {}: landing stalled — {} beads waiting, {oldest}, {since}{stuck}",
+        l.repo, l.waiting
+    )
 }
 
 fn cleared(repo: &str, episode: u64, l: Option<&RepoLanding>) -> Closing {
@@ -696,7 +641,7 @@ fn cleared(repo: &str, episode: u64, l: Option<&RepoLanding>) -> Closing {
         _ => "no landing ended it: the waiting beads are gone, held, reserved or stopped".to_string(),
     };
     Closing {
-        reference: Filing::episode_reference(repo, episode),
+        reference: episode_reference(repo, episode),
         evidence: format!("moot: the landing stall on {repo} ended\n{reading}"),
     }
 }
@@ -865,7 +810,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             CLOSE,
             format!("{NAME}:close:{}", c.reference),
             serde_json::to_string(c).unwrap_or_default(),
-            FILE_DEADLINE_MS,
+            CLOSE_DEADLINE_MS,
         )
     }));
     let mut fresh: Vec<Standing> = vec![];
@@ -881,7 +826,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
                 acts.push(report(
                     now_ms,
                     &format!(
-                        "{}: landing waits on a dependency — {clause}; no incident filed",
+                        "{}: landing waits on a dependency — {clause}",
                         l.repo
                     ),
                 ));
@@ -896,19 +841,12 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
         if in_hand || freshest(l, snap, &next.rounds, now_ms).is_some_and(|(_, q)| q < cfg.stall_s) {
             continue;
         }
-        let f = stall_filing(l, snap, &next.rounds, now_ms, cfg);
-        next.stalled.insert(f.repo.clone(), f.last_landing);
+        next.stalled.insert(l.repo.clone(), l.last_landing);
         fresh.push(Standing {
-            id: stall_id(&f.repo),
-            subject: f.repo.clone(),
-            line: f.line.clone(),
+            id: stall_id(&l.repo),
+            subject: l.repo.clone(),
+            line: stall_line(l, snap, &next.rounds, now_ms),
         });
-        acts.push(request(
-            FILE,
-            format!("{NAME}:file:{}:{}", f.repo, f.last_landing),
-            serde_json::to_string(&f).unwrap_or_default(),
-            FILE_DEADLINE_MS,
-        ));
     }
 
     // The grace after a halt holds back a new page, never one already standing.
@@ -944,7 +882,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
         standing.push(Standing {
             id: stall_id(&l.repo),
             subject: l.repo.clone(),
-            line: stall_filing(l, snap, &next.rounds, now_ms, cfg).line,
+            line: stall_line(l, snap, &next.rounds, now_ms),
         });
     }
     standing.extend(
@@ -1186,7 +1124,6 @@ fn complete(
         }
     }
     Completion::Whole(Box::new(Snapshot {
-        repos: rows::round_counts(&batches),
         unlanded: rows::unlanded_rounds(&batches, now),
         oldest_round: batches.iter().filter_map(rows::last_at).min(),
         rounds,

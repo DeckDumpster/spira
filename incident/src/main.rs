@@ -102,12 +102,32 @@ fn cmd_list(env: &Env, bd: &incident::real::RealBd) -> ExitCode {
     if env.db.is_none() {
         return require_db(env);
     }
-    let rows = match bd.list_beads(
-        incident::decide::Scope::Unfinished,
-        Some(&env.labels),
+    let open = |labels: &str| {
+        bd.list_beads(
+            incident::decide::Scope::Unfinished,
+            Some(labels),
+            None,
+            None,
+        )
+    };
+    // The intake's own filings under Skuld's label are the ones carrying a `ref:` label.
+    let routed = incident::decide::incident_labels(
         None,
-        None,
-    ) {
+        incident::intake::env("SPIRA_SCOPE_LABEL").as_deref(),
+        &env.skuld_label,
+    );
+    let rows = match open(&env.labels).and_then(|mut rows| {
+        if !env.skuld_label.is_empty() {
+            for (row, bead) in open(&routed)? {
+                if row.labels.iter().any(|l| l.starts_with("ref:"))
+                    && !rows.iter().any(|(r, _)| r.id == row.id)
+                {
+                    rows.push((row, bead));
+                }
+            }
+        }
+        Ok(rows)
+    }) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("incident: list: {e}");

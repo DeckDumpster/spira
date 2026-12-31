@@ -1,7 +1,7 @@
 //! `watch.throughput` through the scheduler's own call path: the row composed from its directory's
 //! declaration alone, woken by the causes it declares, the engine fetching the live rows, the idle
 //! prerequisites' rows and the day's rounds from a served `spira-lc` store under the task's name, the
-//! observe, the filing and the close asked of the programs that run them, and the state the earlier
+//! observe, the close asked of the programs that run them, and the state the earlier
 //! release journaled resumed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +15,7 @@ use runtime_host::facts::StoreFacts;
 use testkit::lc_store::LcStore;
 
 use deciders::watch_throughput::{
-    Carry, Closing, Decide, RepoLanding, Snapshot, CLEAR, CLOSE, FILE, LIVE_ROWS, OBSERVE, STATE,
+    Carry, Closing, Decide, RepoLanding, Snapshot, CLEAR, CLOSE, LIVE_ROWS, OBSERVE, STATE,
 };
 use task_kernel::answers::WATCH_PUBLISH;
 
@@ -104,31 +104,36 @@ fn asked(rig: &TaskRig, name: &str) -> usize {
     rig.requested().iter().filter(|q| q.name == name).count()
 }
 
+/// Whether the row last carried a stall episode for `r`.
+fn stall_held(rig: &TaskRig) -> bool {
+    let journal = rig.journaled();
+    let state = journal.iter().rev().find(|e| e.kind.tag == STATE);
+    state.is_some_and(|e| e.kind.body.contains(r#""stalled":{"r":"#))
+}
+
 /// A rig over `regs`, the first being this row, whose observe answers `body`.
 fn stalled_rig(regs: Vec<Registration>, body: String) -> TaskRig {
     TaskRig::among(1, regs)
         .unwrap()
         .with_facts(Arc::new(Rows))
         .double(OBSERVE, move |_| Ok(body.clone()))
-        .double(FILE, |_| Ok("filed".into()))
         .double(CLOSE, |_| Ok("closed".into()))
         .double(WATCH_PUBLISH, |_| Ok("published".into()))
 }
 
 #[test_id(t6bn1rj)]
 #[test]
-fn the_directory_alone_declares_the_stream_the_pools_of_the_filing_and_the_close_and_what_wakes_it() {
+fn the_directory_alone_declares_the_stream_the_pool_of_the_close_and_what_wakes_it() {
     let (declared, _) = composed("600");
     assert_eq!(declared.name, "watch.throughput");
     assert_eq!(declared.stream.as_deref(), Some("watch.throughput"));
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
     assert!(declared.signal.is_empty());
-    assert_eq!(declared.pools.get(FILE), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(CLOSE), Some(&task_declaration::Pool::Store));
-    assert_eq!(declared.pools.len(), 2, "the observe and the clear run in the host pool, which is the default");
+    assert_eq!(declared.pools.len(), 1, "the observe and the clear run in the host pool, which is the default");
     assert_eq!(declared.wakes, ["lifecycle/", "batches/", "deliveries/", "planning/", "mendings/"]);
     assert_eq!(declared.reads, ["locks/lifecycle/", "readiness/", "incidents/", "history/"]);
-    for effect in [OBSERVE, FILE, CLEAR, CLOSE, WATCH_PUBLISH] {
+    for effect in [OBSERVE, CLEAR, CLOSE, WATCH_PUBLISH] {
         assert!(declared.effects.iter().any(|e| e == effect), "{effect}");
     }
     assert_eq!(boot(&declared).0, "watch.throughput");
@@ -150,7 +155,6 @@ fn a_change_to_the_halt_topic_the_release_records_or_the_repo_map_wakes_the_row_
         .with_sweep()
         .with_facts(Arc::new(Rows))
         .double(OBSERVE, |_| Ok(stalled_snapshot()))
-        .double(FILE, |_| Ok("filed".into()))
         .double(WATCH_PUBLISH, |_| Ok("published".into()));
     let (stream, tick) = boot(&declared);
     rig.tick(stream, tick).unwrap();
@@ -192,7 +196,6 @@ fn the_live_rows_the_prerequisite_rows_and_the_days_rounds_are_read_from_the_sto
             bound: runtime_host::facts::FETCH_BOUND,
         }))
         .double(OBSERVE, move |_| Ok(body.clone()))
-        .double(FILE, |_| Ok("filed".into()))
         .double(WATCH_PUBLISH, |_| Ok("published".into()));
     let (stream, tick) = boot(&declared);
     rig.tick(stream, tick).expect("the tick runs");
@@ -220,22 +223,22 @@ fn the_live_rows_the_prerequisite_rows_and_the_days_rounds_are_read_from_the_sto
 
 #[test_id(tk2cy5s)]
 #[test]
-fn a_stall_past_its_bound_asks_one_filing_keyed_by_the_episode_and_asks_it_no_more() {
+fn a_stall_past_its_bound_is_held_on_its_repos_topic_and_asks_for_no_item() {
     let (declared, reg) = composed("600");
     let (stream, tick) = boot(&declared);
     let mut rig = stalled_rig(vec![reg], stalled_snapshot());
     rig.advance(10_000_000).unwrap();
     rig.tick(stream, tick).unwrap();
-    assert_eq!(asked(&rig, FILE), 1, "{:?}", rig.requested());
-    let filing = rig.requested().iter().find(|q| q.name == FILE).unwrap();
-    assert!(filing.journaled);
     rig.advance(60_000).unwrap();
-    assert_eq!(asked(&rig, FILE), 1, "{:?}", rig.requested());
+    assert!(stall_held(&rig), "{:?}", rig.requested());
+    assert_eq!(asked(&rig, WATCH_PUBLISH), 1, "{:?}", rig.requested());
+    let others = rig.requested().iter().filter(|q| q.name != OBSERVE && q.name != WATCH_PUBLISH).count();
+    assert_eq!(others, 0, "{:?}", rig.requested());
 }
 
 #[test_id(t9hw4ud)]
 #[test]
-fn an_episode_the_earlier_release_filed_is_not_filed_again_and_its_unclosed_incident_is_closed_once() {
+fn an_episode_the_earlier_release_filed_stays_open_and_its_unclosed_incident_is_closed_once() {
     let (declared, reg) = composed("600");
     let (stream, tick) = boot(&declared);
     let filed = r#"{"stalled":{"r":0}}"#;
@@ -243,7 +246,7 @@ fn an_episode_the_earlier_release_filed_is_not_filed_again_and_its_unclosed_inci
     resumed.advance(10_000_000).unwrap();
     resumed.deliver(stream, EventKind::new(STATE, filed)).unwrap();
     resumed.tick(stream, tick.clone()).unwrap();
-    assert_eq!(asked(&resumed, FILE), 0, "{:?}", resumed.requested());
+    assert_eq!(asked(&resumed, CLOSE), 0, "{:?}", resumed.requested());
 
     let closing = Closing { reference: "ref-1".into(), evidence: "landed again".into() };
     let state = serde_json::to_string(&Carry {
@@ -303,7 +306,7 @@ fn forge_blocking() -> Registration {
 
 #[test_id(tx3jd8e)]
 #[test]
-fn a_member_the_forge_batcher_carries_as_blocked_waits_on_its_prerequisite_instead_of_filing() {
+fn a_member_the_forge_batcher_carries_as_blocked_waits_on_its_prerequisite_instead_of_stalling() {
     let stalled_with = |among: Vec<Registration>| {
         let forge = !among.is_empty();
         let (declared, reg) = composed("600");
@@ -326,9 +329,9 @@ fn a_member_the_forge_batcher_carries_as_blocked_waits_on_its_prerequisite_inste
         rig.tick(stream, tick).unwrap();
         rig
     };
-    assert_eq!(asked(&stalled_with(vec![]), FILE), 1);
+    assert!(stall_held(&stalled_with(vec![])));
     let beside = stalled_with(vec![forge_blocking()]);
-    assert_eq!(asked(&beside, FILE), 0, "{:?}", beside.requested());
+    assert!(!stall_held(&beside), "{:?}", beside.requested());
     let state = beside
         .journaled()
         .iter()

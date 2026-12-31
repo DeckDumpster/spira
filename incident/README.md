@@ -2,10 +2,9 @@
 
 `incident` is the one way a detector turns a finding into something a person or a persona will work on. A
 detector that filed beads itself would file one per pass; a detector that mailed would be forgotten. This
-crate gives every finding a reference. A finding that would land in the home repository's incident lane
-is an operational event and files no bead: it is held as one retained alarm topic until the condition ends.
-Any other finding keeps one open bead per reference however often it is raised: a repeat becomes a
-recurrence note and a recent closure is reopened. A filing that cannot reach its store is kept on a row and
+crate gives every finding a reference. A finding keeps one open bead per reference however often it is
+raised: a repeat becomes a recurrence note and a recent closure is reopened. A new bead that no rostered
+persona could claim is filed under Skuld's label. A filing that cannot reach its store is kept on a row and
 retried. The crate also owns the pass that pages on a raised condition and the rule by which a held alarm
 ends. Detectors link the library (`watchtower`, `gate`, `landing-pass`,
 `spira-lc`, the scheduler); the `incident` program gives the same verbs to shells and to personas
@@ -17,7 +16,7 @@ Program `incident`:
 
 | Verb | Purpose |
 |---|---|
-| `file <title> [-\|<file>]` | Raise an incident; the body comes from stdin or a file. Prints `{"id":...}` for the bead filed or bumped, `{"id":null,"held":"alarm/<reference>"}` for a held alarm, and a null id alone when nothing was done. |
+| `file <title> [-\|<file>]` | Raise an incident; the body comes from stdin or a file. Prints `{"id":...}` for the bead filed or bumped, and a null id when nothing was done. |
 | `systemd <unit>` | Raise an incident for a failed unit, with the unit manager's report as the body. |
 | `alarm <title>` | Hold a retained alarm topic for the reference (body on stdin). Prints `noted` or `deduped`. |
 | `alarm --clear <reference>` | Clear the topic and forget the alarm. Prints `cleared`. |
@@ -51,7 +50,7 @@ fields on `intake::Env`:
 | `SPIRA_INCIDENT_DELIVERS` | Which `delivers:` label an incident-lane bead gets: `note` asks for `delivers:note:<ledger>`, where the ledger is `SPIRA_SOP_LEDGER` (default `<run>/sop/applied.jsonl`); unset or `action` gives `delivers:action`. |
 
 Config keys: `SPIRA_DB`, `SPIRA_RUN`, `SPIRA_INCIDENT_LABEL`, `SPIRA_INCIDENT_DRAIN_BATCH`,
-`SPIRA_WATCHER_INTERVAL_S`, `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_PLAN_LABEL`, `SPIRA_SKULD_LABEL`.
+`SPIRA_WATCHER_INTERVAL_S`, `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_PLAN_LABEL`, `SPIRA_SKULD_LABEL`, `SPIRA_RUNES`.
 
 Scheduler tasks that call the library: `incident.file` (on changes under `incidents/`), `incident.alarms`
 and `incident.probe`.
@@ -114,10 +113,10 @@ that one is builder work once it has its cover sheet, so its commit delivers it.
 only when the ledger lies under the run directory and its directory can be created; otherwise the label
 falls back to `delivers:action`. A plan-lane bead takes no such label, because its commit delivers it.
 
-A finding whose route is the home repository's incident lane, and whose labels include
-`SPIRA_INCIDENT_LABEL`, is held instead: the alarm is raised or counted under the incident lock, the row is
-done, and no bead store is read. Its page, at the threshold below, names the title, the reference, the
-recurrence count, how long it has stood, the unit it came from when known, and the latest evidence.
+A new bead's labels are judged against the claim partitions of the rostered personas (`SPIRA_RUNES`).
+When none takes them, `SPIRA_INCIDENT_LABEL` is removed, the labels of Skuld's partition are added, and
+the intake logs that it did so, on a first filing and on a retried row alike. A roster that cannot be read
+leaves the row `unread`. A recurrence never relabels the bead it lands on.
 
 `file_one` decides what any other raise becomes. If the finding's text names a configuration key the active
 release has retired, it is a symptom of an activation in progress and nothing is filed (`Skew`). Otherwise
@@ -217,7 +216,7 @@ mailer, fixed clock).
 Integration tests need the `integration` feature. `tests/alarm_topics.rs` uses a test broker: a standing
 alarm is one retained value until cleared, a clear the broker never took keeps its entry, a condition
 raised ten times is noted once, the program says `noted`, then `deduped`, and fails when the broker takes
-nothing, and an incident-lane finding from the program holds an alarm and creates no bead. The `incident-stub-bd` program is a stand-in
+nothing. `tests/owner.rs` asks the shipped roster who may claim what the intake files. The `incident-stub-bd` program is a stand-in
 bead store for other crates' tests. Delivery to a real mailbox, the off-host heartbeat and the whole
 alarms pass against a live store are not exercised here; the tasks are tested in
 `spira-runtime/tests/it/` and `deciders/`, and `deciders/incident-probe/`.

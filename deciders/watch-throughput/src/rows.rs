@@ -19,7 +19,7 @@ pub fn store_blocks(rows: &[serde_json::Value]) -> std::collections::BTreeMap<St
         .collect()
 }
 
-use super::{CiRun, RepoLanding, RepoRounds, Round, RunAsk, Unlanded, Waiting};
+use super::{CiRun, RepoLanding, Round, RunAsk, Unlanded, Waiting};
 
 /// A provisional round member parked behind an unlanded or unapproved prerequisite: deliberate, not a stall.
 pub const PARKED_PROVISIONAL: &str = "delivered-certifies-nothing";
@@ -235,27 +235,6 @@ pub fn idle(
         .filter(|dep| !states.contains_key(*dep))
         .cloned()
         .collect()
-}
-
-/// Per repo: rounds cut over the batch rows' day and how each ended.
-pub fn round_counts(batches: &[Value]) -> Vec<RepoRounds> {
-    let mut by: BTreeMap<String, RepoRounds> = BTreeMap::new();
-    for b in batches {
-        let Some(repo) = b["repo"].as_str() else {
-            continue;
-        };
-        let r = by.entry(repo.to_string()).or_insert_with(|| RepoRounds {
-            repo: repo.to_string(),
-            ..Default::default()
-        });
-        r.cut += 1;
-        match b["state"].as_str() {
-            Some("ABANDONED") => r.abandoned += 1,
-            Some("LANDED" | "SETTLED") => r.landed += 1,
-            _ => {}
-        }
-    }
-    by.into_values().collect()
 }
 
 /// A round's merge commits carry its cut time, so the lifecycle's LANDED time is when the ref
