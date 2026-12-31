@@ -455,34 +455,28 @@ pub fn start_when_changed(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The units `text` orders itself after, pulls in or is a part of (`After=`, `Requires=`, `Wants=`, `PartOf=`).
+/// The units `text` orders itself after, pulls in (`After=`, `Requires=`, `Wants=`).
 fn dependencies(text: &str) -> BTreeSet<String> {
     text.lines()
         .filter_map(|l| l.trim().split_once('='))
-        .filter(|(k, _)| matches!(k.trim(), "After" | "Requires" | "Wants" | "PartOf"))
+        .filter(|(k, _)| matches!(k.trim(), "After" | "Requires" | "Wants"))
         .flat_map(|(_, v)| v.split_whitespace().map(str::to_string))
         .collect()
 }
 
-/// The units of `set` the manager restarts along with `unit`: theirs says `PartOf=` it, or
-/// `PartOf=` one that does.
+/// The units of `set` that say `PartOf=unit`: the manager restarts them along with it.
 pub fn restarted_with(unit: &str, set: &[(String, String)]) -> Vec<String> {
-    let mut with: Vec<String> = Vec::new();
-    let mut parents = vec![unit.to_string()];
-    while let Some(parent) = parents.pop() {
-        for (name, text) in set {
-            let part = text
-                .lines()
-                .filter_map(|l| l.trim().split_once('='))
-                .filter(|(k, _)| k.trim() == "PartOf")
-                .any(|(_, v)| v.split_whitespace().any(|p| p == parent));
-            if part && name != unit && !with.contains(name) {
-                with.push(name.clone());
-                parents.push(name.clone());
-            }
-        }
-    }
-    with
+    set.iter()
+        .filter(|(name, text)| {
+            name != unit
+                && text
+                    .lines()
+                    .filter_map(|l| l.trim().split_once('='))
+                    .filter(|(k, _)| k.trim() == "PartOf")
+                    .any(|(_, v)| v.split_whitespace().any(|p| p == unit))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// The units some other unit in `set` depends on.

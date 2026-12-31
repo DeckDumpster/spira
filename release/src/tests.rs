@@ -551,7 +551,8 @@ impl FakeSystemctl {
         for p in parts {
             self.order.borrow_mut().push(format!("carried {p}"));
             self.cycle(&p);
-            self.say_now(&p, None, "active");
+            let fails = self.restart_fails.contains(&p);
+            self.say_now(&p, None, if fails { "failed" } else { "active" });
         }
     }
 
@@ -7831,6 +7832,21 @@ fn an_undone_activation_restarts_grafana_once_on_each_release() {
     let e = activate_reading(&w, &sc, &reads).unwrap_err();
     assert!(e.contains("rolled back"), "{e}");
     assert_eq!(*sc.order.borrow(), ONE_GRAFANA_RESTART.repeat(2));
+}
+
+#[test_id(tlg82h0)]
+#[test]
+fn an_undone_activation_restarts_a_failed_grafana_that_the_receiver_does_not_carry() {
+    let (w, mut sc) = world_activating_the_receiver_and_grafana();
+    sc.restart_fails
+        .insert("spira-metrics-grafana-prod.service".into());
+    activate_as(&w, &sc, None).unwrap_err();
+    let mut want = ONE_GRAFANA_RESTART.to_vec();
+    want.extend([
+        "restart spira-metrics-alarms-prod.service",
+        "restart spira-metrics-grafana-prod.service",
+    ]);
+    assert_eq!(*sc.order.borrow(), want);
 }
 
 #[test_id(tdf3pk0)]

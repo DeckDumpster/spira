@@ -203,7 +203,8 @@ start_container() {
         # docker run has no --replace.
         daemon_stop "$name" "$own_grace" || exit 2
         timeout 5 "${CTR[@]}" rm -f "$name" >/dev/null 2>&1
-    else
+    elif [ "$name" = grafana ]; then
+        # Not the stores: a second signal to one could end it mid-flush.
         # No ExecStop runs for a unit still starting, and a container not yet up, or not yet handling
         # the signal, drops it: it is sent until the client exits, or systemd would kill at its deadline.
         trap 'stopping=1; [ -n "$forwarder" ] || { while :; do timeout -k 1 2 "${CTR[@]}" kill --signal TERM "$name" >/dev/null 2>&1; sleep 1; done & forwarder=$!; }' TERM

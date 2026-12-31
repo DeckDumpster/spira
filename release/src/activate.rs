@@ -923,7 +923,7 @@ fn switch(
         let cycle: Vec<String> = match carried.contains(u) {
             true => Vec::new(),
             false => std::iter::once(u.clone())
-                .chain(carried_by(u, &up))
+                .chain(carried_by(ctx.sc, u, &up))
                 .filter(|m| !carried.contains(m))
                 .collect(),
         };
@@ -1043,7 +1043,6 @@ fn switch(
             &out.restarted,
             &attempted,
             &failed,
-            &up,
             &mut timings,
             &mut watch,
         );
@@ -1459,7 +1458,6 @@ fn restart_again_under_target(
     restarted: &[String],
     attempted: &[String],
     failed: &[String],
-    up_units: &[(String, String)],
     timings: &mut Timings,
     watch: &mut Watch,
 ) -> Vec<Down> {
@@ -1477,31 +1475,21 @@ fn restart_again_under_target(
         if up {
             continue;
         }
-        let cycle: Vec<String> = std::iter::once(u.clone())
-            .chain(
-                carried_by(u, up_units)
-                    .into_iter()
-                    .filter(|m| restarted.contains(m) || attempted.contains(m)),
-            )
-            .collect();
-        let mut marked = Ok(());
-        for m in &cycle {
-            eprintln!("release: restarting {m} once more under the rollback target");
-            seen.insert(m.clone());
-            timings.issue(m);
-            marked = marked.and_then(|()| watch.mark(m).and_then(|()| ctx.sc.reset_failed(m)));
-        }
-        match marked.and_then(|()| restart_unit(ctx.sc, watch, u)) {
+        eprintln!("release: restarting {u} once more under the rollback target");
+        timings.issue(u);
+        match watch
+            .mark(u)
+            .and_then(|()| ctx.sc.reset_failed(u))
+            .and_then(|()| restart_unit(ctx.sc, watch, u))
+        {
             Ok(()) => {
-                for m in cycle {
-                    timings.returned(&m);
-                    waiting.push(m);
-                }
+                timings.returned(u);
+                waiting.push(u.clone());
             }
-            Err(e) => down.extend(cycle.into_iter().map(|unit| Down {
-                unit,
+            Err(e) => down.push(Down {
+                unit: u.clone(),
                 state: format!("restart failed: {e}"),
-            })),
+            }),
         }
     }
     for settled in watch.settle(ctx.sc, &waiting, ctx.settle) {
@@ -1844,7 +1832,7 @@ fn undo(
             let cycle: Vec<String> = match carried.contains(u) {
                 true => Vec::new(),
                 false => std::iter::once(u.clone())
-                    .chain(carried_by(u, c.up))
+                    .chain(carried_by(ctx.sc, u, c.up))
                     .filter(|m| c.restarted.contains(m) && !carried.contains(m))
                     .collect(),
             };
@@ -2291,12 +2279,15 @@ fn first_difference<'a>(
         .min()
 }
 
-/// [`units::restarted_with`] for a restart `restart_unit` issues: a kill carries nothing.
-fn carried_by(unit: &str, up: &[(String, String)]) -> Vec<String> {
-    match unit == KILL_RESTARTED {
-        true => Vec::new(),
-        false => units::restarted_with(unit, up),
+/// The units of `up` a restart of `unit` restarts too. `PartOf=` leaves a stopped or failed one
+/// where it is, and a kill carries nothing.
+fn carried_by(sc: &dyn Systemctl, unit: &str, up: &[(String, String)]) -> Vec<String> {
+    if unit == KILL_RESTARTED {
+        return Vec::new();
     }
+    let mut with = units::restarted_with(unit, up);
+    with.retain(|m| matches!(sc.state(m), Ok(st) if is_up(&st.active)));
+    with
 }
 
 fn restart_unit(sc: &dyn Systemctl, watch: &mut Watch, unit: &str) -> Result<(), String> {

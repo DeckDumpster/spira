@@ -512,13 +512,17 @@ fn a_stop_during_start_ends_the_container_by_sigterm_once_it_handles_one() {
     // The client outlives the unit's SIGTERM, and its container drops the first two signals sent
     // to it, as one still initializing does; it prints its ready line only once it is stopping.
     testkit::write_exe(
+        u.dir.join("bin/sleep"),
+        &format!("#!/bin/sh\necho \"$1\" >> \"{out_dir}/sleeps\"\n"),
+    );
+    testkit::write_exe(
         u.dir.join("bin/podman"),
         &format!(
             r#"#!/bin/sh
 echo "$*" >> "{out_dir}/client.log"
 while :; do case "$1" in --*) shift 2 ;; *) break ;; esac; done
 case "$1" in
-run) trap '' TERM; mkfifo "{out_dir}/stopped"; exec 3<>"{out_dir}/stopped"; echo starting; read -r _ <&3; echo 'started server at' ;;
+run) trap '' TERM; mkfifo "{out_dir}/stopped"; exec 3<>"{out_dir}/stopped"; echo starting; read -r _ <&3; echo 'HTTP Server Listen' ;;
 kill) echo . >> "{out_dir}/signals"; [ "$(wc -l < "{out_dir}/signals")" -lt 3 ] || echo > "{out_dir}/stopped" ;;
 esac
 exit 0
@@ -526,7 +530,7 @@ exit 0
         ),
     );
     let mut child = u
-        .command(&["logs"])
+        .command(&["grafana"])
         .process_group(0)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -545,8 +549,24 @@ exit 0
         .success());
 
     assert!(child.wait().unwrap().success());
-    assert!(lines.any(|l| l.unwrap() == "started server at"));
+    assert!(lines.any(|l| l.unwrap() == "HTTP Server Listen"));
     assert!(u.log("signals").len() >= 3, "{:?}", u.log("client.log"));
+    // Three signals fit inside the unit's grace, at whatever interval they are resent.
+    let unit = std::fs::read_to_string(
+        testkit::manifest_dir().join("../systemd/spira-metrics-grafana.service"),
+    )
+    .unwrap();
+    let grace: u64 = unit
+        .lines()
+        .find_map(|l| l.strip_prefix("TimeoutStopSec="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let sleeps = u.log("sleeps");
+    assert!(
+        !sleeps.is_empty() && sleeps.iter().all(|s| s.parse::<u64>().unwrap() * 3 < grace),
+        "{sleeps:?}"
+    );
     assert_eq!(u.log("notify.log"), Vec::<String>::new());
     let calls = u.log("client.log");
     assert!(
