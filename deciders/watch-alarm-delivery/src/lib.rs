@@ -41,7 +41,7 @@ pub struct Stored {
     /// `(made, failed)` at the last read.
     pub counted: Option<(u64, u64)>,
     pub failing_since_ms: Option<u64>,
-    pub lost_at_ms: u64,
+    pub lost_at_ms: Option<u64>,
     pub taken_since_lost: bool,
     /// Since when every test post has been refused.
     pub refused_since_ms: Option<u64>,
@@ -63,6 +63,15 @@ fn standing(state: &Stored, snap: &Snapshot, now_ms: u64) -> Vec<Standing> {
     state
         .failing_since_ms
         .map(|since| {
+            // Nothing lost since then: it is an outage no post has yet been taken after.
+            if state.lost_at_ms.is_none_or(|lost| lost < since) {
+                return state.watch.kept("untaken", "all", || {
+                    format!(
+                        "P1 GRAFANA ALARMS: Grafana was down from {} and no post from it has been taken since it answered again, so alarms may not be delivered",
+                        at(since)
+                    )
+                });
+            }
             state.watch.kept("posts", "all", || {
                 format!(
                     "P1 GRAFANA ALARMS: Grafana's posts to the alarm receiver are failing since {}, so alarms are not delivered",
@@ -85,7 +94,13 @@ pub fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<Effec
             }
         }
         Snapshot::Down { .. } => {
-            next.down_since_ms.get_or_insert(now_ms);
+            let since = *next.down_since_ms.get_or_insert(now_ms);
+            next.refused_since_ms = None;
+            // A told outage is over when a post is taken, not when Grafana answers.
+            if now_ms.saturating_sub(since) >= DOWN_AFTER_MS {
+                next.failing_since_ms.get_or_insert(since);
+                next.taken_since_lost = false;
+            }
         }
         Snapshot::Up {
             made,
@@ -102,7 +117,7 @@ pub fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<Effec
             let taken = (made - was_made).saturating_sub(lost);
             if lost > 0 {
                 next.failing_since_ms.get_or_insert(now_ms);
-                next.lost_at_ms = now_ms;
+                next.lost_at_ms = Some(now_ms);
                 next.taken_since_lost = false;
             } else if taken > 0 {
                 next.taken_since_lost = true;
@@ -114,7 +129,7 @@ pub fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<Effec
                 }
                 Some(false) => {
                     let since = *next.refused_since_ms.get_or_insert(now_ms);
-                    next.lost_at_ms = now_ms;
+                    next.lost_at_ms = Some(now_ms);
                     next.taken_since_lost = false;
                     if now_ms.saturating_sub(since) >= DOWN_AFTER_MS {
                         next.failing_since_ms.get_or_insert(since);
@@ -122,7 +137,10 @@ pub fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<Effec
                 }
                 None => {}
             }
-            if next.taken_since_lost && now_ms.saturating_sub(next.lost_at_ms) >= QUIET_MS {
+            let quiet = next
+                .lost_at_ms
+                .is_none_or(|lost| now_ms.saturating_sub(lost) >= QUIET_MS);
+            if next.taken_since_lost && quiet {
                 next.failing_since_ms = None;
             }
             next.counted = Some((made, failed));

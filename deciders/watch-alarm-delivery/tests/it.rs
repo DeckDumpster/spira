@@ -154,6 +154,13 @@ fn a_refused_test_post_is_told_within_ten_minutes_though_grafana_posted_nothing(
     );
     let blips = (0..2 * due).map(|i| probed(0, 0, i % 2 == 1)).collect();
     assert!(minutes(blips).last().unwrap().is_empty());
+    let mut apart = vec![probed(0, 0, false)];
+    apart.extend(vec![down(); due - 1]);
+    apart.push(probed(0, 0, false));
+    assert!(
+        minutes(apart).last().unwrap().is_empty(),
+        "an outage between two refusals is not refusal"
+    );
 }
 
 #[test_id(t2xk9bn)]
@@ -187,4 +194,20 @@ fn a_restarted_grafana_whose_test_posts_are_still_refused_keeps_the_notice() {
     let said = minutes(reads);
 
     assert_eq!(said.last().unwrap().len(), 1, "raised once and never cleared");
+
+    // Down first, so no post had failed when the outage was told.
+    let due = (DOWN_AFTER_MS / EVERY_MS) as usize;
+    for (back, text) in [
+        (probed(0, 0, false), "posts to the alarm receiver are failing"),
+        (UP(0, 0), "no post from it has been taken"),
+    ] {
+        let mut reads = vec![down(); due + 1];
+        reads.extend(vec![back; 2 * quiet]);
+
+        let said = minutes(reads);
+
+        let said = said.last().unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[1].contains(text) && !said[1].contains(r#""clear":["all"]"#), "{said:?}");
+    }
 }
