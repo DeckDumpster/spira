@@ -2085,6 +2085,7 @@ dependencies = [
  "spira-otel",
  "spira-test-id",
  "testkit",
+ "ureq",
 ]
 
 [[package]]
