@@ -7823,24 +7823,12 @@ fn an_activation_restarts_grafana_once_with_the_receiver_it_is_part_of() {
 #[test_id(t4x8s1g)]
 #[test]
 fn an_undone_activation_restarts_grafana_once_on_each_release() {
-    let (w, mut sc) = world_activating_the_receiver_and_grafana();
-    sc.poison = Some("new".into());
-    file(
-        &w.cfg
-            .releases
-            .join(A)
-            .join("systemd/spira-metrics-alarms.service"),
-        "[Service]\nType=simple\nExecStart=/bin/true new\n",
-    );
-    let rel = w.cfg.releases.join(A);
-    let m = Manifest {
-        commit: A.into(),
-        built: None,
-        repo: None,
-        entries: Manifest::scan(&rel).unwrap(),
+    let (w, sc) = world_activating_the_receiver_and_grafana();
+    let reads = FakeReads {
+        refuses: Some("list"),
+        ..FakeReads::serving()
     };
-    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    let e = activate_as(&w, &sc, None).unwrap_err();
+    let e = activate_reading(&w, &sc, &reads).unwrap_err();
     assert!(e.contains("rolled back"), "{e}");
     assert_eq!(*sc.order.borrow(), ONE_GRAFANA_RESTART.repeat(2));
 }
