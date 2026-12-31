@@ -538,6 +538,23 @@ impl FakeSystemctl {
             .unwrap_or_else(|| "inv-0".into())
     }
 
+    /// What `PartOf=` does: restarting `unit` restarts each running unit that is a part of it.
+    fn cycle_parts_of(&self, unit: &str) {
+        let line = format!("PartOf={unit}");
+        let parts: Vec<String> = fs::read_dir(&self.unit_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| fs::read_to_string(p).is_ok_and(|t| t.lines().any(|l| l == line)))
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .filter(|n| self.shown(n).active == "active")
+            .collect();
+        for p in parts {
+            self.order.borrow_mut().push(format!("carried {p}"));
+            self.cycle(&p);
+            self.say_now(&p, None, "active");
+        }
+    }
+
     /// A new invocation of the unit: the old one ends and the new one is `activating`, said now.
     fn cycle(&self, unit: &str) {
         let n = self
@@ -716,6 +733,7 @@ impl Systemctl for FakeSystemctl {
             return Err(format!("{unit}: simulated restart failure"));
         }
         self.cycle(unit);
+        self.cycle_parts_of(unit);
         let text = fs::read_to_string(self.unit_dir.join(unit)).unwrap_or_default();
         for l in text.lines() {
             if let Some(dep) = l.strip_prefix("Requires=") {
@@ -7745,6 +7763,86 @@ fn the_store_restarts_first_and_each_unit_after_every_restarted_unit_it_names() 
         at("lc-serve.service") < at("a-early.service"),
         "Wants= names it"
     );
+}
+
+const RECEIVER_AND_GRAFANA: [(&str, &str, &str); 2] = [
+    (
+        "spira-metrics-grafana.service",
+        "spira-metrics-grafana-prod.service",
+        "[Unit]\nAfter=spira-metrics-alarms-prod.service\nPartOf=spira-metrics-alarms-prod.service\n[Service]\nType=notify\nExecStart=/bin/true grafana\n",
+    ),
+    (
+        "spira-metrics-alarms.service",
+        "spira-metrics-alarms-prod.service",
+        "[Service]\nType=simple\nExecStart=/bin/true alarms\n",
+    ),
+];
+
+fn world_activating_the_receiver_and_grafana() -> (World, FakeSystemctl) {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join(A);
+    for (template, installed, text) in RECEIVER_AND_GRAFANA {
+        file(&rel.join("systemd").join(template), text);
+        file(&w.cfg.unit_dir.join(installed), text);
+    }
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    for (_, installed, _) in RECEIVER_AND_GRAFANA {
+        sc.states.borrow_mut().insert(
+            installed.into(),
+            UnitState {
+                active: "active".into(),
+                result: "success".into(),
+                kind: "simple".into(),
+            },
+        );
+    }
+    (w, sc)
+}
+
+const ONE_GRAFANA_RESTART: [&str; 2] = [
+    "restart spira-metrics-alarms-prod.service",
+    "carried spira-metrics-grafana-prod.service",
+];
+
+#[test_id(t6j4y4u)]
+#[test]
+fn an_activation_restarts_grafana_once_with_the_receiver_it_is_part_of() {
+    let (w, sc) = world_activating_the_receiver_and_grafana();
+    let out = activate_as(&w, &sc, None).unwrap();
+    assert_eq!(*sc.order.borrow(), ONE_GRAFANA_RESTART);
+    assert_eq!(out.restarted.len(), 2, "{:?}", out.restarted);
+}
+
+#[test_id(t4x8s1g)]
+#[test]
+fn an_undone_activation_restarts_grafana_once_on_each_release() {
+    let (w, mut sc) = world_activating_the_receiver_and_grafana();
+    sc.poison = Some("new".into());
+    file(
+        &w.cfg
+            .releases
+            .join(A)
+            .join("systemd/spira-metrics-alarms.service"),
+        "[Service]\nType=simple\nExecStart=/bin/true new\n",
+    );
+    let rel = w.cfg.releases.join(A);
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    let e = activate_as(&w, &sc, None).unwrap_err();
+    assert!(e.contains("rolled back"), "{e}");
+    assert_eq!(*sc.order.borrow(), ONE_GRAFANA_RESTART.repeat(2));
 }
 
 #[test_id(tdf3pk0)]

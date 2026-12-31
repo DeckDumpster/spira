@@ -848,7 +848,8 @@ fn switch(
         ..Default::default()
     };
     let mut up = Vec::new();
-    for (unit, _, text, changed) in &rendered {
+    let mut up_before = Vec::new();
+    for (unit, old, text, changed) in &rendered {
         if !unit.ends_with(".service") {
             continue;
         }
@@ -873,6 +874,7 @@ fn switch(
         };
         if is_up(&st.active) && st.kind != "oneshot" {
             up.push((unit.clone(), text.clone()));
+            up_before.push((unit.clone(), old.clone()));
         } else if *changed {
             out.deferred.push(unit.clone());
         }
@@ -914,21 +916,39 @@ fn switch(
     // `None` for a rollback, which asks the store nothing.
     let mut store_wait = install_new.then_some(Duration::ZERO);
     let order = out.restarted.clone();
+    // Restarted by the manager along with an earlier unit: a second restart would stop it mid-start.
+    let mut carried = BTreeSet::new();
     for u in &order {
-        eprintln!("release: restarting {u}");
-        if let Some(text) = rendered.iter().find(|r| &r.0 == u).map(|r| &r.2) {
-            logs.mark(u, text);
-        }
-        attempted.push(u.clone());
         let issued = (ctx.now)();
-        timings.issue(u);
-        if let Err(e) = watch
-            .mark(u)
-            .map_err(|e| format!("cannot read its invocation before the restart: {e}"))
-            .and_then(|()| ctx.sc.reset_failed(u))
-            .and_then(|()| restart_unit(ctx.sc, &mut watch, u))
-        {
-            watch.forget(u);
+        let cycle: Vec<String> = match carried.contains(u) {
+            true => Vec::new(),
+            false => std::iter::once(u.clone())
+                .chain(carried_by(u, &up))
+                .filter(|m| !carried.contains(m))
+                .collect(),
+        };
+        let mut marked = Ok(());
+        for m in &cycle {
+            eprintln!("release: restarting {m}");
+            if let Some(text) = rendered.iter().find(|r| &r.0 == m).map(|r| &r.2) {
+                logs.mark(m, text);
+            }
+            attempted.push(m.clone());
+            timings.issue(m);
+            marked = marked.and_then(|()| {
+                watch
+                    .mark(m)
+                    .map_err(|e| format!("cannot read its invocation before the restart: {e}"))
+                    .and_then(|()| ctx.sc.reset_failed(m))
+            });
+        }
+        if let Err(e) = marked.and_then(|()| match cycle.is_empty() {
+            true => Ok(()),
+            false => restart_unit(ctx.sc, &mut watch, u),
+        }) {
+            for m in &cycle {
+                watch.forget(m);
+            }
             let bound = (u == STORE_SERVER)
                 .then(|| ctx.sc.start_budget(u))
                 .flatten()
@@ -940,7 +960,10 @@ fn switch(
             ));
             break;
         }
-        timings.returned(u);
+        for m in &cycle {
+            timings.returned(m);
+        }
+        carried.extend(cycle.into_iter().skip(1));
         let content_store = install_new && u == CONTENT_STORE;
         // The content store is asked only once settled: its killed predecessor could answer.
         if content_store || waited_on.contains(u) {
@@ -1020,6 +1043,7 @@ fn switch(
             &out.restarted,
             &attempted,
             &failed,
+            &up,
             &mut timings,
             &mut watch,
         );
@@ -1053,6 +1077,7 @@ fn switch(
                 restarted: &attempted,
                 watch: &mut watch,
                 waited_on: &waited_on,
+                up: &up_before,
             }),
             sha,
             back,
@@ -1434,6 +1459,7 @@ fn restart_again_under_target(
     restarted: &[String],
     attempted: &[String],
     failed: &[String],
+    up_units: &[(String, String)],
     timings: &mut Timings,
     watch: &mut Watch,
 ) -> Vec<Down> {
@@ -1451,21 +1477,31 @@ fn restart_again_under_target(
         if up {
             continue;
         }
-        eprintln!("release: restarting {u} once more under the rollback target");
-        timings.issue(u);
-        match watch
-            .mark(u)
-            .and_then(|()| ctx.sc.reset_failed(u))
-            .and_then(|()| restart_unit(ctx.sc, watch, u))
-        {
+        let cycle: Vec<String> = std::iter::once(u.clone())
+            .chain(
+                carried_by(u, up_units)
+                    .into_iter()
+                    .filter(|m| restarted.contains(m) || attempted.contains(m)),
+            )
+            .collect();
+        let mut marked = Ok(());
+        for m in &cycle {
+            eprintln!("release: restarting {m} once more under the rollback target");
+            seen.insert(m.clone());
+            timings.issue(m);
+            marked = marked.and_then(|()| watch.mark(m).and_then(|()| ctx.sc.reset_failed(m)));
+        }
+        match marked.and_then(|()| restart_unit(ctx.sc, watch, u)) {
             Ok(()) => {
-                timings.returned(u);
-                waiting.push(u.clone());
+                for m in cycle {
+                    timings.returned(&m);
+                    waiting.push(m);
+                }
             }
-            Err(e) => down.push(Down {
-                unit: u.clone(),
+            Err(e) => down.extend(cycle.into_iter().map(|unit| Down {
+                unit,
                 state: format!("restart failed: {e}"),
-            }),
+            })),
         }
     }
     for settled in watch.settle(ctx.sc, &waiting, ctx.settle) {
@@ -1687,6 +1723,8 @@ struct Cycling<'w, 'a> {
     restarted: &'w [String],
     watch: &'w mut Watch<'a>,
     waited_on: &'w BTreeSet<String>,
+    /// The restarted units' text as the manager has it once the undo has reloaded.
+    up: &'w [(String, String)],
 }
 
 /// Why a unit's cycle did not end with a new invocation `active`, in words; `None` when it did.
@@ -1801,22 +1839,35 @@ fn undo(
         errs.push(said);
     }
     if let Some(c) = cycling {
+        let mut carried = BTreeSet::new();
         for u in c.restarted {
-            let marked = match c.watch.mark(u) {
-                Ok(()) => true,
-                Err(e) => {
-                    errs.push(format!(
-                        "cannot read the invocation of {u} before its restart: {e}"
-                    ));
-                    false
-                }
+            let cycle: Vec<String> = match carried.contains(u) {
+                true => Vec::new(),
+                false => std::iter::once(u.clone())
+                    .chain(carried_by(u, c.up))
+                    .filter(|m| c.restarted.contains(m) && !carried.contains(m))
+                    .collect(),
             };
-            if let Err(e) = restart_unit(ctx.sc, c.watch, u) {
-                errs.push(format!("restart {u} on the previous release: {e}"));
-                c.watch.forget(u);
-                continue;
+            let mut unmarked = BTreeSet::new();
+            for m in &cycle {
+                if let Err(e) = c.watch.mark(m) {
+                    errs.push(format!(
+                        "cannot read the invocation of {m} before its restart: {e}"
+                    ));
+                    unmarked.insert(m.clone());
+                }
             }
-            if marked && c.waited_on.contains(u) {
+            if !cycle.is_empty() {
+                if let Err(e) = restart_unit(ctx.sc, c.watch, u) {
+                    errs.push(format!("restart {u} on the previous release: {e}"));
+                    for m in &cycle {
+                        c.watch.forget(m);
+                    }
+                    continue;
+                }
+            }
+            carried.extend(cycle.into_iter().skip(1));
+            if !unmarked.contains(u) && c.waited_on.contains(u) {
                 let s = c
                     .watch
                     .settle(ctx.sc, std::slice::from_ref(u), ctx.settle)
@@ -2238,6 +2289,14 @@ fn first_difference<'a>(
         .chain(n.keys())
         .filter(|p| o.get(*p) != n.get(*p))
         .min()
+}
+
+/// [`units::restarted_with`] for a restart `restart_unit` issues: a kill carries nothing.
+fn carried_by(unit: &str, up: &[(String, String)]) -> Vec<String> {
+    match unit == KILL_RESTARTED {
+        true => Vec::new(),
+        false => units::restarted_with(unit, up),
+    }
 }
 
 fn restart_unit(sc: &dyn Systemctl, watch: &mut Watch, unit: &str) -> Result<(), String> {

@@ -1,6 +1,7 @@
 // `spira/metrics-stack.sh` against a scripted container client on PATH.
 
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::CommandExt as _;
 use testkit::ClearedEnv as _;
 
 use crate::alert_drill::declared;
@@ -496,6 +497,74 @@ esac
     assert_eq!(
         u.log("client.log").last().unwrap(),
         &format!("stop -t {} victoria-logs", unit_grace("logs"))
+    );
+}
+
+#[test_id(tuxf8lz)]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "podman's conmon runs in the podman machine there, not on the host"
+)]
+fn a_stop_during_start_ends_the_container_by_sigterm_once_it_handles_one() {
+    let u = Unit::new("podman", "");
+    let out_dir = u.dir.display().to_string();
+    // The client outlives the unit's SIGTERM, and its container drops the first two signals sent
+    // to it, as one still initializing does.
+    testkit::write_exe(
+        u.dir.join("bin/podman"),
+        &format!(
+            r#"#!/bin/sh
+echo "$*" >> "{out_dir}/client.log"
+while :; do case "$1" in --*) shift 2 ;; *) break ;; esac; done
+case "$1" in
+run) trap '' TERM; echo starting; while [ ! -f "{out_dir}/stopped" ]; do sleep 0.1; done ;;
+kill) echo . >> "{out_dir}/signals"; [ "$(wc -l < "{out_dir}/signals")" -lt 3 ] || : > "{out_dir}/stopped" ;;
+esac
+exit 0
+"#
+        ),
+    );
+    let mut child = u
+        .command(&["logs"])
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(
+        lines.any(|l| l.unwrap() == "starting"),
+        "the launcher ended before its container ran"
+    );
+    // As systemd signals every process of a stopping unit.
+    let asked = std::time::Instant::now();
+    assert!(Command::new("kill")
+        .args(["-TERM", "--", &format!("-{}", child.id())])
+        .status()
+        .unwrap()
+        .success());
+
+    assert!(child.wait().unwrap().success());
+    let unit = std::fs::read_to_string(
+        testkit::manifest_dir().join("../systemd/spira-metrics-logs.service"),
+    )
+    .unwrap();
+    let bound: u64 = unit
+        .lines()
+        .find_map(|l| l.strip_prefix("TimeoutStopSec="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(asked.elapsed().as_secs() < bound, "{:?}", asked.elapsed());
+    assert_eq!(u.log("signals").len(), 3, "{:?}", u.log("client.log"));
+    assert_eq!(u.log("notify.log"), Vec::<String>::new());
+    let calls = u.log("client.log");
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("KILL") || c.contains(" stop ") || c.contains(" rm ")),
+        "{calls:?}"
     );
 }
 
