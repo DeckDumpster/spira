@@ -71,6 +71,18 @@ impl HeldLane {
             .ok(&["content", "list", "--all", "--limit", "0", "--json"])
     }
 
+    /// The labels of the item `id`.
+    pub fn labels(&self, id: &str) -> Vec<String> {
+        let items: Vec<serde_json::Value> = serde_json::from_str(&self.beads()).unwrap();
+        let item = items.iter().find(|i| i["id"] == id).expect("the item");
+        item["labels"]
+            .as_array()
+            .expect("labels")
+            .iter()
+            .filter_map(|l| l.as_str().map(str::to_string))
+            .collect()
+    }
+
     /// The retained alarms as (topic, value).
     pub fn alarms(&self) -> Vec<(String, String)> {
         self.broker.retained("alarm/#")

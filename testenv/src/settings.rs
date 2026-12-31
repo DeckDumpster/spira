@@ -83,6 +83,8 @@ pub struct Settings {
     pub skip_install: bool,
     pub mail_cmd: Option<PathBuf>,
     pub incident_cmd: Option<PathBuf>,
+    /// `SPIRA_SKULD_LABEL`: what a filed item carries to get its cover sheet.
+    pub skuld_label: String,
     pub round_batch_id: Option<String>,
     pub round_members: u64,
     /// Set inside an ordinary pass: the fixture container is recorded under it.
@@ -211,6 +213,7 @@ impl Settings {
                 .is_some_and(|v| !v.is_empty()),
             mail_cmd: path("SPIRA_BATCH_MAIL_CMD"),
             incident_cmd: path("SPIRA_BATCH_INCIDENT_CMD"),
+            skuld_label: cfg("SPIRA_SKULD_LABEL")?,
             round_batch_id: src.get(ROUND_BATCH_ID_ENV),
             round_members: src.num("SPIRA_ROUND_MEMBERS").unwrap_or(0),
             pass_home: path(spira_config::pass_fixtures::PASS_HOME_ENV),

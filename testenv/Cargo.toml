@@ -42,9 +42,15 @@ name = "image_build"
 path = "tests/image_build.rs"
 required-features = ["integration"]
 
+# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
+[[test]]
+name = "repeat_refused"
+path = "tests/repeat_refused.rs"
+required-features = ["integration"]
+
 # image_build runs `testenv image`, which stages the `spira-config` built beside it.
 [package.metadata.spira]
-test-bins = ["spira-config"]
+test-bins = ["bead", "incident", "spira-config", "spira-lc", "testenv"]
 
 [features]
 integration = ["dwarf/integration", "ports/integration", "spira-pub/integration", "gate/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "hel/integration", "strand/integration", "spira-provider-sdk/integration"]

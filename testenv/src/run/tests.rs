@@ -252,6 +252,7 @@ mod admission_wait {
                 .is_some_and(|v| !v.is_empty()),
             mail_cmd: get("SPIRA_BATCH_MAIL_CMD").map(PathBuf::from),
             incident_cmd: get("SPIRA_BATCH_INCIDENT_CMD").map(PathBuf::from),
+            skuld_label: get("SPIRA_SKULD_LABEL").unwrap_or_else(|| "skuld".into()),
             round_batch_id: get("SPIRA_ROUND_BATCH_ID"),
             round_members: num!("SPIRA_ROUND_MEMBERS").unwrap_or(0),
             pass_home: get("ROUND_PASS_HOME").map(PathBuf::from),

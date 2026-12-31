@@ -166,9 +166,17 @@ fn cmd_supersede_red(env: &Env, bd: &RealBd, repo: &str, landing: &str, round: &
         eprintln!("incident supersede-red: SPIRA_PLAN_LABEL is not set — the plan lane's reds cannot be listed");
         return ExitCode::FAILURE;
     };
+    let Some(skuld_label) = incident::intake::env("SPIRA_SKULD_LABEL") else {
+        eprintln!("incident supersede-red: SPIRA_SKULD_LABEL is not set — the reds awaiting a cover sheet cannot be listed");
+        return ExitCode::FAILURE;
+    };
     let s = incident::supersede::RealSuperseder {
         bd,
-        labels: vec![env_or("SPIRA_INCIDENT_LABEL", "incident"), plan_label],
+        labels: vec![
+            env_or("SPIRA_INCIDENT_LABEL", "incident"),
+            plan_label,
+            skuld_label,
+        ],
     };
     match incident::supersede::supersede(&s, repo, round, landing, landed_at) {
         Ok(outcomes) => {

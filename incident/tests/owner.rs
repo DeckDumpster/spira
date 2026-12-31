@@ -62,6 +62,7 @@ fn a_new_incident_and_an_open_one_without_its_owner_both_end_claimable_by_root_c
         known_repos: &known,
         ask_label: "needs-operator", // literal-ok: test fixture
         incident_label: "incident",
+        skuld_label: "draft",
         express: false,
         provenance: "",
         retired_keys: &[],

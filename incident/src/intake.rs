@@ -137,6 +137,7 @@ pub struct Env {
     pub ask_label: String,
     /// `SPIRA_INCIDENT_LABEL`: an event filing a bead with it is held as an alarm.
     pub incident_label: String,
+    pub skuld_label: String,
     /// The broker alarms are retained on.
     pub bus: Bus,
     pub express: bool,
@@ -200,6 +201,7 @@ impl Env {
             known_repos: repo_names(),
             ask_label,
             incident_label: incident_label.clone(),
+            skuld_label: env_or("SPIRA_SKULD_LABEL", ""),
             bus: Bus::Configured,
             express: env("SPIRA_INCIDENT_EXPRESS").as_deref() == Some("1"),
             reference: env("SPIRA_INCIDENT_REF"),
@@ -256,6 +258,7 @@ impl Env {
             known_repos: &self.known_repos,
             ask_label: &self.ask_label,
             incident_label: &self.incident_label,
+            skuld_label: &self.skuld_label,
             express: self.express,
             provenance,
             retired_keys: &self.retired_keys,
@@ -1108,6 +1111,7 @@ mod tests {
             known_repos: vec!["spira".into()],
             ask_label: "needs-operator".into(), // literal-ok: test fixture
             incident_label: "incident".into(),
+            skuld_label: "draft".into(),
             bus: spira_pub::report::Bus::Off,
             express: false,
             reference: None,
