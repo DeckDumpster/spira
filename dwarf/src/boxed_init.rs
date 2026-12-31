@@ -6,7 +6,6 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{lchown, FileExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -106,8 +105,8 @@ fn shell(args: &[std::ffi::OsString]) -> i32 {
 /// Over the fences' own deadlines, under the hook's.
 const HOOK_ANSWER: Duration = Duration::from_secs(300);
 
-/// The stop's whole bound, its turn and its signal: the tool runs a call whose hook times out.
-const STOP_LIMIT: Duration = Duration::from_secs(5);
+/// One signal's turn and sending. A refusal may spend two, a stop and a continue, within 5 s.
+const SIGNAL_LIMIT: Duration = Duration::from_millis(2500);
 
 /// The tool's pre-tool hook.
 fn hook() -> i32 {
@@ -150,7 +149,7 @@ fn path_calls() -> Result<PathCalls<impl Fn(&str) -> Bounded>, String> {
     let uid = inside()?.uid;
     Ok(PathCalls {
         file: Path::new(RUN).join("path-calls"),
-        limit: STOP_LIMIT,
+        limit: SIGNAL_LIMIT,
         signal: move |signal: &str| {
             let mut helper = bounded(INIT);
             helper.args(["box-signal", signal]);
@@ -246,8 +245,7 @@ impl<S: Fn(&str) -> Bounded> PathCalls<S> {
             .mode(0o600)
             .open(&self.file)
             .map_err(io)?;
-        // SAFETY: flock on a descriptor `file` keeps open; closing it unlocks.
-        while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        while file.try_lock().is_err() {
             if Instant::now() >= until {
                 return Err("another hook holds the commands".to_string());
             }
@@ -272,7 +270,7 @@ impl<S: Fn(&str) -> Bounded> PathCalls<S> {
         if sent.success() {
             Ok(())
         } else {
-            let secs = self.limit.as_secs().to_string();
+            let secs = self.limit.as_secs_f64().to_string();
             let ended = how_it_ended(sent.code(), &secs);
             Err(format!("cannot signal the commands: the signal {ended}"))
         }

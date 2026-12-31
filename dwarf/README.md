@@ -263,7 +263,7 @@ fixture, removes the session's scratch directory, restores a stopped world, and 
 | `sent-back` | no | The bead was already back in the queue; nothing is released. |
 | `capacity` | no | Capacity pause is set; bead released. |
 | `slain` | no | Released, or checkpointed when the world is halted. |
-| `harness-red` | no | The harness could not start the session; after a streak the bead is held and the Concierge asked. |
+| `harness-red` | no | The harness could not start the session, or ended one that had started; after a streak the bead is held and the Concierge asked. |
 | `lease-refused` | no | Every build directory was leased; released. |
 | `requeue-thrash` / `requeue-thrash-charged` | no / yes | Charged only once the streak at an unchanged tip reaches `SPIRA_THRASH_STREAK_CAP`. |
 | `lapsed` | yes | The saga went silent past the lease. |
@@ -429,8 +429,8 @@ The client is `saga-adapter acp` (crate `saga-acp`). It runs on the host and rea
 - **Hook.** With `hook`, the box mounts a hooks file over the tool's own and asks the adapter on a socket only the
   tool's user can open. Each call is judged once, before it runs. A file tool reaches the work tree and `/tmp`,
   links followed, and the fences judge a link by where it leads too. While any such call is being judged or
-  has not finished, the session's commands are stopped, so none can swap the path under it; a stop that does not
-  answer in 5 s refuses the call. A tool or argument the adapter does not know (`saga-acp/src/hook.rs`) is recorded and refused,
+  has not finished, the commands already running are stopped, so none of them can swap the path under it; a
+  command the tool starts in that time is not stopped. A stop that does not answer refuses the call. A tool or argument the adapter does not know (`saga-acp/src/hook.rs`) is recorded and refused,
   and a call that completes without having been asked about ends the session. The work tree's `.agents`,
   `_agents`, `.agent` and `_agent` are mounted read-only and may hold only `skills` and `rules`, since other
   config there turns the hook off or runs a program as the tool's user.
