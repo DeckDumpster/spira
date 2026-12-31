@@ -152,7 +152,7 @@ fn a_refused_test_post_is_told_within_ten_minutes_though_grafana_posted_nothing(
         "{:?}",
         said[due]
     );
-    let blips = [false, true].map(|taken| probed(0, 0, taken)).repeat(due);
+    let blips = (0..2 * due).map(|i| probed(0, 0, i % 2 == 1)).collect();
     assert!(minutes(blips).last().unwrap().is_empty());
 }
 

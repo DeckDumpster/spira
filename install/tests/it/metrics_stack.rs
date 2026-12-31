@@ -260,8 +260,8 @@ exit 0
     fn command(&self, args: &[&str]) -> Command {
         let spira = testkit::manifest_dir().join("../spira");
         let part = *args.iter().find(|a| **a != "stop").unwrap();
-        // The receiver is no container, so its unit has no ExecStop.
-        if part != "alarms" {
+        // The receiver is no container and the probe no unit: neither has an ExecStop.
+        if part != "alarms" && part != "probe" {
             std::fs::write(
                 self.dir.join("execstop.sh"),
                 exec_stop(part, &self.dir.join("prod")),
