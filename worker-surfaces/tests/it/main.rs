@@ -565,12 +565,8 @@ fn with_the_program_not_running_each_mail_answers_request_fails_naming_it_and_an
 
 #[test_id(tj3qv8d)]
 #[test]
-fn the_throughput_filing_and_close_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not(
-) {
-    for name in [
-        deciders::watch_throughput::FILE,
-        deciders::watch_throughput::CLOSE,
-    ] {
+fn the_throughput_close_is_answered_by_the_running_program_and_fails_naming_it_when_it_is_not() {
+    for name in [deciders::watch_throughput::CLOSE] {
         let answered = ask(&effects_over(&world(), true), name, "not a request").unwrap_err();
         assert!(
             answered.contains(name),

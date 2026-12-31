@@ -7,6 +7,7 @@
 use std::io::Read;
 use std::process::ExitCode;
 
+use spira_config::runes::Partition;
 use spira_pub::report::Bus;
 use spira_store::incident::{Clear, Payload, Recorded, Row, State};
 
@@ -135,9 +136,9 @@ pub struct Env {
     pub home_repo: String,
     pub known_repos: Vec<String>,
     pub ask_label: String,
-    /// `SPIRA_INCIDENT_LABEL`: an event filing a bead with it is held as an alarm.
     pub incident_label: String,
     pub skuld_label: String,
+    pub roster: fn() -> Result<Vec<Partition>, String>,
     /// The broker alarms are retained on.
     pub bus: Bus,
     pub express: bool,
@@ -151,6 +152,13 @@ pub struct Env {
     pub repo_map: Option<std::path::PathBuf>,
     /// What the filer says of its condition's end; a Rust filer must declare it.
     pub clear: Option<spira_store::incident::Clear>,
+}
+
+/// The claim partitions of the personas this host runs.
+fn rostered() -> Result<Vec<Partition>, String> {
+    let home = spira_home_dir()?;
+    let roster = spira_config::process::cfg("SPIRA_RUNES").ok();
+    spira_config::runes::partitions(&home, roster.as_deref(), "", "")
 }
 
 /// The label the operator's asks carry. Declared config only: an ask under a guessed label is
@@ -202,6 +210,7 @@ impl Env {
             ask_label,
             incident_label: incident_label.clone(),
             skuld_label: env_or("SPIRA_SKULD_LABEL", ""),
+            roster: rostered,
             bus: Bus::Configured,
             express: env("SPIRA_INCIDENT_EXPRESS").as_deref() == Some("1"),
             reference: env("SPIRA_INCIDENT_REF"),
@@ -259,6 +268,7 @@ impl Env {
             ask_label: &self.ask_label,
             incident_label: &self.incident_label,
             skuld_label: &self.skuld_label,
+            roster: &self.roster,
             express: self.express,
             provenance,
             retired_keys: &self.retired_keys,
@@ -1112,6 +1122,7 @@ mod tests {
             ask_label: "needs-operator".into(), // literal-ok: test fixture
             incident_label: "incident".into(),
             skuld_label: "draft".into(),
+            roster: crate::fake::takes_all,
             bus: spira_pub::report::Bus::Off,
             express: false,
             reference: None,

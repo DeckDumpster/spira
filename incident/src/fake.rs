@@ -375,6 +375,15 @@ impl Clock for FixedClock {
     }
 }
 
+/// A roster with one persona that takes anything, so a test of something else routes nothing.
+pub(crate) fn takes_all() -> Result<Vec<spira_config::runes::Partition>, String> {
+    Ok(vec![spira_config::runes::Partition {
+        name: "any".into(),
+        inc: vec![],
+        exc: vec![],
+    }])
+}
+
 pub(crate) fn cfg<'a>(known: &'a [String]) -> FileConfig<'a> {
     FileConfig {
         db: "db",
@@ -396,6 +405,7 @@ pub(crate) fn cfg<'a>(known: &'a [String]) -> FileConfig<'a> {
         ask_label: "needs-ryan", // literal-ok: test fixture value, not a config default read at runtime.
         incident_label: "incident",
         skuld_label: "draft",
+        roster: &takes_all,
         express: false,
         provenance: "foo.service on host: ?",
         retired_keys: &[],

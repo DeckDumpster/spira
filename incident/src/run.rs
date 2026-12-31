@@ -4,6 +4,8 @@
 //! judgement call `decide.rs` could have made instead — table-driven parity against the
 //! bash is easiest when every "should this fire" answer has exactly one place it is typed.
 
+use spira_config::runes::{split_csv, taking, Partition};
+
 use crate::decide::{self, DedupHit, Lane, Scope};
 use crate::ports::{self, Bd, Clock, Mailer};
 
@@ -27,10 +29,12 @@ pub struct FileConfig<'a> {
     pub home_repo: &'a str,
     pub known_repos: &'a [String],
     pub ask_label: &'a str,
-    /// The label whose beads are held as alarms.
+    /// `SPIRA_INCIDENT_LABEL`: what a filing carries when its filer asked for no other.
     pub incident_label: &'a str,
     /// `SPIRA_SKULD_LABEL`: a filing carrying it is builder work after its cover sheet.
     pub skuld_label: &'a str,
+    /// The rostered personas' claim partitions, read only when an item is created.
+    pub roster: &'a dyn Fn() -> Result<Vec<Partition>, String>,
     pub express: bool,
     pub provenance: &'a str,
     pub retired_keys: &'a [String],
@@ -493,6 +497,10 @@ fn file_new(
         .into_iter()
         .flatten()
         .fold(create_labels, |all, l| format!("{all},{l}"));
+    let create_labels = match claimable(cfg, reference, create_labels, log) {
+        Ok(labels) => labels,
+        Err(outcome) => return outcome,
+    };
     let id = match bd.create(
         cfg.db,
         title,
@@ -545,6 +553,51 @@ fn file_new(
     bd.label_add(cfg.db, &id, &format!("ref:{}", decide::ref_hash(reference)));
     label_flaky(bd, cfg, &id, title, payload, log);
     FileOutcome::Filed(id)
+}
+
+/// Labels no rostered persona takes would leave the item unclaimed for good, so Skuld's stands
+/// in for the incident label. A roster that cannot be read keeps the event on its row.
+fn claimable(
+    cfg: &FileConfig,
+    reference: &str,
+    labels: String,
+    log: &mut Vec<String>,
+) -> Result<String, FileOutcome> {
+    let roster = (cfg.roster)().map_err(|e| {
+        let why = format!("the roster cannot be read ({e})");
+        log.push(format!("{why} — {reference} stays unfiled"));
+        FileOutcome::Unread(why)
+    })?;
+    let carried = split_csv(&labels);
+    if !taking(&carried, &roster, "").is_empty() {
+        return Ok(labels);
+    }
+    if cfg.skuld_label.is_empty() {
+        log.push(format!(
+            "SPIRA_SKULD_LABEL is not set — {reference} stays unfiled"
+        ));
+        return Err(FileOutcome::Refused);
+    }
+    log.push(format!(
+        "{reference}: no rostered persona takes {labels}; filed under {}",
+        cfg.skuld_label
+    ));
+    // Skuld's partition may require the scope label too, which a filer of its own labels can omit.
+    let wanted = roster
+        .iter()
+        .find(|p| p.inc.iter().any(|l| l == cfg.skuld_label))
+        .map_or(&[][..], |p| p.inc.as_slice());
+    let mut routed: Vec<&str> = carried
+        .iter()
+        .map(String::as_str)
+        .filter(|l| *l != cfg.incident_label)
+        .collect();
+    for label in wanted.iter().map(String::as_str).chain([cfg.skuld_label]) {
+        if !routed.contains(&label) {
+            routed.push(label);
+        }
+    }
+    Ok(routed.join(","))
 }
 
 /// Read from the whole payload: a recurrence note keeps only its first 2000 bytes.

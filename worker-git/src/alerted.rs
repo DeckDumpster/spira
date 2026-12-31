@@ -471,15 +471,8 @@ impl Alerted {
                     *t = (*t).max(at);
                 }
             }
-            let mut hourly = vec![0u64; 24];
-            for at in landed.values() {
-                if let Some(age) = now.checked_sub(*at).filter(|a| *a < day) {
-                    hourly[(23 - age / 3600) as usize] += 1;
-                }
-            }
             out.push(RepoLanding {
                 repo: row.name,
-                hourly,
                 last_landing: landed.values().copied().max().unwrap_or(0),
                 waiting: 0,
                 oldest: None,

@@ -120,6 +120,17 @@ fn named(v: &Turn, name: &str) -> Vec<Act> {
         .collect()
 }
 
+/// The names of the requests the turn asked.
+fn requests(v: &Turn) -> Vec<&str> {
+    v.acts
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Request(r) => Some(r.name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn ids(c: &Carry) -> Vec<String> {
     c.conditions.iter().map(|s| s.id.clone()).collect()
 }
@@ -175,14 +186,14 @@ fn waiting_counts_from_the_later_of_entry_and_last_landing() {
         1_000_000,
         &cfg(),
     );
-    assert_eq!(named(&at_bound, FILE).len(), 1);
+    assert_eq!(at_bound.carry.stalled.len(), 1);
     let landed_later = turn(
         &Carry::default(),
         &readable(vec![waiting_landing("r", 100, 401)]),
         1_000_000,
         &cfg(),
     );
-    assert!(named(&landed_later, FILE).is_empty());
+    assert!(landed_later.carry.stalled.is_empty());
     assert_eq!(
         waited_s(&waiting_landing("r", 100, 400), 1_000_000),
         Some(600)
@@ -192,39 +203,23 @@ fn waiting_counts_from_the_later_of_entry_and_last_landing() {
 
 #[test_id(tgteuvu)]
 #[test]
-fn a_stalled_landing_files_one_keyed_incident() {
+fn a_stalled_landing_is_held_on_its_repos_topic_and_asks_for_no_item() {
     let snap = readable(vec![waiting_landing("r", 8000, 0)]);
     let v = turn(&Carry::default(), &snap, NOW, &cfg());
-    let f = named(&v, FILE);
-    assert_eq!(f.len(), 1);
-    assert_eq!(f[0].key, format!("{NAME}:file:r:0"));
-    let filing: Filing = serde_json::from_str(&f[0].input).unwrap();
-    assert!(filing.title.contains("landing stalled on r"));
-    assert_eq!(filing.reference(), "incident:throughput-stall:r:0");
+    assert_eq!(ids(&v.carry), ["stall/r"]);
+    assert!(stall(&v).contains("P0 r: landing stalled"), "{}", stall(&v));
+    assert!(requests(&v).is_empty(), "{:?}", v.acts);
 }
 
 #[test_id(tz1fjiq)]
 #[test]
-fn a_landing_not_yet_waiting_the_stall_bound_files_nothing() {
+fn a_landing_not_yet_waiting_the_stall_bound_is_not_a_stall() {
     let snap = readable(vec![waiting_landing("r", 9500, 0)]);
     let v = turn(&Carry::default(), &snap, NOW, &cfg());
-    assert!(named(&v, FILE).is_empty());
+    assert!(v.carry.stalled.is_empty());
     assert!(v.carry.conditions.is_empty());
     let past = turn(&Carry::default(), &snap, NOW + 100_000, &cfg());
-    assert_eq!(named(&past, FILE).len(), 1);
-}
-
-#[test_id(tlzxlkb)]
-#[test]
-fn an_episode_already_filed_is_not_filed_again() {
-    let snap = readable(vec![waiting_landing("r", 8000, 0)]);
-    let v = turn(&filed("r", 0), &snap, NOW, &cfg());
-    assert!(named(&v, FILE).is_empty());
-    assert!(named(&v, CLOSE).is_empty());
-    assert_eq!(
-        named(&turn(&Carry::default(), &snap, NOW, &cfg()), FILE).len(),
-        1
-    );
+    assert_eq!(past.carry.stalled.len(), 1);
 }
 
 #[test_id(tncrsmr)]
@@ -272,19 +267,19 @@ fn a_close_is_asked_again_until_it_is_answered() {
 
 #[test_id(tj5j2qe)]
 #[test]
-fn a_stall_within_the_grace_after_a_halt_files_nothing() {
+fn a_stall_within_the_grace_after_a_halt_is_not_held() {
     let carry = Carry {
         resumed_at: NOW / 1000 - 100,
         ..Default::default()
     };
     let snap = readable(vec![waiting_landing("r", 8000, 0)]);
     let v = turn(&carry, &snap, NOW, &cfg());
-    assert!(named(&v, FILE).is_empty());
+    assert!(v.carry.stalled.is_empty());
     let past_grace = Carry {
         resumed_at: NOW / 1000 - 600,
         ..Default::default()
     };
-    assert_eq!(named(&turn(&past_grace, &snap, NOW, &cfg()), FILE).len(), 1);
+    assert_eq!(turn(&past_grace, &snap, NOW, &cfg()).carry.stalled.len(), 1);
 }
 
 #[test_id(twhh8yk)]
@@ -315,12 +310,12 @@ fn leaving_the_halt_clears_the_held_text() {
 
 #[test_id(tagv3up)]
 #[test]
-fn a_stall_whose_beads_all_wait_on_live_prerequisites_is_reported_once_and_files_nothing() {
+fn a_stall_whose_beads_all_wait_on_live_prerequisites_is_reported_once_and_not_held() {
     let mut snap = readable(vec![waiting_landing("r", 8000, 0)]);
     snap.blocked.insert("b1".into(), "dep".into());
     snap.states.insert("dep".into(), "WORKING".into());
     let first = turn(&Carry::default(), &snap, NOW, &cfg());
-    assert!(named(&first, FILE).is_empty());
+    assert!(first.carry.stalled.is_empty());
     let report = named(&first, PUBLISH);
     assert_eq!(report.len(), 1);
     assert!(report[0].input.contains("landing waits on a dependency"));
@@ -332,24 +327,24 @@ fn a_stall_whose_beads_all_wait_on_live_prerequisites_is_reported_once_and_files
 
 #[test_id(tgkvh7a)]
 #[test]
-fn a_waiting_bead_with_an_idle_prerequisite_files_as_any_stall() {
+fn a_waiting_bead_with_an_idle_prerequisite_stalls_as_any_other() {
     let mut snap = readable(vec![waiting_landing("r", 8000, 0)]);
     snap.blocked.insert("b1".into(), "dep".into());
     snap.states.insert("dep".into(), "MERGED".into());
     let v = turn(&Carry::default(), &snap, NOW, &cfg());
-    assert_eq!(named(&v, FILE).len(), 1);
+    assert_eq!(v.carry.stalled.len(), 1);
     assert!(v.carry.waiting_on.is_empty());
 }
 
 #[test_id(t6vys6c)]
 #[test]
-fn the_filing_names_the_prerequisite_holding_the_oldest_bead() {
+fn the_stall_names_the_prerequisite_holding_the_oldest_bead() {
     let mut snap = readable(vec![waiting_landing("r", 8000, 0)]);
     snap.blocked.insert("b1".into(), "dep".into());
     let v = turn(&Carry::default(), &snap, NOW, &cfg());
-    let f: Filing = serde_json::from_str(&named(&v, FILE)[0].input).unwrap();
-    assert!(f.title.contains("blocked by dep (unknown)"));
-    assert!(f.title.contains("waiting 2000s"));
+    let line = stall(&v);
+    assert!(line.contains("blocked by dep (unknown)"), "{line}");
+    assert!(line.contains("waiting 2000s"), "{line}");
 }
 
 #[test_id(t4cvsi5)]
@@ -500,7 +495,7 @@ fn an_undated_waiting_bead_holds_a_data_defect_and_is_not_judged_stalled() {
     });
     l.undated = Some("b1".into());
     let v = turn(&Carry::default(), &readable(vec![l]), NOW, &cfg());
-    assert!(named(&v, FILE).is_empty());
+    assert!(v.carry.stalled.is_empty());
     assert_eq!(ids(&v.carry), vec!["undated/r"]);
 }
 
@@ -704,27 +699,15 @@ fn a_wake_asks_the_observe_with_the_time_and_what_is_published_and_arms_no_wake(
 
 #[test_id(tzrmjg6)]
 #[test]
-fn a_stalled_landing_is_held_at_once_even_when_its_filing_fails_and_closed_when_it_lands() {
+fn a_stalled_landing_is_held_once_and_its_end_closes_what_was_filed_for_it() {
     let snap = readable(vec![waiting_landing("r", 100, 0)]);
     let first = turn(&Carry::default(), &snap, 1_000_000, &cfg());
-    let [file] = &named(&first, FILE)[..] else {
-        panic!("one filing: {:?}", first.acts);
-    };
-    assert_eq!(file.key, "watch.throughput:file:r:0");
     assert_eq!(first.carry.stalled.get("r"), Some(&0));
     assert_eq!(ids(&first.carry), ["stall/r"]);
     assert_eq!(named(&first, PUBLISH).len(), 1);
-    let refused = call(
-        answered(FILE, file.input.clone(), Outcome::Failed("bd down".into())),
-        &Facts::default(),
-        &first.carry,
-        1_001_000,
-        &cfg(),
-    );
-    assert_eq!(refused.carry, first.carry, "the stall stays held");
-    let again = turn(&refused.carry, &snap, 1_002_000, &cfg());
-    assert!(named(&again, FILE).is_empty(), "once per episode");
-    assert!(named(&again, PUBLISH).is_empty(), "{:?}", again.acts);
+    assert!(requests(&first).is_empty(), "{:?}", first.acts);
+    let again = turn(&first.carry, &snap, 1_002_000, &cfg());
+    assert!(again.acts.is_empty(), "once per episode: {:?}", again.acts);
 
     let mut landed = waiting_landing("r", 100, 1_500);
     landed.oldest = None;
@@ -759,7 +742,7 @@ fn a_stalled_landing_is_held_at_once_even_when_its_filing_fails_and_closed_when_
 
 #[test_id(tqrwuyq)]
 #[test]
-fn a_member_a_batcher_refused_for_a_live_prerequisite_waits_on_it_instead_of_filing() {
+fn a_member_a_batcher_refused_for_a_live_prerequisite_waits_on_it_instead_of_stalling() {
     let snap = Snapshot {
         released: BTreeMap::from([("b1".to_string(), None)]),
         ..readable(vec![RepoLanding {
@@ -783,7 +766,7 @@ fn a_member_a_batcher_refused_for_a_live_prerequisite_waits_on_it_instead_of_fil
         ..Facts::default()
     };
     let v = observed(&Carry::default(), &snap, &facts);
-    assert!(named(&v, FILE).is_empty(), "{:?}", v.acts);
+    assert!(v.carry.stalled.is_empty(), "{:?}", v.acts);
     assert!(v.carry.waiting_on["r"].contains("b1 waiting on dep (SUBMITTED)"));
     let alone = Facts {
         carries: BTreeMap::new(),
@@ -878,7 +861,7 @@ fn the_config_reads_each_bound_and_refuses_one_that_is_not_a_number_by_name() {
         &config,
     );
     assert_eq!(
-        named(&stalled, FILE).len(),
+        stalled.carry.stalled.len(),
         1,
         "the decider judges with the bound it was built with"
     );
@@ -1065,7 +1048,7 @@ fn no_dependency_wait_is_reported_on_a_prerequisite_the_read_has_not_covered_unt
         ..Facts::default()
     };
     let second = observed(&first.carry, &snap, &covered);
-    assert!(named(&second, FILE).is_empty(), "{:?}", second.acts);
+    assert!(second.carry.stalled.is_empty(), "{:?}", second.acts);
     assert!(second.carry.waiting_on["r"].contains("b1 waiting on dep (SUBMITTED)"));
 }
 
@@ -1103,7 +1086,7 @@ fn a_bead_that_would_stall_its_repo_has_its_hold_release_asked_of_the_observe_by
     };
     let second = observed(&Carry::default(), &released, &facts);
     assert!(
-        named(&second, FILE).is_empty(),
+        second.carry.stalled.is_empty(),
         "a hold lifted at 9900 puts the wait inside the bound: {:?}",
         second.acts
     );
@@ -1137,7 +1120,7 @@ fn a_declared_read_that_fails_is_a_store_down_inside_the_restart_window_and_blin
     let during = down(&restarting, &Carry::default(), NOW);
     assert_eq!(during.carry.restarting, Some(activation));
     assert!(during.carry.conditions.is_empty() && !during.carry.blind);
-    assert!(named(&during, FILE).is_empty() && named(&during, CLEAR).is_empty());
+    assert!(during.carry.stalled.is_empty() && named(&during, CLEAR).is_empty());
     let after = down(&observe, &during.carry, NOW + 200_000);
     assert!(after.carry.blind);
     assert!(after.carry.conditions[0]
@@ -1268,8 +1251,10 @@ fn pass(phase: &str, step: &str, done: u64, updated_at: u64) -> serde_json::Valu
     serde_json::json!({"pass": "p", "phase": phase, "step": step, "done": done, "updated_at": updated_at})
 }
 
-fn filing(t: &Turn) -> Filing {
-    serde_json::from_str(&named(t, FILE)[0].input).unwrap()
+/// The words the turn holds its stall in.
+fn stall(t: &Turn) -> String {
+    let held = t.carry.conditions.iter().find(|c| c.id.starts_with("stall/"));
+    held.expect("a stall is held").line.clone()
 }
 
 #[test_id(t50acxf)]
@@ -1290,7 +1275,7 @@ fn a_local_round_in_its_seeded_runs_or_certifying_is_not_a_stall() {
             vec![open_round("bt", "CI_RUNNING", "suites", false)],
             Some(pass(phase, step, done, now)),
         );
-        assert!(named(&t, FILE).is_empty(), "{now}: {:?}", t.acts);
+        assert!(t.carry.stalled.is_empty(), "{now}: {:?}", t.acts);
         assert!(t.carry.conditions.is_empty());
         assert_eq!(t.wake, Some((now + 600) * 1000), "looked at again");
         carry = t.carry;
@@ -1303,11 +1288,11 @@ fn rounds_replaced_without_advancing_do_not_hold_the_page_back() {
     let cut = |id| vec![open_round(id, "CI_RUNNING", "build", false)];
     let first = replay(&Carry::default(), 10_000, 9_400, cut("one"), None);
     let second = replay(&first.carry, 10_500, 9_400, cut("two"), None);
-    assert!(named(&second, FILE).is_empty());
+    assert!(second.carry.stalled.is_empty());
     let third = replay(&second.carry, 10_600, 9_400, cut("three"), None);
-    assert!(filing(&third).title.contains("round three stuck"));
+    assert!(stall(&third).contains("round three stuck"));
     let after_a_landing = replay(&second.carry, 10_600, 10_000, cut("three"), None);
-    assert!(named(&after_a_landing, FILE).is_empty());
+    assert!(after_a_landing.carry.stalled.is_empty());
 }
 
 #[test_id(tf11k1v)]
@@ -1317,25 +1302,21 @@ fn a_local_round_stays_quiet_while_it_advances_and_pages_naming_the_phase_it_sto
     let mut carry = Carry::default();
     for (now, step) in [(10_000, "build"), (10_500, "unit-build"), (11_000, "lint")] {
         let t = replay(&carry, now, 9_400, rounds(), Some(pass("build", step, 0, now)));
-        assert!(named(&t, FILE).is_empty(), "{step}");
+        assert!(t.carry.stalled.is_empty(), "{step}");
         carry = t.carry;
     }
     // A heartbeat that only restamps the body is no progress.
     let quiet = replay(&carry, 11_599, 9_400, rounds(), Some(pass("build", "lint", 0, 11_599)));
-    assert!(named(&quiet, FILE).is_empty());
+    assert!(quiet.carry.stalled.is_empty());
     let stuck = replay(&quiet.carry, 11_600, 9_400, rounds(), Some(pass("build", "lint", 0, 11_600)));
-    let f = filing(&stuck);
+    let line = stall(&stuck);
     assert!(
-        f.title.contains("1 beads waiting, oldest b1"),
-        "the reserved bead is neither counted nor the oldest: {}",
-        f.title
+        line.contains("1 beads waiting, oldest b1"),
+        "the reserved bead is neither counted nor the oldest: {line}"
     );
-    for said in [&f.title, &f.body, &f.line] {
-        assert!(said.contains("round bt stuck in build (lint), no progress for 600s"), "{said}");
-    }
+    assert!(line.contains("round bt stuck in build (lint), no progress for 600s"), "{line}");
     let resumed = replay(&stuck.carry, 11_700, 9_400, rounds(), Some(pass("unit-tests", "unit-tests", 1, 11_700)));
     assert!(named(&resumed, CLOSE).is_empty(), "the episode lasts until a landing");
-    assert!(named(&resumed, FILE).is_empty());
 }
 
 #[test_id(tzp9hys)]
@@ -1378,7 +1359,7 @@ fn a_forge_round_waiting_on_its_ci_run_is_stuck_only_past_the_limit_untaken_or_n
     let run = |last_activity, due| Some(CiRun { last_activity, due });
     for waiting in [run(Some(10_000), Some(13_600)), run(None, Some(13_600))] {
         let t = look(waiting);
-        assert!(named(&t, FILE).is_empty(), "{:?}", t.acts);
+        assert!(t.carry.stalled.is_empty(), "{:?}", t.acts);
         assert!(t.carry.conditions.is_empty());
         assert_eq!(t.wake, Some(11_561_000), "an ended run wakes nothing");
     }
@@ -1388,14 +1369,14 @@ fn a_forge_round_waiting_on_its_ci_run_is_stuck_only_past_the_limit_untaken_or_n
         run(Some(10_000), None),         // ended, its result not taken up
         None,                            // no run was ever started
     ] {
-        let title = filing(&look(stuck)).title;
+        let line = stall(&look(stuck));
         assert!(
-            title.contains("round bt stuck in OPEN/, no progress for 961s"),
-            "{title}"
+            line.contains("round bt stuck in OPEN/, no progress for 961s"),
+            "{line}"
         );
     }
     let just_ended = look(run(Some(10_900), None));
-    assert!(named(&just_ended, FILE).is_empty(), "{:?}", just_ended.acts);
+    assert!(just_ended.carry.stalled.is_empty(), "{:?}", just_ended.acts);
 }
 
 #[test_id(tm3c9qa)]
@@ -1410,8 +1391,8 @@ fn a_green_round_whose_land_is_retried_and_refused_is_not_progressing() {
     let ended = replay(&first.carry, 10_300, 9_400, green(true), None);
     let again = replay(&ended.carry, 10_400, 9_400, green(false), None);
     let retried = replay(&again.carry, 10_600, 9_400, green(true), None);
-    let f = filing(&retried);
-    assert!(f.title.contains("stuck in land (landing)"), "{}", f.title);
+    let line = stall(&retried);
+    assert!(line.contains("stuck in land (landing)"), "{line}");
 }
 
 #[test_id(tb6w2hn)]
@@ -1425,7 +1406,7 @@ fn a_land_that_reaches_new_steps_is_progressing() {
     let mut carry = Carry::default();
     for (now, step) in [(10_000, "seeds"), (10_500, "release"), (11_000, "landing")] {
         let t = replay(&carry, now, 9_400, at_step(step), None);
-        assert!(named(&t, FILE).is_empty(), "{step}");
+        assert!(t.carry.stalled.is_empty(), "{step}");
         carry = t.carry;
     }
 }
@@ -1435,10 +1416,10 @@ fn a_land_that_reaches_new_steps_is_progressing() {
 fn a_repo_that_cuts_no_round_pages_as_before_on_its_unreserved_beads() {
     // pr and push: nothing but the landing ref says they move.
     let t = replay(&Carry::default(), 10_000, 9_400, vec![], None);
-    let f = filing(&t);
-    assert!(f.title.ends_with("1 beads waiting, oldest b1 waiting 600s"), "{}", f.title);
+    let line = stall(&t);
+    assert!(line.contains("1 beads waiting, oldest b1 waiting 600s,"), "{line}");
     let over = replay(&Carry::default(), 10_000, 9_400, vec![open_round("bt", "LANDED", "", false)], None);
-    assert_eq!(named(&over, FILE).len(), 1, "a landed round holds nothing back");
+    assert_eq!(over.carry.stalled.len(), 1, "a landed round holds nothing back");
 }
 
 #[test_id(t82a1d8)]
@@ -1724,7 +1705,7 @@ fn a_red_being_repaired_and_the_certify_leg_after_it_are_not_a_stall() {
     let mut carry = Carry::default();
     for (now, rows, leg) in looks {
         let t = repair_look(&carry, now, "ATTRIBUTING", &rows, leg);
-        assert!(named(&t, FILE).is_empty(), "{now}: {:?}", t.acts);
+        assert!(t.carry.stalled.is_empty(), "{now}: {:?}", t.acts);
         carry = t.carry;
     }
 }
@@ -1735,9 +1716,9 @@ fn the_start_of_the_next_certify_leg_is_progress_at_once_and_only_once() {
     let first = repair_look(&Carry::default(), 10_000, "ATTRIBUTING", &[], None);
     let leg = Some(("r.bt.certify1", "mended"));
     let started = repair_look(&first.carry, 10_700, "ATTRIBUTING", &[], leg);
-    assert!(named(&started, FILE).is_empty(), "{:?}", started.acts);
+    assert!(started.carry.stalled.is_empty(), "{:?}", started.acts);
     let still = repair_look(&started.carry, 11_300, "ATTRIBUTING", &[], leg);
-    assert_eq!(named(&still, FILE).len(), 1, "a leg already seen is no progress");
+    assert_eq!(still.carry.stalled.len(), 1, "a leg already seen is no progress");
 }
 
 #[test_id(tz5n9wr)]
@@ -1747,7 +1728,7 @@ fn a_red_nobody_picks_up_or_whose_mender_is_overdue_pages_naming_the_repair() {
     let paged = |rows: Vec<MendingRow>, later: Vec<MendingRow>, at: u64| {
         let first = repair_look(&Carry::default(), 10_000, "ATTRIBUTING", &rows, None);
         let stuck = repair_look(&first.carry, at, "ATTRIBUTING", &later, None);
-        filing(&stuck).title
+        stall(&stuck)
     };
     let waiting = vec![mending(Unpicked, 0, 1)];
     let title = paged(waiting.clone(), waiting, 10_600);
@@ -1799,9 +1780,9 @@ fn a_round_waiting_for_the_host_slot_progresses_with_the_round_that_holds_it() {
     };
     let first = look(&Carry::default(), 10_000, 1);
     let moving = look(&first.carry, 10_700, 2);
-    assert!(named(&moving, FILE).is_empty(), "{:?}", moving.acts);
+    assert!(moving.carry.stalled.is_empty(), "{:?}", moving.acts);
     let holder_stuck = look(&moving.carry, 11_300, 2);
-    assert!(filing(&holder_stuck).title.contains("waiting for the host round slot"));
+    assert!(stall(&holder_stuck).contains("waiting for the host round slot"));
 }
 
 #[test_id(tk2p8gy)]
@@ -1813,7 +1794,7 @@ fn a_build_whose_logs_grow_is_progressing_and_one_whose_logs_stop_is_not() {
     };
     let first = replay(&Carry::default(), 10_000, 9_400, rounds(), build(10));
     let grown = replay(&first.carry, 10_600, 9_400, rounds(), build(20));
-    assert!(named(&grown, FILE).is_empty(), "{:?}", grown.acts);
+    assert!(grown.carry.stalled.is_empty(), "{:?}", grown.acts);
     let stopped = replay(&grown.carry, 11_200, 9_400, rounds(), build(20));
-    assert_eq!(named(&stopped, FILE).len(), 1);
+    assert_eq!(stopped.carry.stalled.len(), 1);
 }
