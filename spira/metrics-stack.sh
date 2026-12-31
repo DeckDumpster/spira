@@ -66,6 +66,25 @@ alarm_target() {
     case "${addr##*:}" in ''|*[!0-9]*) printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR=%q has no numeric port\n' "$spec" >&2; return 2 ;; esac
     printf '%s\n' "$addr"
 }
+# Posts an empty notification from a Grafana container to each ip:port in turn and leaves in `reached`
+# the first the receiver took. A container network may hold the host's own address as its own.
+REACH_POST='printf "Authorization: Bearer %s\n" "$(cat /run/alarm-token)" | curl -fsS -o /dev/null -m 3 --retry 3 --retry-connrefused --retry-delay 1 -H @- --data "{\"alerts\":[]}" "$1"'
+alarm_reach() {
+    local at
+    local -a probe
+    if [ -z "$DAEMON" ]; then
+        probe=(run --rm --replace --name grafana-alarm-probe --network "$NETWORK" --cgroups=disabled --sdnotify=ignore)
+    else
+        probe=(run --rm --network "$NETWORK" --label "$OWNER_LABEL=$SPIRA_METRICS_DATA" "${host_alias[@]}")
+    fi
+    probe+=(--security-opt no-new-privileges --user 0:0 -v "$SPIRA_METRICS_DATA/grafana-alarm.credential:/run/alarm-token:ro" --entrypoint sh "$GRAFANA_IMAGE" -c "$REACH_POST" probe)
+    for at in "$@"; do
+        # The first run pulls the image.
+        if timeout 600 "${CTR[@]}" "${probe[@]}" "http://$at/grafana"; then reached="$at"; return 0; fi
+    done
+    printf 'metrics-stack: the alarm receiver answered a Grafana container at none of: %s — grafana stays down\n' "$*" >&2
+    return 2
+}
 # The token Grafana's posts carry. Linked into place, so of two starting units one wins whole.
 alarm_credential() {
     local cred="$SPIRA_METRICS_DATA/grafana-alarm.credential" tmp
@@ -238,9 +257,16 @@ grafana)
     chmod 600 "$cred" || exit 2
     alarms_at="$(alarm_target)" || exit 2
     alarm_credential || exit 2
+    # docker names the host only when asked; podman always does.
+    host_alias=() alias=host.containers.internal
+    [ -z "$DAEMON" ] || [ "$CTR_BACKEND" != docker ] || { alias=host.docker.internal; host_alias=(--add-host "$alias:host-gateway"); }
+    case "$SPIRA_METRICS_ALARM_ADDR" in auto:*)
+        alarm_reach "$alarms_at" "$alias:${alarms_at##*:}" || exit 2
+        alarms_at="$reached" ;;
+    esac
     timeout 60 gate alert-routes --provisioning "$HERE/metrics/grafana/provisioning" --routes "$HERE/metrics/alert-routes" --out "$data/grafana-provisioning" || { printf 'metrics-stack: the notification routes do not assemble\n' >&2; exit 2; }
     # A silence that outlasts either retention swallows a resolution, and the alarm's topic stays firing.
-    start_container grafana "HTTP Server Listen" "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
+    start_container grafana "HTTP Server Listen" "${common[@]}" "${host_alias[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
         --user 0:0 -p "$host:$port:3000" \
         -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/credential \
         -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \

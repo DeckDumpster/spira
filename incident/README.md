@@ -67,7 +67,11 @@ and each minute) omits it or shows it evaluated and not firing; Grafana unreacha
 
 `grafana-alarms` listens on `SPIRA_METRICS_ALARM_ADDR` (`auto:PORT` or `ip:port`, never a wildcard) and
 takes only posts carrying the bearer token in `<SPIRA_METRICS_DATA>/grafana-alarm.credential`, which
-`metrics-stack.sh` creates. `spira-metrics-alarms.service` runs it. A provisioned rule names itself in its
+`metrics-stack.sh` creates. `spira-metrics-alarms.service` runs it. With an `auto` address,
+`metrics-stack.sh grafana` posts an empty notification from a container on the stack's network to the
+receiver's address and then to the backend's name for the host (`host.containers.internal`,
+`host.docker.internal`), and gives Grafana the first the receiver takes: a container network may hold the
+host's address as its own. When neither is taken Grafana does not start. A literal `ip:port` is not tried. A provisioned rule names itself in its
 `spira_rule` label. It answers 503 when the broker does not take a value, so Grafana sends it again, and
 drops a request not done within 3 s. With an `auto` address it exits when the host's address moves; its
 restart rebinds, and Grafana's unit is `PartOf` it, so both re-read the address. `grafana-alarms address`
