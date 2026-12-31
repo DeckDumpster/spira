@@ -1,8 +1,10 @@
-//! `watch.alarm_delivery.observe`: the webhook requests Grafana says it has made and failed.
+//! `watch.alarm_delivery.observe`: the webhook requests Grafana says it has made and failed, and
+//! a test post from it.
 
+use std::process::Stdio;
 use std::time::Duration;
 
-use deciders::watch_alarm_delivery::Snapshot;
+use deciders::watch_alarm_delivery::{Snapshot, OBSERVE};
 use spira_config::process::cfg;
 
 const MADE: &str = "grafana_alerting_notification_requests_total";
@@ -18,7 +20,35 @@ fn total(metrics: &str, name: &str) -> u64 {
         .sum::<f64>() as u64
 }
 
-pub fn observe_at(grafana: &str, data: &str) -> Snapshot {
+/// What `metrics-stack.sh probe` said; anything else is a post that was never sent.
+fn verdict(said: &str) -> Option<bool> {
+    match said.trim() {
+        "taken" => Some(true),
+        "refused" => Some(false),
+        _ => None,
+    }
+}
+
+fn test_post() -> Option<bool> {
+    let ran = spira_config::bounded::bounded_for("metrics-stack.sh", "15")
+        .arg("probe")
+        .stdin(Stdio::null())
+        .output();
+    let (said, why) = match ran {
+        Ok(out) => (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ),
+        Err(e) => (String::new(), e.to_string()),
+    };
+    let taken = verdict(&said);
+    if taken.is_none() {
+        eprintln!("{OBSERVE}: no test post was sent: {}", why.trim());
+    }
+    taken
+}
+
+pub fn observe_at(grafana: &str, data: &str, test_post: impl FnOnce() -> Option<bool>) -> Snapshot {
     let addr = grafana.trim();
     if addr.is_empty() || data.is_empty() {
         return Snapshot::NotInstalled;
@@ -34,6 +64,7 @@ pub fn observe_at(grafana: &str, data: &str) -> Snapshot {
         Some(body) => Snapshot::Up {
             made: total(&body, MADE),
             failed: total(&body, FAILED),
+            test_post: test_post(),
         },
         None => Snapshot::Down { addr: addr.into() },
     }
@@ -43,6 +74,7 @@ pub fn observe() -> Result<String, String> {
     let snap = observe_at(
         &cfg("SPIRA_METRICS_GRAFANA_ADDR")?,
         &cfg("SPIRA_METRICS_DATA")?,
+        test_post,
     );
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
@@ -83,15 +115,24 @@ mod tests {
              grafana_alerting_notifications_total{integration=\"webhook\",org=\"1\"} 5\n",
         );
         assert_eq!(
-            observe_at(&addr, "data"),
-            Snapshot::Up { made: 8, failed: 3 }
+            observe_at(&addr, "data", || verdict("refused\n")),
+            Snapshot::Up {
+                made: 8,
+                failed: 3,
+                test_post: Some(false)
+            }
         );
         assert_eq!(
-            observe_at("127.0.0.1:9", "data"),
+            observe_at("127.0.0.1:9", "data", || unreachable!("Grafana is down")),
             Snapshot::Down {
                 addr: "127.0.0.1:9".into()
             }
         );
-        assert_eq!(observe_at(&addr, ""), Snapshot::NotInstalled);
+        assert_eq!(
+            observe_at(&addr, "", || unreachable!("no Grafana")),
+            Snapshot::NotInstalled
+        );
+        assert_eq!(verdict("taken\n"), Some(true));
+        assert_eq!(verdict(""), None);
     }
 }

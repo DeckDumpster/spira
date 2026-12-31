@@ -15,7 +15,19 @@ use super::registration_with_boot;
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
 
-const UP: fn(u64, u64) -> Snapshot = |made, failed| Snapshot::Up { made, failed };
+const UP: fn(u64, u64) -> Snapshot = |made, failed| Snapshot::Up {
+    made,
+    failed,
+    test_post: None,
+};
+
+fn probed(made: u64, failed: u64, taken: bool) -> Snapshot {
+    Snapshot::Up {
+        made,
+        failed,
+        test_post: Some(taken),
+    }
+}
 
 fn down() -> Snapshot {
     Snapshot::Down {
@@ -124,4 +136,55 @@ fn a_quiet_grafana_that_has_taken_nothing_since_a_failure_keeps_the_notice() {
     let said = minutes(vec![UP(1, 1); 2 * (QUIET_MS / EVERY_MS) as usize]);
 
     assert_eq!(said.last().unwrap().len(), 1);
+}
+
+#[test_id(t7gd4ws)]
+#[test]
+fn a_refused_test_post_is_told_within_ten_minutes_though_grafana_posted_nothing() {
+    let due = (DOWN_AFTER_MS / EVERY_MS) as usize;
+    assert!(due * EVERY_MS as usize <= 600_000);
+
+    let said = minutes(vec![probed(0, 0, false); due + 1]);
+
+    assert!(said[due - 1].is_empty(), "a restart is not an outage");
+    assert!(
+        said[due][0].contains("posts to the alarm receiver are failing"),
+        "{:?}",
+        said[due]
+    );
+    let blips = [false, true].map(|taken| probed(0, 0, taken)).repeat(due);
+    assert!(minutes(blips).last().unwrap().is_empty());
+}
+
+#[test_id(t2xk9bn)]
+#[test]
+fn a_taken_test_post_clears_the_notice_with_no_alarm_posted_restarted_or_not() {
+    let quiet = (QUIET_MS / EVERY_MS) as usize;
+    for (restart, after) in [(false, (9, 5)), (true, (0, 0))] {
+        let mut reads = vec![probed(9, 5, false); 2 * quiet];
+        let last_refused = reads.len() - 1;
+        if restart {
+            reads.push(down());
+        }
+        reads.extend(vec![probed(after.0, after.1, true); quiet + 1]);
+
+        let said = minutes(reads);
+
+        assert_eq!(said[last_refused + quiet - 1].len(), 1, "{restart}");
+        let cleared = said.last().unwrap();
+        assert!(cleared[1].contains(r#""clear":["all"]"#), "{restart}: {cleared:?}");
+    }
+}
+
+#[test_id(t8mf3qc)]
+#[test]
+fn a_restarted_grafana_whose_test_posts_are_still_refused_keeps_the_notice() {
+    let quiet = (QUIET_MS / EVERY_MS) as usize;
+    let mut reads = vec![probed(9, 5, false); quiet];
+    reads.push(down());
+    reads.extend(vec![probed(0, 0, false); 2 * quiet]);
+
+    let said = minutes(reads);
+
+    assert_eq!(said.last().unwrap().len(), 1, "raised once and never cleared");
 }

@@ -1138,6 +1138,43 @@ fn grafana_is_not_started_when_no_address_reaches_the_receiver_from_a_container(
     );
 }
 
+#[test_id(t4vh8ks)]
+#[test]
+fn the_probe_posts_from_the_running_grafana_to_the_address_it_was_given_literal_or_not() {
+    let (port, posts) = receiver();
+    let u = Unit::new("podman", "exit 0");
+    std::fs::create_dir_all(u.dir.join("data")).unwrap();
+    let token = u.dir.join("data/grafana-alarm.credential");
+    std::fs::write(&token, "tok").unwrap();
+    // `exec grafana` runs the launcher's script with the container's own token and address.
+    let client = |url: String| {
+        testkit::write_exe(
+            u.dir.join("bin/podman"),
+            &format!(
+                r#"#!/bin/sh
+while :; do case "$1" in --*) shift 2 ;; *) break ;; esac; done
+[ "$1 $2 $3 $4" = "exec grafana sh -c" ] || exit 125
+script="$(printf '%s' "$5" | sed "s#/run/alarm-token#{}#")"
+SPIRA_ALARM_URL={url} exec sh -c "$script"
+"#,
+                token.display()
+            ),
+        );
+    };
+
+    client(format!("http://127.0.0.1:{port}/grafana"));
+    let out = u.run(&["probe"]);
+
+    assert_eq!(out.stdout, b"taken\n", "{}", stderr(&out));
+    assert_eq!(
+        *posts.lock().unwrap(),
+        [("Bearer tok".to_string(), r#"{"alerts":[]}"#.to_string())]
+    );
+    client("http://127.0.0.1:9/grafana".into());
+    let out = u.run(&["probe"]);
+    assert_eq!(out.stdout, b"refused\n", "{}", stderr(&out));
+}
+
 const BUS_CONTACT: &str = "spira-page";
 /// The same bus, on a repeat long enough that its notification log outlives a silence.
 const CLEARED_CONTACT: &str = "spira-page-cleared";

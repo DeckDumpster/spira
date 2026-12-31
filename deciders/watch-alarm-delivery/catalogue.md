@@ -2,7 +2,7 @@
 
 **Trigger:** 60 s
 
-**Reads:** Grafana's `/metrics`: the notification requests it has made and failed, through `worker-host`
+**Reads:** Grafana's `/metrics`: the notification requests it has made and failed, and a test post from its container, through `worker-host`
 
 **Writes or publishes:** Condition on `watch/alarm-delivery/all` while Grafana has been down for five minutes or its posts fail
 

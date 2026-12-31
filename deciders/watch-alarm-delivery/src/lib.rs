@@ -1,4 +1,5 @@
-//! `watch.alarm_delivery`: whether Grafana can deliver its alarms, from what Grafana itself counts.
+//! `watch.alarm_delivery`: whether Grafana can deliver its alarms, from what Grafana itself counts
+//! and whether a test post from it is taken.
 //! The condition is held on `watch/alarm-delivery/all`, past neither Grafana nor the receiver.
 
 use conditions::{carried, resend, Standing, Watching};
@@ -12,11 +13,11 @@ pub const NAME: &str = "watch.alarm_delivery";
 pub const OBSERVE: &str = "watch.alarm_delivery.observe";
 pub const ROW: &str = "alarm-delivery";
 pub const EVERY_MS: u64 = 60_000;
-/// A restart of Grafana is not an outage.
+/// A restart of Grafana, or of the receiver under a test post, is not an outage.
 pub const DOWN_AFTER_MS: u64 = 300_000;
 /// Longer than Grafana waits between tries of a failed post, so one retrying is not yet working.
 pub const QUIET_MS: u64 = 600_000;
-pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
+pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Snapshot {
@@ -24,10 +25,12 @@ pub enum Snapshot {
     Down {
         addr: String,
     },
-    /// Webhook requests Grafana has made since it started, and how many of them failed.
+    /// Webhook requests Grafana has made since it started, how many of them failed, and whether
+    /// a test post was taken; `None` when none could be sent.
     Up {
         made: u64,
         failed: u64,
+        test_post: Option<bool>,
     },
 }
 
@@ -40,6 +43,8 @@ pub struct Stored {
     pub failing_since_ms: Option<u64>,
     pub lost_at_ms: u64,
     pub taken_since_lost: bool,
+    /// Since when every test post has been refused.
+    pub refused_since_ms: Option<u64>,
     pub watch: Watching,
 }
 
@@ -82,7 +87,11 @@ pub fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<Effec
         Snapshot::Down { .. } => {
             next.down_since_ms.get_or_insert(now_ms);
         }
-        Snapshot::Up { made, failed } => {
+        Snapshot::Up {
+            made,
+            failed,
+            test_post,
+        } => {
             next.down_since_ms = None;
             // Counters that went back are a restarted Grafana's, counting from nothing.
             let (was_made, was_failed) = stored
@@ -97,6 +106,21 @@ pub fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<Effec
                 next.taken_since_lost = false;
             } else if taken > 0 {
                 next.taken_since_lost = true;
+            }
+            match test_post {
+                Some(true) => {
+                    next.refused_since_ms = None;
+                    next.taken_since_lost = true;
+                }
+                Some(false) => {
+                    let since = *next.refused_since_ms.get_or_insert(now_ms);
+                    next.lost_at_ms = now_ms;
+                    next.taken_since_lost = false;
+                    if now_ms.saturating_sub(since) >= DOWN_AFTER_MS {
+                        next.failing_since_ms.get_or_insert(since);
+                    }
+                }
+                None => {}
             }
             if next.taken_since_lost && now_ms.saturating_sub(next.lost_at_ms) >= QUIET_MS {
                 next.failing_since_ms = None;

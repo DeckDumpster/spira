@@ -6,6 +6,8 @@
 # the service prints its ready line. Its main process is then conmon (podman), or this launcher
 # holding the attached client (docker), named spira-dockerrun so the unit can tell.
 # metrics-stack.sh stop <part> <grace-secs> — stop that container on the same backend.
+# metrics-stack.sh probe — post an empty notification from the running Grafana to the address it was
+# given, and say `taken` or `refused`.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
@@ -48,7 +50,7 @@ daemon_stop() {
     printf '%s\n' "$out" >&2
     return 2
 }
-usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana|alarms | stop <part> <grace-secs>\n' >&2; exit 2; }
+usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana|alarms|probe | stop <part> <grace-secs>\n' >&2; exit 2; }
 # The ip:port a Grafana container posts to, from SPIRA_METRICS_ALARM_ADDR.
 alarm_target() {
     local spec="${SPIRA_METRICS_ALARM_ADDR:-}" addr
@@ -68,7 +70,9 @@ alarm_target() {
 }
 # Posts an empty notification from a Grafana container to each ip:port in turn and leaves in `reached`
 # the first the receiver took. A container network may hold the host's own address as its own.
-REACH_POST='printf "Authorization: Bearer %s\n" "$(cat /run/alarm-token)" | curl -fsS -o /dev/null -m 3 --retry 3 --retry-connrefused --retry-delay 1 -H @- --data "{\"alerts\":[]}" "$1"'
+TEST_POST='printf "Authorization: Bearer %s\n" "$(cat /run/alarm-token)" | curl -fsS -o /dev/null -m 3 -H @- --data "{\"alerts\":[]}"'
+REACH_POST="$TEST_POST"' --retry 3 --retry-connrefused --retry-delay 1 "$1"'
+PROBE_POST="if $TEST_POST"' "$SPIRA_ALARM_URL"; then echo taken; else echo refused; fi'
 alarm_reach() {
     local at
     local -a probe
@@ -105,6 +109,7 @@ case "$part" in
     collector) name=otel-collector own_grace=20 ;;
     grafana) name=grafana own_grace=20 ;;
     alarms) [ "$verb" = start ] || usage ;;
+    probe) [ "$verb" = start ] || usage ;;
     *) usage ;;
 esac
 shift
@@ -144,6 +149,11 @@ if [ "$verb" = stop ]; then
     [ "$rc" = 124 ] || [ -z "$outlived" ] || exit "$rc"
     printf 'metrics-stack: the %s stop client exited %s within %ss; %s was already signalled\n' "$CTR_BACKEND" "$rc" "$bound" "$name" >&2
     exit 0
+fi
+if [ "$part" = probe ]; then
+    [ -n "${SPIRA_METRICS_DATA:-}" ] || { printf 'metrics-stack: no metrics store is configured — nothing to probe\n' >&2; exit 2; }
+    metrics_select_backend
+    exec timeout -k 1 8 "${CTR[@]}" exec grafana sh -c "$PROBE_POST"
 fi
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     printf 'metrics-stack: SPIRA_METRICS_DATA is empty — %s stays idle\n' "$part" >&2
