@@ -531,7 +531,7 @@ fn an_open_lost_at_a_restart_whose_batch_the_store_records_is_adopted_or_waited_
     let with_pr = facts(&[batch_row(Some("#9"), "b1:tip-b1")], "[]");
     let adopted = turn(answer(&open, BATCH_OPEN, lost()), &open.carry, &with_pr);
     assert_eq!(state_of(&adopted.carry), State::Open);
-    assert_eq!(names(&adopted), [SHOTS]);
+    assert_eq!(names(&adopted), [SETTLE_WANTED, SHOTS]);
     let shots = leg_asked(&adopted, SHOTS);
     assert_eq!((shots.pr.as_str(), shots.head.as_str()), ("9", "h9"));
     let no_pr = facts(&[batch_row(None, "b1:tip-b1")], "[]");
@@ -729,7 +729,7 @@ fn the_observe_adopts_an_open_batch_whose_pr_holds_the_rounds_members_and_asks_n
     let with_pr = facts(&[batch_row(Some("9"), "b1:tip-b1")], "[]");
     let adopted = turn(observed(pooled(&["b1"])), &open.carry, &with_pr);
     assert_eq!(state_of(&adopted.carry), State::Open);
-    assert!(!names(&adopted).contains(&BATCH_OPEN.to_string()));
+    assert_eq!(names(&adopted), [SETTLE_WANTED]);
     let refused = step(State::Open, Trigger::BatchOpen).unwrap_err();
     assert!(refused.contains("Open"), "{refused}");
 }
