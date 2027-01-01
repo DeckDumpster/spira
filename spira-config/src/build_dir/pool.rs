@@ -672,13 +672,52 @@ mod tests {
         assert_eq!(got, dir);
     }
 
+    #[test_id(td3n7vk)]
+    #[test]
+    fn a_named_lease_out_of_time_takes_a_folder_whose_trim_ends_as_it_is_found_held() {
+        let d = testkit::TempDir::new("pool-trim-named");
+        let base = d.path().join("base");
+        let (dir, trimming) = being_trimmed(&base);
+        let mut trimming = Some(trimming);
+        let got = lease_dir_stepping(
+            std::slice::from_ref(&base),
+            &dir,
+            "b",
+            HolderKind::Hand,
+            "a",
+            std::time::Duration::ZERO,
+            &mut |s| {
+                if s == Step::FoundHeld {
+                    trimming.take();
+                }
+            },
+        );
+        assert_eq!(got.unwrap().unwrap().dir(), dir);
+    }
+
+    #[test_id(tf2x8jr)]
+    #[test]
+    fn a_folder_whose_trim_ends_as_it_is_found_held_is_not_counted_against_room() {
+        let d = testkit::TempDir::new("pool-trim-room");
+        let base = d.path().join("base");
+        let (dir, trimming) = being_trimmed(&base);
+        let mut trimming = Some(trimming);
+        assert!(takeable_by_a_lease(&dir, &mut |_| {
+            trimming.take();
+        }));
+        assert!(trimming.is_none(), "the folder was never found held");
+    }
+
     #[test_id(tn6c3xf)]
     #[test]
     fn a_trim_half_ended_has_a_folder_a_lease_can_take() {
         let d = testkit::TempDir::new("pool-trim-half");
         let base = d.path().join("base");
         let (dir, mut trimming) = being_trimmed(&base);
-        trimming.end(|| assert_eq!(lease(&base, "b").dir(), dir));
+        trimming.end(|| {
+            assert!(side(&dir, "trim").exists(), "the lock goes first");
+            assert_eq!(lease(&base, "b").dir(), dir);
+        });
         assert!(!side(&dir, "trim").exists());
     }
 

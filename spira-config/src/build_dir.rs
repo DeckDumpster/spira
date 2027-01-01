@@ -1502,10 +1502,20 @@ pub fn refused_for_room(bases: &[PathBuf], repo: &str) -> Result<bool, LeaseErro
             .any(|(n, _)| {
                 let dir = repo_dir.join(n.to_string());
                 !(index.gated.contains(n) && reserved(&dir, now))
-                    && (side(&dir, "trim").exists() || !taken(&dir))
+                    && takeable_by_a_lease(&dir, &mut |_| {})
             })
     });
     Ok(!takeable)
+}
+
+/// Whether a lease could have `dir`: idle, or being trimmed. The mark is read first, as in [`probe`].
+fn takeable_by_a_lease(dir: &Path, note: &mut dyn FnMut(Step)) -> bool {
+    let trimming = side(dir, "trim").exists();
+    if !taken(dir) {
+        return true;
+    }
+    note(Step::FoundHeld);
+    trimming
 }
 
 /// Those of `known` and of the repositories with folders under `bases` that
@@ -1573,6 +1583,22 @@ pub fn lease_dir_noting(
     wait: std::time::Duration,
     mut on_wait: impl FnMut(),
 ) -> std::io::Result<Result<Lease, Refused>> {
+    lease_dir_stepping(bases, dir, who, kind, owner, wait, &mut |s| {
+        if s == Step::Waiting {
+            on_wait();
+        }
+    })
+}
+
+fn lease_dir_stepping(
+    bases: &[PathBuf],
+    dir: &Path,
+    who: &str,
+    kind: HolderKind,
+    owner: &str,
+    wait: std::time::Duration,
+    note: &mut dyn FnMut(Step),
+) -> std::io::Result<Result<Lease, Refused>> {
     let repository = || {
         slot_number(dir.file_name()?.to_str()?)?;
         let repo_dir = dir.parent()?;
@@ -1608,6 +1634,7 @@ pub fn lease_dir_noting(
             break (f, notes);
         }
         drop(alloc);
+        note(Step::FoundHeld);
         let now_holder = holder_of(dir);
         let late = std::time::Instant::now() >= until && !trimming;
         if late || (!now_holder.is_empty() && now_holder != owner) {
@@ -1621,7 +1648,7 @@ pub fn lease_dir_noting(
                 holder_of(dir),
                 dir.display()
             );
-            on_wait();
+            note(Step::Waiting);
             continue;
         }
         std::thread::sleep(std::time::Duration::from_millis(100).min(wait));
