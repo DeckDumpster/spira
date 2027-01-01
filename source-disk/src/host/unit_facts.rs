@@ -25,12 +25,14 @@ const SIGTERM: i32 = 15;
 const CARRY: &str = "unit-facts.json";
 
 /// One unit's failed runs: the run last counted, when it was first seen failing (0 once the unit
-/// has left `failed`) and how many runs in a row have failed.
+/// has left `failed`) and how many runs in a row have failed. `up` is the run the last look found
+/// `active`, kept only for a unit that restarts for ever.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failed {
     pub invocation: String,
     pub since: u64,
     pub runs: u64,
+    pub up: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +44,8 @@ pub struct Carry {
 }
 
 /// The unit's tally after this look; `None` drops it. A stop by SIGTERM is no failure, and a
-/// timeout is another rule's.
+/// timeout is another rule's. A unit that restarts for ever reads `active` just before a run
+/// fails, so only a second look in a row finding the same run `active` drops its tally.
 fn tally(
     prev: Option<&Failed>,
     run: &UnitDetail,
@@ -57,6 +60,12 @@ fn tally(
         && run.sub_state.as_deref() == Some("auto-restart")
         && !excused
         && !matches!(result, "" | "success");
+    let up = prev.and_then(|p| p.up.as_ref());
+    let prev = prev.map(|p| Failed {
+        up: None,
+        ..p.clone()
+    });
+    let prev = prev.as_ref();
     match run.active_state.as_deref().unwrap_or_default() {
         // A unit that never comes up is never `failed`: it waits to restart. It counts as one
         // stretch of failing, each run seen as one more.
@@ -65,11 +74,13 @@ fn tally(
                 since: if p.since > 0 { p.since } else { now },
                 runs: p.runs + u64::from(p.invocation != invocation),
                 invocation,
+                up: None,
             },
             None => Failed {
                 invocation,
                 since: now,
                 runs: 1,
+                up: None,
             },
         }),
         "failed" if excused => None,
@@ -83,10 +94,15 @@ fn tally(
                 invocation,
                 since: now,
                 runs: prev.map_or(0, |p| p.runs) + 1,
+                up: None,
             },
         }),
         "activating" | "deactivating" | "reloading" => prev.map(|p| Failed {
-            since: 0,
+            since: if restarts_for_ever { p.since } else { 0 },
+            ..p.clone()
+        }),
+        "active" if restarts_for_ever && up != Some(&invocation) => prev.map(|p| Failed {
+            up: Some(invocation),
             ..p.clone()
         }),
         _ => None,
@@ -387,33 +403,44 @@ mod tests {
             };
             step(&units, carry, looked, now)
         };
+        let told = |samples: &[(&str, String, u64)], since, runs| {
+            for want in [
+                (FAILED_SINCE, cache.clone(), since),
+                (FAILED_RUNS, cache.clone(), runs),
+            ] {
+                assert!(samples.contains(&want), "{want:?} not in {samples:?}");
+            }
+        };
         let mut carry = Carry::default();
         for (n, invocation) in ["i1", "i2", "i3"].into_iter().enumerate() {
             let now = 100 + 300 * n as u64;
+            let runs = n as u64 + 1;
             let (next, samples) = look(&carry, "activating", "auto-restart", invocation, now);
-            assert!(
-                samples.contains(&(FAILED_SINCE, cache.clone(), 100)),
-                "{samples:?}"
-            );
-            assert!(
-                samples.contains(&(FAILED_RUNS, cache.clone(), n as u64 + 1)),
-                "{samples:?}"
-            );
+            told(&samples, 100, runs);
             carry = next;
+            for (state, sub) in [
+                ("deactivating", "stop-sigterm"),
+                ("reloading", "reload"),
+                ("activating", "start-pre"),
+                ("active", "running"),
+            ] {
+                let (next, samples) = look(&carry, state, sub, &format!("{invocation}-next"), now);
+                told(&samples, 100, runs);
+                carry = next;
+            }
         }
+        // `active` twice in a row, but on two runs, is no recovery.
+        let (carry, samples) = look(&carry, "active", "running", "i4", 1000);
+        told(&samples, 100, 3);
+        let (up, samples) = look(&carry, "active", "running", "i4", 1300);
+        told(&samples, 0, 0);
+        assert_eq!(up, Carry::default());
         // A timeout is another rule's, and no other unit is judged while it waits to restart.
         let mut waiting = run("activating", "i1", "timeout");
         waiting.sub_state = Some("auto-restart".into());
         assert_eq!(tally(None, &waiting, true, 100), None);
         waiting.result = Some("exit-code".into());
         assert_eq!(tally(None, &waiting, false, 100), None);
-        let (once, _) = look(&Carry::default(), "activating", "auto-restart", "i1", 100);
-        let (up, samples) = look(&once, "active", "running", "i2", 400);
-        assert_eq!(up, Carry::default());
-        assert!(
-            samples.contains(&(FAILED_RUNS, cache.clone(), 0)),
-            "{samples:?}"
-        );
     }
 
     #[test_id(tpmnq66)]
