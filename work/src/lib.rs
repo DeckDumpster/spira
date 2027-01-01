@@ -256,10 +256,10 @@ pub enum Outcome {
 
 const TIMEOUT_CUT: i32 = 124;
 
-/// Whether a row's run was ended before it finished: `timeout`'s 124, a signal (128+N), or no
-/// exit status at all.
+/// Whether a row's run was ended before it finished: `timeout`'s 124, a signal (128+N, of 64
+/// signals), or no exit status at all.
 pub fn cut_at_budget(code: Option<i32>) -> bool {
-    code.is_none_or(|c| c == TIMEOUT_CUT || c > 128)
+    code.is_none_or(|c| c == TIMEOUT_CUT || (129..=192).contains(&c))
 }
 
 pub fn row_outcome(code: i32, deferred_to: Option<&str>) -> Outcome {

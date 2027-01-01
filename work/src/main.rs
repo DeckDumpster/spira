@@ -1812,7 +1812,8 @@ fn run_checks(
         }
     };
     // Before anything a Mac's second start of this program would repeat.
-    if let Err(e) = contained::adopt_orphans() {
+    // A confined run's checks start in their box, not here.
+    if let Some(Err(e)) = confined.is_none().then(contained::adopt_orphans) {
         eprintln!("work checks: cannot keep hold of what a check starts: {e}");
         return (REFUSED, Vec::new());
     }
