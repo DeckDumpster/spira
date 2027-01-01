@@ -51,6 +51,7 @@ fn a_program_that_outlives_its_deadline_is_cut_and_what_the_cut_missed_is_ended_
     let orphan = Left {
         pid: pid("orphan.pid"),
         command: "sh -c echo up > up; read x < never left-behind".into(),
+        survived: false,
     };
     assert_eq!(left, [orphan]);
     for name in ["orphan.pid", "child.pid"] {

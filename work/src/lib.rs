@@ -318,22 +318,29 @@ const SAID_CHARS: usize = 1200;
 
 /// What failed row `row` ended on: its last line of stderr, else of stdout.
 pub fn last_said(row: &str, stdout: &str, stderr: &str) -> Option<String> {
+    // A boxed row's notices are on its own output, after what the program said.
+    let notice = format!("-- {row}: {LEFT}");
     let last = |text: &str| {
-        let line = text.lines().rev().find(|l| !l.trim().is_empty())?;
+        let mut lines = text.lines().rev();
+        let line = lines.find(|l| !l.trim().is_empty() && !l.starts_with(&notice))?;
         Some(line.trim().chars().take(SAID_CHARS).collect::<String>())
     };
     let line = last(stderr).or_else(|| last(stdout))?;
     Some(format!("  {row}: {line}"))
 }
 
+const LEFT: &str = "left a process running";
+
 /// What `work checks` says of the processes row `row` left running.
 pub fn left_running(row: &str, left: &[Left]) -> String {
     left.iter()
         .map(|l| {
-            format!(
-                "-- {row}: left a process running, now ended: pid {}: {}\n",
-                l.pid, l.command
-            )
+            let end = if l.survived {
+                " that could not be ended"
+            } else {
+                ", now ended"
+            };
+            format!("-- {row}: {LEFT}{end}: pid {}: {}\n", l.pid, l.command)
         })
         .collect()
 }
@@ -1438,6 +1445,18 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test_id(tl7k2qd)]
+    #[test]
+    fn what_a_boxed_row_ended_on_is_not_the_notice_of_what_it_left_running() {
+        let left = [Left {
+            pid: 7,
+            command: "srv".into(),
+            survived: false,
+        }];
+        let out = format!("boom\n{}", left_running("unit", &left));
+        assert_eq!(last_said("unit", &out, ""), Some("  unit: boom".into()));
     }
 
     #[test_id(tco9iw5)]

@@ -13,12 +13,14 @@ use spira_provider_sdk::{exit_fd, process};
 /// A killed process that will not die (another user's) is left after this.
 const REAP_LIMIT: Duration = Duration::from_secs(5);
 
-/// A process that was still running when it was ended.
+/// A process that was still running when its end was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Left {
     pub pid: u32,
     /// Its command line, the arguments separated by spaces.
     pub command: String,
+    /// It outlived its kill, so it is running still.
+    pub survived: bool,
 }
 
 pub struct Ended {
@@ -91,7 +93,11 @@ fn running(pid: u32) -> Option<Left> {
         .join(" ")
         .trim()
         .to_string();
-    Some(Left { pid, command })
+    Some(Left {
+        pid,
+        command,
+        survived: false,
+    })
 }
 
 fn poll(fds: &[RawFd], limit: Option<Instant>) -> io::Result<Vec<bool>> {
@@ -166,6 +172,9 @@ pub fn end_all(keep: &[u32]) -> Ended {
         // SAFETY: a null status pointer is allowed.
         while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
         if Instant::now() >= limit {
+            for l in &mut left {
+                l.survived = running(l.pid).is_some();
+            }
             return Ended {
                 left,
                 all_died: false,
@@ -227,8 +236,10 @@ pub fn output(program: &mut Bounded) -> io::Result<(Output, Vec<Left>)> {
     }
     let status = child.wait()?;
     let ended = end_all(&before);
-    // Only what is there already: a process out of reach may hold a pipe open for ever.
-    loop {
+    // Only what is there already, and no longer than a reap takes: a process out of reach may
+    // hold a pipe open, or keep writing to it, for ever.
+    let limit = Instant::now() + REAP_LIMIT;
+    while Instant::now() < limit {
         let [o, e] = fds(open, out.as_raw_fd(), err.as_raw_fd());
         let ready = poll(&[o, e], Some(Instant::now()))?;
         if !ready[0] && !ready[1] {

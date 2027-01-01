@@ -126,7 +126,7 @@ fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {
 
 /// `leave.sh <name> <mode>` leaves a child that never ends by itself and is running once the
 /// script goes on; `<name>.pid` holds its pid. Mode `apart` gives the child a session of its own
-/// and none of the output.
+/// and none of the output; mode `hang` never ends the script either.
 const LEAVE: &str = r#"mkfifo "$1.up" "$1.never"
 child="echo up > $1.up; read x < $1.never"
 if [ "$2" = apart ]; then
@@ -138,6 +138,7 @@ echo $! > "$1.pid"
 read x < "$1.up"
 echo "said by $1"
 echo "erred by $1" >&2
+if [ "$2" = hang ]; then read x < "$1.never"; fi
 "#;
 
 /// `work checks` of `rows`, in a repository where `cargo <mode>` runs [`LEAVE`] as `cargo-<mode>`.
@@ -195,6 +196,22 @@ fn a_check_ends_with_its_program_and_what_it_left_running_is_ended_and_named() {
         assert!(err.contains(&format!("erred by {name}\n")), "{err}");
         assert!(said.contains(&format!("-- {row}: ok\n")), "{said}");
     }
+}
+
+/// The rows never end, so each is cut however loaded the host is; how far it got is not asserted.
+#[test_id(tw5n8rc)]
+#[test]
+fn a_row_that_outlives_its_budget_is_over_failed_or_deferred() {
+    let d = testkit::TempDir::new("work-checks-budget");
+    let o = checks_leaving(
+        &d,
+        "[[check]]\nname = \"cut\"\nrun = \"sh leave.sh cut hang\"\nbudget_ms = 100\n\
+         [[check]]\nname = \"unit\"\nrun = \"cargo hang\"\nbudget_ms = 100\ndeferred_to = \"round\"\n",
+    );
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert_ne!(o.status.code(), Some(0), "{said}");
+    assert!(said.contains("-- cut: FAIL (exit status: 124)"), "{said}");
+    assert!(said.contains("-- unit: deferred to the round"), "{said}");
 }
 
 #[test_id(th6w2pf)]

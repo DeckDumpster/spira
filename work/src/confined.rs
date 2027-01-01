@@ -18,7 +18,7 @@ const WITH_RELEASE: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_
 /// A row's program, under `work checks --supervise`: `$1` is that `work`, `$2` the row's name.
 const SUPERVISED: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; work=$1 row=$2; shift 2; exec "$work" checks --supervise "$row" -- "$@""#;
 /// [`SUPERVISED`] for a row that declares `build`: `$3` is its package and its program.
-const BUILD_THEN_RUN: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; work=$1 row=$2; shift 2; cargo build -p "$1" --bin "$1" && program="${CARGO_TARGET_DIR:-target}/debug/$1" && shift && exec "$work" checks --supervise "$row" -- "$program" "$@""#;
+const BUILD_THEN_RUN: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; work=$1 row=$2; shift 2; "$work" checks --supervise "$row" -- cargo build -p "$1" --bin "$1" && program="${CARGO_TARGET_DIR:-target}/debug/$1" && shift && exec "$work" checks --supervise "$row" -- "$program" "$@""#;
 /// The dev shell's PATH, for the two scripts above: set as PATH it would lose the image's.
 const SHELL_PATH_ENV: &str = "WORK_SHELL_PATH";
 /// Where `{record}` points, below the container's own temporary directory.
