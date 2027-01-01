@@ -15,8 +15,10 @@ pub enum Exit {
     Conflict = 1,
     /// Rebased but red at the new tip; branch restored, bead reopened with the gate output.
     GateRed = 2,
-    /// Not attempted (busy, missing, lock, scratch failure) — the caller's fallback runs.
+    /// Not attempted (missing, dirty, scratch failure, no verdict) — the caller's fallback runs.
     NotAttempted = 3,
+    /// Not attempted while the lock is held or the branch has a live holder: worth asking again.
+    Busy = 4,
 }
 
 impl Exit {

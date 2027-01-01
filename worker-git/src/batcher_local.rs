@@ -1581,13 +1581,14 @@ pub fn eject_gate_red(p: &Ports, input: &str) -> Result<String, String> {
 
 pub fn withdraw(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::WITHDRAW, input)?);
-    withdraw_on(&env, &leg);
+    withdraw_on(&env, &leg)?;
     Ok("{}".into())
 }
 
 /// [`withdraw`] in a resolved environment.
-pub fn withdraw_on(env: &Env, leg: &Leg) {
-    io::lc_withdraw_conflict(env, &leg.bead, &leg.conflict, &leg.why);
+pub fn withdraw_on(env: &Env, leg: &Leg) -> Result<(), String> {
+    io::lc_withdraw_conflict(env, &leg.bead, &leg.conflict, &leg.why)
+        .map_err(|e| format!("{} not returned to REWORK: {e}", leg.bead))
 }
 
 /// Ends a member whose tip the base already holds, when a commit there names it; else sends it

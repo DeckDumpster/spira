@@ -2638,18 +2638,21 @@ fn said(id: &str, withdrawn: Result<(), String>) {
 
 /// [`lc_withdraw`] of a member that does not merge: the reason is recorded at the conflicting tip
 /// before the row moves, so no claim can find it returned and unexplained. A row now at another
-/// tip is left alone, and one whose reason cannot be recorded stays in the pool.
-pub fn lc_withdraw_conflict(env: &Env, id: &str, conflict: &MergeConflict, why: &str) {
+/// tip is left alone, and one whose reason cannot be recorded stays in the pool. Err when it may
+/// still be in the pool.
+pub fn lc_withdraw_conflict(
+    env: &Env,
+    id: &str,
+    conflict: &MergeConflict,
+    why: &str,
+) -> Result<(), String> {
     let text = conflict.reason(why);
-    said(
+    withdraw_row(
+        env,
         id,
-        withdraw_row(
-            env,
-            id,
-            ReturnedReason::BatchConflict,
-            GateRedReason::NoRebase,
-            Some((&conflict.tip, &text)),
-        ),
+        ReturnedReason::BatchConflict,
+        GateRedReason::NoRebase,
+        Some((&conflict.tip, &text)),
     )
 }
 

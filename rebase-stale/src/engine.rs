@@ -35,12 +35,19 @@ pub struct Report {
 }
 
 fn not_attempted(msg: String) -> Report {
+    refusal(Exit::NotAttempted, msg)
+}
+
+fn refusal(exit: Exit, msg: String) -> Report {
     Report {
-        exit: Exit::NotAttempted,
+        exit,
         stdout: None,
         stderr: Some(format!("rebase-stale: {msg}")),
     }
 }
+
+/// How [`lock`] says another process has it.
+const HELD: &str = "another rebase-stale holds";
 
 /// An exclusive flock held for the life of the value.
 pub struct Lock(#[allow(dead_code)] File);
@@ -62,7 +69,7 @@ pub fn lock(path: &Path, wait: Duration) -> Result<Lock, String> {
             return Ok(Lock(f));
         }
         if start.elapsed() >= wait {
-            return Err(format!("another rebase-stale holds {}", path.display()));
+            return Err(format!("{HELD} {}", path.display()));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -181,6 +188,7 @@ pub fn run(
         cfg.lock_wait,
     ) {
         Ok(l) => l,
+        Err(e) if e.starts_with(HELD) => return refusal(Exit::Busy, e),
         Err(e) => return not_attempted(e),
     };
 
@@ -201,7 +209,11 @@ pub fn run(
             ),
         };
         log(Outcome::Busy, &why);
-        Some(not_attempted(format!("{br} is {why} — leaving it")))
+        let exit = match h {
+            Holder::Live { .. } => Exit::Busy,
+            _ => Exit::NotAttempted,
+        };
+        Some(refusal(exit, format!("{br} is {why} — leaving it")))
     };
     let holder = classify(&repo, &br, id, &cfg.run, seam);
     if let Some(r) = busy(&holder) {
@@ -514,6 +526,61 @@ mod tests {
         for said in [log, r.stderr.unwrap()] {
             assert!(said.contains("smudge filter broken failed"), "{said}");
         }
+    }
+
+    #[test_id(t0gcdiq)]
+    #[test]
+    fn a_held_lock_is_busy_and_so_worth_asking_again() {
+        let tmp = testkit::TempDir::new("rebase-stale-held");
+        let (g, cfg, _) = behind(&tmp);
+        let cfg = Config {
+            lock_wait: Duration::ZERO,
+            ..cfg
+        };
+        let _other = lock(&cfg.run.join("rebase-stale.repo.lock"), Duration::ZERO).unwrap();
+
+        let r = run(
+            "sp-x",
+            None,
+            &cfg,
+            &Fake(g.dir.clone()),
+            &Rules::standard(None),
+        );
+
+        assert_eq!(r.exit, Exit::Busy, "{r:?}");
+    }
+
+    #[test_id(t5y6l9f)]
+    #[test]
+    fn a_branch_with_a_live_holder_is_busy() {
+        let tmp = testkit::TempDir::new("rebase-stale-live");
+        let (g, cfg, _) = behind(&tmp);
+        let held = cfg.run.join("worktree/sp-x");
+        assert!(
+            g.run([
+                "worktree",
+                "add",
+                "-q",
+                held.to_str().unwrap(),
+                "spira/sp-x"
+            ])
+            .ok
+        );
+        std::fs::write(
+            cfg.run.join("hold-sp-x.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+
+        let r = run(
+            "sp-x",
+            None,
+            &cfg,
+            &Fake(g.dir.clone()),
+            &Rules::standard(None),
+        );
+
+        assert_eq!(r.exit, Exit::Busy, "{r:?}");
     }
 
     #[test_id(tdk4i1x)]

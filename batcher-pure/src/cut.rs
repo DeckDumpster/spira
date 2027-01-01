@@ -331,18 +331,17 @@ impl MergeConflict {
     }
 
     fn left_out_exit(&self) -> String {
-        let rebase = if self.base_files.is_empty() {
-            String::new()
+        if self.base_files.is_empty() {
+            format!(
+                "the next cut tries it again, a second consecutive conflict at tip {} returns it to REWORK, and a new tip readmits it",
+                self.tip
+            )
         } else {
             format!(
-                "; rebasing it onto {} resolves the base files",
-                self.landing_ref
+                "a rebase onto {} is tried, one that does not fix tip {} returns it to REWORK, and a new tip readmits it",
+                self.landing_ref, self.tip
             )
-        };
-        format!(
-            "the next cut tries it again, a second consecutive conflict at tip {} returns it to REWORK, and a new tip readmits it{rebase}",
-            self.tip
-        )
+        }
     }
 
     /// The send-back text; `why` says how long the member has conflicted.
@@ -542,11 +541,8 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("worker-git/Cargo.toml"), "{line}");
-        assert!(
-            line.ends_with("rebasing it onto local/main resolves the base files"),
-            "{line}"
-        );
-        assert!(line.contains("a new tip readmits it"), "{line}");
+        assert!(line.contains("a rebase onto local/main is tried"), "{line}");
+        assert!(line.ends_with("a new tip readmits it"), "{line}");
     }
 
     #[test_id(tpvuslc)]

@@ -24,7 +24,8 @@ The program is `rebase-stale`.
 | 0 | the branch is current, or was rebased and gated green |
 | 1 | a real conflict; the bead is reopened with the conflicting hunks quoted |
 | 2 | the gate is red at the new tip; the branch is restored and the bead reopened with the gate's output |
-| 3 | not attempted: busy, held by someone, or the gate gave no verdict |
+| 3 | not attempted: a dirty or foreign worktree, no scratch tree, or the gate gave no verdict |
+| 4 | not attempted, worth asking again: another run holds the lock, or the branch has a live holder |
 
 `rebase-branch` exits 0, 1, 2 (usage) or 3 (no scratch worktree could be taken, so the branch was not judged)
 and on failure prints three lines: the failure, the conflicting files and
@@ -133,7 +134,7 @@ Each run appends exactly one line to the log,
 `current`, `busy`, `error`, `conflict`, `gate-red`, `clean` (rebased with no conflict) or `mechanical`
 (rebased with rule-resolved conflicts). A call that fails before the repository resolves writes no line.
 On exit 0 stdout carries one line, either `... already contains <landing ref> â€” nothing to do` or
-`... rebased (<clean|mechanical>) and certified at <sha>`; on exits 1 to 3 stderr carries a one-line reason.
+`... rebased (<clean|mechanical>) and certified at <sha>`; on exits 1 to 4 stderr carries a one-line reason.
 
 ## How it fails
 
@@ -141,12 +142,13 @@ On exit 0 stdout carries one line, either `... already contains <landing ref> â€
 |---|---|---|
 | 1 | the bead is reopened; its note quotes the hunks | the dwarf resolves the conflict |
 | 2 | the bead is reopened with the gate's output; the branch is at its old tip | the dwarf fixes the red |
-| 3 | `busy`: the lock stayed held, or a holder was live, dirty or foreign | the holder ends; a later call retries |
+| 4 | `busy`: the lock stayed held, or a holder was live | the holder ends; a later call retries |
+| 3 | `busy` in the log: a holder was dirty or foreign | clear the worktree |
 | 3 | the gate gave no verdict or the base is red | a later call retries once the base is green |
 | 3 | no such repository, branch or landing ref, or the scratch worktree could not be prepared | fix what the message names; no log line is written for the first three |
 | 3 | "moved while it was being rebased" | somebody pushed the branch meanwhile; a later call starts from the new tip |
 
-A caller reads exit 3, and any exit outside 0 to 3, as "not attempted" and applies its own fallback.
+A caller reads exits 3 and 4, and any exit outside 0 to 4, as "not attempted" and applies its own fallback.
 | 1 from `rebase-branch` | three lines naming the failure, the files and the refusal | the caller decides |
 | 3 from `rebase-branch` | `no-worktree`; stderr says why | a later call retries |
 
