@@ -1995,7 +1995,7 @@ fn an_attribution_job_run_by_the_worker_leaves_its_results_under_attr_results() 
     assert_eq!(done.trim(), "rc=0", "{log}");
     assert!(home.join("attr-results/j1/a.result").is_file(), "{log}");
     let refs = testkit::git(&home.join("mirror.git"), &["for-each-ref"]);
-    assert!(!refs.contains("attr-j1"), "{refs}");
+    assert!(refs.contains("attr-j1"), "removed beside reruns: {refs}");
     assert!(
         f.dir.path().join("spool/res/j1/a.result").is_file(),
         "{log}"
