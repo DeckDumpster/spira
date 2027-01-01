@@ -258,8 +258,11 @@ impl Run<'_, '_> {
         if self.served(|r| r.tools().control())? != record.control {
             changed.push("items in the control store");
         }
+        // While an install is unfinished its own writes cannot be told from work.
+        let installing =
+            self.journal.done.contains("installing") && !self.journal.done.contains("install");
         let dbs: Vec<String> = record.planning.keys().cloned().collect();
-        if self.served(|r| r.tools().planning(&dbs))? != record.planning {
+        if !installing && self.served(|r| r.tools().planning(&dbs))? != record.planning {
             changed.push("the planning store");
         }
         if !changed.is_empty() {
@@ -511,6 +514,12 @@ impl Run<'_, '_> {
     }
 
     fn install(&mut self) -> Result<(), String> {
+        // Asked last thing before the install may write, and recorded so a rerun can tell.
+        if !self.journal.done.contains("installing") {
+            self.nothing_lost()?;
+            self.journal.done.insert("installing".into());
+            self.save()?;
+        }
         let instance = config::value(&self.doc()?, "instance");
         let ran = self.ask("spira-install", &[&instance], LONG)?;
         match ran.code {

@@ -15,8 +15,8 @@ use relocate::carry::Source;
 use relocate::handover::handover;
 use relocate::host::{Host, Live, Ran};
 use relocate::{config, ship};
-use spira_config::scoped_stop;
 use spira_config::writers::{self, Writer};
+use spira_config::{carried_stops, scoped_stop};
 use state_store_sqlite::durability::put::{Dest, Uploader};
 use state_store_sqlite::durability::revlog::{run_name, snapshot_name};
 use testkit::{git_at, TempDir};
@@ -345,6 +345,10 @@ struct Stand {
     unshipped: Cell<bool>,
     /// Commands starting with this fail every time.
     down: Cell<Option<&'static str>>,
+    lease_unanswered: Cell<bool>,
+    install_writes: Cell<bool>,
+    /// A planning write made while the projects are connected.
+    meanwhile: Cell<bool>,
     ran: RefCell<Vec<String>>,
     /// The first command starting with this fails once.
     fails: RefCell<Option<&'static str>>,
@@ -366,6 +370,13 @@ impl Host for Stand {
         let name = Path::new(argv[0]).file_name().unwrap().to_str().unwrap();
         let line = [&[name], &argv[1..]].concat().join(" ");
         self.ran.borrow_mut().push(line.clone());
+        let planning = self.home.join("dolt/spira/.dolt/loaded");
+        if name == "spira-install" && self.install_writes.get() {
+            write(&planning, "planning installed");
+        }
+        if name == "git" && self.meanwhile.replace(false) {
+            write(&planning, "planning meanwhile");
+        }
         let failing = self.fails.borrow().is_some_and(|f| line.starts_with(f));
         if failing || self.down.get().is_some_and(|d| line.starts_with(d)) {
             if failing {
@@ -400,7 +411,16 @@ impl Host for Stand {
                 ran.out = format!("{{\"head\":2,\"oldest_unshipped\":{waiting}}}");
             }
             ("spira-lc", Some("lease")) => {
-                ran.out = format!("{{\"holds\":{}}}", self.holds_lease.get());
+                let named = if self.holds_lease.get() { "me" } else { "" };
+                let error = if self.lease_unanswered.get() {
+                    ",\"error\":\"S3 did not answer\""
+                } else {
+                    ""
+                };
+                // `holds` is false, as from an lc-serve that has not extended yet.
+                ran.out = format!(
+                    "{{\"this_installation\":\"me\",\"holds\":false,\"installation\":\"{named}\"{error}}}"
+                );
             }
             ("spira-lc", Some("admin-restore")) if argv.contains(&"--out") => {
                 let held = newest(&after("--from").join("snapshot"));
@@ -741,6 +761,8 @@ fn there_and_back(lease: bool) {
     fs::rename(mailbox.join("new/1"), mailbox.join("cur/1:2,S")).unwrap();
     fs::remove_file(mailbox.join("new/2")).unwrap();
     write(&b.join("run/world.halted"), "handing back");
+    let theirs = b.join("run");
+    scoped_stop::reserve(&theirs, "sp-held", "them", "by hand", "", 5).unwrap();
     w.upload(&b, &w.dir.path().join("u1"), 2);
     w.handover(&b, &on_b).unwrap();
 
@@ -799,6 +821,9 @@ fn there_and_back(lease: bool) {
             "holds the active-installation lease",
         );
         on_a.holds_lease.set(false);
+        on_a.lease_unanswered.set(true);
+        refused(&w, &a, &on_a, &from, &to, "S3 did not answer");
+        on_a.lease_unanswered.set(false);
     } else {
         assert_eq!(on_a.count("spira-lc lease"), 0);
     }
@@ -806,6 +831,16 @@ fn there_and_back(lease: bool) {
     // Set after the handover: both stay.
     scoped_stop::reserve(&run, "sp-later", "them", "since", "", 9).unwrap();
     write(&a.join("run/mail/operator/new/3"), "arrived since");
+    // Work done after the first look is found before the install writes over the sign of it.
+    on_a.meanwhile.set(true);
+    let why = w
+        .arrive_on(&a, &on_a, &from, &to)
+        .map(|r| r.text)
+        .unwrap_err();
+    assert!(why.contains("the planning store changed"), "{why}");
+    assert_eq!(on_a.count("spira-install"), 0);
+    write(&a.join("dolt/spira/.dolt/loaded"), "planning a1");
+    on_a.install_writes.set(true);
     for stop in ["spira-install", "supervise start lc-serve.service"] {
         *on_a.fails.borrow_mut() = Some(stop);
         let why = w
@@ -821,6 +856,14 @@ fn there_and_back(lease: bool) {
             .into_iter()
             .collect::<Vec<_>>(),
         ["sp-later"]
+    );
+    // As lc-serve does on first serving the restored store.
+    carried_stops::apply(&run, &carried_stops::capture(&theirs).unwrap(), 10).unwrap();
+    assert_eq!(
+        scoped_stop::reserved_ids(&run)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["sp-held", "sp-later"]
     );
     assert!(a
         .join("run/move/before/scoped-stops/reserve-sp-lifted.json")

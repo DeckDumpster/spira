@@ -21,8 +21,8 @@ const PAGE: usize = 1_000;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Record {
-    /// A digest of every item's id, version, state, tip and holds. Bookkeeping that changes no
-    /// item leaves it as it was.
+    /// A digest of every item's stored record. Bookkeeping that changes no item leaves it as it
+    /// was.
     pub control: String,
     /// Each planning database's head commit and count of uncommitted tables.
     pub planning: BTreeMap<String, String>,
@@ -107,8 +107,12 @@ impl Tools<'_> {
                 return Err("`spira-lc list` did not answer with a list".into());
             };
             for row in &rows {
-                let item = ["bead_id", "version", "state", "tip", "holds"].map(|k| &row[k]);
-                items.extend(serde_json::to_vec(&item).map_err(|e| e.to_string())?);
+                let mut row = row.clone();
+                // A newer release's column is empty on an untouched record.
+                if let Some(columns) = row.as_object_mut() {
+                    columns.retain(|_, v| !v.is_null());
+                }
+                items.extend(serde_json::to_vec(&row).map_err(|e| e.to_string())?);
                 items.push(b'\n');
             }
             if rows.len() < PAGE {
@@ -140,10 +144,21 @@ impl Tools<'_> {
         }
     }
 
+    /// Whether the lease is or may be this installation's: the object naming it counts even
+    /// while `lc-serve` is not yet extending it, and no answer from S3 is not a no.
     pub fn holds_lease(&self) -> Result<bool, String> {
-        self.json("spira-lc", &["lease", "show"])?["holds"]
-            .as_bool()
-            .ok_or_else(|| "`spira-lc lease show` does not say whether it holds".into())
+        let said = self.json("spira-lc", &["lease", "show"])?;
+        if let Some(why) = said["error"].as_str() {
+            return Err(format!("`spira-lc lease show`: {why}"));
+        }
+        match (
+            said["holds"].as_bool(),
+            said["installation"].as_str(),
+            said["this_installation"].as_str(),
+        ) {
+            (Some(holds), Some(named), Some(us)) => Ok(holds || named == us),
+            _ => Err("`spira-lc lease show` does not say who holds it".into()),
+        }
     }
 }
 
