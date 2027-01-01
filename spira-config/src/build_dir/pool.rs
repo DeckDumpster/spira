@@ -69,19 +69,40 @@ pub(super) fn mark_released(dir: &Path, started: SystemTime) -> std::io::Result<
 
 /// The service's statement, beside a folder it has locked, that it is trimming it: a lease waits
 /// for such a folder rather than start a cold one.
-struct Trimming(PathBuf);
+struct Trimming {
+    held: Option<SlotLock>,
+    mark: PathBuf,
+    /// The mark's content: which trim wrote it.
+    token: String,
+}
 
 impl Trimming {
-    fn begin(dir: &Path) -> Trimming {
+    fn begin(dir: &Path, held: SlotLock) -> Trimming {
         let mark = side(dir, "trim");
-        let _ = std::fs::write(&mark, "");
-        Trimming(mark)
+        let token = format!("{}.{}", std::process::id(), nanos(SystemTime::now()));
+        let _ = std::fs::write(&mark, &token);
+        Trimming {
+            held: Some(held),
+            mark,
+            token,
+        }
+    }
+
+    /// The lock goes before the mark does (see [`probe`]); a mark a later trim wrote stays.
+    fn end(&mut self, unlocked: impl FnOnce()) {
+        if self.held.take().is_none() {
+            return;
+        }
+        unlocked();
+        if std::fs::read_to_string(&self.mark).is_ok_and(|m| m == self.token) {
+            let _ = std::fs::remove_file(&self.mark);
+        }
     }
 }
 
 impl Drop for Trimming {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        self.end(|| {});
     }
 }
 
@@ -315,10 +336,9 @@ pub fn sweep(
                 let Ok(_alloc) = alloc_lock(bases, &repo) else {
                     continue;
                 };
-                try_lock(&r.dir).map(|held| (held, Trimming::begin(&r.dir)))
+                try_lock(&r.dir).map(|held| Trimming::begin(&r.dir, held))
             };
-            // The mark goes before the lock does.
-            let Some((_held, _trimming)) = lock else {
+            let Some(_trimming) = lock else {
                 continue;
             };
             // Before the trim: a release after this one marks it again.
@@ -609,24 +629,70 @@ mod tests {
         assert_eq!(orphans.iter().filter(|o| o.exists()).count(), 1);
     }
 
+    /// A released folder under a trim, as a pass holds it.
+    fn being_trimmed(base: &Path) -> (PathBuf, Trimming) {
+        let first = lease(base, "a");
+        let dir = first.dir().to_path_buf();
+        first.release();
+        let trimming = Trimming::begin(&dir, try_lock(&dir).unwrap());
+        (dir, trimming)
+    }
+
+    /// The folder a lease gets when `trimming` ends as the lease reaches `at`.
+    fn leased_when_the_trim_ends(base: &Path, trimming: Trimming, at: Step) -> PathBuf {
+        let mut trimming = Some(trimming);
+        let bases = [base.to_path_buf()];
+        let got = lease_noting(&bases, "b", "spira", 9, HolderKind::Hand, None, &mut |s| {
+            if s == at {
+                trimming.take();
+            }
+        })
+        .unwrap();
+        assert!(trimming.is_none(), "the lease never got that far");
+        got.dir().to_path_buf()
+    }
+
     #[test_id(tm2c7hq)]
     #[test]
     fn a_lease_waits_for_a_folder_being_trimmed_rather_than_start_a_cold_one() {
         let d = testkit::TempDir::new("pool-trim-wait");
         let base = d.path().join("base");
-        let first = lease(&base, "a");
-        let dir = first.dir().to_path_buf();
-        first.release();
-        let held = try_lock(&dir).unwrap();
-        let trimming = Trimming::begin(&dir);
-        std::thread::scope(|s| {
-            s.spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                drop(trimming);
-                drop(held);
-            });
-            assert_eq!(lease(&base, "b").dir(), dir);
-        });
+        let (dir, trimming) = being_trimmed(&base);
+        let got = leased_when_the_trim_ends(&base, trimming, Step::Waiting);
+        assert_eq!(got, dir);
+    }
+
+    #[test_id(tw4k9rb)]
+    #[test]
+    fn a_lease_takes_a_folder_whose_trim_ends_just_after_its_lock_was_found_held() {
+        let d = testkit::TempDir::new("pool-trim-ends");
+        let base = d.path().join("base");
+        let (dir, trimming) = being_trimmed(&base);
+        let got = leased_when_the_trim_ends(&base, trimming, Step::FoundHeld);
+        assert_eq!(got, dir);
+    }
+
+    #[test_id(tn6c3xf)]
+    #[test]
+    fn a_trim_half_ended_has_a_folder_a_lease_can_take() {
+        let d = testkit::TempDir::new("pool-trim-half");
+        let base = d.path().join("base");
+        let (dir, mut trimming) = being_trimmed(&base);
+        trimming.end(|| assert_eq!(lease(&base, "b").dir(), dir));
+        assert!(!side(&dir, "trim").exists());
+    }
+
+    #[test_id(tb8h5qm)]
+    #[test]
+    fn a_trim_ending_leaves_the_mark_a_later_trim_wrote() {
+        let d = testkit::TempDir::new("pool-trim-later");
+        let base = d.path().join("base");
+        let (dir, mut first) = being_trimmed(&base);
+        let mut later = None;
+        first.end(|| later = Some(Trimming::begin(&dir, try_lock(&dir).unwrap())));
+        assert!(side(&dir, "trim").exists());
+        drop(later);
+        assert!(!side(&dir, "trim").exists());
     }
 
     #[test_id(ti6w2kp)]
