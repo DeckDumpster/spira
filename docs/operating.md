@@ -729,8 +729,10 @@ says why. Refusals are in
 another installation's is still live; Ctrl-C leaves the world as it was. Nothing takes over by itself, and
 after a reboot the lease is not held until `world start` or `lease acquire`.
 
-- `spira.lease_url` is `s3://<bucket>/<key>`, naming the one object: `lease/active.json` in the backup bucket,
-  outside the backups' prefixes. No lifecycle rule may expire it.
+- `spira.lease_url` is `s3://<bucket>/<key>`, naming the one object the lease's key was made for:
+  `lease/<instance>.json` in the backup bucket, for example `s3://<bucket>/lease/prod.json`. `<instance>` names
+  the Spira, not a machine: every machine it can be handed to sets the same address. The object is outside the
+  backups' prefixes, and no lifecycle rule may expire it.
 - `spira.lease_key_file` is a file of `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_DEFAULT_REGION`
   lines, mode 0600. It is not the backup's upload key. It needs `s3:GetObject` and `s3:PutObject` on that one
   object, and nothing else. Without `s3:ListBucket`, S3 answers 403 for a missing object as for a bad key.
