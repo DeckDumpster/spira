@@ -8,7 +8,9 @@ use std::time::Duration;
 use repo_contract::ports::Ports;
 use repo_contract::shell::{DevShell, ShellEnv};
 use spira_provider_sdk::env_names;
-use system_paths::boxed::{KEPT_ANSWERS, KEPT_ANSWERS_ENV, TEST_REGISTRY, TEST_REGISTRY_COPY};
+use system_paths::boxed::{
+    KEPT_ANSWERS, KEPT_ANSWERS_ENV, PACKAGES, PACKAGES_ENV, TEST_REGISTRY, TEST_REGISTRY_COPY,
+};
 use testenv::confined::{git, Confined, Job, Ran, Source};
 
 /// The rows' PATH: the dev shell's, then the release, then the image's own.
@@ -34,6 +36,10 @@ pub struct Session {
     runner: Option<Confined>,
     /// Set by `preflight`.
     shell: Option<ShellEnv>,
+    /// The landing ref's commit on the host.
+    landed: Option<String>,
+    /// Set by `preflight`: the npm cache the rows install from.
+    packages: Option<PathBuf>,
 }
 
 /// What one confined run is handed: the host's `shares` of the machine, `mounts`, and its kept
@@ -117,12 +123,13 @@ impl Session {
             spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &checkout);
         let shown = checkout.to_string_lossy();
         let mut refs: Vec<(String, String)> = Vec::new();
-        for name in [
-            Some(crate::CHECKS_BASE.to_string()),
-            spira_config::repos::landref(&reg, &shown),
-        ]
-        .into_iter()
-        .flatten()
+        let landref = spira_config::repos::landref(&reg, &shown);
+        let landed = landref
+            .as_ref()
+            .and_then(|r| at(&["rev-parse", "--verify", "-q", &format!("{r}^{{commit}}")]).ok());
+        for name in [Some(crate::CHECKS_BASE.to_string()), landref]
+            .into_iter()
+            .flatten()
         {
             // A ref the host does not have is one the check cannot read unboxed either.
             let Ok(full) = at(&["rev-parse", "--verify", "-q", "--symbolic-full-name", &name])
@@ -147,6 +154,8 @@ impl Session {
             common,
             runner: None,
             shell: None,
+            landed,
+            packages: None,
         })
     }
 
@@ -197,6 +206,9 @@ impl Session {
             .map(drop)
             .and_then(|()| {
                 self.shell = self.dev_shell()?;
+                if crate::packages::wanted(rows) {
+                    self.packages = self.fetch_packages()?;
+                }
                 Ok(())
             })
             .map_err(|why| cannot_run(&names(rows), &why))
@@ -215,6 +227,18 @@ impl Session {
                 "needs the dev shell of the landing ref, which the host cannot enter: {why}"
             )),
         }
+    }
+
+    /// Fetched with the tools of the landing ref's dev shell, where it declares one.
+    fn fetch_packages(&self) -> Result<Option<PathBuf>, String> {
+        let path = crate::row_dirs(self.shell.as_ref(), crate::trusted::process_dirs(false));
+        crate::packages::fetch(
+            &self.source.repo,
+            self.landed.as_deref(),
+            &self.source.commit,
+            &self.git_dir.join("spira-confined"),
+            &path,
+        )
     }
 
     /// The host's test registry as it stands, so that a row's deny list is the host's; `None`
@@ -302,6 +326,11 @@ impl Session {
         );
         // A later variable wins, so the dev shell's go first.
         job.env = shell_vars(shell).chain(job.env).collect();
+        if let Some(packages) = &self.packages {
+            job.ro_mounts.push((packages.clone(), PACKAGES.to_string()));
+            job.env
+                .push((PACKAGES_ENV.to_string(), PACKAGES.to_string()));
+        }
         let ran = self.runner().and_then(|runner| runner.run(job));
         if let Some(copy) = copy {
             let _ = std::fs::remove_file(copy);
@@ -318,9 +347,13 @@ impl Session {
         mounts: Vec<(PathBuf, String)>,
         timeout: Duration,
     ) -> Result<Ran, String> {
-        // The registry is opened for writing, so from a copy of the read-only one.
+        // The registry is opened for writing, and npm writes to its cache, so each from a copy of
+        // the read-only one.
         let script = format!(
-            "[ ! -f {TEST_REGISTRY_COPY} ] || cp {TEST_REGISTRY_COPY} {TEST_REGISTRY}; {script}"
+            "[ ! -f {TEST_REGISTRY_COPY} ] || cp {TEST_REGISTRY_COPY} {TEST_REGISTRY}; \
+             [ -z \"${{{PACKAGES_ENV}:-}}\" ] || {{ npm_config_cache=$(mktemp -d) && \
+             cp -R \"${PACKAGES_ENV}/.\" \"$npm_config_cache\" && chmod -R u+w \"$npm_config_cache\" && \
+             export npm_config_cache npm_config_offline=true; }} || exit; {script}"
         );
         let mut all = ["sh", "-c", &script, "sh"].map(String::from).to_vec();
         all.extend(argv.iter().cloned());

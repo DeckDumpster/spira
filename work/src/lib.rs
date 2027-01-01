@@ -12,6 +12,7 @@ pub mod confined;
 pub mod contract;
 pub mod help;
 pub mod mail;
+pub mod packages;
 pub mod reads;
 pub mod reuse;
 pub mod review;

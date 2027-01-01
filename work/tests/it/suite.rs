@@ -55,6 +55,32 @@ impl World {
         (o.status.code(), String::from_utf8_lossy(&said).into_owned())
     }
 
+    /// `work checks` as the session door runs it for a box, with `bin/` ahead on its PATH.
+    fn confined_checks(&self, home: &Path) -> (Option<i32>, String) {
+        let path = format!("{}:{}", home.join("bin").display(), system_paths::USR_BIN);
+        let out = Command::new(testkit::bin_exe("work"))
+            .args(["checks", "--confined"])
+            .current_dir(&self.repo)
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", home)
+            .env("TMPDIR", home)
+            .env("SPIRA_HOME", spira_config::process::spira_home())
+            .env("SPIRA_TOML", &self.toml)
+            .env("SPIRA_WORK_BEAD_ID", "sp-x")
+            .env(
+                system_paths::boxed::TOOLBOX_ENV,
+                spira_config::toolbox::Toolbox::default().to_json(),
+            )
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&said).into_owned(),
+        )
+    }
+
     fn ran(&self, cwd: &Path) -> String {
         let head = testkit::git(&self.repo, &["rev-parse", "HEAD"]);
         format!("testenv {} house in {}", head.trim(), cwd.display())
@@ -99,17 +125,22 @@ fn narrowing_is_refused_for_a_repository_with_no_sandbox_and_nothing_runs() {
 }
 
 /// Stands in for a rootless podman: a container's command runs here, in its checkout, with the
-/// variables the run named.
+/// variables the run named. The fetched packages are reached where the host has them, and only
+/// when the run mounts them read-only.
 const PODMAN: &str = r#"#!/bin/sh
 case "$1" in info) echo true; exit 0;; run) ;; *) exit 0;; esac
 for a; do case "$a" in *-access) exit 0;; esac; done
 while [ "$#" -gt 0 ] && ! { [ "$1" = sh ] && [ "$2" = -c ]; }; do
   case "$1" in
     -e) export "$2"; shift;;
-    -v) case "$2" in *:/work:Z) cd "${2%:/work:Z}" || exit 125;; esac; shift;;
+    -v) case "$2" in
+        *:/work:Z) cd "${2%:/work:Z}" || exit 125;;
+        *:/spira/packages:ro,z) packages=${2%%:*};;
+      esac; shift;;
   esac
   shift
 done
+[ -z "$packages" ] || export WORK_PACKAGES="$packages"
 exec "$@"
 "#;
 
@@ -162,31 +193,7 @@ fn a_boxed_check_gets_the_variables_and_tools_of_the_landed_dev_shell() {
     }});
     std::fs::write(cache.join(format!("{key}.json")), env.to_string()).unwrap();
 
-    let checks = || {
-        let out = Command::new(testkit::bin_exe("work"))
-            .args(["checks", "--confined"])
-            .current_dir(&w.repo)
-            .env_clear()
-            .env(
-                "PATH",
-                format!("{}:{}", at.join("bin").display(), system_paths::USR_BIN),
-            )
-            .env("HOME", &at)
-            .env("SPIRA_HOME", spira_config::process::spira_home())
-            .env("SPIRA_TOML", &w.toml)
-            .env("SPIRA_WORK_BEAD_ID", "sp-x")
-            .env(
-                system_paths::boxed::TOOLBOX_ENV,
-                spira_config::toolbox::Toolbox::default().to_json(),
-            )
-            .output()
-            .unwrap();
-        let said = [out.stdout, out.stderr].concat();
-        (
-            out.status.code(),
-            String::from_utf8_lossy(&said).into_owned(),
-        )
-    };
+    let checks = || w.confined_checks(&at);
     let (code, said) = checks();
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("setting=from-the-shell"), "{said}");
@@ -200,4 +207,60 @@ fn a_boxed_check_gets_the_variables_and_tools_of_the_landed_dev_shell() {
     assert_eq!(code, Some(work::REFUSED), "{said}");
     assert!(said.contains("no-shell-today"), "{said}");
     assert!(!said.contains("== tool"), "{said}");
+}
+
+/// Stands in for npm: `ci` leaves the lock file's text in the cache, a row says what its cache holds.
+const NPM: &str = r#"#!/bin/sh
+PATH="$PATH:/usr/bin:/bin"
+case "$1" in
+  ci) [ "$2" = --ignore-scripts ] || exit 9
+      mkdir -p "$npm_config_cache" && cp package-lock.json "$npm_config_cache/fetched";;
+  *) echo "offline=$npm_config_offline"; cat "$npm_config_cache/fetched";;
+esac
+"#;
+
+#[test_id(tm3x9qf)]
+#[test]
+fn a_boxed_check_installs_from_the_landed_lock_and_a_changed_lock_is_refused_by_name() {
+    let w = World::new();
+    let at = w.dir.path().canonicalize().unwrap();
+    testkit::write_exe(at.join("bin/podman"), PODMAN);
+    testkit::write_exe(at.join("bin/npm"), NPM);
+    let commit = |path: &str, text: &str| {
+        let file = w.repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+        testkit::git(&w.repo, &["add", path]);
+        testkit::git(&w.repo, &["commit", "-q", "-m", path]);
+    };
+    let lock = |name: &str| format!("{{\"name\":\"{name}\",\"packages\":{{\"\":{{}}}}}}\n");
+    commit("web/package.json", "{}\n");
+    commit("web/package-lock.json", &lock("landed-lock"));
+    commit(
+        ".spira/checks.toml",
+        "[[check]]\nname = \"web\"\nrun = \"npm run check\"\nbudget_ms = 60000\n",
+    );
+    testkit::git(&w.repo, &["branch", "landed"]);
+    commit("src.js", "\n");
+    let text = std::fs::read_to_string(&w.toml).unwrap();
+    std::fs::write(
+        &w.toml,
+        text.replace("base = \"spira/sp-x\"", "base = \"landed\""),
+    )
+    .unwrap();
+
+    let checks = || w.confined_checks(&at);
+    let (code, said) = checks();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("offline=true"), "{said}");
+    assert!(said.contains("landed-lock"), "{said}");
+
+    commit("web/package-lock.json", &lock("session-lock"));
+    let (code, said) = checks();
+    assert_eq!(code, Some(work::REFUSED), "{said}");
+    assert!(
+        said.contains("cannot run") && said.contains("web/package-lock.json"),
+        "{said}"
+    );
+    assert!(!said.contains("== web"), "{said}");
 }
