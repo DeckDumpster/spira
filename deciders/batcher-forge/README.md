@@ -10,5 +10,7 @@ for the round's members instead of opening a second (and handing its settlement 
 only the open again; each distinct error gets one red verdict and one message until a batch opens,
 and stands as the repository's `batcher` condition, which the ops pane shows. An open refused
 because members moved writes a red verdict and forgets the round. One that would recur holds those members, tips and base: a member whose branch brings
-a non-member's commits is sent back, and a refusal naming none is mailed to the Concierge; a member that conflicts two cuts running at one tip is withdrawn. `src/decide.rs` is the
+a non-member's commits is sent back, and a refusal naming none is mailed to the Concierge; a member that does not merge with the landing ref is withdrawn on the
+cut that finds it, and one that conflicts only with members ahead of it after two cuts running at one tip;
+a withdrawal that fails is asked again. `src/decide.rs` is the
 contract's side; `src/lib.rs` is the machine and its `TABLE`.

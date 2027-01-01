@@ -38,12 +38,13 @@ pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32)
     code
 }
 
-/// `rebase-stale <bead>` exits 0 ok, 1 real conflict, 2 red gate, 3 not attempted.
+/// `rebase-stale <bead>` exits 0 ok, 1 real conflict, 2 red gate, 3 not attempted, 4 busy.
 pub fn outcome(op: &str, code: i32) -> &'static str {
     match (op, code) {
         ("rebase", 1) => "conflict",
         ("rebase", 2) => "red_gate",
         ("rebase", 3) => "not_attempted",
+        ("rebase", 4) => "busy",
         _ => metrics::outcome_of(code),
     }
 }

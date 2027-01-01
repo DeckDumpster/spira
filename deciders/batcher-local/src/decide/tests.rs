@@ -13,6 +13,7 @@ mod landing;
 mod leg_end;
 mod named;
 mod next_look;
+mod rebase;
 mod selection;
 mod solo;
 mod table;

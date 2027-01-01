@@ -15,6 +15,8 @@ mod named;
 pub use named::{recut_key, Named};
 mod solo;
 pub use solo::{Choice, Owing};
+mod rebase;
+pub use rebase::{Rebase, RebaseStep, REBASE_BUSY_EXIT, REBASE_RETRY_MS};
 pub use decide::*;
 
 pub const NAME: &str = "batcher.local";
@@ -785,6 +787,9 @@ pub struct RepoCarry {
     pub conflict_streaks: BTreeMap<String, (String, u32)>,
     #[serde(default)]
     pub held_keys: Vec<String>,
+    /// Per member that does not merge with the base: the rebase of it, until it is over.
+    #[serde(default)]
+    pub rebases: BTreeMap<String, Rebase>,
     /// The (id, cause tag, tip) of each bead the last note effect named as left out of the cut.
     #[serde(default)]
     pub left_noted: Vec<(String, String, String)>,
@@ -2452,6 +2457,7 @@ impl Machine<'_> {
             conflict_streaks: rc.conflict_streaks,
             conflict_noted: rc.conflict_noted,
             held_keys: rc.held_keys,
+            rebases: rc.rebases,
             paused_on: rc.paused_on,
             no_outcome: rc.no_outcome,
             refused: rc.refused,
@@ -4681,6 +4687,12 @@ impl Machine<'_> {
         }
         let mut kept = Vec::new();
         for (id, tip) in &a.conflicts {
+            // The rebase's to settle, however many cuts find it.
+            if a.base_conflicts.contains(id) {
+                self.rc.conflict_streaks.remove(id);
+                kept.push((id.clone(), tip.clone()));
+                continue;
+            }
             let prev = self
                 .rc
                 .conflict_streaks
@@ -4697,6 +4709,7 @@ impl Machine<'_> {
                         head: tip.clone(),
                         key: format!("{id}:{version}"),
                         why: format!("conflicted with the round {streak} cuts running"),
+                        round_key: leg.round_key.clone(),
                         conflict: a.details.get(id).cloned().unwrap_or_default(),
                         versions: [(id.clone(), version)].into(),
                         ..Leg::on(self.repo)
@@ -4725,17 +4738,7 @@ impl Machine<'_> {
             self.rc.conflict_noted.remove(id);
         }
         for bead in &a.base_conflicts {
-            let unit = unit_key(self.repo, &format!("{bead}:{}", a.base), "rebase", 1);
-            self.acts.push(
-                Leg {
-                    bead: bead.clone(),
-                    base: a.base.clone(),
-                    key: unit.clone(),
-                    unit,
-                    ..Leg::on(self.repo)
-                }
-                .act(REBASE_STALE),
-            );
+            self.rebase_member(bead, &a, leg);
         }
         for u in &a.unchanged {
             let version = leg.versions.get(&u.id).copied().unwrap_or_default();
@@ -4942,6 +4945,7 @@ pub fn decide_repo(
     };
     m.lift_moved(repo);
     m.retry_abandons(repo);
+    m.tend_rebases(repo);
     // Before the expiry, which cleans its own and leaves the want looking swept.
     m.sweep_image_trees(repo);
     m.expire_image_builds(policy, repo);
@@ -5106,6 +5110,18 @@ pub fn on_outcome(
         store(&mut next, &leg.repo, m.rc);
         return (next, m.acts);
     }
+    if effect == WITHDRAW || effect == REBASE_STALE {
+        if let Some(rc) = next.repos.get_mut(&leg.repo) {
+            match effect {
+                WITHDRAW => rc.withdrawn(leg, ok, body),
+                _ => rc.rebase_asked(leg, ok, body),
+            }
+            if *rc == RepoCarry::default() {
+                next.repos.remove(&leg.repo);
+            }
+        }
+        return (next, vec![]);
+    }
     let Some(at) = round_of(&rc, leg) else {
         return (next, vec![]);
     };
@@ -5152,6 +5168,9 @@ pub fn on_ran_seeing<R: Into<Round>>(
     let key = ran.key_for(NAME)?;
     if let Some((repo, tag)) = image_of_key(&key) {
         return Some(image_ran(carry, repo, tag, ran.exit, out, now_ms));
+    }
+    if let Some(next) = rebase::ran(carry, &key, ran.exit, now_ms) {
+        return Some((next, vec![]));
     }
     let (repo, rc, at) = carry.repos.iter().find_map(|(repo, rc)| {
         let at = rc.rounds().iter().position(|r| {

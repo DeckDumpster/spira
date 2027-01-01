@@ -703,6 +703,11 @@ impl Machine<'_> {
             (_, WITHDRAW) if !leg.members.is_empty() => {
                 self.rc.unsent_back.remove(&leg.bead);
             }
+            // The member is still in the pool and its cut is held: cut again, so it is asked again.
+            (_, WITHDRAW) if !ok => {
+                eprintln!("{NAME} {}: {} not sent back, tried again: {body}", self.repo, leg.bead);
+                self.rc.held_keys.retain(|k| *k != leg.round_key);
+            }
             // Untold, a failed open is told at its next failure; a refusal is met and told again.
             (_, TELL) if !ok => match self.rc.stuck.as_mut() {
                 Some(stuck) if leg.retried => {
@@ -817,7 +822,8 @@ impl Machine<'_> {
                 .get(id)
                 .map(|(t, n)| (t.as_str(), *n));
             let streak = conflict_streak(prev, tip);
-            if streak >= CONFLICT_EJECT_ROUNDS {
+            let with_base = a.base_conflicts.contains(id);
+            if with_base || streak >= CONFLICT_EJECT_ROUNDS {
                 self.rc.conflict_streaks.remove(id);
                 self.rc.conflict_noted.remove(id);
                 let version = leg.versions.get(id).copied().unwrap_or_default();
@@ -825,7 +831,11 @@ impl Machine<'_> {
                     Leg {
                         bead: id.clone(),
                         key: format!("{id}:{version}"),
-                        why: format!("conflicted with the round {streak} cuts running"),
+                        why: match with_base {
+                            true => "does not merge with the base".into(),
+                            false => format!("conflicted with the round {streak} cuts running"),
+                        },
+                        round_key: leg.round_key.clone(),
                         conflict: a.details.get(id).cloned().unwrap_or_default(),
                         versions: [(id.clone(), version)].into(),
                         ..Leg::on(self.repo)

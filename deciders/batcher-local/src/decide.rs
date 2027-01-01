@@ -17,7 +17,7 @@ use unit_model::{
 use super::{
     ABANDON,
     decide_with, digest, lifecycle_driven, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo,
-    RepoCarry, Round, Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS, NOTE_LEFT_OUT,
+    RepoCarry, Round, Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS, NOTE_LEFT_OUT, WITHDRAW,
     LEG_MISSING_OBSERVES, LEG_START_GRACE_MS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, OUTCOME_WAIT_MS,
     STREAM, UNDRIVEN_GRACE_S, VOID_GRACE_MS,
 };
@@ -257,6 +257,9 @@ pub fn next_due(policy: &Policy, carry: &Carry, now_ms: u64) -> Option<u64> {
         for owed in &rc.owed_abandons {
             at.extend(super::retry_due_ms(owed.tries, owed.at_ms));
         }
+        for rebase in rc.rebases.values() {
+            at.extend(rebase.due_ms(now_ms));
+        }
         for r in rc.rounds() {
             if r.state == State::Landing && r.land_deferred {
                 let batch = r.batch.as_deref().unwrap_or_default();
@@ -306,6 +309,12 @@ pub fn legs(carry: &Carry) -> Vec<String> {
         .filter(|r| leg_state(r.state))
         .filter_map(|r| r.leg);
     rounds
+        .chain(carry.repos.values().flat_map(|rc| {
+            rc.rebases
+                .values()
+                .filter(|r| r.step == super::RebaseStep::Running)
+                .map(|r| r.leg.unit.clone())
+        }))
         .chain(
             carry
                 .repos
@@ -644,7 +653,7 @@ impl Decide {
                             effect == ABANDON && ok,
                             &input.carried.want.row_ids(),
                         );
-                        if !ok && effect == NOTE_LEFT_OUT {
+                        if !ok && [NOTE_LEFT_OUT, WITHDRAW].contains(&effect) {
                             stepped.next_wake_ms = self.look_again(input).next_wake_ms;
                         }
                         if ended && !(effect == ABANDON && ok) {

@@ -573,6 +573,39 @@ fn a_conflict_streak_counts_each_cut_and_withdraws_the_member_at_the_limit() {
         .contains_key("b2"));
 }
 
+#[test_id(ta6c7oo)]
+#[test]
+fn a_lone_member_that_conflicts_with_the_base_is_returned_on_that_pass_and_again_if_that_fails() {
+    let conflicted = Outcome::Succeeded(
+        serde_json::to_string(&Assembled {
+            conflicts: vec![("b2".into(), "tip-b2".into())],
+            base_conflicts: vec!["b2".into()],
+            wt: "wt0".into(),
+            base: "base0".into(),
+            ..Assembled::default()
+        })
+        .unwrap(),
+    );
+    let cut = turn(observed(pooled(&["b2"])), &Kept::default(), &none());
+    let first = turn(
+        answer(&cut, ASSEMBLE, conflicted.clone()),
+        &cut.carry,
+        &none(),
+    );
+    assert_eq!(leg_asked(&first, WITHDRAW).bead, "b2");
+    let held = turn(observed(pooled(&["b2"])), &first.carry, &none());
+    assert!(!names(&held).contains(&ASSEMBLE.to_string()));
+
+    let refused = turn(
+        answer(&first, WITHDRAW, Outcome::Failed("store down".into())),
+        &held.carry,
+        &none(),
+    );
+    let recut = turn(observed(pooled(&["b2"])), &refused.carry, &none());
+    let second = turn(answer(&recut, ASSEMBLE, conflicted), &recut.carry, &none());
+    assert_eq!(leg_asked(&second, WITHDRAW).bead, "b2");
+}
+
 /// An assemble answer that merged `into` and left `b2` out as conflicting at `tip`.
 fn b2_conflicting_at(tip: &str) -> Outcome {
     let body = Assembled {

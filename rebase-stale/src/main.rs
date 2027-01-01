@@ -1,5 +1,5 @@
 //! `rebase-stale <bead-id> [repo]` — exit 0 ok/nothing to do, 1 real conflict, 2 red gate,
-//! 3 not attempted. See DESIGN.md.
+//! 3 not attempted, 4 busy. See DESIGN.md.
 //!
 //! Also reachable directly (wave 4.21, sp-07jcz) — lib.sh's `rebase_branch`/`recut_onto`
 //! shims call these, so dwarf/landing-pass/queue's existing bash-seam calls keep working
@@ -175,7 +175,7 @@ fn dispatch() -> ExitCode {
         Ok(v) => v,
         Err(e) => {
             eprintln!("rebase-stale: {e}");
-            return ExitCode::from(2);
+            return ExitCode::from(3);
         }
     };
     let seam = LibSeam::new(home, lc, PathBuf::from(queue), run.clone());
