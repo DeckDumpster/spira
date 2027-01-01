@@ -5,6 +5,7 @@ mod admit_cli;
 mod base_dirs;
 mod bool_read;
 mod cache_server;
+mod contained;
 mod container_backend_cli;
 mod fresh_clone;
 mod resolve_alarm;

@@ -126,7 +126,7 @@ fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {
 
 /// `leave.sh <name> <mode>` leaves a child that never ends by itself and is running once the
 /// script goes on; `<name>.pid` holds its pid. Mode `apart` gives the child a session of its own
-/// and none of the output; mode `hang` never ends the script either.
+/// and none of the output.
 const LEAVE: &str = r#"mkfifo "$1.up" "$1.never"
 child="echo up > $1.up; read x < $1.never"
 if [ "$2" = apart ]; then
@@ -138,7 +138,6 @@ echo $! > "$1.pid"
 read x < "$1.up"
 echo "said by $1"
 echo "erred by $1" >&2
-if [ "$2" = hang ]; then read x < "$1.never"; fi
 "#;
 
 /// `work checks` of `rows`, in a repository where `cargo <mode>` runs [`LEAVE`] as `cargo-<mode>`.
@@ -198,27 +197,6 @@ fn a_check_ends_with_its_program_and_what_it_left_running_is_ended_and_named() {
     }
 }
 
-#[test_id(tm8q3vd)]
-#[test]
-fn a_check_cut_at_its_budget_takes_its_children_with_it() {
-    let d = testkit::TempDir::new("work-checks-cut");
-    let o = checks_leaving(
-        &d,
-        "[[check]]\nname = \"cut\"\nrun = \"sh leave.sh cut hang\"\nbudget_ms = 3000\n\
-         [[check]]\nname = \"unit\"\nrun = \"cargo hang\"\nbudget_ms = 3000\ndeferred_to = \"round\"\n",
-    );
-    let said = String::from_utf8_lossy(&o.stdout);
-    let err = String::from_utf8_lossy(&o.stderr);
-    assert_ne!(o.status.code(), Some(0), "{said}{err}");
-    assert!(said.contains("-- cut: FAIL (exit status: 124)"), "{said}");
-    assert!(said.contains("-- unit: deferred to the round"), "{said}");
-    for name in ["cut", "cargo-hang"] {
-        let pid = std::fs::read_to_string(d.path().join(format!("{name}.pid"))).unwrap();
-        assert!(testkit::gone(pid.trim().parse().unwrap()), "{said}");
-        assert!(said.contains(&format!("said by {name}\n")), "{said}");
-    }
-}
-
 #[test_id(th6w2pf)]
 #[test]
 fn a_supervised_program_keeps_its_exit_and_what_it_left_running_is_ended_and_named() {
@@ -246,6 +224,16 @@ fn a_supervised_program_keeps_its_exit_and_what_it_left_running_is_ended_and_nam
     assert_ended_and_named(&d, &said, "boxed", "boxed");
 }
 
+struct KillAtDrop(std::path::PathBuf);
+
+impl Drop for KillAtDrop {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(&self.0) {
+            let _ = Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
 #[test_id(tk3n8qs)]
 #[test]
 fn what_no_check_started_is_left_running() {
@@ -254,18 +242,21 @@ fn what_no_check_started_is_left_running() {
     std::fs::create_dir(d.path().join(".spira")).unwrap();
     std::fs::write(
         d.path().join(".spira/checks.toml"),
-        "[[check]]\nname = \"fix\"\nrun = \"sh fix.sh --fix\"\n[[check]]\nname = \"next\"\nrun = \"true\"\n",
+        "[[check]]\nname = \"fix\"\nrun = \"sh fix.sh --fix\"\n[[check]]\nname = \"left\"\nrun = \"sh leave.sh left held\"\n",
     )
     .unwrap();
     std::fs::write(d.path().join("fix.sh"), "echo fixed > file\n").unwrap();
+    std::fs::write(d.path().join("leave.sh"), LEAVE).unwrap();
     std::fs::write(d.path().join("file"), "broken\n").unwrap();
     testkit::git(d.path(), &["add", "-A"]);
     testkit::git(d.path(), &["commit", "-qm", "base"]);
     // What `work`'s own commit of the fix detaches is no check's doing.
     testkit::write_exe(
         d.path().join(".git/hooks/post-commit"),
-        "#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\necho $! > bystander.pid\n",
+        "#!/bin/sh\nmkfifo .git/never\nsh -c 'read x < .git/never' >/dev/null 2>&1 &\necho $! > .git/bystander.pid\n",
     );
+    // Ends the bystander however this test ends: nothing else would.
+    let _bystander = KillAtDrop(d.path().join(".git/bystander.pid"));
     let path = std::path::PathBuf::from(system_paths::SYSTEM_PATH_MIN);
     let env = [
         ("PATH", path.as_path()),
@@ -278,11 +269,9 @@ fn what_no_check_started_is_left_running() {
     ];
     let o = work(&d, &env, &["checks"]);
     let said = String::from_utf8_lossy(&o.stdout);
-    let pid = std::fs::read_to_string(d.path().join("bystander.pid")).unwrap();
-    let pid: u32 = pid.trim().parse().unwrap();
-    let alive = testkit::alive(pid);
-    let _ = Command::new("kill").arg(pid.to_string()).status();
     assert_eq!(o.status.code(), Some(0), "{said}");
-    assert!(alive, "{said}");
-    assert!(!said.contains("left a process running"), "{said}");
+    let pid = std::fs::read_to_string(d.path().join(".git/bystander.pid")).unwrap();
+    assert!(testkit::alive(pid.trim().parse().unwrap()), "{said}");
+    assert_ended_and_named(&d, &said, "left", "left");
+    assert_eq!(said.matches("left a process running").count(), 1, "{said}");
 }

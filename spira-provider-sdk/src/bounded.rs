@@ -6,7 +6,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{
@@ -55,6 +55,7 @@ pub fn bounded_for(program: impl AsRef<OsStr>, secs: &str) -> Bounded {
         stderr: None,
         kill_tree: false,
         join_group: false,
+        expire_when: None,
     }
 }
 
@@ -111,9 +112,16 @@ pub struct Bounded {
     stderr: Option<Stdio>,
     kill_tree: bool,
     join_group: bool,
+    expire_when: Option<OwnedFd>,
 }
 
 impl Bounded {
+    /// The deadline also falls as soon as `event` is readable. Without a deadline it is ignored.
+    pub fn expire_when(&mut self, event: OwnedFd) -> &mut Self {
+        self.expire_when = Some(event);
+        self
+    }
+
     /// At the deadline, SIGKILL every descendant of the child too, including those that left its
     /// process group; the group kill alone cannot reach them.
     pub fn kill_tree(&mut self) -> &mut Self {
@@ -267,7 +275,8 @@ impl Bounded {
         let expired = Arc::new(AtomicBool::new(false));
         if let Some(limit) = deadline {
             let how = (self.kill_tree, !self.join_group);
-            if let Err(e) = watch(&child, limit, expired.clone(), how) {
+            let early = self.expire_when.take();
+            if let Err(e) = watch(&child, limit, early, expired.clone(), how) {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(e);
@@ -303,6 +312,7 @@ fn refusal(e: &io::Error, bad_deadline: bool) -> Option<ExitStatus> {
 fn watch(
     child: &Child,
     limit: Duration,
+    early: Option<OwnedFd>,
     expired: Arc<AtomicBool>,
     (tree, group): (bool, bool),
 ) -> io::Result<()> {
@@ -316,19 +326,22 @@ fn watch(
             let ms = left
                 .as_millis()
                 .saturating_add(u128::from(left.subsec_nanos() % 1_000_000 != 0));
-            let mut p = libc::pollfd {
-                fd: ended.as_raw_fd(),
+            // A negative descriptor is one `poll` passes over.
+            let early = early.as_ref().map_or(-1, |f| f.as_raw_fd());
+            let mut p = [ended.as_raw_fd(), early].map(|fd| libc::pollfd {
+                fd,
                 events: libc::POLLIN,
                 revents: 0,
-            };
-            let n = unsafe { libc::poll(&mut p, 1, ms.min(i32::MAX as u128) as i32) };
-            if n > 0 {
+            });
+            let n = unsafe { libc::poll(p.as_mut_ptr(), 2, ms.min(i32::MAX as u128) as i32) };
+            if p[0].revents != 0 {
                 return;
             }
             if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            if Instant::now() >= end || n < 0 {
+            // Past the exit check, anything readable is `early`.
+            if n != 0 || Instant::now() >= end {
                 expired.store(true, Ordering::SeqCst);
                 expire(pid, tree, group);
                 return;
