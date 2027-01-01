@@ -242,7 +242,7 @@ fn a_row_cut_at_its_budget_has_what_left_its_group_ended_and_named() {
         read x < never";
 
     let (out, left) = work::run_row(
-        std::path::Path::new("/bin/sh"),
+        std::path::Path::new("sh"),
         &["-c".into(), script.into()],
         d.path(),
         std::ffi::OsStr::new(system_paths::SYSTEM_PATH_MIN),
