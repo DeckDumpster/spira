@@ -550,6 +550,39 @@ mod tests {
         assert_eq!(r.exit, Exit::Busy, "{r:?}");
     }
 
+    #[test_id(t5y6l9f)]
+    #[test]
+    fn a_branch_with_a_live_holder_is_busy() {
+        let tmp = testkit::TempDir::new("rebase-stale-live");
+        let (g, cfg, _) = behind(&tmp);
+        let held = cfg.run.join("worktree/sp-x");
+        assert!(
+            g.run([
+                "worktree",
+                "add",
+                "-q",
+                held.to_str().unwrap(),
+                "spira/sp-x"
+            ])
+            .ok
+        );
+        std::fs::write(
+            cfg.run.join("hold-sp-x.pid"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+
+        let r = run(
+            "sp-x",
+            None,
+            &cfg,
+            &Fake(g.dir.clone()),
+            &Rules::standard(None),
+        );
+
+        assert_eq!(r.exit, Exit::Busy, "{r:?}");
+    }
+
     #[test_id(tdk4i1x)]
     #[test]
     fn a_branch_and_the_landing_ref_each_adding_a_test_at_the_end_of_a_module_rebase_mechanically()

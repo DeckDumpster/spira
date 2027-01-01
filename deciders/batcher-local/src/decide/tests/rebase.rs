@@ -36,6 +36,20 @@ fn looked(carried: &Kept, repo: Repo, after_ms: u64) -> Decision<Kept> {
     observed_at(&Policy::default(), carried, repo, NOW + after_ms)
 }
 
+/// `asked`'s withdrawal refused while the store shows its member still waiting.
+fn withdrawal_refused(asked: &Decision<Kept>) -> Decision<Kept> {
+    let mut waiting = quiet();
+    waiting
+        .reads
+        .insert(POOL.into(), r#"[{"bead_id":"b1"}]"#.into());
+    let input = input_of(asked, WITHDRAW);
+    turn(
+        answered(WITHDRAW, &input, failed("store down")),
+        &asked.carry,
+        &waiting,
+    )
+}
+
 fn lone() -> Repo {
     pooled(&["b1"])
 }
@@ -102,9 +116,11 @@ fn a_rebase_that_cannot_run_sees_the_member_returned_with_the_files_named() {
 fn a_rebase_that_returned_the_member_itself_gets_no_second_return() {
     let first = conflicting_with_base();
     for exit in [1, 2] {
-        let after = looked(&ended(&first, exit).carry, lone(), 0);
+        let after = looked(&ended(&first, exit).carry, pooled(&[]), 0);
         assert!(!names(&after).contains(&WITHDRAW.to_string()), "{exit}");
         assert!(rc(&after.carry).rebases.is_empty(), "{exit}");
+        let failed_to = looked(&ended(&first, exit).carry, lone(), 0);
+        assert_eq!(leg_asked(&failed_to, WITHDRAW).bead, "b1", "{exit}");
     }
 }
 
@@ -123,10 +139,28 @@ fn a_return_that_fails_is_asked_again_and_one_that_succeeds_is_not() {
     let returned = looked(&ended(&conflicting_with_base(), 3).carry, lone(), 0);
     let waiting = looked(&returned.carry, lone(), 0);
     assert!(!names(&waiting).contains(&WITHDRAW.to_string()));
-    let refused = reply(&returned, WITHDRAW, failed("store down"));
+    let refused = withdrawal_refused(&returned);
+    assert_eq!(refused.next_wake_ms, Some(NOW + CADENCE_MS));
     let again = looked(&refused.carry, lone(), CADENCE_MS);
     assert_eq!(leg_asked(&again, WITHDRAW).bead, "b1");
     let done = reply(&again, WITHDRAW, ok(&()));
     let after = looked(&done.carry, lone(), 2 * CADENCE_MS);
     assert!(!names(&after).contains(&WITHDRAW.to_string()));
+}
+
+#[test_id(tanff5m)]
+#[test]
+fn a_failed_return_of_a_held_round_lets_it_be_cut_again() {
+    let conflicted = ok(&Assembled {
+        conflicts: vec![("b1".into(), "tip-b1".into())],
+        ..assembled(&[])
+    });
+    let mut carried = reply(&round_cut(&["b1"]), ASSEMBLE, conflicted.clone()).carry;
+    carried.carry.repos.get_mut(R).unwrap().held_keys.clear();
+    let second = reply(&observed(&carried, lone()), ASSEMBLE, conflicted);
+    assert!(!rc(&second.carry).held_keys.is_empty());
+    let refused = withdrawal_refused(&second);
+    assert!(rc(&refused.carry).held_keys.is_empty());
+    assert_eq!(refused.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert!(names(&observed(&refused.carry, lone())).contains(&ASSEMBLE.to_string()));
 }

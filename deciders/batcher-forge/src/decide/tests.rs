@@ -599,8 +599,9 @@ fn a_lone_member_that_conflicts_with_the_base_is_returned_on_that_pass_and_again
     let refused = turn(
         answer(&first, WITHDRAW, Outcome::Failed("store down".into())),
         &held.carry,
-        &none(),
+        &waiting(),
     );
+    assert_eq!(refused.next_wake_ms, Some(NOW + CADENCE_MS));
     let recut = turn(observed(pooled(&["b2"])), &refused.carry, &none());
     let second = turn(answer(&recut, ASSEMBLE, conflicted), &recut.carry, &none());
     assert_eq!(leg_asked(&second, WITHDRAW).bead, "b2");

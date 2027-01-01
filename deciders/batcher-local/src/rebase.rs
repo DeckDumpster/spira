@@ -1,5 +1,7 @@
 //! A member that does not merge with the base: rebased, and returned when the rebase ends without
-//! having fixed it. `rebase-stale` returns one itself on a real conflict or a red gate.
+//! having fixed it. `rebase-stale` returns one itself on a real conflict or a red gate, but exits
+//! the same way when that return fails, so no exit is taken as proof of one: a member already
+//! returned is not in the pool, and a withdrawal of it changes nothing.
 
 use serde::{Deserialize, Serialize};
 use unit_model::Exit;
@@ -90,20 +92,12 @@ pub(super) fn ran(carry: &Carry, key: &str, exit: Exit, now_ms: u64) -> Option<C
     })?;
     let mut next = carry.clone();
     let rc = next.repos.get_mut(&repo)?;
-    match exit {
-        // A real conflict or a red gate: rebase-stale has returned it.
-        Exit::Code(1 | 2) => {
-            rc.rebases.remove(&bead);
-        }
-        other => {
-            let r = rc.rebases.get_mut(&bead)?;
-            r.at_ms = now_ms;
-            r.step = match other {
-                Exit::Code(REBASE_BUSY_EXIT) => RebaseStep::Busy,
-                _ => RebaseStep::Over,
-            };
-        }
-    }
+    let r = rc.rebases.get_mut(&bead)?;
+    r.at_ms = now_ms;
+    r.step = match exit {
+        Exit::Code(REBASE_BUSY_EXIT) => RebaseStep::Busy,
+        _ => RebaseStep::Over,
+    };
     Some(next)
 }
 
