@@ -433,7 +433,10 @@ mod tests {
             ]
         );
         let rendered = lockfile(&names, &fetch);
-        assert!(rendered.contains(&format!("checksum = \"{}\"", "a".repeat(64))), "{rendered}");
+        assert!(
+            rendered.contains(&format!("checksum = \"{}\"", "a".repeat(64))),
+            "{rendered}"
+        );
         assert!(rendered.contains("\"helper 1.0.0\""), "{rendered}");
         assert!(!rendered.contains("\"pinned 1.0.0\""), "{rendered}");
         let cannot: Vec<&str> = cannot.iter().map(|(c, _)| c.as_str()).collect();

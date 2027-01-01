@@ -228,7 +228,9 @@ fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
         entries
             .iter()
             .map(|(n, v, extra)| {
-                format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{io}\"\n{extra}")
+                format!(
+                    "[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{io}\"\n{extra}"
+                )
             })
             .collect()
     };
