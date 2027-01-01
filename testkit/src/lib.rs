@@ -1496,11 +1496,19 @@ mod tests {
 
     #[test_id(tvdjz7w)]
     #[test]
-    fn a_changed_file_is_refused_where_a_units_stamp_is_gone() {
-        let t = fingerprinted_workspace(true);
+    fn a_redated_file_is_accepted_by_its_units_stamp_and_refused_once_the_stamp_is_gone() {
+        let redated = || {
+            let t = fingerprinted_workspace(true);
+            age(&t.join("dep/src/lib.rs"), 300);
+            restamp(&t, true, 400);
+            t
+        };
+        let t = redated();
+        assert_eq!(round_tool(&t), t.join("target/unittest/tool"));
+
+        let t = redated();
         let dir = fingerprint_dir(&t, &format!("dep-{LIB_HASH}"), true);
         std::fs::remove_file(dir.join("dep-lib-dep")).unwrap();
-        age(&t.join("dep/src/lib.rs"), 300);
         let why = round_refusal(&t);
         assert!(why.contains("dep/src/lib.rs changed after it"), "{why}");
     }
