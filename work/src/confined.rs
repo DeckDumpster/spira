@@ -38,12 +38,11 @@ pub struct Session {
 
 /// What one confined run is handed: the host's `shares` of the machine, `mounts`, and its kept
 /// `deps-lint` answers from `kept`. The variable naming them is set with or without any: a container has no source to read
-/// one from. A later variable wins, so the dev shell's go first.
+/// one from.
 fn job<'a>(
     source: &'a Source,
     bead: &str,
     argv: Vec<String>,
-    shell: Option<&ShellEnv>,
     shares: Vec<(String, String)>,
     mut mounts: Vec<(PathBuf, String)>,
     kept: Option<PathBuf>,
@@ -51,28 +50,19 @@ fn job<'a>(
 ) -> Job<'a> {
     let answers = kept.filter(|d| d.is_dir());
     mounts.extend(answers.map(|d| (d, KEPT_ANSWERS.to_string())));
-    let mut env: Vec<(String, String)> = shell
-        .into_iter()
-        .flat_map(ShellEnv::row_vars)
-        .map(|(k, v)| match k.as_str() {
-            "PATH" => (SHELL_PATH_ENV.to_string(), v.clone()),
-            _ => (k.clone(), v.clone()),
-        })
-        .collect();
-    env.extend(
-        [
-            (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
-            (env_names::TOML, system_paths::boxed::CONFIG),
-            (gate::engine::BEAD_ENV, bead),
-            (KEPT_ANSWERS_ENV, KEPT_ANSWERS),
-            ("CARGO_NET_OFFLINE", "true"),
-            // The image's user need not be the one the checkout belongs to.
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "safe.directory"),
-            ("GIT_CONFIG_VALUE_0", "*"),
-        ]
-        .map(|(k, v)| (k.to_string(), v.to_string())),
-    );
+    let mut env = [
+        (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
+        (env_names::TOML, system_paths::boxed::CONFIG),
+        (gate::engine::BEAD_ENV, bead),
+        (KEPT_ANSWERS_ENV, KEPT_ANSWERS),
+        ("CARGO_NET_OFFLINE", "true"),
+        // The image's user need not be the one the checkout belongs to.
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "safe.directory"),
+        ("GIT_CONFIG_VALUE_0", "*"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .to_vec();
     env.extend(shares);
     Job {
         source,
@@ -81,6 +71,17 @@ fn job<'a>(
         ro_mounts: mounts,
         timeout,
     }
+}
+
+/// The variables a row is handed from the dev shell; none without one.
+fn shell_vars(shell: Option<&ShellEnv>) -> impl Iterator<Item = (String, String)> + '_ {
+    shell
+        .into_iter()
+        .flat_map(ShellEnv::row_vars)
+        .map(|(k, v)| match k.as_str() {
+            "PATH" => (SHELL_PATH_ENV.to_string(), v.clone()),
+            _ => (k.clone(), v.clone()),
+        })
 }
 
 fn release_mounts() -> Vec<(PathBuf, String)> {
@@ -290,16 +291,17 @@ impl Session {
             },
             Vec::from,
         );
-        let job = job(
+        let mut job = job(
             &source,
             &self.bead,
             argv,
-            shell,
             shares,
             mounts,
             spira_config::toolbox::kept_lint_answers(),
             timeout,
         );
+        // A later variable wins, so the dev shell's go first.
+        job.env = shell_vars(shell).chain(job.env).collect();
         let ran = self.runner().and_then(|runner| runner.run(job));
         if let Some(copy) = copy {
             let _ = std::fs::remove_file(copy);
@@ -537,7 +539,6 @@ mod tests {
                 &source,
                 "sp-x",
                 Vec::new(),
-                None,
                 shares.to_vec(),
                 Vec::new(),
                 kept,
