@@ -241,8 +241,8 @@ pub fn output(program: &mut Bounded) -> io::Result<(Output, Vec<Left>)> {
     adopt_orphans()?;
     // What was here before `program` is not its doing.
     let before = below(std::process::id());
+    // The deadline kills the group alone: what left it is ended, and listed, by `end_all`.
     let mut child = program
-        .kill_tree()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

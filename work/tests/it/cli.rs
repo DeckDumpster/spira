@@ -340,3 +340,39 @@ fn what_no_check_started_is_left_running() {
     assert_ended_and_named(&d, &said, "left", "left");
     assert_eq!(said.matches("left a process running").count(), 1, "{said}");
 }
+
+#[test_id(tq2h7vm)]
+#[test]
+fn nothing_is_committed_for_a_fixing_row_that_a_signal_killed() {
+    let d = testkit::TempDir::new("work-checks-killed-fix");
+    testkit::git(d.path(), &["init", "-q", "-b", "spira/sp-x"]);
+    std::fs::create_dir(d.path().join(".spira")).unwrap();
+    std::fs::write(
+        d.path().join(".spira/checks.toml"),
+        "[[check]]\nname = \"fix\"\nrun = \"sh fix.sh --fix\"\n",
+    )
+    .unwrap();
+    std::fs::write(d.path().join("fix.sh"), "echo half > file\nkill -9 $$\n").unwrap();
+    std::fs::write(d.path().join("file"), "broken\n").unwrap();
+    testkit::git(d.path(), &["add", "-A"]);
+    testkit::git(d.path(), &["commit", "-qm", "base"]);
+    let base = testkit::git(d.path(), &["rev-parse", "HEAD"]);
+    let path = std::path::PathBuf::from(system_paths::SYSTEM_PATH_MIN);
+    let env = [
+        ("PATH", path.as_path()),
+        ("HOME", d.path()),
+        ("SPIRA_WORK_BEAD_ID", std::path::Path::new("sp-x")),
+        ("GIT_AUTHOR_NAME", std::path::Path::new("t")),
+        ("GIT_AUTHOR_EMAIL", std::path::Path::new("t@t")),
+        ("GIT_COMMITTER_NAME", std::path::Path::new("t")),
+        ("GIT_COMMITTER_EMAIL", std::path::Path::new("t@t")),
+    ];
+    let o = work(&d, &env, &["checks"]);
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(said.contains("-- fix: FAIL (exit status: 137)"), "{said}");
+    assert_eq!(
+        testkit::git(d.path(), &["rev-parse", "HEAD"]),
+        base,
+        "{said}"
+    );
+}
