@@ -64,6 +64,7 @@ pub mod cockpit_hooks;
 pub mod compile_clock;
 pub mod concierge_record;
 pub mod config_delta;
+pub mod contained;
 pub mod container_backend;
 pub mod containment;
 pub mod convert;

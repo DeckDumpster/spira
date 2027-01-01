@@ -22,8 +22,10 @@ pub mod supply;
 mod tip;
 pub mod trusted;
 use help::{refusal, R};
+use spira_config::contained::{self, Left};
 use std::ffi::OsStr;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
@@ -254,9 +256,10 @@ pub enum Outcome {
 
 const TIMEOUT_CUT: i32 = 124;
 
-/// Whether a row's run was ended before it finished: `timeout`'s 124, or no exit status at all.
+/// Whether a row's run was ended before it finished: `timeout`'s 124, a signal (128+N, of 64
+/// signals), or no exit status at all.
 pub fn cut_at_budget(code: Option<i32>) -> bool {
-    code.is_none_or(|c| c == TIMEOUT_CUT)
+    code.is_none_or(|c| c == TIMEOUT_CUT || (129..=192).contains(&c))
 }
 
 pub fn row_outcome(code: i32, deferred_to: Option<&str>) -> Outcome {
@@ -296,12 +299,12 @@ pub fn unit_red_on_base<'a>(prefix: &str, args: &'a [String]) -> Option<&'a str>
 pub const UNIT_RED_ON_BASE: &str = "--unit-red-on-base";
 /// The failing test names the client appends beside [`UNIT_RED_ON_BASE`]; a caller never types it.
 pub const UNIT_RED_TESTS: &str = "--unit-red-tests";
-/// The `checks.log` word for a row's exit: [`row_outcome`] with a fault (exit 2, or no exit) apart from a red.
+/// The `checks.log` word for a row's exit: [`row_outcome`] with a fault (exit 2, a signal, or no exit) apart from a red.
 pub fn check_outcome(rc: Option<i32>, staged: bool) -> &'static str {
     match (row_outcome(rc.unwrap_or(-1), staged.then_some("stage")), rc) {
         (Outcome::Ok, _) => "pass",
         (Outcome::Deferred, _) => "deferred",
-        (Outcome::Fail, Some(2) | None) => "fault",
+        (Outcome::Fail, Some(2 | 129..=192) | None) => "fault",
         (Outcome::Fail, _) => "red",
     }
 }
@@ -317,15 +320,35 @@ const SAID_CHARS: usize = 1200;
 
 /// What failed row `row` ended on: its last line of stderr, else of stdout.
 pub fn last_said(row: &str, stdout: &str, stderr: &str) -> Option<String> {
+    // A boxed row's notices are on its own output, after what the program said.
+    let notice = format!("-- {row}: {LEFT}");
     let last = |text: &str| {
-        let line = text.lines().rev().find(|l| !l.trim().is_empty())?;
+        let mut lines = text.lines().rev();
+        let line = lines.find(|l| !l.trim().is_empty() && !l.starts_with(&notice))?;
         Some(line.trim().chars().take(SAID_CHARS).collect::<String>())
     };
     let line = last(stderr).or_else(|| last(stdout))?;
     Some(format!("  {row}: {line}"))
 }
 
-/// Runs a non-cargo row's program, cutting its whole process tree at `budget_ms`.
+const LEFT: &str = "left a process running";
+
+/// What `work checks` says of the processes row `row` left running.
+pub fn left_running(row: &str, left: &[Left]) -> String {
+    left.iter()
+        .map(|l| {
+            let end = if l.survived {
+                " that could not be ended"
+            } else {
+                ", now ended"
+            };
+            format!("-- {row}: {LEFT}{end}: pid {}: {}\n", l.pid, l.command)
+        })
+        .collect()
+}
+
+/// Runs a row's program until it ends or `budget_ms` is spent, then ends whatever it left running.
+/// The budget is also spent as soon as `cut` is readable.
 pub fn run_row(
     exe: &Path,
     args: &[String],
@@ -333,14 +356,18 @@ pub fn run_row(
     path_env: &OsStr,
     shell_vars: &[(String, String)],
     budget_ms: u64,
-) -> io::Result<Output> {
-    spira_config::bounded::bounded_for(exe, &bounded_deadline(budget_ms))
-        .kill_tree()
+    cut: Option<OwnedFd>,
+) -> io::Result<(Output, Vec<Left>)> {
+    let mut program = spira_config::bounded::bounded_for(exe, &bounded_deadline(budget_ms));
+    if let Some(cut) = cut {
+        program.expire_when(cut);
+    }
+    program
         .args(args)
         .envs(shell_vars.iter().map(|(k, v)| (k, v)))
         .env("PATH", path_env)
-        .current_dir(dir)
-        .output()
+        .current_dir(dir);
+    contained::output(&mut program)
 }
 
 /// The directories a row's program resolves against: the flake shell's PATH alone when the
@@ -1425,6 +1452,18 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test_id(tl7k2qd)]
+    #[test]
+    fn what_a_boxed_row_ended_on_is_not_the_notice_of_what_it_left_running() {
+        let left = [Left {
+            pid: 7,
+            command: "srv".into(),
+            survived: false,
+        }];
+        let out = format!("boom\n{}", left_running("unit", &left));
+        assert_eq!(last_said("unit", &out, ""), Some("  unit: boom".into()));
     }
 
     #[test_id(tco9iw5)]

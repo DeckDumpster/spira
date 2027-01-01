@@ -12,10 +12,10 @@
 //! sp-xethq, and the restricted unit environment this bead only provides — see
 //! dwarf/src/restrict.rs, formerly spira/work-env.sh, retired sp-zpaq0).
 
+use spira_config::contained;
 use spira_provider_sdk::env_names;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
-use std::process::Command;
 use std::time::Duration;
 use work::help::{refusal, R};
 
@@ -1762,6 +1762,9 @@ fn host_checks(args: &[String]) -> i32 {
 fn checks(args: &[String], via: &str) -> i32 {
     match args {
         [confined, rest @ ..] if confined == "--confined" => host_checks(rest),
+        [flag, row, sep, prog, args @ ..] if flag == "--supervise" && sep == "--" => {
+            supervise(row, prog, args)
+        }
         [] if in_a_box() => {
             let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
             let code = relayed_checks(&bead, None).0;
@@ -1769,6 +1772,26 @@ fn checks(args: &[String], via: &str) -> i32 {
             code
         }
         _ => run_checks(args, false, via, None).0,
+    }
+}
+
+/// `work checks --supervise <row> -- <program>`: a confined row's program, run inside its box,
+/// where the box's end would otherwise take what it left running without a word.
+fn supervise(row: &str, prog: &str, args: &[String]) -> i32 {
+    let ran = contained::adopt_orphans().and_then(|()| {
+        let mut program = spira_config::bounded::bounded_for(prog, "0")
+            .join_group()
+            .args(args)
+            .spawn()?;
+        contained::wait(&mut program)
+    });
+    print!("{}", work::left_running(row, &contained::end_all(&[]).left));
+    match ran {
+        Ok(status) => status.code().unwrap_or(REFUSED),
+        Err(e) => {
+            eprintln!("work checks: cannot run {prog}: {e}");
+            spira_config::bounded::EXIT_NOT_FOUND
+        }
     }
 }
 
@@ -1788,6 +1811,12 @@ fn run_checks(
             return (REFUSED, Vec::new());
         }
     };
+    // Before anything a Mac's second start of this program would repeat.
+    // A confined run's checks start in their box, not here.
+    if let Some(Err(e)) = confined.is_none().then(contained::adopt_orphans) {
+        eprintln!("work checks: cannot keep hold of what a check starts: {e}");
+        return (REFUSED, Vec::new());
+    }
     let root = match spira_config::bounded::bounded("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
@@ -1906,6 +1935,7 @@ fn run_checks(
         };
         let applying = work::apply::applies(&row.run);
         let mut ran = None;
+        let mut left = Vec::new();
         let out = if let Some(host) = &mut confined {
             if applying && !host.uncommitted.is_empty() {
                 println!("-- {}: FAIL (this row commits what it changes, so it does not start over uncommitted changes to {}; commit them and run the checks again)", row.name, host.uncommitted.join(", "));
@@ -1939,7 +1969,7 @@ fn run_checks(
             let exe = match work::row_exe(
                 row,
                 || work::row_program(root, prog, shell, &dirs),
-                |pkg| build_from_worktree(root, pkg, &dirs, shell, row.budget_ms),
+                |pkg| build_from_worktree(root, row, pkg, &dirs, shell),
             ) {
                 Ok((path, true)) => {
                     println!("built from worktree: {}", path.display());
@@ -1964,37 +1994,26 @@ fn run_checks(
             }
             let path_env = work::trusted::join_path(&dirs);
             let shell_vars = work::row_vars(shell, &log.bead);
+            let mut run = |args: &[String], budget_ms: u64| {
+                let path = std::ffi::OsStr::new(&path_env);
+                let (out, more) =
+                    work::run_row(&exe, args, root, path, &shell_vars, budget_ms, None)?;
+                left.extend(more);
+                Ok::<_, std::io::Error>(out)
+            };
             if prog == "cargo" {
-                let timeout =
-                    work::trusted::resolve("timeout", &work::trusted::process_dirs(false))
-                        .unwrap_or_else(|| std::path::PathBuf::from("timeout"));
                 let deadline =
                     std::time::Instant::now() + std::time::Duration::from_millis(row.budget_ms);
                 let cargo = |argv: &[String]| {
-                    // What is left of the row's budget; `timeout 0` would be no limit at all.
-                    let left = deadline.saturating_duration_since(std::time::Instant::now());
-                    // batch-job: bounded by the row's budget through `timeout`
-                    let out = Command::new(&timeout)
-                        .arg(left.as_secs_f64().ceil().max(1.0).to_string())
-                        .arg(&exe)
-                        .args(argv.iter().skip(1))
-                        .envs(shell_vars.iter().map(|(k, v)| (k, v)))
-                        .env("PATH", &path_env)
-                        .current_dir(root)
-                        .output()?;
+                    // What is left of the row's budget.
+                    let spare = deadline.saturating_duration_since(std::time::Instant::now());
+                    let out = run(argv.get(1..).unwrap_or_default(), spare.as_millis() as u64)?;
                     gate::units::record(&log.target, &String::from_utf8_lossy(&out.stdout));
-                    Ok::<_, std::io::Error>(out)
+                    Ok(out)
                 };
                 run_cargo_row(root, row, &argv, scope, cargo)
             } else {
-                work::run_row(
-                    &exe,
-                    rest,
-                    root,
-                    std::ffi::OsStr::new(&path_env),
-                    &shell_vars,
-                    row.budget_ms,
-                )
+                run(rest, row.budget_ms)
             }
         };
         match out {
@@ -2002,6 +2021,7 @@ fn run_checks(
                 print!("{}", String::from_utf8_lossy(&o.stdout));
                 let err = String::from_utf8_lossy(&o.stderr);
                 eprint!("{err}");
+                print!("{}", work::left_running(&row.name, &left));
                 log.row(row, o.status.code(), &clock, &record_file);
                 // A run cut at its budget has not verified what it wrote, so none of it is committed.
                 if applying && !work::cut_at_budget(o.status.code()) {
@@ -2080,6 +2100,7 @@ fn run_checks(
                 }
             }
             Err(e) => {
+                print!("{}", work::left_running(&row.name, &left));
                 println!("-- {}: FAIL (could not run: {e})", row.name);
                 failed.push(row.name.clone());
                 log.row(row, None, &clock, &record_file);
@@ -2382,13 +2403,13 @@ fn checks_passed_at_tip() -> bool {
 /// `SPIRA_ADMIT_*` and `SCCACHE_*` vars, so the build is admitted and warm.
 fn build_from_worktree(
     root: &std::path::Path,
+    row: &habits::config::Check,
     package: &str,
     dirs: &[std::path::PathBuf],
     shell: Option<&repo_contract::shell::ShellEnv>,
-    budget_ms: u64,
 ) -> Result<std::path::PathBuf, String> {
     let target = work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root);
-    let secs = budget_ms.div_ceil(1000).max(900).to_string();
+    let secs = row.budget_ms.div_ceil(1000).max(900).to_string();
     let path = target.join("debug").join(package);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
@@ -2396,16 +2417,18 @@ fn build_from_worktree(
         Err(e) => return Err(format!("cannot remove the stale {}: {e}", path.display())),
     }
     let argv = work::row_build_argv(Some(package)).expect("a package names a build");
-    let built = spira_config::bounded::bounded_for("cargo", &secs)
+    let mut cargo = spira_config::bounded::bounded_for("cargo", &secs);
+    cargo
         .args(&argv[1..])
         .arg("--message-format=json-render-diagnostics")
         .args(spira_config::build::one_shot("dev"))
         .envs(shell.into_iter().flat_map(|s| s.row_vars()))
         .env("PATH", work::trusted::join_path(dirs))
         .env("CARGO_TARGET_DIR", &target)
-        .current_dir(root)
-        .output()
-        .map_err(|e| format!("cannot run cargo: {e}"))?;
+        .current_dir(root);
+    let (built, left) =
+        contained::output(&mut cargo).map_err(|e| format!("cannot run cargo: {e}"))?;
+    print!("{}", work::left_running(&row.name, &left));
     gate::units::record(&target, &String::from_utf8_lossy(&built.stdout));
     if !built.status.success() {
         let err = String::from_utf8_lossy(&built.stderr);

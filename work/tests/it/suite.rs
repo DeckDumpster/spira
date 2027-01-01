@@ -125,8 +125,8 @@ fn narrowing_is_refused_for_a_repository_with_no_sandbox_and_nothing_runs() {
 }
 
 /// Stands in for a rootless podman: a container's command runs here, in its checkout, with the
-/// variables the run named. The fetched packages are reached where the host has them, and only
-/// when the run mounts them read-only.
+/// variables the run named. The fetched packages and `work` are reached where the host has them,
+/// and only when the run mounts them read-only.
 const PODMAN: &str = r#"#!/bin/sh
 case "$1" in info) echo true; exit 0;; run) ;; *) exit 0;; esac
 for a; do case "$a" in *-access) exit 0;; esac; done
@@ -136,11 +136,17 @@ while [ "$#" -gt 0 ] && ! { [ "$1" = sh ] && [ "$2" = -c ]; }; do
     -v) case "$2" in
         *:/work:Z) cd "${2%:/work:Z}" || exit 125;;
         *:/spira/packages:ro,z) packages=${2%%:*};;
+        *:/spira-bin/work:ro,z) work=${2%%:*};;
       esac; shift;;
   esac
   shift
 done
 [ -z "$packages" ] || export WORK_PACKAGES="$packages"
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1; shift; [ "$a" != /spira-bin/work ] || a=$work
+  set -- "$@" "$a"; n=$((n-1))
+done
 exec "$@"
 "#;
 
@@ -207,6 +213,49 @@ fn a_boxed_check_gets_the_variables_and_tools_of_the_landed_dev_shell() {
     assert_eq!(code, Some(work::REFUSED), "{said}");
     assert!(said.contains("no-shell-today"), "{said}");
     assert!(!said.contains("== tool"), "{said}");
+}
+
+/// A row's `-h` is its program's to read, and no request for `work`'s help.
+#[test_id(tb7r2nd)]
+#[test]
+fn what_a_boxed_row_or_its_build_leaves_running_is_ended_and_named() {
+    let w = World::new();
+    let at = w.dir.path().canonicalize().unwrap();
+    testkit::write_exe(at.join("bin/podman"), PODMAN);
+    testkit::write_exe(
+        at.join("bin/cargo"),
+        "#!/bin/sh\nsh leave.sh build held\nmkdir -p \"${CARGO_TARGET_DIR:-target}/debug\"\ncp tool.sh \"${CARGO_TARGET_DIR:-target}/debug/tool\"\n",
+    );
+    testkit::write_exe(
+        w.repo.join("tool.sh"),
+        "#!/bin/sh\nsh leave.sh built held\n",
+    );
+    std::fs::write(w.repo.join("leave.sh"), crate::cli::LEAVE).unwrap();
+    std::fs::create_dir(w.repo.join(".spira")).unwrap();
+    std::fs::write(
+        w.repo.join(".spira/checks.toml"),
+        "[[check]]\nname = \"plain\"\nrun = \"sh leave.sh plain held -h\"\n\
+         [[check]]\nname = \"tool\"\nrun = \"tool -h\"\nbuild = \"tool\"\n",
+    )
+    .unwrap();
+    testkit::git(&w.repo, &["add", "-A"]);
+    testkit::git(&w.repo, &["commit", "-qm", "rows"]);
+
+    let (code, said) = w.confined_checks(&at);
+    assert_eq!(code, Some(0), "{said}");
+    for (row, name) in [("plain", "plain"), ("tool", "build"), ("tool", "built")] {
+        // The box has its own checkout, so the pid is read from the notice.
+        let head = format!("-- {row}: left a process running, now ended: pid ");
+        let tail = format!(": sh -c echo up > {name}.up; read x < {name}.never left-behind");
+        let pid = said
+            .lines()
+            .find_map(|l| l.strip_prefix(&head)?.strip_suffix(&tail))
+            .unwrap_or_else(|| panic!("no notice for {name}: {said}"));
+        assert!(
+            testkit::gone(pid.parse().unwrap()),
+            "{pid} outlived the checks"
+        );
+    }
 }
 
 /// Stands in for npm: `ci` leaves the lock file's text in the cache, a row says what its cache holds.

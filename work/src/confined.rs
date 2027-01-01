@@ -15,8 +15,10 @@ use testenv::confined::{git, Confined, Job, Ran, Source};
 
 /// The rows' PATH: the dev shell's, then the release, then the image's own.
 const WITH_RELEASE: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
-/// A row that declares `build`: `$1` is its package and its program.
-const BUILD_THEN_RUN: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
+/// A row's program, under `work checks --supervise`: `$1` is that `work`, `$2` the row's name.
+const SUPERVISED: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; work=$1 row=$2; shift 2; exec "$work" checks --supervise "$row" -- "$@""#;
+/// [`SUPERVISED`] for a row that declares `build`: `$3` is its package and its program.
+const BUILD_THEN_RUN: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; work=$1 row=$2; shift 2; "$work" checks --supervise "$row" -- cargo build -p "$1" --bin "$1" && program="${CARGO_TARGET_DIR:-target}/debug/$1" && shift && exec "$work" checks --supervise "$row" -- "$program" "$@""#;
 /// The dev shell's PATH, for the two scripts above: set as PATH it would lose the image's.
 const SHELL_PATH_ENV: &str = "WORK_SHELL_PATH";
 /// Where `{record}` points, below the container's own temporary directory.
@@ -365,14 +367,19 @@ impl Session {
         let script = if row.build.is_some() {
             BUILD_THEN_RUN
         } else {
-            WITH_RELEASE
+            SUPERVISED
         };
         let shell = self.shell.clone();
+        // The host's own `work`, so the box need not hold one.
+        let work = std::env::current_exe().map_err(|e| format!("cannot find `work`: {e}"))?;
+        let at = format!("{}/work", system_paths::guest::RELEASE_BIN);
+        let mut all = vec![at.clone(), row.name.clone()];
+        all.extend_from_slice(argv);
         self.script(
             script,
-            argv,
+            &all,
             shell.as_ref(),
-            Vec::new(),
+            vec![(work, at)],
             Duration::from_millis(row.budget_ms.max(1)),
         )
     }
