@@ -552,7 +552,9 @@ pub fn help(verb: &str) -> Result<String, String> {
 /// The verb's entry when its arguments ask for help; the client prints it and does nothing else.
 pub fn help_requested(verb: &str, args: &[String]) -> Option<String> {
     let served = crate::verbs().any(|v| v == verb);
-    if !served || !args.iter().any(|a| a == "--help" || a == "-h") {
+    // What follows `--` is another program's command line.
+    let mut own = args.iter().take_while(|a| *a != "--");
+    if !served || !own.any(|a| a == "--help" || a == "-h") {
         return None;
     }
     entry(verb).map(render_entry)

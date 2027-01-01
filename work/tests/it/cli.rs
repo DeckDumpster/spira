@@ -127,7 +127,7 @@ fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {
 /// `leave.sh <name> <mode>` leaves a child that never ends by itself and is running once the
 /// script goes on; `<name>.pid` holds its pid. Mode `apart` gives the child a session of its own
 /// and none of the output.
-const LEAVE: &str = r#"mkfifo "$1.up" "$1.never"
+pub(crate) const LEAVE: &str = r#"mkfifo "$1.up" "$1.never"
 child="echo up > $1.up; read x < $1.never"
 if [ "$2" = apart ]; then
     setsid sh -c "$child" left-behind >/dev/null 2>&1 &
