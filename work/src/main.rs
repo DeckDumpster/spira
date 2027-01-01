@@ -1995,7 +1995,8 @@ fn run_checks(
             let shell_vars = work::row_vars(shell, &log.bead);
             let mut run = |args: &[String], budget_ms: u64| {
                 let path = std::ffi::OsStr::new(&path_env);
-                let (out, more) = work::run_row(&exe, args, root, path, &shell_vars, budget_ms)?;
+                let (out, more) =
+                    work::run_row(&exe, args, root, path, &shell_vars, budget_ms, None)?;
                 left.extend(more);
                 Ok::<_, std::io::Error>(out)
             };

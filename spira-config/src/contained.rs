@@ -130,9 +130,20 @@ fn poll(fds: &[RawFd], limit: Option<Instant>) -> io::Result<Vec<bool>> {
 /// them. All are stopped before any is killed, so none can start another behind the walk. Reap
 /// every child of your own first: it reaps any.
 pub fn end_all(keep: &[u32]) -> Ended {
+    end_but_unlisted(keep, None)
+}
+
+/// [`end_all`], not listing the members of `killed`, a group its deadline has already killed: one
+/// may not have gone yet, and is not something left running unless it survives.
+fn end_but_unlisted(keep: &[u32], killed: Option<u32>) -> Ended {
     let me = std::process::id();
     let limit = Instant::now() + REAP_LIMIT;
     let mut left: Vec<Left> = Vec::new();
+    let mut unlisted: Vec<u32> = Vec::new();
+    let listed = |mut left: Vec<Left>, unlisted: &[u32]| {
+        left.retain(|l| l.survived || !unlisted.contains(&l.pid));
+        left
+    };
     loop {
         let mut stopped: Vec<u32> = Vec::new();
         loop {
@@ -152,12 +163,15 @@ pub fn end_all(keep: &[u32]) -> Ended {
         }
         if stopped.is_empty() {
             return Ended {
-                left,
+                left: listed(left, &unlisted),
                 all_died: true,
             };
         }
         for &p in &stopped {
             if !left.iter().any(|l| l.pid == p) {
+                if process::info(p).is_some_and(|i| Some(i.group) == killed) {
+                    unlisted.push(p);
+                }
                 left.extend(running(p));
             }
         }
@@ -176,7 +190,7 @@ pub fn end_all(keep: &[u32]) -> Ended {
                 l.survived = running(l.pid).is_some();
             }
             return Ended {
-                left,
+                left: listed(left, &unlisted),
                 all_died: false,
             };
         }
@@ -235,7 +249,7 @@ pub fn output(program: &mut Bounded) -> io::Result<(Output, Vec<Left>)> {
         }
     }
     let status = child.wait()?;
-    let ended = end_all(&before);
+    let ended = end_but_unlisted(&before, child.expired().then(|| child.id()));
     // Only what is there already, and no longer than a reap takes: a process out of reach may
     // hold a pipe open, or keep writing to it, for ever.
     let limit = Instant::now() + REAP_LIMIT;

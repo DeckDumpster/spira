@@ -25,6 +25,7 @@ use help::{refusal, R};
 use spira_config::contained::{self, Left};
 use std::ffi::OsStr;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
@@ -346,6 +347,7 @@ pub fn left_running(row: &str, left: &[Left]) -> String {
 }
 
 /// Runs a row's program until it ends or `budget_ms` is spent, then ends whatever it left running.
+/// The budget is also spent as soon as `cut` is readable.
 pub fn run_row(
     exe: &Path,
     args: &[String],
@@ -353,14 +355,18 @@ pub fn run_row(
     path_env: &OsStr,
     shell_vars: &[(String, String)],
     budget_ms: u64,
+    cut: Option<OwnedFd>,
 ) -> io::Result<(Output, Vec<Left>)> {
-    contained::output(
-        spira_config::bounded::bounded_for(exe, &bounded_deadline(budget_ms))
-            .args(args)
-            .envs(shell_vars.iter().map(|(k, v)| (k, v)))
-            .env("PATH", path_env)
-            .current_dir(dir),
-    )
+    let mut program = spira_config::bounded::bounded_for(exe, &bounded_deadline(budget_ms));
+    if let Some(cut) = cut {
+        program.expire_when(cut);
+    }
+    program
+        .args(args)
+        .envs(shell_vars.iter().map(|(k, v)| (k, v)))
+        .env("PATH", path_env)
+        .current_dir(dir);
+    contained::output(&mut program)
 }
 
 /// The directories a row's program resolves against: the flake shell's PATH alone when the

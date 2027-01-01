@@ -446,6 +446,11 @@ impl BoundedChild {
         self.child.id()
     }
 
+    /// Whether the deadline has fallen, and so this child's group been killed.
+    pub fn expired(&self) -> bool {
+        self.expired.load(Ordering::SeqCst)
+    }
+
     pub fn kill(&mut self) -> io::Result<()> {
         match self.own_group {
             true => crate::process::kill_group(self.child.id() as libc::pid_t),

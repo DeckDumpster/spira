@@ -126,7 +126,7 @@ fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {
 
 /// `leave.sh <name> <mode>` leaves a child that never ends by itself and is running once the
 /// script goes on; `<name>.pid` holds its pid. Mode `apart` gives the child a session of its own
-/// and none of the output; mode `hang` never ends the script either.
+/// and none of the output.
 const LEAVE: &str = r#"mkfifo "$1.up" "$1.never"
 child="echo up > $1.up; read x < $1.never"
 if [ "$2" = apart ]; then
@@ -138,7 +138,6 @@ echo $! > "$1.pid"
 read x < "$1.up"
 echo "said by $1"
 echo "erred by $1" >&2
-if [ "$2" = hang ]; then read x < "$1.never"; fi
 "#;
 
 /// `work checks` of `rows`, in a repository where `cargo <mode>` runs [`LEAVE`] as `cargo-<mode>`.
@@ -198,20 +197,48 @@ fn a_check_ends_with_its_program_and_what_it_left_running_is_ended_and_named() {
     }
 }
 
-/// The rows never end, so each is cut however loaded the host is; how far it got is not asserted.
+/// The row's budget is spent when the script writes to `cut`, so its child, in a session of its own
+/// and holding the output, is running by then and out of reach of the kill at the budget.
 #[test_id(tw8b3xm)]
 #[test]
-fn a_row_that_outlives_its_budget_is_over_failed_or_deferred() {
+fn a_row_cut_at_its_budget_has_what_left_its_group_ended_and_named() {
     let d = testkit::TempDir::new("work-checks-budget");
-    let o = checks_leaving(
-        &d,
-        "[[check]]\nname = \"cut\"\nrun = \"sh leave.sh cut hang\"\nbudget_ms = 100\n\
-         [[check]]\nname = \"unit\"\nrun = \"cargo hang\"\nbudget_ms = 100\ndeferred_to = \"round\"\n",
+    let fifos = Command::new("mkfifo")
+        .args(["cut", "up", "never"])
+        .current_dir(d.path())
+        .status()
+        .unwrap();
+    assert!(fifos.success());
+    // Open both ways, so neither end waits for the other.
+    let cut = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(d.path().join("cut"))
+        .unwrap();
+    let script = "(setsid sh -c 'echo up > up; read x < never' left-behind & echo $! > orphan.pid)
+        read x < up
+        echo > cut
+        read x < never";
+
+    let (out, left) = work::run_row(
+        std::path::Path::new("/bin/sh"),
+        &["-c".into(), script.into()],
+        d.path(),
+        std::ffi::OsStr::new(system_paths::SYSTEM_PATH_MIN),
+        &[],
+        86_400_000,
+        Some(cut.into()),
+    )
+    .unwrap();
+
+    assert!(work::cut_at_budget(out.status.code()), "{:?}", out.status);
+    let pid = std::fs::read_to_string(d.path().join("orphan.pid")).unwrap();
+    let pid: u32 = pid.trim().parse().unwrap();
+    assert_eq!(
+        work::left_running("cut", &left),
+        format!("-- cut: left a process running, now ended: pid {pid}: sh -c echo up > up; read x < never left-behind\n")
     );
-    let said = String::from_utf8_lossy(&o.stdout);
-    assert_ne!(o.status.code(), Some(0), "{said}");
-    assert!(said.contains("-- cut: FAIL (exit status: 124)"), "{said}");
-    assert!(said.contains("-- unit: deferred to the round"), "{said}");
+    assert!(testkit::gone(pid), "{pid} outlived the cut");
 }
 
 #[test_id(th6w2pf)]
