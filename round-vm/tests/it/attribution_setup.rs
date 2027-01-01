@@ -20,10 +20,30 @@ const WORDS: [&str; 7] = [
 struct World {
     dir: testkit::TempDir,
     site: Site,
+    answered_by: testkit::Deadline,
+}
+
+/// All of a test's answers, inside the harness's own deadline so a silent word is reported here.
+const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
+
+impl Drop for World {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+        eprintln!("--- run.log\n{}", read(self.dir.path().join("run.log")));
+        eprintln!("--- attr.err\n{}", self.site.attr_err());
+        eprintln!("--- adapter calls\n{}", self.site.calls().join("\n"));
+        for home in self.site.homes() {
+            eprintln!("--- set-up log\n{}", read(home.join("round-script.log")));
+        }
+    }
 }
 
 impl World {
     fn new(tag: &str) -> World {
+        let answered_by = testkit::Deadline::after(ANSWERS_WITHIN);
         let dir = testkit::TempDir::new(tag);
         let root = testkit::manifest_dir().join("..");
         let at = |name: &str| dir.path().join(name);
@@ -79,7 +99,11 @@ impl World {
             at("lc"),
             "#!/bin/sh\necho '[{\"pass\":\"3\",\"members\":[{\"bead_id\":\"m1\"},{\"bead_id\":\"m2\"}],\"ejected\":[]}]'\n",
         );
-        let world = World { dir, site };
+        let world = World {
+            dir,
+            site,
+            answered_by,
+        };
         let tag = world.image_tag();
         world.site.hold_image(&tag);
         world
@@ -181,13 +205,16 @@ impl World {
         let answers = jobs
             .iter()
             .map(|(job, _)| {
-                testkit::await_file(
-                    &spool.join(format!("res/{job}.done")),
-                    std::time::Duration::from_secs(120),
-                    |p| std::fs::read_to_string(p).ok(),
-                )
-                .trim()
-                .to_string()
+                let done = spool.join(format!("res/{job}.done"));
+                std::fs::read_to_string(&done)
+                    .unwrap_or_else(|_| {
+                        let left = self
+                            .answered_by
+                            .left(format_args!("{} never came", done.display()));
+                        testkit::await_file(&done, left, |p| std::fs::read_to_string(p).ok())
+                    })
+                    .trim()
+                    .to_string()
             })
             .collect();
         std::fs::write(spool.join("close"), "").unwrap();
