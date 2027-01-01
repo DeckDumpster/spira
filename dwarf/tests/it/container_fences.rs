@@ -1863,7 +1863,7 @@ fn an_over_bound_preflight_root_loses_the_least_recently_used_and_nothing_a_runn
     );
     testkit::write_exe(rig.dir.join("bin/du"), DU_GIB);
     let root = rig.dir.join("cache-root");
-    let caches = ["target", "registry", "toolchains"].map(|c| root.join("cache").join(c));
+    let caches = ["a", "b", "c"].map(|c| root.join("cache").join(c));
     for c in &caches {
         write(c.join("gib"), "2\n");
     }
@@ -1904,6 +1904,24 @@ fn an_over_bound_preflight_root_loses_the_least_recently_used_and_nothing_a_runn
         [false, true, true],
         "{out}"
     );
+}
+
+/// A `flock` that notes what the root holds when a run asks to be marked as running.
+const FLOCK_NOTING: &str = r#"#!/bin/bash
+[ "$2" != 1800 ] || ls "$STUB_STATE/../cache-root" > "$STUB_STATE/../at-marking"
+exec "$(dirname "$0")/../sysbin/flock" "$@"
+"#;
+
+// covers: UC-safety-fences-36
+#[test_id(tpf6m8d)]
+#[test]
+fn a_round_image_preflight_is_marked_running_before_it_makes_anything_a_trim_removes() {
+    let rig = preflight_rig(Backend::Docker, &[]);
+    testkit::write_exe(rig.dir.join("bin/flock"), FLOCK_NOTING);
+    let (rc, out) = rig.preflight(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    let held = std::fs::read_to_string(rig.dir.join("at-marking")).unwrap();
+    assert!(!held.lines().any(|l| l == "cache" || l == "tmp"), "{held}");
 }
 
 /// How the preflight is killed: as the gate ends a phase, or with what no trap sees.

@@ -135,7 +135,7 @@ if ctr_select gate-sweep "$_gl_scratch"; then
     # ROUND IMAGE PREFLIGHT CONTAINERS left by a run that is gone. Failures go to the guard's log:
     # the gate discards this script's output.
     [ ! -d "${SPIRA_PREFLIGHT_CACHE_ROOT:-}" ] \
-        || CTR_RM_SECS=600 preflight_keep "$SPIRA_PREFLIGHT_CACHE_ROOT" "" "$SPIRA_RUN/run-guard.log" 0
+        || preflight_keep "$SPIRA_PREFLIGHT_CACHE_ROOT" "" "$SPIRA_RUN/run-guard.log" 0
 fi
 rm -rf "$_gl_scratch"
 

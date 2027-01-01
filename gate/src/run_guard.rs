@@ -187,23 +187,32 @@ impl Run<'_> {
         };
         let (stores, others): (Vec<String>, Vec<String>) = listed.into_iter().partition(store);
         for wave in [others, stores] {
-            let kept: Vec<String> = std::thread::scope(|s| {
-                let removing: Vec<_> = wave
-                    .iter()
-                    .map(|name| {
-                        s.spawn(move || self.client.remove(&self.remove, name, REMOVE_SECS).err())
-                    })
-                    .collect();
-                removing
-                    .into_iter()
-                    .filter_map(|r| r.join().unwrap_or_default())
-                    .collect()
+            let kept = remove_wave(&wave, |name, secs| {
+                self.client.remove(&self.remove, name, secs)
             });
             for why in kept {
                 let _ = writeln!(log, "run-guard: {why}");
             }
         }
     }
+}
+
+/// Removes the containers together, each under `REMOVE_SECS`; returns why each that stays did.
+fn remove_wave(
+    names: &[String],
+    remove: impl Fn(&str, u64) -> Result<(), String> + Sync,
+) -> Vec<String> {
+    let remove = &remove;
+    std::thread::scope(|s| {
+        let removing: Vec<_> = names
+            .iter()
+            .map(|name| s.spawn(move || remove(name, REMOVE_SECS).err()))
+            .collect();
+        removing
+            .into_iter()
+            .filter_map(|r| r.join().unwrap_or_default())
+            .collect()
+    })
 }
 
 fn watch(argv: &[String]) -> Result<(), String> {
@@ -382,4 +391,20 @@ pub fn main(argv: &[String]) -> i32 {
         eprintln!("gate run-guard: {e}");
         2
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers: UC-safety-fences-36
+    #[test_id(tpf5g2r)]
+    #[test]
+    fn a_removal_that_takes_forty_seconds_is_not_cut_off() {
+        let slow = |name: &str, secs: u64| match secs >= 40 {
+            true => Ok(()),
+            false => Err(format!("{name} cut off at {secs}s")),
+        };
+        assert_eq!(remove_wave(&["a".into()], slow), Vec::<String>::new());
+    }
 }

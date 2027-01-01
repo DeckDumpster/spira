@@ -50,7 +50,7 @@ ctr_names() {   # ctr_names <name-regex>: prints the containers whose name match
 ctr_remove() {   # ctr_remove <name>...: removes each container, asking again after a refusal, and confirms it is gone; 1 naming any still there
     local c try gone err left=0
     for c in "$@"; do
-        for try in 1 2 3; do
+        for ((try = 0; try < ${CTR_RM_TRIES:-3}; try++)); do
             err="$(timeout "${CTR_RM_SECS:-90}" "${CTR[@]}" "${CTR_RM[@]}" "$c" 2>&1 >/dev/null)"
             gone="$(ctr_names "^$c\$")" && [ -z "$gone" ] && continue 2
         done
@@ -71,8 +71,9 @@ preflight_keep() {   # preflight_keep <cache-root> <budget-gib|""> <log> <lock-w
 
 _preflight_live() { [ "$1" != "$$" ] && kill -0 "$1" 2>/dev/null; }
 
+# The gate waits on this: one attempt each, none started after 300 s, the rest left to the next sweep.
 _preflight_keep() {
-    local root="$1" gib="$2" c pid m live=0 names
+    local root="$1" gib="$2" c pid m live=0 names until=$((SECONDS + 300))
     if [ "$CTR_BACKEND" = podman ]; then
         [ -d "$root/storage" ] || return 0
         CTR=(podman --root "$root/storage" --runroot "$root/run")
@@ -81,7 +82,10 @@ _preflight_keep() {
         || { echo "preflight-keep: $CTR_BACKEND would not list the containers under $root; nothing removed" >&2; return 0; }
     for c in $names; do
         pid="${c#spira-round-image-preflight-}"; pid="${pid%-pkgs}"
-        if _preflight_live "$pid"; then live=1; else ctr_remove "$c" || :; fi
+        if _preflight_live "$pid"; then live=1
+        elif [ "$SECONDS" -ge "$until" ]; then echo "preflight-keep: out of time; $c is left for the next sweep" >&2
+        else CTR_RM_SECS=300 CTR_RM_TRIES=1 ctr_remove "$c" || :
+        fi
     done
     for m in "$root"/running/*; do
         [ -e "$m" ] || continue
@@ -115,8 +119,8 @@ _preflight_trim() {   # _preflight_trim <root> <budget-kib>: least recently used
             err="$(timeout 600 "${CTR[@]}" rmi "$what" 2>&1 >/dev/null)" || echo "preflight-keep: could not remove image $what: ${err##*$'\n'}" >&2
         fi
     done < <({
-        for what in target registry toolchains; do
-            [ -z "$(ls -A "$root/cache/$what" 2>/dev/null)" ] || echo "$(_preflight_used "$root/used/cache") cache $what"
+        for what in "$root"/cache/*; do
+            [ -z "$(ls -A "$what" 2>/dev/null)" ] || echo "$(_preflight_used "$root/used/cache") cache ${what##*/}"
         done
         [ "$CTR_BACKEND" != podman ] || timeout 60 "${CTR[@]}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
             | while read -r what; do [ "$what" = "<none>:<none>" ] || echo "$(_preflight_used "$root/used/${what//[\/:]/_}") image $what"; done
