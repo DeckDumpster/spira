@@ -13,7 +13,30 @@ pub fn check_needs(w: &dyn World) -> Vec<Line> {
     lines.extend(check_sandbox(w));
     lines.extend(check_round_image(w));
     lines.extend(check_declared_disks(w));
+    lines.extend(check_proc_starts(w));
     lines
+}
+
+/// Only ever a warning: the unit is installed by root after the install this preflights.
+pub fn check_proc_starts(w: &dyn World) -> Vec<Line> {
+    if cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let unit = spira_config::unit::PROC_STARTS_SYSTEM_SERVICE;
+    let releases = w
+        .env("SPIRA_RELEASES")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "<releases>".to_string());
+    let install = Path::new(&releases).join("current/bin/spira-install");
+    let fix = format!("sudo {} --proc-starts", install.display());
+    match w.systemd_system_state(unit) {
+        Some(state) if state == "active" => Vec::new(),
+        Some(_) => vec![warn(
+            format!("{unit} is not installed or not running, so process starts are not counted"),
+            fix,
+        )],
+        None => vec![warn(format!("cannot tell whether {unit} is running"), fix)],
+    }
 }
 
 /// A test fixture (`SPIRA_OPERATED=0`) is told what it lacks and not stopped by it.

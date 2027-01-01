@@ -190,6 +190,14 @@ then hooks. `spira-install` is idempotent: fix the cause and re-run.
 | `3`, `installed but NOT ready` | `ready.sh` found a FAIL | step 7; *not rehearsed:* inside tmux the cockpit row can FAIL until its collector writes a snapshot, so wait two minutes |
 | `1`, network errors in phase −1 | a download failed | fix egress and re-run |
 
+**5c. Process-start counter** (Linux, once per machine, as root):
+
+```bash
+sudo <releases>/current/bin/spira-install --proc-starts
+```
+
+**Success:** `doctor --needs` no longer names `spira-proc-starts.service`. A normal install leaves this unit out.
+
 ## 6. Launchers
 
 Units get their environment rendered into them; anything you start yourself has only what

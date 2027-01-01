@@ -68,6 +68,9 @@ pub trait World {
     fn systemd_user_is_active(&self, unit: &str) -> bool;
     /// `systemctl --user show <unit> -p <property> --value`; None when it could not be asked.
     fn systemd_user_property(&self, unit: &str, property: &str) -> Option<String>;
+    /// The `ActiveState` of a system unit; `inactive` for one that is not installed, None when
+    /// systemd could not be asked.
+    fn systemd_system_state(&self, unit: &str) -> Option<String>;
     fn tcp_connect(&self, host: &str, port: u16) -> bool;
     /// What `dolt config --global --get metrics.disabled` answered. A read that did not finish
     /// is `Unreadable`, never `NotTrue`: it fails on its own terms.

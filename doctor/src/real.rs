@@ -414,6 +414,17 @@ impl World for Real {
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
+    fn systemd_system_state(&self, unit: &str) -> Option<String> {
+        let out = self
+            .systemctl()
+            .args(["show", unit, "-p", "ActiveState", "--value"])
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
     fn tcp_connect(&self, host: &str, port: u16) -> bool {
         let addr = format!("{host}:{port}");
         match addr.to_socket_addrs() {
