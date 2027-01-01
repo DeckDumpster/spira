@@ -159,9 +159,12 @@ fn held(cargo_home: &Path, name: &str, version: &str) -> bool {
         .any(|registry| registry.path().join(&file).is_file())
 }
 
+/// A crate nothing can supply, and why.
+type Cannot = (String, String);
+
 /// Of the crates `lock` names that the host lacks: those crates.io can supply, and each that
 /// nothing can, with why.
-fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<(String, String)>), String> {
+fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<Cannot>), String> {
     let lock: toml::Table = lock.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let (mut fetch, mut cannot) = (Vec::new(), Vec::new());
     let packages = lock.get("package").and_then(|p| p.as_array());
