@@ -694,7 +694,7 @@ fn host_locked() -> i32 {
         Ok(()) => 0,
         Err(why) => {
             println!(
-                "work crates: this branch's Cargo.lock names crates this box does not have.\n{why}"
+                "work crates: not every crate of this branch's Cargo.lock could be supplied.\n{why}"
             );
             REFUSED
         }

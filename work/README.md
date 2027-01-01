@@ -21,7 +21,7 @@ Verbs handled locally, with no socket:
 | `help <verb>` | Prints one verb's entry: what it does, arguments, checks, and each refusal with its fix. |
 | `law [<part> \| <part>.<n> \| §<part>.<n> \| <slug>]` | Prints the statute book from the wiki checkout; follows superseded numbers and retired slugs. |
 | `statute-check "<plan>" \| -` | Checks a plan against the statute registry; records the plan and matching slugs as a note on the bead. |
-| `crates [<base>]` | Prints `-p <crate>` words for the crates the diff touches plus their direct dependents. |
+| `crates [<base>]` | Prints `-p <crate>` words for the crates the diff touches plus their direct dependents. In a box, `crates --add` gets a crate (see [A boxed session's crates](#a-boxed-sessions-crates)). |
 | `checks [--list]` | (In a box, see [A boxed session's checks](#a-boxed-sessions-checks).) Runs the repository's `[[check]]` rows from `.spira/checks.toml`, plus one `fence-<name>` row per fence in `gate.steps`. |
 | `review [--timeout S] [--base REF] [--input]` | Runs one read-only reviewer session over the bead text and the branch diff; prints findings. In a box the session's own tool reviews, run by the host (`dwarf/README.md`, "A session in a box"); `--input` prints what it is given and starts nobody. |
 | `test [-p <crate>]… [args]` | Runs tests with `cargo nextest` under the test sandbox; with no target flag, the unit tier. Where the worktree has no sandbox it runs the repository's suite with `testenv` (see [Tests](#tests)). |
@@ -70,6 +70,15 @@ still while testenv runs.
 
 In a box the host makes this run, through the session door, on the box's commit. A repository with no check
 policy has its tiers run as the commit declares them, in containers that are not cut off from the network.
+
+## A boxed session's crates
+
+A box has no network. `work crates --add <name>@<version> [--features a,b]` asks the host, through the
+door's `test` answer, to put that crate of crates.io and what it needs into the host's crate cache,
+which the box and its checks read (`dwarf/README.md`, "A session in a box"); `cargo add` and the build
+then work offline. A crate that cannot be supplied (unknown, a wrong checksum, a git dependency,
+another registry's that the host lacks) is refused by name with the reason, and the session is told to
+`work blocked` rather than work around it.
 
 ## A boxed session's checks
 

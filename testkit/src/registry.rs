@@ -80,9 +80,9 @@ fn pack(dir: &Path, package: &Package) -> (Vec<u8>, String) {
 
 fn index_path(name: &str) -> String {
     match name.len() {
-        1 | 2 => format!("/{}/{name}", name.len()),
-        3 => format!("/3/{}/{name}", &name[..1]),
-        _ => format!("/{}/{}/{name}", &name[..2], &name[2..4]),
+        1 | 2 => format!("{}/{name}", name.len()),
+        3 => format!("3/{}/{name}", &name[..1]),
+        _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
     }
 }
 
@@ -92,13 +92,13 @@ impl Registry {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let mut served = BTreeMap::from([(
-            "/config.json".to_string(),
+            "config.json".to_string(),
             format!("{{\"dl\":\"{url}/dl\"}}").into_bytes(),
         )]);
         for package in packages {
             let (file, line) = pack(dir, package);
             served.insert(index_path(package.name), line.into_bytes());
-            let download = format!("/dl/{}/{}/download", package.name, package.version);
+            let download = format!("dl/{}/{}/download", package.name, package.version);
             served.insert(download, file);
         }
         std::thread::spawn(move || {
@@ -110,6 +110,7 @@ impl Registry {
                 let first = lines.next().unwrap_or_default();
                 let _headers = lines.take_while(|l| !l.is_empty()).count();
                 let path = first.split(' ').nth(1).unwrap_or_default();
+                let path = path.trim_start_matches('/');
                 let (status, body) = match served.get(path) {
                     Some(body) => ("200 OK", body.as_slice()),
                     None => ("404 Not Found", &[][..]),

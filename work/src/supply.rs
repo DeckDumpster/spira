@@ -162,7 +162,7 @@ fn held(cargo_home: &Path, name: &str, version: &str) -> bool {
 /// Of the crates `lock` names that the host lacks: those crates.io can supply, and each that
 /// nothing can, with why.
 fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<(String, String)>), String> {
-    let lock: toml::Table = toml::from_str(lock).map_err(|e| e.to_string())?;
+    let lock: toml::Table = lock.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let (mut fetch, mut cannot) = (Vec::new(), Vec::new());
     let packages = lock.get("package").and_then(|p| p.as_array());
     for package in packages.into_iter().flatten() {
