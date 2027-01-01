@@ -1265,11 +1265,11 @@ fn publish(
     }
 
     if let Err(e) = w.forge.pr_preflight(&c.s.forge, path, &batch_br) {
-        w.err(format!(
-            "queue open-batch: forge refuses {batch_br}: {e} — nothing pushed"
-        ));
+        w.err("queue open-batch: nothing pushed");
+        say_refused(w, &e);
         drop_wt();
-        return forge_failed(w, c, path);
+        // Ends by itself, when the other PR closes or the listing reads again.
+        return FAIL;
     }
     super::saying(w, name, path, &format!("refs/heads/{batch_br}"), || {
         w.git.branch_set(path, &batch_br, head, true)
@@ -1337,7 +1337,7 @@ fn publish(
     if let Err(e) = twice(w, c, path, || write_deny_list_variable(w, c, path, head)) {
         w.err(format!("queue open-batch: {e} — nothing pushed"));
         super::deleting(w, name, &batch_br, || w.git.branch_delete(path, &batch_br));
-        return forge_failed(w, c, path);
+        return forge_failed(w, c, path, &batch_br);
     }
     let lc_id = a
         .name
@@ -1459,11 +1459,24 @@ fn twice<T>(
 
 const OPEN_RETRY_SECS: u64 = 5;
 
-/// A forge that does not answer may yet; one that answers has refused this batch.
-fn forge_failed(w: &World, c: &super::Ctx, path: &std::path::Path) -> i32 {
-    match w.forge.queue_prs(&c.s.forge, path) {
-        Some(_) => super::OPEN_REFUSED,
-        None => FAIL,
+/// The last line of a preflight refusal. No branch name: the batcher says a repeated one once, by
+/// this line.
+fn say_refused(w: &World, why: &str) {
+    w.err(format!("queue open-batch: forge refuses a batch: {why}"));
+}
+
+/// A forge that does not answer, or whose preflight now refuses, may yet; one that answers has
+/// refused this batch.
+fn forge_failed(w: &World, c: &super::Ctx, path: &std::path::Path, branch: &str) -> i32 {
+    if w.forge.queue_prs(&c.s.forge, path).is_none() {
+        return FAIL;
+    }
+    match w.forge.pr_preflight(&c.s.forge, path, branch) {
+        Ok(()) => super::OPEN_REFUSED,
+        Err(e) => {
+            say_refused(w, &e);
+            FAIL
+        }
     }
 }
 
@@ -1572,7 +1585,7 @@ fn open_on_store(
         Ok(pr) => pr,
         Err(e) => {
             left_opening(&e);
-            return Err(forge_failed(w, c, p.path));
+            return Err(forge_failed(w, c, p.path, p.branch));
         }
     };
     let mut kv = rec;
@@ -1629,7 +1642,7 @@ fn open_with_file(
         Err(e) => {
             w.err(format!("queue open-batch: {e}"));
             undo("open-batch could not open the batch PR");
-            return Err(forge_failed(w, c, p.path));
+            return Err(forge_failed(w, c, p.path, p.branch));
         }
     };
     let arm = p.arm(w, c, &pr);

@@ -75,30 +75,37 @@ pub fn pr_list_mine(gh: &dyn Gh, repo: &Path) -> Out {
     }
 }
 
+/// The listing is a search and lags: a PR closed a moment ago is still in it. Only a direct read
+/// saying it is over discounts one; a read that cannot say leaves it open.
+fn over(gh: &dyn Gh, repo: &Path, number: i64) -> bool {
+    let state = pr_state(gh, repo, &number.to_string()).lines;
+    matches!(state.first().map(String::as_str), Some("closed" | "merged"))
+}
+
 /// One open PR per repo from this installation's identity, whoever opens it. Unreadable
 /// listing refuses too: a control that cannot check must not wave the PR through.
 pub fn pr_preflight(gh: &dyn Gh, repo: &Path, head: &str, second_pr_why: &str) -> Out {
     let open = match list_mine(gh, repo) {
         Ok(open) => open,
         Err(127) => {
-            warn!("forge pr-create: gh is not on PATH (or SPIRA_GH does not resolve) — cannot check this installation's open PRs on {}, refusing to open {head}", repo.display());
+            warn!("forge pr-create: gh is not on PATH (or SPIRA_GH does not resolve) — cannot check this installation's open PRs on {}, refusing to open one", repo.display());
             return fail(vec![String::new()]);
         }
         Err(code) => {
-            warn!("forge pr-create: cannot list this installation's open PRs on {} (gh exited {code}) — refusing to open {head}", repo.display());
+            warn!("forge pr-create: cannot list this installation's open PRs on {} (gh exited {code}) — refusing to open one", repo.display());
             return fail(vec![String::new()]);
         }
     };
     let open: Vec<String> = open
         .iter()
-        .filter(|(_, h)| h != head)
+        .filter(|(n, h)| h != head && !over(gh, repo, *n))
         .map(|(n, h)| format!("#{n} ({h})"))
         .collect();
     if !open.is_empty() {
         let why = second_pr_why.trim();
         if why.is_empty() {
             warn!(
-                "forge pr-create: refusing {head}: this installation already has open PR {} on {} — one open PR per repo; set QUEUE_SECOND_PR_CONSIDERED=\"<why>\" to open a second",
+                "forge pr-create: refusing another PR: this installation already has open PR {} on {} — one open PR per repo; set QUEUE_SECOND_PR_CONSIDERED=\"<why>\" to open a second",
                 open.join(", "),
                 repo.display()
             );

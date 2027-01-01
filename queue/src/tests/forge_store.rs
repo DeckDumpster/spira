@@ -1231,3 +1231,32 @@ fn a_forge_batch_eject_records_its_reason_as_the_members_send_back_at_the_ejecte
         )
     );
 }
+
+#[test_id(tp5wtt8)]
+#[test]
+fn a_second_pr_refusal_is_not_one_that_recurs_and_reads_the_same_until_the_pr_is_gone() {
+    let refusal = "forge pr-create: refusing another PR: this installation already has open PR #47";
+    let t = forge_world();
+    *t.forge.preflight_err.borrow_mut() = Some(refusal.into());
+    assert_eq!(t.run(&open_args()), crate::ops::FAIL);
+    let first = t.err();
+    assert!(first.contains(refusal), "{first}");
+    let calls = t.forge.calls.borrow().clone();
+    assert!(
+        calls.contains(&format!("pr-preflight {BRANCH}")),
+        "{calls:?}"
+    );
+    assert!(
+        !first.contains(BRANCH),
+        "a new stamp each try would never repeat: {first}"
+    );
+
+    *t.forge.preflight_err.borrow_mut() = None;
+    assert_eq!(t.run(&open_args()), 0, "{}", t.err());
+
+    // Preflight passed and the create itself was refused: still not one that recurs.
+    let t = forge_world();
+    *t.forge.refused_at_create.borrow_mut() = Some(refusal.into());
+    assert_eq!(t.run(&open_args()), crate::ops::FAIL);
+    assert_eq!(t.err().lines().last(), first.lines().last());
+}

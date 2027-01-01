@@ -1573,6 +1573,8 @@ struct FForge {
     record_at_close: RefCell<Option<(PathBuf, String)>>,
     /// pr-preflight refuses with this message.
     preflight_err: RefCell<Option<String>>,
+    /// pr-create fails, and pr-preflight refuses with this message from then on.
+    refused_at_create: RefCell<Option<String>>,
     /// `pr-list-open` cannot be read.
     queue_prs_unreadable: Cell<bool>,
 }
@@ -1597,6 +1599,10 @@ impl Forge for FForge {
         self.calls
             .borrow_mut()
             .push(format!("pr-create {head} {base} {title}\n{body}"));
+        if let Some(e) = self.refused_at_create.borrow().clone() {
+            *self.preflight_err.borrow_mut() = Some(e.clone());
+            return Err(e);
+        }
         if let Some((n, e)) = self.create_then_err.borrow().clone() {
             self.queue_prs.borrow_mut().push((n, head.to_string()));
             return Err(e);
