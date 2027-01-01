@@ -2268,6 +2268,11 @@ while [ ! -e "$HOME/go" ]; do sleep 0.05; done
     Command::new("bash")
         .env_cleared()
         .env("PATH", std::env::var_os("PATH").unwrap())
+        // A harness build's guard, which the round's own server must shed.
+        .env(
+            spira_config::build::NO_SERVER.0,
+            spira_config::build::NO_SERVER.1,
+        )
         .arg(&file)
         .arg(home)
         .arg(wrapper)

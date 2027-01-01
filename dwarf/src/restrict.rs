@@ -805,6 +805,7 @@ pub fn unbound_env(base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<
             env.insert(k.to_string(), v.clone());
         }
     }
+    env.extend(spira_config::build::carried_no_server(base));
     env
 }
 
@@ -1137,6 +1138,16 @@ mod tests {
         for k in CONDITIONAL {
             assert_eq!(e.get(*k), b.get(*k), "{k} did not carry through unchanged");
         }
+    }
+
+    #[test_id(tq7c3nv)]
+    #[test]
+    fn a_session_keeps_the_guard_against_starting_a_cache_server_and_no_other_chain() {
+        let (k, v) = spira_config::build::NO_SERVER;
+        let e = restricted_env("sp-x", &base(&[(k, v)]), "rel/bin");
+        assert_eq!(e.get(k).map(String::as_str), Some(v));
+        let own = restricted_env("sp-x", &base(&[(k, "disk,s3")]), "rel/bin");
+        assert!(!own.contains_key(k));
     }
 
     #[test_id(tpd3au9)]

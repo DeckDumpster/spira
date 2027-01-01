@@ -365,7 +365,7 @@ ask it for the compiler wrapper and the cargo switches; none of them spells eith
 |---|---|
 | `wrapper(path, setting)` | `Wrapper::Sccache(<absolute path>)`, `Wrapper::Off`, or a refusal. `path` is the `PATH` the build will run under and `setting` is `SPIRA_BUILD_CACHE`. |
 | `base_dirs(checkout, build)` | `SCCACHE_BASEDIRS` naming both folders, so the same code elsewhere is a hit, and the variables a crate reads with `env!` that stay part of its key. Every build adds it; `base_dirs_words!` is the same for a shell script. |
-| `Wrapper::env(store)` | The environment for a cargo call: `RUSTC_WRAPPER`, `RUSTC=rustc` and `SCCACHE_IGNORE_SERVER_IO_ERROR=1`, plus `SCCACHE_WEBDAV_ENDPOINT` and `SCCACHE_WEBDAV_KEY_PREFIX` when a shared store is configured. |
+| `Wrapper::env(store)` | The environment for a cargo call: `RUSTC_WRAPPER`, `RUSTC=rustc` and `SCCACHE_IGNORE_SERVER_IO_ERROR=1`, plus `SCCACHE_WEBDAV_ENDPOINT`, `SCCACHE_WEBDAV_KEY_PREFIX` and, on Linux, `NO_SERVER` when a shared store is configured. `Wrapper::vars(store)` is the same and starts nothing. |
 | `one_shot(profile)` | `--config profile.<profile>.incremental=false`, for a build that is not repeated in place. |
 | `session_env()` | `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` for a building dwarf's session, from the sizes in `admission`. |
 | `cargo_home_env(get)` | `CARGO_HOME` from `SPIRA_CARGO_HOME`, or nothing when the key is empty. |
@@ -402,11 +402,22 @@ of failing the build.
 When a shared store is configured, `Wrapper::env` starts the host's one `sccache` server on it. The server runs
 as the transient user unit `spira-sccache-server`, started with `systemd-run`, restarted always, with no idle
 timeout and with its temporary directory at `<run>/sccache-server/tmp`, so that no session's removed temporary
-directory can break a compile. Build setup runs no `sccache` command: it never starts a server in the caller's
-process tree and never stops the unit's server. If the unit is not active after the start, setup says so in
-one line on standard error and the build compiles uncached. To restart the server, restart the unit
-(`systemctl --user restart spira-sccache-server`), never `sccache --stop-server`. A host that names no store
-builds through whatever backend its own `sccache` configuration names.
+directory can break a compile. To restart the server, restart the unit
+(`systemctl --user restart spira-sccache-server`), never `sccache --stop-server`.
+
+Nothing else starts a server on that port. An `sccache` client starts one of its own when none answers and has
+no switch against it, so on Linux a build with a shared store also carries `NO_SERVER`,
+`SCCACHE_MULTILEVEL_CHAIN` naming a level that does not exist. A server spawned with it fails before it takes
+the port, and `SCCACHE_IGNORE_SERVER_IO_ERROR` compiles locally. A script that starts a private server from
+such a build unsets the variable, as a round's does.
+
+A stray server can still come from a shell outside the harness. Before it starts, the unit asks whatever server
+holds its port to stop (`ExecStartPre`), which lets the compiles running through it finish; another program on
+the port is left alone. A unit started without that line cannot clear its port, so build setup asks for it
+when the unit is waiting to restart. If the unit is not active after the start, setup says so in one line on
+standard error and the build compiles uncached. A unit that keeps restarting raises `spira-unit-failed`.
+
+A host that names no store builds through whatever backend its own `sccache` configuration names.
 
 ### Shared rule modules
 
