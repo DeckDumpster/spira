@@ -50,7 +50,7 @@ cleanup() {
     fi
     if [ -n "$running" ]; then
         rm -f "$running"
-        CTR_RM_SECS=600 preflight_keep "$ROOT" "$SPIRA_PREFLIGHT_CACHE_BUDGET_GIB" "$guard_log" 600
+        preflight_keep "$ROOT" "$SPIRA_PREFLIGHT_CACHE_BUDGET_GIB" "$guard_log" 600
         echo "gate-own-clock end"
     fi
     rm -rf ${stage:+"$stage"}; rm -f ${list:+"$list"}

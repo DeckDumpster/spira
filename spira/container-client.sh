@@ -71,7 +71,7 @@ preflight_keep() {   # preflight_keep <cache-root> <budget-gib|""> <log> <lock-w
 
 _preflight_live() { [ "$1" != "$$" ] && kill -0 "$1" 2>/dev/null; }
 
-# The gate waits on this: one attempt each, none started after 300 s, the rest left to the next sweep.
+# The gate waits on this: its removals share 300 s, one attempt each, the rest left to the next sweep.
 _preflight_keep() {
     local root="$1" gib="$2" c pid m live=0 names until=$((SECONDS + 300))
     if [ "$CTR_BACKEND" = podman ]; then
@@ -84,7 +84,7 @@ _preflight_keep() {
         pid="${c#spira-round-image-preflight-}"; pid="${pid%-pkgs}"
         if _preflight_live "$pid"; then live=1
         elif [ "$SECONDS" -ge "$until" ]; then echo "preflight-keep: out of time; $c is left for the next sweep" >&2
-        else CTR_RM_SECS=300 CTR_RM_TRIES=1 ctr_remove "$c" || :
+        else CTR_RM_SECS=$((until - SECONDS)) CTR_RM_TRIES=1 ctr_remove "$c" || :
         fi
     done
     for m in "$root"/running/*; do
