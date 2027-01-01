@@ -2311,7 +2311,6 @@ fn pr_create_refuses_a_second_open_installation_pr_and_opens_nothing() {
 }
 
 #[test_id(tehm8pp)]
-#[test_id(tehm8pp)]
 #[test]
 fn a_listed_pr_the_forge_reads_as_over_does_not_refuse_and_one_it_reads_open_does() {
     let view = ["pr", "view", "22", "--json", "state", "-q", ".state"];
