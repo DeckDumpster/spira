@@ -15052,7 +15052,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert_eq!(rc, 0);
         assert!(
             !target.join("debug/build/solo/0123456789abcdef").exists(),
-            "stale workspace unit is cleaned before the round runs"
+            "the round removes the stale workspace unit"
         );
         assert!(ext.exists(), "external dependency stays warm");
         assert!(

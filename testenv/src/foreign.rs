@@ -1505,6 +1505,7 @@ mod tests {
     use super::*;
     use std::ffi::CStr;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::{mpsc::Receiver, mpsc::Sender, Mutex};
     #[cfg(not(target_os = "macos"))]
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
@@ -2496,9 +2497,9 @@ mod tests {
         ctr_work: PathBuf,
         ctr_target: PathBuf,
         cargo_home: PathBuf,
-        /// Optional barrier reached while the container is running (inside `LOCK_SH`), for
-        /// proving two runs genuinely overlap.
-        overlap: Option<std::sync::Arc<std::sync::Barrier>>,
+        /// Optional meeting with another run while both are inside `LOCK_SH`, for proving
+        /// they genuinely overlap. A `Barrier` has no deadline.
+        overlap: Option<(Sender<()>, Mutex<Receiver<()>>)>,
     }
 
     impl CargoOverlayRuntime {
@@ -2544,7 +2545,7 @@ mod tests {
             .current_dir(work)
             .env_clear()
             // Only the linker is looked up here; the toolchain is named outright.
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", testkit::script_path())
             .env("HOME", home)
             .env("CARGO_HOME", home)
             .env("RUSTC", cargo.with_file_name("rustc"))
@@ -2627,8 +2628,14 @@ mod tests {
 
     impl ContainerRuntime for CargoOverlayRuntime {
         fn run_once(&self, req: &crate::runtime::RunRequest) -> crate::runtime::ExecOutcome {
-            if let Some(b) = &self.overlap {
-                b.wait();
+            if let Some((arrived, other)) = &self.overlap {
+                // A send fails only if the other run is gone, which the receive reports.
+                let _ = arrived.send(());
+                other
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("the other run overlaps this one");
             }
             let _ = std::fs::remove_dir_all(&self.ctr_work);
             mirror_tree(&req.mount, &self.ctr_work, None);
@@ -2997,13 +3004,14 @@ mod tests {
         .run("gate");
         assert_eq!(o0, Outcome::Pass);
 
-        // Now run tree1 and tree2 concurrently under LOCK_SH, synchronized at a barrier inside
+        // Now run tree1 and tree2 concurrently under LOCK_SH, meeting inside
         // run_once so both are guaranteed to overlap while reading the shared lower layer.
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let (tx2, rx2) = std::sync::mpsc::channel();
         let mut rt1 = CargoOverlayRuntime::new(&root.join("rt1"));
-        rt1.overlap = Some(barrier.clone());
+        rt1.overlap = Some((tx1, Mutex::new(rx2)));
         let mut rt2 = CargoOverlayRuntime::new(&root.join("rt2"));
-        rt2.overlap = Some(barrier);
+        rt2.overlap = Some((tx2, Mutex::new(rx1)));
         let res1 = root.join("res1");
         let res2 = root.join("res2");
         std::fs::create_dir_all(&res1).unwrap();
