@@ -674,6 +674,9 @@ fn host_crate(args: &[String]) -> i32 {
     match supplied {
         Ok(w) => {
             println!("work crates: {w} and what it needs are in the crate cache; add it with `cargo add` or in Cargo.toml, and build");
+            if checks_run_in_an_image() {
+                println!("work crates: this repository's checks run in its own image, which holds its own crates; if they cannot find this one, say so with `work blocked`");
+            }
             0
         }
         Err(why) => {
@@ -681,6 +684,19 @@ fn host_crate(args: &[String]) -> i32 {
             REFUSED
         }
     }
+}
+
+/// Whether the rows run in an image of the repository's own, where the host's cache is not.
+fn checks_run_in_an_image() -> bool {
+    let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
+    confined_session(&bead)
+        .ok()
+        .and_then(|s| s.registered().map(String::from))
+        .and_then(|repo| spira_config::check_policy::read(&repo).ok().flatten())
+        .is_some_and(|p| {
+            p.isolation == Some(spira_config::check_policy::Isolation::Offline)
+                && !p.check.is_empty()
+        })
 }
 
 /// The crates of the tree's lock files, supplied before its box starts.

@@ -4,15 +4,15 @@
 //! fetch runs no build script.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use spira_config::toolbox::Toolbox;
 use testenv::confined::git;
 
-const FETCH_SECS: &str = "600";
-const CRATES_IO: [&str; 2] = [
-    "registry+https://github.com/rust-lang/crates.io-index",
-    "sparse+https://index.crates.io/",
-];
+const FETCH_SECS: u64 = 600;
+/// Bounds all of a box start's fetches together, so that the session is told what is missing.
+const LOCKED_SECS: u64 = 600;
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// What to do about a crate the host cannot supply.
 pub const ASK: &str = "Ask with `work blocked`, naming the crate and this reason. Do not work around it: no substitute written by hand and no other crate in its place.";
@@ -110,6 +110,11 @@ fn manifest(crates: &[Wanted]) -> String {
 /// The host's cargo, on the toolbox's toolchain and cache, in a directory of its own outside every
 /// tree, so that it reads no configuration but the host's.
 pub fn fetch(tools: &Toolbox, crates: &[Wanted]) -> Result<(), String> {
+    run_fetch(tools, crates, false, FETCH_SECS)
+}
+
+/// `offline`, it succeeds only when the host already holds every one of them.
+fn run_fetch(tools: &Toolbox, crates: &[Wanted], offline: bool, secs: u64) -> Result<(), String> {
     let set = |k: &str| tools.env.iter().find(|(key, _)| key == k).map(|(_, v)| v);
     let path = set("PATH").ok_or("the box's toolbox names no PATH")?;
     let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
@@ -122,7 +127,7 @@ pub fn fetch(tools: &Toolbox, crates: &[Wanted]) -> Result<(), String> {
     let ran = std::fs::write(dir.join("Cargo.toml"), manifest(crates))
         .and_then(|()| std::fs::write(dir.join("lib.rs"), ""))
         .and_then(|()| {
-            let mut command = spira_config::bounded::bounded_for(&cargo, FETCH_SECS);
+            let mut command = spira_config::bounded::bounded_for(&cargo, &secs.to_string());
             command
                 .arg("fetch")
                 .current_dir(&dir)
@@ -130,7 +135,8 @@ pub fn fetch(tools: &Toolbox, crates: &[Wanted]) -> Result<(), String> {
                 .env("PATH", path)
                 .env("HOME", tools.cargo_home.parent().unwrap_or(&dir))
                 .env("CARGO_HOME", &tools.cargo_home)
-                .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback");
+                .env("CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS", "fallback")
+                .env("CARGO_NET_OFFLINE", offline.to_string());
             if let Some(rustup) = set("RUSTUP_HOME") {
                 command.env("RUSTUP_HOME", rustup);
             }
@@ -149,21 +155,25 @@ pub fn fetch(tools: &Toolbox, crates: &[Wanted]) -> Result<(), String> {
     ))
 }
 
-/// Whether some registry's cache under `cargo_home` holds this crate's file.
+/// Whether the cache of a registry other than crates.io holds this crate's file.
 fn held(cargo_home: &Path, name: &str, version: &str) -> bool {
     let file = format!("{name}-{version}.crate");
     std::fs::read_dir(cargo_home.join("registry/cache"))
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|r| {
+            !r.file_name()
+                .to_string_lossy()
+                .starts_with("index.crates.io-")
+        })
         .any(|registry| registry.path().join(&file).is_file())
 }
 
 /// A crate nothing can supply, and why.
 type Cannot = (String, String);
 
-/// Of the crates `lock` names that the host lacks: those crates.io can supply, and each that
-/// nothing can, with why.
+/// Of the crates `lock` names: those of crates.io, and each that nothing can supply, with why.
 fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<Cannot>), String> {
     let lock: toml::Table = lock.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let (mut fetch, mut cannot) = (Vec::new(), Vec::new());
@@ -179,10 +189,12 @@ fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<Cannot>), 
         let crate_ = format!("{name}@{version}");
         if source.starts_with("git+") {
             cannot.push((crate_, format!("it is a git dependency ({source})")));
-        } else if held(cargo_home, name, version) {
-        } else if !CRATES_IO.contains(&source) {
-            let why = format!("it is from another registry ({source}) and this machine lacks it");
-            cannot.push((crate_, why));
+        } else if source != CRATES_IO {
+            if !held(cargo_home, name, version) {
+                let why =
+                    format!("it is from another registry ({source}) and this machine lacks it");
+                cannot.push((crate_, why));
+            }
         } else if let Some(w) = wanted(name, version, Vec::new(), false) {
             fetch.push(w);
         } else {
@@ -215,14 +227,7 @@ pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
             Err(e) => cannot.push((path.to_string(), format!("it cannot be read: {e}"))),
         }
     }
-    // One fetch for all; if it fails, one for each, to say which.
-    if !want.is_empty() && fetch(tools, &want).is_err() {
-        for one in want {
-            if let Err(why) = fetch(tools, std::slice::from_ref(&one)) {
-                cannot.push((one.to_string(), why));
-            }
-        }
-    }
+    cannot.extend(supply(tools, want));
     if cannot.is_empty() {
         return Ok(());
     }
@@ -231,6 +236,29 @@ pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
         .map(|(what, why)| format!("cannot supply {what}: {why}"))
         .collect();
     Err(format!("{}\n{ASK}", each.join("\n")))
+}
+
+/// Fetches what of `want` the host lacks: all at once, and if that fails one at a time, to say
+/// which could not be.
+fn supply(tools: &Toolbox, want: Vec<Wanted>) -> Vec<Cannot> {
+    let until = Instant::now() + Duration::from_secs(LOCKED_SECS);
+    let left = || until.saturating_duration_since(Instant::now()).as_secs();
+    let tried = |crates: &[Wanted]| {
+        run_fetch(tools, crates, true, FETCH_SECS).or_else(|_| match left() {
+            // `timeout 0` would be no limit at all.
+            0 => Err(format!("not fetched within {LOCKED_SECS} seconds")),
+            secs => run_fetch(tools, crates, false, secs),
+        })
+    };
+    if want.is_empty() || tried(&want).is_ok() {
+        return Vec::new();
+    }
+    want.iter()
+        .filter_map(|one| {
+            let why = tried(std::slice::from_ref(one)).err()?;
+            Some((one.to_string(), why))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -277,7 +305,7 @@ mod tests {
             package("mine", "source = \"registry+https://other\""),
             package("theirs", "source = \"registry+https://other\""),
             package("pinned", "source = \"git+https://x#0\""),
-            package("public", &format!("source = \"{}\"", CRATES_IO[0])),
+            package("public", &format!("source = \"{CRATES_IO}\"")),
         ]
         .concat();
         let (fetch, cannot) = missing(&lock, home.path()).unwrap();

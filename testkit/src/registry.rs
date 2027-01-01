@@ -127,11 +127,6 @@ impl Registry {
         Registry { url }
     }
 
-    /// The host and port it listens on.
-    pub fn address(&self) -> &str {
-        self.url.trim_start_matches("http://")
-    }
-
     /// A cargo config that puts this registry where crates.io is.
     pub fn in_place_of_crates_io(&self) -> String {
         format!(

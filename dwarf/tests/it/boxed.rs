@@ -1097,6 +1097,34 @@ fn a_boxed_session_adds_a_crate_the_host_lacks_and_builds_checks_and_submits_wit
     assert_eq!(rig.relayed_submits(), 1, "{log}");
 }
 
+#[test_id(tcr8b0y)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_box_starts_with_its_locks_crates_supplied_and_is_told_which_could_not_be() {
+    require_backend();
+    let rig = Rig::new();
+    let published = rig.root.join("published");
+    std::fs::create_dir_all(&published).unwrap();
+    let registry = Registry::serve(&published, &[Package::new("standin", "0.1.0")]);
+    host_toolchain(&rig, &registry);
+    let mut lock = String::new();
+    for (name, version) in [("standin", "0.1.0"), ("gone", "1.0.0")] {
+        lock.push_str(&format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        ));
+    }
+    land(
+        &rig,
+        &format!("cat > Cargo.lock <<'LOCK'\n{lock}LOCK\ngit add -A && git commit -qm lock\n"),
+    );
+    let log = rig.run_in_box("work prime; ls $CARGO_HOME/registry/src/*/");
+    assert!(log.contains("cannot supply gone@1.0.0"), "{log}");
+    assert!(log.contains("work blocked"), "{log}");
+    assert!(log.contains("work crates --add"), "{log}");
+    assert!(log.contains("standin-0.1.0"), "{log}");
+}
+
 #[test_id(tm2wq8j)]
 #[test]
 #[ignore = "needs nested containers"]

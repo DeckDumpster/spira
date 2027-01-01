@@ -41,6 +41,8 @@ const STEP_SECS: &str = "300";
 // batch-job: a host run of the session's checks; each row and the contract check carry their own
 // bound inside it.
 const CHECKS_SECS: &str = "14400";
+// batch-job: over the bound the host's `work` puts on a box start's fetches together.
+const SUPPLY_SECS: &str = "900";
 
 /// An address the tool may reach: a host name, never a literal address, and one port.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1248,7 +1250,7 @@ fn supply_locked(
     host: &HostTools,
     mail: &Path,
 ) -> Result<(), String> {
-    let out = bounded_for(&host.work, CHECKS_SECS)
+    let out = bounded_for(&host.work, SUPPLY_SECS)
         .args(["test", "--confined", "--locked-crates"])
         .env_clear()
         .envs(host_work_env(spec, &toolbox(host)))
@@ -1259,7 +1261,9 @@ fn supply_locked(
         return Ok(());
     }
     let told = format!(
-        "{}{}",
+        "work crates: crates of this branch's Cargo.lock may be missing ({}). If a build cannot \
+         find one, say so with `work blocked`; do not work around it.\n{}{}",
+        out.status,
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
