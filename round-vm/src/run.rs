@@ -500,7 +500,7 @@ claim_sccache_port() {
     done
     return 1
 }
-sccache_server() { TMPDIR="$sccache_tmp" "$RUSTC_WRAPPER" "$@"; }
+sccache_server() { ( unset SCCACHE_MULTILEVEL_CHAIN; TMPDIR="$sccache_tmp" "$RUSTC_WRAPPER" "$@" ); }
 start_sccache() {
     export SCCACHE_STARTUP_TIMEOUT="${SCCACHE_STARTUP_TIMEOUT:-120}"
     for attempt in 1 2; do

@@ -46,7 +46,23 @@ pub struct Carry {
 fn tally(prev: Option<&Failed>, run: &UnitDetail, now: u64) -> Option<Failed> {
     let result = run.result.as_deref().unwrap_or_default();
     let invocation = run.invocation_id.clone().unwrap_or_default();
+    let restarting =
+        run.sub_state.as_deref() == Some("auto-restart") && !matches!(result, "" | "success");
     match run.active_state.as_deref().unwrap_or_default() {
+        // A unit that never comes up is never `failed`: it waits to restart. It counts as one
+        // stretch of failing, each run seen as one more.
+        "activating" if restarting => Some(match prev {
+            Some(p) => Failed {
+                since: if p.since > 0 { p.since } else { now },
+                runs: p.runs + u64::from(p.invocation != invocation),
+                invocation,
+            },
+            None => Failed {
+                invocation,
+                since: now,
+                runs: 1,
+            },
+        }),
         "failed" if result == "timeout" => None,
         "failed" if result == "signal" && run.exit == Some(Exit::Signal(SIGTERM)) => None,
         "failed" => Some(match prev {
@@ -69,15 +85,17 @@ fn tally(prev: Option<&Failed>, run: &UnitDetail, now: u64) -> Option<Failed> {
     }
 }
 
-/// The failed runs after this look at the units `failed` names and those already tallied. A unit
-/// that could not be read keeps its tally.
+/// The failed runs after this look at the units `failed` names, those already tallied and the
+/// compile cache's, which restarts for ever instead of failing. A unit that could not be read
+/// keeps its tally.
 fn failures(
     units: &dyn Units,
     failed: &[String],
     prev: &BTreeMap<String, Failed>,
     now: u64,
 ) -> BTreeMap<String, Failed> {
-    let mut names: Vec<&String> = failed.iter().chain(prev.keys()).collect();
+    let cache = format!("{}.service", spira_config::build::SERVER_UNIT);
+    let mut names: Vec<&String> = failed.iter().chain(prev.keys()).chain([&cache]).collect();
     names.sort();
     names.dedup();
     names
@@ -335,6 +353,47 @@ mod tests {
             ]
         );
         assert_eq!(next, Carry::default());
+    }
+
+    #[test_id(tw5h9ce)]
+    #[test]
+    fn a_cache_unit_that_restarts_for_ever_passes_the_bound_and_one_that_comes_up_does_not() {
+        let units = scripted();
+        let cache = format!("{}.service", spira_config::build::SERVER_UNIT);
+        let look = |carry: &Carry, state: &str, sub: &str, invocation: &str, now| {
+            let mut seen = run(state, invocation, "exit-code");
+            seen.name = cache.clone();
+            seen.sub_state = Some(sub.into());
+            units.install_detail(seen);
+            let looked = Looked {
+                failed: Some(&[]),
+                oom: None,
+                off: None,
+                oom_hold: 60,
+            };
+            step(&units, carry, looked, now)
+        };
+        let mut carry = Carry::default();
+        for (n, invocation) in ["i1", "i2", "i3"].into_iter().enumerate() {
+            let now = 100 + 300 * n as u64;
+            let (next, samples) = look(&carry, "activating", "auto-restart", invocation, now);
+            assert!(
+                samples.contains(&(FAILED_SINCE, cache.clone(), 100)),
+                "{samples:?}"
+            );
+            assert!(
+                samples.contains(&(FAILED_RUNS, cache.clone(), n as u64 + 1)),
+                "{samples:?}"
+            );
+            carry = next;
+        }
+        let (once, _) = look(&Carry::default(), "activating", "auto-restart", "i1", 100);
+        let (up, samples) = look(&once, "active", "running", "i2", 400);
+        assert_eq!(up, Carry::default());
+        assert!(
+            samples.contains(&(FAILED_RUNS, cache.clone(), 0)),
+            "{samples:?}"
+        );
     }
 
     #[test_id(tpmnq66)]

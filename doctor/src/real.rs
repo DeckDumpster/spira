@@ -656,10 +656,8 @@ impl World for Real {
     }
 
     fn sccache_show_stats(&self) -> Option<String> {
-        // Carries the configured store's own vars (if any) so a server THIS CALL happens to
-        // spawn (none was running) starts on the right backend — harmless when one is
-        // already running, since sccache's client only ever queries an existing daemon's
-        // socket and never re-applies a later invocation's environment to it.
+        // `--show-stats` starts no server: with none answering, the client reports the backend
+        // its own environment names, so it is given the configured store's.
         let bin = self
             .which("sccache")
             .unwrap_or_else(|| PathBuf::from("sccache"));

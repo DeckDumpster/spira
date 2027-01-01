@@ -163,9 +163,21 @@ impl Store {
     }
 }
 
-/// The transient user unit the box's one sccache server runs in. A server a client spawns
-/// lives in that client's cgroup and environment, so build setup only ever starts this unit.
+/// The transient user unit the box's one sccache server runs in.
 pub const SERVER_UNIT: &str = "spira-sccache-server";
+
+/// An sccache client starts a server of its own when none answers, and has no switch against it.
+/// This names a cache level that does not exist, so such a server dies before it takes the port
+/// and `SCCACHE_IGNORE_SERVER_IO_ERROR` compiles locally. The unit never carries it.
+pub const NO_SERVER: (&str, &str) = ("SCCACHE_MULTILEVEL_CHAIN", "a-build-starts-no-server");
+
+/// [`NO_SERVER`] when `env` already carries it, for a caller that filters a build's environment.
+pub fn carried_no_server(
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<(String, String)> {
+    let (k, v) = NO_SERVER;
+    (env.get(k).map(String::as_str) == Some(v)).then(|| (k.to_string(), v.to_string()))
+}
 
 /// `systemd-run` arguments that run the sccache server in the foreground as [`SERVER_UNIT`].
 pub fn server_unit_args(sccache_bin: &Path, store: &Store, tmp: &Path) -> Vec<String> {
@@ -174,6 +186,13 @@ pub fn server_unit_args(sccache_bin: &Path, store: &Store, tmp: &Path) -> Vec<St
         "--quiet",
         "--collect",
         &format!("--unit={SERVER_UNIT}"),
+        // A stray server on the port is asked to stop; any other program there is left alone.
+        // With the unit's SCCACHE_START_SERVER the same command would serve instead of stop.
+        &format!(
+            "--property=ExecStartPre=-{}/env -u SCCACHE_START_SERVER {} --stop-server",
+            system_paths::USR_BIN,
+            sccache_bin.display()
+        ),
         "--property=Restart=always",
         "--property=RestartSec=2",
         "--setenv=SCCACHE_START_SERVER=1",
@@ -249,7 +268,9 @@ macro_rules! base_dirs_words {
 /// What the server-unit start does to the machine, behind a seam so a unit test spawns nothing.
 trait ServerEffectors {
     fn start_unit(&self, args: &[String]);
-    fn unit_active(&self) -> bool;
+    /// `systemctl is-active`'s word; empty when there is no manager to ask.
+    fn unit_state(&self) -> String;
+    fn stop_stray(&self, sccache_bin: &Path);
 }
 
 struct SystemEffectors;
@@ -261,12 +282,21 @@ impl ServerEffectors for SystemEffectors {
             .output();
     }
 
-    fn unit_active(&self) -> bool {
+    fn unit_state(&self) -> String {
         crate::bounded::bounded(Path::new("systemctl"))
-            .args(["--user", "is-active", "--quiet", SERVER_UNIT])
+            .args(["--user", "is-active", SERVER_UNIT])
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    }
+
+    fn stop_stray(&self, sccache_bin: &Path) {
+        // The unit's port, whatever private server this process's environment names.
+        let _ = crate::bounded::bounded(sccache_bin)
+            .arg("--stop-server")
+            .env_remove("SCCACHE_SERVER_PORT")
+            .env_remove("SCCACHE_SERVER_UDS")
+            .output();
     }
 }
 
@@ -287,9 +317,9 @@ fn server_tmp_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Starts [`SERVER_UNIT`] and never stops a server: a unit that is not active (restarting, or
-/// failed) leaves this build compiling uncached, which sccache does by itself when no server
-/// answers.
+/// Starts [`SERVER_UNIT`]. A unit that is not active leaves this build compiling uncached. One
+/// waiting to restart has no server of its own, so whatever holds its port is a stray: a unit
+/// started without the `ExecStartPre` above cannot remove it itself.
 fn ensure_server_unit(
     fx: &dyn ServerEffectors,
     sccache_bin: &Path,
@@ -297,8 +327,12 @@ fn ensure_server_unit(
     tmp: &Path,
 ) -> ServerUnit {
     fx.start_unit(&server_unit_args(sccache_bin, store, tmp));
-    if fx.unit_active() {
+    let state = fx.unit_state();
+    if state == "active" {
         return ServerUnit::Running;
+    }
+    if state == "activating" {
+        fx.stop_stray(sccache_bin);
     }
     eprintln!("spira_config::build: {SERVER_UNIT} is not active — this build compiles uncached until it is");
     ServerUnit::NotActive
@@ -314,8 +348,8 @@ impl Wrapper {
     /// exactly what an absent `SPIRA_SCCACHE_DAV_ADDR` means: no shared store, build through
     /// whatever backend the operator's own `~/.cargo/config.toml` (if any) already names.
     /// `Some` is taken only for [`Wrapper::Sccache`] — [`Wrapper::Off`] runs no wrapper at all,
-    /// so a store to point it at is moot — and, before the vars are added, starts
-    /// [`SERVER_UNIT`] on it. Setup runs no sccache command, so no server starts in the caller.
+    /// so a store to point it at is moot — and starts [`SERVER_UNIT`] on it. Neither setup nor a
+    /// compile under these vars starts a server in the caller.
     pub fn env(&self, store: Option<&Store>) -> Vec<(String, String)> {
         self.env_with(&SystemEffectors, store.map(|_| server_tmp_dir()), store)
     }
@@ -326,6 +360,19 @@ impl Wrapper {
         tmp: Option<Result<PathBuf, String>>,
         store: Option<&Store>,
     ) -> Vec<(String, String)> {
+        if let (Wrapper::Sccache(p), Some(s)) = (self, store) {
+            match tmp.unwrap_or_else(|| Err("no scratch directory".into())) {
+                Ok(tmp) => {
+                    ensure_server_unit(fx, p, s, &tmp);
+                }
+                Err(e) => eprintln!("spira_config::build: {SERVER_UNIT} not started: {e}"),
+            }
+        }
+        self.vars(store)
+    }
+
+    /// [`Wrapper::env`]'s variables alone, starting nothing.
+    pub fn vars(&self, store: Option<&Store>) -> Vec<(String, String)> {
         match self {
             Wrapper::Sccache(p) => {
                 let mut v = vec![
@@ -337,13 +384,11 @@ impl Wrapper {
                     ("RUSTC".into(), "rustc".into()),
                 ];
                 if let Some(s) = store {
-                    match tmp.unwrap_or_else(|| Err("no scratch directory".into())) {
-                        Ok(tmp) => {
-                            ensure_server_unit(fx, p, s, &tmp);
-                        }
-                        Err(e) => eprintln!("spira_config::build: {SERVER_UNIT} not started: {e}"),
-                    }
                     v.extend(s.env_pairs());
+                    // Only where the unit exists: without it a client's own server is the cache.
+                    if cfg!(target_os = "linux") {
+                        v.push((NO_SERVER.0.into(), NO_SERVER.1.into()));
+                    }
                 }
                 v
             }
@@ -713,6 +758,12 @@ codegen-units = 4
         ] {
             assert!(args.contains(&want.to_string()), "{want} in {args:?}");
         }
+        assert!(
+            args.iter()
+                .any(|a| a.starts_with("--property=ExecStartPre=-")
+                    && a.ends_with("env -u SCCACHE_START_SERVER opt/bin/sccache --stop-server")),
+            "{args:?}"
+        );
         assert_eq!(
             args.last().map(String::as_str),
             Some("opt/bin/sccache"),
@@ -722,23 +773,26 @@ codegen-units = 4
 
     struct Recorder {
         calls: std::cell::RefCell<Vec<&'static str>>,
-        active: bool,
+        state: &'static str,
     }
 
     impl ServerEffectors for Recorder {
         fn start_unit(&self, _: &[String]) {
             self.calls.borrow_mut().push("start");
         }
-        fn unit_active(&self) -> bool {
+        fn unit_state(&self) -> String {
             self.calls.borrow_mut().push("is-active");
-            self.active
+            self.state.to_string()
+        }
+        fn stop_stray(&self, _: &Path) {
+            self.calls.borrow_mut().push("stop-stray");
         }
     }
 
-    fn ensure_with(active: bool) -> (ServerUnit, Vec<&'static str>) {
+    fn ensure_with(state: &'static str) -> (ServerUnit, Vec<&'static str>) {
         let fx = Recorder {
             calls: Default::default(),
-            active,
+            state,
         };
         let store = Store {
             endpoint: "http://box:9431".into(),
@@ -755,10 +809,14 @@ codegen-units = 4
 
     #[test_id(t9o4dn2)]
     #[test]
-    fn a_unit_that_is_not_active_after_the_start_runs_nothing_that_could_start_or_stop_a_server() {
-        let (r, calls) = ensure_with(false);
-        assert_eq!(calls, ["start", "is-active"]);
+    fn only_a_unit_waiting_to_restart_has_the_holder_of_its_port_stopped() {
+        let (r, calls) = ensure_with("activating");
+        assert_eq!(calls, ["start", "is-active", "stop-stray"]);
         assert_eq!(r, ServerUnit::NotActive);
+        // No manager to ask, or no unit: a server on the port may be the only one there is.
+        for state in ["", "inactive"] {
+            assert_eq!(ensure_with(state).1, ["start", "is-active"], "{state:?}");
+        }
     }
 
     #[test_id(t8v2k1m)]
@@ -767,7 +825,7 @@ codegen-units = 4
         let run = testkit::TempDir::new("spira-config-env-run");
         let fx = Recorder {
             calls: Default::default(),
-            active: false,
+            state: "inactive",
         };
         let store = Store {
             endpoint: "http://box:9431".into(),
@@ -791,7 +849,7 @@ codegen-units = 4
     #[test_id(tuiycp7)]
     #[test]
     fn an_active_unit_is_left_alone() {
-        let (r, calls) = ensure_with(true);
+        let (r, calls) = ensure_with("active");
         assert_eq!(calls, ["start", "is-active"]);
         assert_eq!(r, ServerUnit::Running);
     }
