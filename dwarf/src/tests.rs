@@ -3139,8 +3139,23 @@ pub(crate) mod verdict_run {
 
     /// `Run::session` for a builder whose persona names a tool, whose launch exits `rc`.
     fn tool_session(root: &Path, rc: i32) -> (Result<(), String>, Vec<SessionSpec>) {
-        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let launched = Specs(Default::default(), rc);
+        let res = tool_run(root, &launched, &NoBd, &Lc, |_r, done| {
+            done.map_err(|a| format!("{a:?}"))
+        });
+        let seen = launched.0.lock().unwrap().clone();
+        (res, seen)
+    }
+
+    /// [`tool_session`] on `launched`, handing how the session ended to `then`.
+    fn tool_run<T>(
+        root: &Path,
+        launched: &dyn Launcher,
+        bd: &dyn Bd,
+        exec: &dyn Exec,
+        then: impl FnOnce(&mut Run, Result<(), Abort>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let release = root.join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
         for name in ["saga-adapter", "dwarf"] {
@@ -3148,6 +3163,7 @@ pub(crate) mod verdict_run {
         }
         let mut vars = crate::tests::complete_vars();
         vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_RAPID_RECUR_THRESHOLD".into(), "2".into());
         let home = root.join("a-home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("auth"), "x").unwrap();
@@ -3160,13 +3176,13 @@ pub(crate) mod verdict_run {
         let cwd = std::env::current_dir().unwrap();
         let res = with_run_launching(
             vars,
-            &NoBd,
+            bd,
             Dirty(vec![]),
-            &Lc,
+            exec,
             &|| 0,
             &Seams(Default::default()),
             &Mute::default(),
-            &launched,
+            launched,
             "",
             |r| {
                 r.s.logf = Some(root.join("log"));
@@ -3188,12 +3204,12 @@ pub(crate) mod verdict_run {
                 }
                 kept_usage(&r.conf.run, "builder", &r.conf.s("SPIRA_TOML"), 0);
                 r.resolve_sign_in()?;
-                r.session(root).map_err(|a| format!("{a:?}"))
+                let done = r.session(root);
+                then(r, done)
             },
         );
         std::env::set_current_dir(cwd).unwrap();
-        let seen = launched.0.lock().unwrap().clone();
-        (res, seen)
+        res
     }
 
     // covers: UC-safety-fences-39
@@ -3233,6 +3249,141 @@ pub(crate) mod verdict_run {
             said.starts_with("Harness") && said.contains("stopped answering"),
             "{said}"
         );
+    }
+
+    /// An adapter whose session opened (when `session` is `Some`) and then ended for `why`.
+    struct Broke {
+        session: Option<&'static str>,
+        why: &'static str,
+    }
+    impl Launcher for Broke {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            let opened = saga::Body::SessionOpened {
+                version: saga::VERSION,
+                tool: "a".into(),
+                model: saga::Told::Not,
+                session: self
+                    .session
+                    .map_or(saga::Told::Not, |s| saga::Told::Full(s.into())),
+                declares: Default::default(),
+            };
+            let ended = saga::Body::TurnEnded {
+                outcome: saga::Outcome::Failed,
+                why: saga::Why::Error,
+                label: saga::Told::Not,
+                detail: saga::Told::Full(self.why.into()),
+                spent: None,
+            };
+            let lines: String = [opened, ended]
+                .map(|body| saga::Entry::new(0, body).line())
+                .concat();
+            let mut saga = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(saga::saga_path(&spec.log))
+                .unwrap();
+            std::io::Write::write_all(&mut saga, lines.as_bytes()).unwrap();
+            i32::from(saga_acp::HARNESS_EXIT)
+        }
+    }
+
+    struct LcLog(Mutex<Vec<(String, Vec<String>, String)>>);
+    impl Exec for LcLog {
+        fn exec(
+            &self,
+            prog: &str,
+            args: &[String],
+            stdin: Option<Vec<u8>>,
+            dir: Option<&Path>,
+        ) -> Out {
+            self.0.lock().unwrap().push((
+                prog.into(),
+                args.to_vec(),
+                String::from_utf8_lossy(&stdin.unwrap_or_default()).into_owned(),
+            ));
+            Lc.exec(prog, args, None, dir)
+        }
+    }
+
+    // covers: UC-safety-fences-39
+    #[test_id(tsp0o03)]
+    #[test]
+    fn a_session_that_had_started_is_noted_as_ended_for_the_adapters_reason() {
+        const WHY: &str = "the tool ran call c1 without its hook asking the fences";
+        let run_once = |root: &Path, broke: &Broke, bd: &Notes, exec: &LcLog| {
+            tool_run(root, broke, bd, exec, |r, done| {
+                r.ledger = Ledger {
+                    path: r.conf.ledger(),
+                    dry: false,
+                };
+                r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                let rc = r.work_ended(done);
+                r.teardown(rc);
+                Ok(())
+            })
+            .unwrap();
+        };
+        let harness_notes = |bd: &Notes| -> Vec<String> {
+            bd.0.lock()
+                .unwrap()
+                .iter()
+                .filter(|a| a[0] == "note" && a[2].starts_with("Harness red"))
+                .map(|a| a[2].clone())
+                .collect()
+        };
+
+        // Opened session: below threshold notes it as ended; reaching threshold mails the
+        // Concierge saying it ended rather than could not start.
+        let root = testkit::TempDir::new("dwarf-tool-broke");
+        let (bd, exec) = (Notes(Default::default()), LcLog(Default::default()));
+        let opened = Broke {
+            session: Some("s1"),
+            why: WHY,
+        };
+        run_once(root.path(), &opened, &bd, &exec);
+        run_once(root.path(), &opened, &bd, &exec);
+        let notes = harness_notes(&bd);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        for note in &notes {
+            assert!(
+                note.contains("the session ended") && note.contains(WHY),
+                "{note}"
+            );
+            assert!(!note.contains("could not start"), "{note}");
+        }
+        let calls = exec.0.lock().unwrap();
+        let (_, args, body) = calls
+            .iter()
+            .find(|(p, a, _)| p == "env" && a.contains(&"mail".to_string()))
+            .expect("streak threshold mails the Concierge");
+        let subj = &args[args.iter().position(|a| a == "--subject").unwrap() + 1];
+        assert!(subj.contains("ended:") && subj.contains(WHY), "{subj}");
+        assert!(!subj.contains("cannot start"), "{subj}");
+        assert!(
+            body.contains("the session ended:") && body.contains(WHY),
+            "{body}"
+        );
+        assert!(!body.contains("failed to start its session"), "{body}");
+
+        // Unopened session (SessionOpened carries no session id): still reported as could not
+        // start, never using the TurnEnded detail as an ended session.
+        let root = testkit::TempDir::new("dwarf-tool-unopened");
+        let (bd, exec) = (Notes(Default::default()), LcLog(Default::default()));
+        let unopened = Broke {
+            session: None,
+            why: WHY,
+        };
+        run_once(root.path(), &unopened, &bd, &exec);
+        let notes = harness_notes(&bd);
+        let [note] = notes.as_slice() else {
+            panic!("one harness red note: {notes:?}")
+        };
+        assert!(
+            note.contains("the dwarf could not start its session"),
+            "{note}"
+        );
+        assert!(!note.contains("the session ended"), "{note}");
+        assert!(!note.contains(WHY), "{note}");
     }
 
     struct Launched(Mutex<Vec<(String, Vec<String>)>>);

@@ -1177,30 +1177,18 @@ fn an_acp_tool_in_the_box_is_judged_from_the_host_and_reads_its_mail_on_work() {
     rig.assert_no_box();
 }
 
-// covers: UC-safety-fences-39
-#[test_id(tacpb02)]
-#[test]
-#[ignore = "needs nested containers"]
-fn a_hooked_tools_calls_are_judged_from_the_host_and_no_command_can_stand_in_or_unseal() {
-    require_backend();
-    let rig = Rig::new();
+/// Runs the stand-in's hooked behaviour `how`, on `command`, behind the real adapter.
+fn hooked_in_the_box(rig: &Rig, how: &str, command: &str) {
     std::fs::copy(
         testkit::manifest_dir().join("../saga-acp/tests/fixtures/stand-in-acp.py"),
         rig.work.join("stand-in.py"),
     )
     .unwrap();
     let saga = rig.run.join("session.saga");
-    let command = "exec >tried.txt 2>/dev/null; \
-        echo {} >.agents/hooks.json || echo sealed; mv .agents moved || echo held; \
-        echo {} | sh -c '/spira/init box-hook'; \
-        python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"/spira/run/hook.sock\")' \
-        || echo closed; true";
     let mut spec = rig.spec("unused");
     spec.prog = "python3".into();
     let stand_in = format!("{}/stand-in.py", system_paths::boxed::WORK);
-    spec.args = ["-I", &stand_in, "hooked", command]
-        .map(String::from)
-        .to_vec();
+    spec.args = ["-I", &stand_in, how, command].map(String::from).to_vec();
     let bx = spec.boxed.as_mut().unwrap();
     bx.tool.hook = true;
     bx.outer = [
@@ -1220,6 +1208,21 @@ fn a_hooked_tools_calls_are_judged_from_the_host_and_no_command_can_stand_in_or_
     let (rc, log, stop) = rig.launch(&spec);
     assert_eq!(stop.executor_failure(), None, "{log}");
     assert_eq!(rc, 0, "{log}");
+}
+
+// covers: UC-safety-fences-39
+#[test_id(tacpb02)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_hooked_tools_calls_are_judged_from_the_host_and_no_command_can_stand_in_or_unseal() {
+    require_backend();
+    let rig = Rig::new();
+    let command = "exec >tried.txt 2>/dev/null; \
+        echo {} >.agents/hooks.json || echo sealed; mv .agents moved || echo held; \
+        echo {} | sh -c '/spira/init box-hook'; \
+        python3 -I -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"/spira/run/hook.sock\")' \
+        || echo closed; true";
+    hooked_in_the_box(&rig, "hooked", command);
     let read = |f: &str| std::fs::read_to_string(rig.work.join(f)).expect(f);
     let answers = read("answers.txt");
     let answer = |id: &str| {
@@ -1229,12 +1232,28 @@ fn a_hooked_tools_calls_are_judged_from_the_host_and_no_command_can_stand_in_or_
     };
     assert!(answer("c2 ").contains("allow"), "{answers}");
     assert!(answer("c3 ").contains("not a path inside"), "{answers}");
-    assert_eq!(read("running.txt"), "stopped going going");
+    assert_eq!(read("running.txt"), "stopped stopped stopped going");
     let tried = read("tried.txt");
     for held in ["sealed", "held", "the tool's own", "closed"] {
         assert!(tried.contains(held), "{held}: {tried}");
     }
     rig.assert_no_box();
+}
+
+// covers: UC-safety-fences-39
+#[test_id(tsp0o02)]
+#[test]
+#[ignore = "needs nested containers"]
+fn path_calls_hooked_at_the_same_moment_are_each_answered() {
+    require_backend();
+    let rig = Rig::new();
+    hooked_in_the_box(&rig, "crowd", "");
+    let answers = std::fs::read_to_string(rig.work.join("answers.txt")).unwrap();
+    assert_eq!(answers.lines().count(), 25 * 4, "{answers}");
+    assert!(
+        answers.lines().all(|l| l.contains("\"allow\"")),
+        "{answers}"
+    );
 }
 
 /// A fake of the simulation, run as the ACP tool in a box behind the real adapter, with `fence`

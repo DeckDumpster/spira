@@ -1210,6 +1210,14 @@ impl Run<'_> {
             }
             NoteKey::HarnessRed => {
                 let why = self.s.harness_red.clone().unwrap_or_default();
+                let (happened, fixed) = if self.s.session_broke {
+                    ("the session ended", "the harness fault is fixed")
+                } else {
+                    (
+                        "the dwarf could not start its session",
+                        "the harness config is fixed",
+                    )
+                };
                 if rc == 0 {
                     rc = 1;
                 }
@@ -1222,14 +1230,14 @@ impl Run<'_> {
                     &lines.iter().map(String::as_str).collect::<Vec<_>>(),
                 );
                 if threshold <= 0 || streak < threshold {
-                    self.note(&format!("Harness red (rc={rc}): the dwarf could not start its session — {why}. NO attempt was charged and nothing about the work is implied; this repeats until the harness config is fixed."));
+                    self.note(&format!("Harness red (rc={rc}): {happened} — {why}. NO attempt was charged and nothing about the work is implied; this repeats until {fixed}."));
                     self.log(&format!(
                         "{f}: {id} harness red (rc={rc}): {why} — no attempt charged"
                     ));
                     return rc;
                 }
                 if self.lc_bead(&id).is_some_and(|r| r.held("ask")) {
-                    self.note(&format!("Harness red (rc={rc}): the dwarf could not start its session — {why}. NO attempt was charged. The row already carries an ask hold, so no further ask was filed."));
+                    self.note(&format!("Harness red (rc={rc}): {happened} — {why}. NO attempt was charged. The row already carries an ask hold, so no further ask was filed."));
                     return rc;
                 }
                 let first: String = why
@@ -1240,8 +1248,18 @@ impl Run<'_> {
                     .chars()
                     .take(200)
                     .collect();
-                let subj = format!("harness red: {f} cannot start {id}: {first}");
-                let body = format!("## Note\n{id} failed to start its session {streak} times in a row with a harness red; the last failure was:\n\n{why}\n\nNo attempt was charged for any of them. The bead is held and is not claimable again until the hold is lifted.\n");
+                let (subj, failed) = if self.s.session_broke {
+                    (
+                        format!("harness red: {f} session on {id} ended: {first}"),
+                        format!("{id} had {streak} harness reds in a row; in the last the session ended:"),
+                    )
+                } else {
+                    (
+                        format!("harness red: {f} cannot start {id}: {first}"),
+                        format!("{id} failed to start its session {streak} times in a row with a harness red; the last failure was:"),
+                    )
+                };
+                let body = format!("## Note\n{failed}\n\n{why}\n\nNo attempt was charged for any of them. The bead is held and is not claimable again until the hold is lifted.\n");
                 let _ = self.d.exec.exec(
                     "env",
                     &s(&[
@@ -1277,7 +1295,7 @@ impl Run<'_> {
                         held.stdout.trim()
                     ));
                 }
-                self.note(&format!("Harness red (rc={rc}): the dwarf could not start its session — {why}. After {streak} consecutive harness reds the bead is held and the Concierge asked; it is not claimable again until the hold is lifted. NO attempt was charged."));
+                self.note(&format!("Harness red (rc={rc}): {happened} — {why}. After {streak} consecutive harness reds the bead is held and the Concierge asked; it is not claimable again until the hold is lifted. NO attempt was charged."));
                 self.log(&format!("{f}: {id} harness red streak {streak}/{threshold}: {first} — held, Concierge asked, no attempt charged"));
                 return rc;
             }
