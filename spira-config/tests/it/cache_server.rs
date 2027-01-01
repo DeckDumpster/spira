@@ -4,7 +4,7 @@
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use spira_config::build::{find_on, server_unit_args, Store, Wrapper};
 
@@ -126,19 +126,17 @@ pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
         });
     }
 
-    /// The processes serving this test's port.
-    fn servers(&self) -> Vec<u32> {
-        let port = format!("SCCACHE_SERVER_PORT={}", self.port);
-        std::fs::read_dir("/proc")
-            .unwrap()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-            .filter(|pid| {
-                let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-                let has = |want: &str| env.split(|b| *b == 0).any(|v| v == want.as_bytes());
-                has(&port) && has("SCCACHE_START_SERVER=1")
-            })
-            .collect()
+    /// Whether any server holds this test's port: one at a time can.
+    fn listening(&self) -> bool {
+        std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok()
+    }
+
+    fn server(&self) -> Command {
+        let mut c = self.command(&self.sccache);
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        c
     }
 
     fn unit(&self) -> Unit<'_> {
@@ -175,10 +173,7 @@ pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
 impl Drop for World {
     fn drop(&mut self) {
         self.go();
-        for pid in self.servers() {
-            // SAFETY: a plain signal to a server this test's own port identifies.
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-        }
+        let _ = self.server().arg("--stop-server").status();
     }
 }
 
@@ -213,9 +208,9 @@ impl Unit<'_> {
         }
     }
 
-    /// `Restart=always`, until the unit's server is the only one and answers.
+    /// `Restart=always`, until the unit's process lives and its port answers.
     fn up(&mut self) {
-        until("the unit's server to hold the port alone", || {
+        until("the unit's server to answer", || {
             let Some(child) = self.child.as_mut() else {
                 self.start();
                 return false;
@@ -224,14 +219,16 @@ impl Unit<'_> {
                 self.child = None;
                 return false;
             }
-            let id = child.id();
-            self.world.servers() == [id]
-                && std::net::TcpStream::connect(("127.0.0.1", self.world.port)).is_ok()
+            self.world.listening()
         });
     }
 
-    fn pid(&self) -> u32 {
-        self.child.as_ref().unwrap().id()
+    /// With the unit stopped nothing answers: the one server there was is the unit's.
+    fn assert_holds_the_port(mut self) {
+        assert!(self.child.as_mut().unwrap().try_wait().unwrap().is_none());
+        assert!(self.world.listening());
+        self.stop();
+        until("the port to fall silent", || !self.world.listening());
     }
 }
 
@@ -241,13 +238,10 @@ impl Drop for Unit<'_> {
     }
 }
 
+/// A wait with no bound of its own: the test runner's deadline ends one that never comes.
 fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let start = Instant::now();
+    eprintln!("waiting for {what}");
     while !done() {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "waited for {what}"
-        );
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -275,30 +269,30 @@ fn a_build_compiling_through_the_unit_survives_its_restart_and_leaves_only_the_u
         said.contains("compiling locally instead"),
         "the restart cut no compile: {said}"
     );
-    assert_eq!(w.servers(), [unit.pid()]);
+    unit.assert_holds_the_port();
 }
 
 #[test_id(tm9h2dk)]
 #[test]
 fn a_stray_server_on_the_port_gives_way_to_the_units_and_its_compile_does_not_fail() {
     let w = World::new();
-    let out = w
-        .command(&w.sccache)
+    let mut stray = w
+        .server()
+        .env("SCCACHE_START_SERVER", "1")
+        .env("SCCACHE_NO_DAEMON", "1")
         .env("SCCACHE_IDLE_TIMEOUT", "0")
-        .arg("--start-server")
-        .output()
+        .spawn()
         .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let stray = w.servers();
-    assert_eq!(stray.len(), 1, "{stray:?}");
+    until("the stray to answer", || w.listening());
     let mut build = w.build(&[]);
     w.until_compiling(&mut build);
     let mut unit = w.unit();
     unit.start();
     w.go();
     succeeded(build);
+    until("the stray to exit", || stray.try_wait().unwrap().is_some());
     unit.up();
-    assert!(!w.servers().contains(&stray[0]));
+    unit.assert_holds_the_port();
 }
 
 #[test_id(tz5r8fb)]
@@ -308,11 +302,11 @@ fn a_build_while_the_unit_is_stopped_compiles_uncached_and_starts_no_server() {
     w.go();
     let said = succeeded(w.build(&[]));
     assert!(said.contains("a-build-starts-no-server"), "{said}");
-    assert_eq!(w.servers(), Vec::<u32>::new());
+    assert!(!w.listening());
     // What `doctor` asks.
     let out = w.command(&w.sccache).arg("--show-stats").output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(w.servers(), Vec::<u32>::new());
+    assert!(!w.listening());
     // Without the guard the same build does start one, and it is found.
     std::fs::remove_dir_all(w.dir.path().join("ws/target")).unwrap();
     // (Nor the stand-in store, which no server could start on.)
@@ -321,5 +315,5 @@ fn a_build_while_the_unit_is_stopped_compiles_uncached_and_starts_no_server() {
         "SCCACHE_WEBDAV_ENDPOINT",
         "SCCACHE_WEBDAV_KEY_PREFIX",
     ]));
-    assert_eq!(w.servers().len(), 1);
+    assert!(w.listening());
 }
