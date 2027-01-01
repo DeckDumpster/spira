@@ -69,6 +69,11 @@ pub enum CheckRead {
 }
 
 impl Reads {
+    /// No pull request state changes whether the check is read.
+    pub fn check_regardless(&self) -> bool {
+        self.check_when_ended && (self.batcher_owned || self.held.is_none())
+    }
+
     pub fn check_for(&self, pr_state: PrState) -> CheckRead {
         let ended = matches!(pr_state, PrState::Merged | PrState::Closed);
         match self.held {

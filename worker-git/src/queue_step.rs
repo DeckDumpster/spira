@@ -2,14 +2,15 @@
 //! it plans, and the pushes, pull-request calls, queue records and unit legs it asks for.
 
 use std::path::{Path, PathBuf};
+use std::thread::{Scope, ScopedJoinHandle};
 use std::time::Duration;
 
 use deciders::queue_step::{
     pr_state_of, CheckRead, ForgeAnswer, ForgeAsk, ForgePlan, ObserveIn, PublishRec, Reads, Repo,
-    RepoAnswer, RunRead, Snapshot, Step, NAME,
+    RepoAnswer, RepoReads, RunRead, Snapshot, Step, NAME,
 };
 use runtime::event::EffectSpec;
-use runtime::ports::{Proc, ProcSpec, SysProc};
+use runtime::ports::{task_scope, Proc, ProcSpec, SysProc};
 use spira_config::process::{cfg, cfg_parse};
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcClient;
@@ -17,7 +18,7 @@ use spira_store::lc_call::LcClient;
 use crate::env::Env;
 
 /// The forge reads for one open batch; `forge` is a verb and its args to the verb's stdout.
-pub type ForgeRead<'a> = &'a dyn Fn(&str, &[&str]) -> Result<String, String>;
+pub type ForgeRead<'a> = &'a (dyn Fn(&str, &[&str]) -> Result<String, String> + Sync);
 
 /// What the plan reads of one batch's pull request: its state, its check when the state leaves
 /// one to read, whether the check's failures are tests the flip rerun takes, and for a pending
@@ -25,10 +26,21 @@ pub type ForgeRead<'a> = &'a dyn Fn(&str, &[&str]) -> Result<String, String>;
 pub type Planned = (String, Option<String>, bool, Option<RunRead>);
 
 pub fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<Planned, String> {
-    let pr_state = forge("pr-state", &[&plan.pr])?;
-    let status = match plan.check_for(pr_state_of(&pr_state)) {
-        CheckRead::Read => Some(forge("check-status", &[&plan.pr, &plan.branch])?),
-        CheckRead::Held(_) | CheckRead::Skip => None,
+    let state = || forge("pr-state", &[&plan.pr]);
+    let check = || forge("check-status", &[&plan.pr, &plan.branch]);
+    let (pr_state, status) = if plan.check_regardless() {
+        let (pr_state, status) = std::thread::scope(|s| {
+            let status = alongside(s, check);
+            (state(), joined(status))
+        });
+        (pr_state?, Some(status?))
+    } else {
+        let pr_state = state()?;
+        let status = match plan.check_for(pr_state_of(&pr_state)) {
+            CheckRead::Read => Some(check()?),
+            CheckRead::Held(_) | CheckRead::Skip => None,
+        };
+        (pr_state, status)
     };
     let candidate = status
         .as_deref()
@@ -38,6 +50,20 @@ pub fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<Planned, String> {
         _ => None,
     };
     Ok((pr_state, status, candidate, run))
+}
+
+/// `f` on a thread of `s`, its calls made for this thread's task and counted in its tally.
+fn alongside<'s, T: Send + 's>(
+    s: &'s Scope<'s, '_>,
+    f: impl FnOnce() -> T + Send + 's,
+) -> ScopedJoinHandle<'s, T> {
+    let task = task_scope::current_task().unwrap_or_default();
+    let tally = spira_config::bounded::tally();
+    s.spawn(move || task_scope::as_task(&task, || spira_config::bounded::in_tally(tally, f)))
+}
+
+fn joined<T>(h: ScopedJoinHandle<'_, T>) -> T {
+    h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
 /// A pending answer that does not say the run listing was empty.
@@ -286,32 +312,61 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
 }
 
 /// The forge reads the decider planned: each open batch's pull request and check, and the
-/// check of each standing publish record. Any read that fails fails the whole.
+/// check of each standing publish record. No repository, and neither record of one, waits for
+/// another's answer. Any read that fails fails the whole.
 pub fn forge_read(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let ask: ForgeAsk =
         serde_json::from_str(&spec.input).map_err(|e| format!("{}: bad input: {e}", spec.name))?;
     let reg = e.registry()?;
-    let mut answer = ForgeAnswer::default();
+    let mut repos = vec![];
     for (name, reads) in &ask.repos {
-        let dir = root(&reg, name)?;
-        let forge = |verb: &str, args: &[&str]| {
-            e.forge(&dir, verb, args, None)
-                .map(|r| r.stdout().unwrap_or_default())
-        };
-        let mut said = RepoAnswer::default();
-        if let Some(ForgePlan::Read(plan)) = &reads.batch {
-            let (pr_state, status, candidate, run) = read_plan(&forge, plan)?;
-            said.pr_state = Some(pr_state);
-            said.status = status;
-            said.candidate = candidate;
-            said.run = run;
-        }
-        if let Some((pr, branch)) = &reads.publish {
-            said.publish_status = Some(forge("check-status", &[&pr.to_string(), branch])?);
-        }
-        answer.repos.insert(name.clone(), said);
+        repos.push((name, root(&reg, name)?, reads));
     }
+    let port = &e.forge;
+    let answer = std::thread::scope(|s| {
+        let asked: Vec<_> = repos
+            .into_iter()
+            .map(|(name, dir, reads)| {
+                let read = move || {
+                    let forge = |verb: &str, args: &[&str]| {
+                        port(&dir, verb, args, None).map(|r| r.stdout().unwrap_or_default())
+                    };
+                    repo_read(&forge, reads)
+                };
+                (name, alongside(s, read))
+            })
+            .collect();
+        asked
+            .into_iter()
+            .map(|(name, said)| Ok((name.clone(), joined(said)?)))
+            .collect::<Result<_, String>>()
+            .map(|repos| ForgeAnswer { repos })
+    })?;
     json(&answer)
+}
+
+/// What the forge says of one repository's open batch and standing publish.
+fn repo_read(forge: ForgeRead, reads: &RepoReads) -> Result<RepoAnswer, String> {
+    let (batch, publish) = std::thread::scope(|s| {
+        let publish = reads.publish.as_ref().map(|(pr, branch)| {
+            alongside(s, move || forge("check-status", &[&pr.to_string(), branch]))
+        });
+        let batch = match &reads.batch {
+            Some(ForgePlan::Read(plan)) => Some(read_plan(forge, plan)),
+            _ => None,
+        };
+        (batch, publish.map(joined))
+    });
+    let mut said = RepoAnswer::default();
+    if let Some(batch) = batch {
+        let (pr_state, status, candidate, run) = batch?;
+        said.pr_state = Some(pr_state);
+        said.status = status;
+        said.candidate = candidate;
+        said.run = run;
+    }
+    said.publish_status = publish.transpose()?;
+    Ok(said)
 }
 
 /// `act`, which moves `refname` of `repo` to `new`, said on `ref/` once it has: a push says
@@ -656,7 +711,138 @@ mod tests {
     }
 
     use runtime::ports::ProcOutput;
-    use std::sync::Mutex;
+    use std::sync::{Condvar, Mutex};
+
+    /// The reads the forge has been asked so far, so one answer can be held for another call.
+    #[derive(Default)]
+    struct Begun(Mutex<Vec<String>>, Condvar);
+
+    impl Begun {
+        fn tell(&self, call: &str) {
+            self.0.lock().unwrap().push(call.to_string());
+            self.1.notify_all();
+        }
+
+        /// Returns once `call` has been asked; fails a forge that never is, rather than hang.
+        fn await_call(&self, call: &str) -> Result<(), String> {
+            let asked = self.0.lock().unwrap();
+            let give_up = Duration::from_secs(20);
+            let (_asked, waited) = self
+                .1
+                .wait_timeout_while(asked, give_up, |a| !a.iter().any(|c| c == call))
+                .unwrap();
+            match waited.timed_out() {
+                false => Ok(()),
+                true => Err(format!("{call} was never asked while this answer was held")),
+            }
+        }
+    }
+
+    /// The answer to `forge_read` over `repos`, whose forge holds each call `held` names until the
+    /// call beside it has been asked.
+    fn read_held(
+        repos: &[(&str, RepoReads)],
+        held: &'static [(&'static str, &'static str)],
+        refused: Option<&'static str>,
+    ) -> Result<ForgeAnswer, String> {
+        let dir = testkit::TempDir::new("forge-read");
+        let mut env = crate::run::tests::env(dir.path(), &Default::default());
+        let map: String = repos
+            .iter()
+            .map(|(name, _)| format!("{name}|checkouts/{name}|queue|origin/main\n"))
+            .collect();
+        env.registry = Box::new(move || {
+            Ok(Registry::new(
+                Some(&map),
+                &Default::default(),
+                Path::new("no-home"),
+            ))
+        });
+        let begun = Begun::default();
+        env.forge = Box::new(move |repo, verb, _, _| {
+            let call = format!(
+                "{} {verb}",
+                repo.file_name().unwrap_or_default().to_string_lossy()
+            );
+            begun.tell(&call);
+            if task_scope::current_task().as_deref() != Some(ACTOR) {
+                return Err(format!("{call} was made for no task"));
+            }
+            if let Some((_, until)) = held.iter().find(|(c, _)| *c == call) {
+                begun.await_call(until)?;
+            }
+            if refused == Some(call.as_str()) {
+                return Err(format!("{call}: forge unreachable"));
+            }
+            Ok(forge::client::Reply {
+                code: 0,
+                out: if verb == "pr-state" { "OPEN" } else { "green" }.into(),
+                err: String::new(),
+            })
+        });
+        let ask = ForgeAsk {
+            repos: repos
+                .iter()
+                .map(|(name, reads)| (name.to_string(), reads.clone()))
+                .collect(),
+            ..Default::default()
+        };
+        let input = serde_json::to_string(&ask).unwrap();
+        let spec = EffectSpec::keyed("read", "read", &input, 1);
+        task_scope::as_task(ACTOR, || forge_read(&env, "read", &spec))
+            .map(|a| serde_json::from_str(&a).unwrap())
+    }
+
+    fn reads(batch: Option<Reads>, publish: bool) -> RepoReads {
+        RepoReads {
+            batch: batch.map(ForgePlan::Read),
+            publish: publish.then(|| (7, "publish/p".to_string())),
+            ..Default::default()
+        }
+    }
+
+    #[test_id(t7y29qt)]
+    #[test]
+    fn a_repository_whose_answer_is_held_back_does_not_keep_anothers_check_from_being_read() {
+        let both = [
+            ("app", reads(Some(plan()), false)),
+            ("lib", reads(Some(plan()), false)),
+        ];
+        let answer = read_held(&both, &[("app pr-state", "lib check-status")], None).unwrap();
+        for repo in ["app", "lib"] {
+            assert_eq!(answer.repos[repo].status.as_deref(), Some("green"));
+        }
+    }
+
+    #[test_id(tycotl7)]
+    #[test]
+    fn a_standing_publishs_check_is_read_without_waiting_for_the_batchs_reads() {
+        let one = [("app", reads(Some(plan()), true))];
+        let held = &[("app pr-state", "app check-status")];
+        let answer = read_held(&one, held, None).unwrap();
+        let said = &answer.repos["app"];
+        assert_eq!(
+            (said.status.as_deref(), said.publish_status.as_deref()),
+            (Some("green"), Some("green"))
+        );
+        let why = read_held(&[("app", reads(None, true))], &[], Some("app check-status"));
+        assert_eq!(why.unwrap_err(), "app check-status: forge unreachable");
+    }
+
+    #[test_id(tymsv0p)]
+    #[test]
+    fn a_check_read_whatever_the_pull_requests_state_does_not_wait_for_the_state() {
+        let owed = Reads {
+            check_when_ended: true,
+            ..plan()
+        };
+        let one = [("app", reads(Some(owed), false))];
+        let held = &[("app pr-state", "app check-status")];
+        let answer = read_held(&one, held, None).unwrap();
+        assert_eq!(answer.repos["app"].status.as_deref(), Some("green"));
+        let why = read_held(&one, &[], Some("app check-status"));
+        assert_eq!(why.unwrap_err(), "app check-status: forge unreachable");
+    }
 
     /// git whose fetch succeeds and whose ancestry check answers `ancestor`; each run is told.
     struct Remote {
