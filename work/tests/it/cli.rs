@@ -199,7 +199,7 @@ fn a_check_ends_with_its_program_and_what_it_left_running_is_ended_and_named() {
 }
 
 /// The rows never end, so each is cut however loaded the host is; how far it got is not asserted.
-#[test_id(tw5n8rc)]
+#[test_id(tw8b3xm)]
 #[test]
 fn a_row_that_outlives_its_budget_is_over_failed_or_deferred() {
     let d = testkit::TempDir::new("work-checks-budget");
