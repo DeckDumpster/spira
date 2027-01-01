@@ -123,3 +123,162 @@ fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {
     );
     assert!(!err.contains("in an ask"), "{err}");
 }
+
+/// `leave.sh <name> <mode>` leaves a child that never ends by itself and is running once the
+/// script goes on; `<name>.pid` holds its pid. Mode `apart` gives the child a session of its own
+/// and none of the output; mode `hang` never ends the script either.
+const LEAVE: &str = r#"mkfifo "$1.up" "$1.never"
+child="echo up > $1.up; read x < $1.never"
+if [ "$2" = apart ]; then
+    setsid sh -c "$child" left-behind >/dev/null 2>&1 &
+else
+    sh -c "$child" left-behind &
+fi
+echo $! > "$1.pid"
+read x < "$1.up"
+echo "said by $1"
+echo "erred by $1" >&2
+if [ "$2" = hang ]; then read x < "$1.never"; fi
+"#;
+
+/// `work checks` of `rows`, in a repository where `cargo <mode>` runs [`LEAVE`] as `cargo-<mode>`.
+fn checks_leaving(d: &testkit::TempDir, rows: &str) -> Output {
+    testkit::git(d.path(), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir(d.path().join(".spira")).unwrap();
+    std::fs::create_dir(d.path().join("tools")).unwrap();
+    std::fs::write(d.path().join(".spira/checks.toml"), rows).unwrap();
+    std::fs::write(d.path().join("leave.sh"), LEAVE).unwrap();
+    testkit::write_exe(
+        d.path().join("tools/cargo"),
+        "#!/bin/sh\nexec sh leave.sh \"cargo-$1\" \"$1\"\n",
+    );
+    testkit::git(d.path(), &["add", "-A"]);
+    testkit::git(d.path(), &["commit", "-qm", "base"]);
+    let path = std::path::PathBuf::from(format!(
+        "{}:{}",
+        d.path().join("tools").display(),
+        system_paths::SYSTEM_PATH_MIN
+    ));
+    work(d, &[("PATH", &path), ("HOME", d.path())], &["checks"])
+}
+
+/// The child `name` left is gone, and `said` names it as row `row`'s.
+fn assert_ended_and_named(d: &testkit::TempDir, said: &str, row: &str, name: &str) {
+    let pid = std::fs::read_to_string(d.path().join(format!("{name}.pid"))).unwrap();
+    let pid: u32 = pid.trim().parse().unwrap();
+    let notice = format!(
+        "-- {row}: left a process running, now ended: pid {pid}: sh -c echo up > {name}.up; read x < {name}.never left-behind\n"
+    );
+    assert!(said.contains(&notice), "{notice}{said}");
+    assert!(testkit::gone(pid), "{pid} outlived the checks");
+}
+
+#[test_id(tbn4k7r)]
+#[test]
+fn a_check_ends_with_its_program_and_what_it_left_running_is_ended_and_named() {
+    let d = testkit::TempDir::new("work-checks-left");
+    let o = checks_leaving(
+        &d,
+        "[[check]]\nname = \"plain\"\nrun = \"sh leave.sh plain held\"\n\
+         [[check]]\nname = \"apart\"\nrun = \"sh leave.sh apart apart\"\n\
+         [[check]]\nname = \"unit\"\nrun = \"cargo test\"\n",
+    );
+    let said = String::from_utf8_lossy(&o.stdout);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{said}{err}");
+    for (row, name) in [
+        ("plain", "plain"),
+        ("apart", "apart"),
+        ("unit", "cargo-test"),
+    ] {
+        assert_ended_and_named(&d, &said, row, name);
+        assert!(said.contains(&format!("said by {name}\n")), "{said}");
+        assert!(err.contains(&format!("erred by {name}\n")), "{err}");
+        assert!(said.contains(&format!("-- {row}: ok\n")), "{said}");
+    }
+}
+
+#[test_id(tm8q3vd)]
+#[test]
+fn a_check_cut_at_its_budget_takes_its_children_with_it() {
+    let d = testkit::TempDir::new("work-checks-cut");
+    let o = checks_leaving(
+        &d,
+        "[[check]]\nname = \"cut\"\nrun = \"sh leave.sh cut hang\"\nbudget_ms = 3000\n\
+         [[check]]\nname = \"unit\"\nrun = \"cargo hang\"\nbudget_ms = 3000\ndeferred_to = \"round\"\n",
+    );
+    let said = String::from_utf8_lossy(&o.stdout);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_ne!(o.status.code(), Some(0), "{said}{err}");
+    assert!(said.contains("-- cut: FAIL (exit status: 124)"), "{said}");
+    assert!(said.contains("-- unit: deferred to the round"), "{said}");
+    for name in ["cut", "cargo-hang"] {
+        let pid = std::fs::read_to_string(d.path().join(format!("{name}.pid"))).unwrap();
+        assert!(testkit::gone(pid.trim().parse().unwrap()), "{said}");
+        assert!(said.contains(&format!("said by {name}\n")), "{said}");
+    }
+}
+
+#[test_id(th6w2pf)]
+#[test]
+fn a_supervised_program_keeps_its_exit_and_what_it_left_running_is_ended_and_named() {
+    let d = testkit::TempDir::new("work-checks-supervise");
+    std::fs::write(d.path().join("leave.sh"), LEAVE).unwrap();
+    let path = std::path::PathBuf::from(system_paths::SYSTEM_PATH_MIN);
+    let o = work(
+        &d,
+        &[("PATH", &path)],
+        &[
+            "checks",
+            "--supervise",
+            "boxed",
+            "--",
+            "sh",
+            "-c",
+            ". ./leave.sh; exit 7",
+            "sh",
+            "boxed",
+            "apart",
+        ],
+    );
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(7), "{said}");
+    assert_ended_and_named(&d, &said, "boxed", "boxed");
+}
+
+#[test_id(tk3n8qs)]
+#[test]
+fn what_no_check_started_is_left_running() {
+    let d = testkit::TempDir::new("work-checks-bystander");
+    testkit::git(d.path(), &["init", "-q", "-b", "spira/sp-x"]);
+    std::fs::create_dir(d.path().join(".spira")).unwrap();
+    std::fs::write(
+        d.path().join(".spira/checks.toml"),
+        "[[check]]\nname = \"fix\"\nrun = \"sh fix.sh --fix\"\n[[check]]\nname = \"next\"\nrun = \"true\"\n",
+    )
+    .unwrap();
+    std::fs::write(d.path().join("fix.sh"), "echo fixed > file\n").unwrap();
+    std::fs::write(d.path().join("file"), "broken\n").unwrap();
+    testkit::git(d.path(), &["add", "-A"]);
+    testkit::git(d.path(), &["commit", "-qm", "base"]);
+    // What `work`'s own commit of the fix detaches is no check's doing.
+    testkit::write_exe(
+        d.path().join(".git/hooks/post-commit"),
+        "#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\necho $! > bystander.pid\n",
+    );
+    let path = std::path::PathBuf::from(system_paths::SYSTEM_PATH_MIN);
+    let env = [
+        ("PATH", path.as_path()),
+        ("HOME", d.path()),
+        ("SPIRA_WORK_BEAD_ID", std::path::Path::new("sp-x")),
+    ];
+    let o = work(&d, &env, &["checks"]);
+    let said = String::from_utf8_lossy(&o.stdout);
+    let pid = std::fs::read_to_string(d.path().join("bystander.pid")).unwrap();
+    let pid: u32 = pid.trim().parse().unwrap();
+    let alive = testkit::alive(pid);
+    let _ = Command::new("kill").arg(pid.to_string()).status();
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    assert!(alive, "{said}");
+    assert!(!said.contains("left a process running"), "{said}");
+}

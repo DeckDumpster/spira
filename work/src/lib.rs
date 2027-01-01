@@ -22,6 +22,7 @@ pub mod supply;
 mod tip;
 pub mod trusted;
 use help::{refusal, R};
+use spira_config::contained::{self, Left};
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
@@ -325,7 +326,19 @@ pub fn last_said(row: &str, stdout: &str, stderr: &str) -> Option<String> {
     Some(format!("  {row}: {line}"))
 }
 
-/// Runs a non-cargo row's program, cutting its whole process tree at `budget_ms`.
+/// What `work checks` says of the processes row `row` left running.
+pub fn left_running(row: &str, left: &[Left]) -> String {
+    left.iter()
+        .map(|l| {
+            format!(
+                "-- {row}: left a process running, now ended: pid {}: {}\n",
+                l.pid, l.command
+            )
+        })
+        .collect()
+}
+
+/// Runs a row's program until it ends or `budget_ms` is spent, then ends whatever it left running.
 pub fn run_row(
     exe: &Path,
     args: &[String],
@@ -333,14 +346,14 @@ pub fn run_row(
     path_env: &OsStr,
     shell_vars: &[(String, String)],
     budget_ms: u64,
-) -> io::Result<Output> {
-    spira_config::bounded::bounded_for(exe, &bounded_deadline(budget_ms))
-        .kill_tree()
-        .args(args)
-        .envs(shell_vars.iter().map(|(k, v)| (k, v)))
-        .env("PATH", path_env)
-        .current_dir(dir)
-        .output()
+) -> io::Result<(Output, Vec<Left>)> {
+    contained::output(
+        spira_config::bounded::bounded_for(exe, &bounded_deadline(budget_ms))
+            .args(args)
+            .envs(shell_vars.iter().map(|(k, v)| (k, v)))
+            .env("PATH", path_env)
+            .current_dir(dir),
+    )
 }
 
 /// The directories a row's program resolves against: the flake shell's PATH alone when the

@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use spira_config::bounded::Counted as _;
 use spira_config::compile_clock;
+use spira_config::contained;
 
-use crate::session::{descendants, local_age_secs, sleeping, tree_moved, Proc};
+use crate::session::{local_age_secs, read_proc, sleeping, tree_moved, Proc};
 
 pub const FLAG: &str = "--bound-run";
 
@@ -62,9 +63,6 @@ const SILENT_EXIT: i32 = 124;
 
 /// How long the client's own signal is awaited after it took the shell first.
 const SIGNAL_GRACE: Duration = Duration::from_millis(200);
-
-/// A killed process that will not die (another user's) is left after this.
-const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// The threshold a `still_secs` that is no positive number stands for: the shipped one.
 const SHIPPED_STILL_SECS: u64 = 900;
@@ -207,80 +205,17 @@ fn wait_readable<const N: usize>(fds: [i32; N], deadline: Instant) -> [bool; N] 
     }
 }
 
-fn drain(mut pipe: &UnixStream) {
-    let mut buf = [0u8; 64];
-    while matches!(pipe.read(&mut buf), Ok(n) if n > 0) {}
-}
-
-fn signal(pid: u32, sig: libc::c_int) {
-    if let Ok(pid @ 2..) = libc::pid_t::try_from(pid) {
-        // SAFETY: kill takes two integers and touches no memory of ours.
-        unsafe { libc::kill(pid, sig) };
-    }
-}
-
-/// Every process `me` started, and all that those did. A subreaper's orphans are its children.
-#[cfg(target_os = "linux")]
-fn started_by(me: i32) -> Vec<Proc> {
-    descendants(me)
-}
-
-/// Every process `me` started, and all that those did. launchd takes a Mac's orphans, which
-/// still have whom they answer to.
-#[cfg(target_os = "macos")]
-fn started_by(me: i32) -> Vec<Proc> {
-    use spira_provider_sdk::{answerable::answers_for, process};
-    let mut out = descendants(me);
-    let mut orphans: Vec<(u32, u32)> = process::all()
+/// Every process this one started, and all that those did.
+fn started() -> Vec<Proc> {
+    contained::below(std::process::id())
         .into_iter()
-        .filter_map(|p| Some((p, answers_for(p)?)))
-        .collect();
-    loop {
-        let known = |pid: u32, out: &[Proc]| pid == me as u32 || out.iter().any(|p| p.pid == pid);
-        orphans.retain(|(p, _)| !known(*p, &out));
-        let Some(at) = orphans.iter().position(|(_, by)| known(*by, &out)) else {
-            return out;
-        };
-        let (pid, _) = orphans.swap_remove(at);
-        out.extend(crate::session::read_proc(pid));
-        out.extend(descendants(pid as i32));
-    }
+        .filter_map(read_proc)
+        .collect()
 }
 
-/// Ends every process below this one. All are stopped before any is killed, so none can start
-/// another behind the walk; orphans come to us, the subreaper, to be reaped.
-fn end_tree(children: &UnixStream) {
-    let me = std::process::id() as i32;
-    let limit = Instant::now() + REAP_LIMIT;
-    loop {
-        let mut stopped: Vec<u32> = Vec::new();
-        loop {
-            let new: Vec<u32> = started_by(me)
-                .iter()
-                .map(|p| p.pid)
-                .filter(|p| !stopped.contains(p))
-                .collect();
-            if new.is_empty() {
-                break;
-            }
-            new.iter().for_each(|&p| signal(p, libc::SIGSTOP));
-            stopped.extend(new);
-        }
-        stopped.iter().for_each(|&p| signal(p, libc::SIGKILL));
-        drain(children);
-        loop {
-            // SAFETY: a null status pointer is allowed.
-            match unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } {
-                0 => break,
-                n if n > 0 => {}
-                _ => return,
-            }
-        }
-        if Instant::now() >= limit {
-            eprintln!("dwarf: a process of this command did not die");
-            return;
-        }
-        wait_readable([children.as_raw_fd()], limit);
+fn end_tree() {
+    if !contained::end_all(&[]).all_died {
+        eprintln!("dwarf: a process of this command did not die");
     }
 }
 
@@ -303,15 +238,8 @@ pub fn run(silence: Duration, command: &str) -> i32 {
 }
 
 fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
-    // SAFETY: prctl with integer arguments.
-    #[cfg(target_os = "linux")]
-    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    #[cfg(target_os = "macos")]
-    spira_provider_sdk::answerable::answer_for_self()?;
+    contained::adopt_orphans()?;
     let ended = signal_pipe(&[libc::SIGTERM, libc::SIGINT, libc::SIGHUP])?;
-    let children = signal_pipe(&[libc::SIGCHLD])?;
     let marks = Marks::new();
     cmd.env(compile_clock::DIR_ENV, &marks.dir);
     let start = Instant::now();
@@ -319,14 +247,14 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
     let pidfd = match spira_provider_sdk::host::exit_fd(child.id()) {
         Ok(fd) => fd,
         Err(e) => {
-            end_tree(&children);
+            end_tree();
             return Err(e);
         }
     };
 
     // Nothing is printed: the client has already taken the output, and says "timed out" itself.
     let at_limit = || {
-        end_tree(&children);
+        end_tree();
         128 + libc::SIGTERM
     };
     let mut seen: Vec<Proc> = Vec::new();
@@ -362,7 +290,7 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
         if let Some(t) = &mut ticks {
             t.take();
         }
-        let now = started_by(std::process::id() as i32);
+        let now = started();
         let age = |p: &Proc| local_age_secs(p);
         let cpu = compiler_cpu(&now);
         // A compiler first seen is new movement already.
@@ -372,7 +300,7 @@ fn contained(silence: Duration, mut cmd: Command) -> std::io::Result<i32> {
         };
         // Asked after the scan: a shell the scan could not read is exiting by now.
         if !stirred(&seen, &now, &age, &busy, marks.compiling(&now)) && !exiting(child.id()) {
-            end_tree(&children);
+            end_tree();
             eprintln!(
                 "dwarf: timed out: this command reached the silence bound after {}s (nothing started and nothing written for {:.1}s); every process it started was ended",
                 start.elapsed().as_secs(),

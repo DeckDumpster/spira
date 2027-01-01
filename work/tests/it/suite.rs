@@ -125,8 +125,8 @@ fn narrowing_is_refused_for_a_repository_with_no_sandbox_and_nothing_runs() {
 }
 
 /// Stands in for a rootless podman: a container's command runs here, in its checkout, with the
-/// variables the run named. The fetched packages are reached where the host has them, and only
-/// when the run mounts them read-only.
+/// variables the run named. The fetched packages and `work` are reached where the host has them,
+/// and only when the run mounts them read-only.
 const PODMAN: &str = r#"#!/bin/sh
 case "$1" in info) echo true; exit 0;; run) ;; *) exit 0;; esac
 for a; do case "$a" in *-access) exit 0;; esac; done
@@ -136,11 +136,17 @@ while [ "$#" -gt 0 ] && ! { [ "$1" = sh ] && [ "$2" = -c ]; }; do
     -v) case "$2" in
         *:/work:Z) cd "${2%:/work:Z}" || exit 125;;
         *:/spira/packages:ro,z) packages=${2%%:*};;
+        *:/spira-bin/work:ro,z) work=${2%%:*};;
       esac; shift;;
   esac
   shift
 done
 [ -z "$packages" ] || export WORK_PACKAGES="$packages"
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1; shift; [ "$a" != /spira-bin/work ] || a=$work
+  set -- "$@" "$a"; n=$((n-1))
+done
 exec "$@"
 "#;
 
