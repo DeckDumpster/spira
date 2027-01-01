@@ -214,6 +214,7 @@ export SPIRA_RELEASE=<releases>/current
 export PATH=<releases>/current/bin:<releases>/current/spira:$PATH
 <releases>/current/bin/spira-install --dry-run   # prints what it would do
 <releases>/current/bin/spira-install
+sudo <releases>/current/bin/spira-install --proc-starts   # Linux only: the process-start counter
 ready.sh                                         # every row should pass
 ```
 

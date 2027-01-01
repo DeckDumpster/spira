@@ -70,6 +70,12 @@ repeated. Nothing has been claimed, so the old machine can still take over: stop
 A second run after it finished changes nothing and prints the list again. It refuses to replace the stores of an
 installation that has been started.
 
+On a Linux host, then install the process-start counter, which takes root and is not part of the install:
+
+```sh
+sudo <releases>/current/bin/spira-install --proc-starts
+```
+
 On a Mac it stops and starts units with `unitctl`. A projects' remote, or a path, that the old machine had and
 this one has not is named, not guessed: paths under the old home directory are read as under this one.
 

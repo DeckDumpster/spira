@@ -37,6 +37,7 @@ pub struct Fake {
     pub store_meta: RefCell<BTreeMap<PathBuf, StoreMeta>>,
     pub active_units: RefCell<Vec<String>>,
     pub unit_swap_max: RefCell<Option<String>>,
+    pub system_state: RefCell<Option<String>>,
     /// `(UnitFileState, ActiveState)` of a timer that is not enabled and running.
     pub timers: RefCell<BTreeMap<String, (String, String)>>,
     pub tcp_open: RefCell<bool>,
@@ -115,6 +116,7 @@ impl Default for Fake {
             store_meta: RefCell::new(BTreeMap::new()),
             active_units: RefCell::new(Vec::new()),
             unit_swap_max: RefCell::new(None),
+            system_state: RefCell::new(Some("active".into())),
             timers: RefCell::new(BTreeMap::new()),
             tcp_open: RefCell::new(false),
             root_passwordless: RefCell::new(None),
@@ -253,6 +255,9 @@ impl World for Fake {
     }
     fn systemd_user_is_active(&self, unit: &str) -> bool {
         self.active_units.borrow().iter().any(|u| u == unit)
+    }
+    fn systemd_system_state(&self, _unit: &str) -> Option<String> {
+        self.system_state.borrow().clone()
     }
     fn systemd_user_property(&self, unit: &str, property: &str) -> Option<String> {
         if unit.ends_with(".timer") {
@@ -4026,6 +4031,29 @@ fn needs_alone_fails_on_a_lack_and_a_fixture_is_only_warned() {
         0
     );
     assert_eq!(run_needs(&fixture), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test_id(t3igxd0)]
+#[test]
+fn a_process_counter_that_is_not_running_is_warned_of_with_its_command() {
+    let f = Fake::default();
+    f.set("SPIRA_RELEASES", "rel");
+    assert_eq!(check_proc_starts(&f), Vec::new());
+    for state in [Some("inactive"), Some("failed"), None] {
+        *f.system_state.borrow_mut() = state.map(String::from);
+        let out = check_needs(&f);
+        let line = out
+            .iter()
+            .find(|l| l.msg.contains("spira-proc-starts.service"))
+            .expect("the counter is named");
+        assert_eq!(line.level, Level::Warn);
+        assert_eq!(
+            line.detail.as_deref(),
+            Some("sudo rel/current/bin/spira-install --proc-starts")
+        );
+        assert_eq!(run_needs(&f), 0);
+    }
 }
 
 #[test_id(tzbztqi)]

@@ -68,6 +68,7 @@ alone and refuses on a `FAIL`. A running Spira is only reported on. On a fixture
 | GitHub sign-in | For each registered repository whose publish remote is on github.com, `SPIRA_GH` asks to open a pull request from a branch that does not exist; GitHub checks the permission first, so none is opened. | `FAIL` when not signed in or refused (401, 403, 404); `warn` when GitHub cannot be asked. |
 | sandbox | A `bwrap` sandbox (Seatbelt on a Mac) is started as the user running the check. | `FAIL`, with the AppArmor setting when that restricts user namespaces. |
 | landing-test image | For each `queue.local` repository whose landing ref carries `spira/testenv/Containerfile`: `round-vm image-check`. | `FAIL` when absent or not told, with the build command. |
+| process-start counter | Linux only: the `ActiveState` of the system unit `spira-proc-starts.service`, which a missing unit reports as `inactive`. | `warn` when not `active` or not told, with `sudo <releases>/current/bin/spira-install --proc-starts`; no line when it runs. Never `FAIL`: the command is run after the install. |
 | declared disks | `[disk]` in the config: for each root of [disk placement](#builds-and-disks), and each directory the table names by its path, a mount point or `memory` (comma-separated when the root has several directories). | `FAIL` when a root lands elsewhere or the mount point is not mounted; `warn` for roots with none declared. During install a declared root with no path yet is a `warn`. |
 
 ```toml

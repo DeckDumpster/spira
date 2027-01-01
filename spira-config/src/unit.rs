@@ -15,6 +15,9 @@ use std::process::Stdio;
 /// The one system-level lifecycle unit: not instance-suffixed, it runs as its own Unix user.
 pub const LC_SYSTEM_SERVICE: &str = "spira-lc.service";
 
+/// The system-level process-start counter: not instance-suffixed, one per machine.
+pub const PROC_STARTS_SYSTEM_SERVICE: &str = "spira-proc-starts.service";
+
 /// The installed name of a spira unit: `spira-<base>-<instance>.<kind>`, the form
 /// `install` writes. An empty `instance` defaults to `"prod"`.
 pub fn unit_name(base: &str, kind: &str, instance: &str) -> String {
