@@ -1,56 +1,92 @@
 //! The real sccache and cargo around the shared server's unit. [`Unit`] stands in for the user
-//! manager, running what [`server_unit_args`] asks for, on a port and store of the test's own.
+//! manager, running what [`server_unit_args`] asks for, on a socket and store of the test's own.
+//! A port would have to be picked before the server binds it, and could be taken in between.
+#![cfg(target_os = "linux")]
 
+use std::cell::RefCell;
+use std::io::Read;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::time::Duration;
+use std::thread::JoinHandle;
 
 use spira_config::build::{find_on, server_unit_args, Store, Wrapper};
 
 struct World {
     dir: testkit::TempDir,
     sccache: PathBuf,
-    port: u16,
+    /// Where a server says it is up (`SCCACHE_STARTUP_NOTIFY`).
+    ready: UnixListener,
+    /// Where a compile of the workspace calls in, and stays until its connection is closed.
+    compiles: UnixListener,
+    held: RefCell<Vec<UnixStream>>,
+}
+
+fn store() -> Store {
+    Store {
+        endpoint: "http://127.0.0.1:1".into(),
+        key_prefix: "/".into(),
+    }
 }
 
 impl World {
     fn new() -> World {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let dir = testkit::TempDir::new("cache-server");
+        let listen = |name: &str| UnixListener::bind(dir.path().join(name)).unwrap();
+        let (ready, compiles) = (listen("ready"), listen("compiles"));
         let w = World {
-            dir: testkit::TempDir::new("cache-server"),
             sccache: find_on(&std::env::var("PATH").unwrap(), "sccache").expect("sccache on PATH"),
-            port,
+            dir,
+            ready,
+            compiles,
+            held: RefCell::default(),
         };
+        w.require_sccache();
         w.workspace();
         w
     }
 
-    fn base_env(&self) -> Vec<(String, String)> {
-        let mut env: Vec<(String, String)> = [
-            "PATH",
-            "HOME",
-            "CARGO_HOME",
-            "RUSTUP_HOME",
-            "RUSTUP_TOOLCHAIN",
-        ]
-        .iter()
-        .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
-        .collect();
-        let under = |f: &str| self.dir.path().join(f).display().to_string();
-        env.push(("SCCACHE_SERVER_PORT".into(), self.port.to_string()));
-        env.push(("SCCACHE_DIR".into(), under("store")));
-        env.push(("SCCACHE_CONF".into(), under("no-config")));
-        env
+    /// The release whose behaviour these tests are about, or a later one.
+    fn require_sccache(&self) {
+        let out = self
+            .command(&self.sccache)
+            .arg("--version")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut parts = said.trim().trim_start_matches("sccache ").split('.');
+        let mut number = || parts.next().and_then(|n| n.parse::<u32>().ok());
+        assert!(
+            (number(), number()) >= (Some(0), Some(21)),
+            "sccache 0.21.0 or later is needed, found {said:?}"
+        );
     }
 
+    fn path(&self, name: &str) -> String {
+        self.dir.path().join(name).display().to_string()
+    }
+
+    /// Everything a process here sees: this test's directory and the toolchain that built it,
+    /// nothing of the caller's.
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let toolchain = Path::new(env!("CARGO")).parent().unwrap();
         let mut c = Command::new(program);
-        c.env_clear().envs(self.base_env());
+        c.env_clear()
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}:{}",
+                    toolchain.display(),
+                    system_paths::USR_BIN,
+                    system_paths::BIN
+                ),
+            )
+            .env("HOME", self.path("home"))
+            .env("CARGO_HOME", self.path("cargo-home"))
+            .env("SCCACHE_SERVER_UDS", self.path("sccache"))
+            .env("SCCACHE_DIR", self.path("store"))
+            .env("SCCACHE_CONF", self.path("no-config"));
         c
     }
 
@@ -76,20 +112,18 @@ impl World {
                 ),
             );
         }
-        let dir = self.dir.path().display();
+        let compiles = self.path("compiles");
         write(
             "slow/src/lib.rs",
             &format!(
-                r#"#[proc_macro]
+                r#"use std::io::{{Read, Write}};
+
+#[proc_macro]
 pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
-    std::fs::write("{dir}/compiling", "").unwrap();
-    for _ in 0..3000 {{
-        if std::path::Path::new("{dir}/go").exists() {{
-            return "pub fn waited() {{}}".parse().unwrap();
-        }}
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }}
-    panic!("never told to go");
+    let mut test = std::os::unix::net::UnixStream::connect("{compiles}").unwrap();
+    test.write_all(b"c").unwrap();
+    let _ = test.read(&mut [0]);
+    "pub fn waited() {{}}".parse().unwrap()
 }}
 "#
             ),
@@ -97,54 +131,81 @@ pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
         write("user/src/lib.rs", "slow::wait!();\n");
     }
 
+    /// Lets every compile finish, those waiting and those still to come.
     fn go(&self) {
-        std::fs::write(self.dir.path().join("go"), "").unwrap();
+        self.held.borrow_mut().clear();
+        let compiles = self.compiles.try_clone().unwrap();
+        std::thread::spawn(move || compiles.incoming().for_each(drop));
     }
 
     /// `cargo build` with the variables a harness build gets on a host with a shared store.
-    fn build(&self, without: &[&str]) -> Child {
-        let store = Store {
-            endpoint: "http://127.0.0.1:1".into(),
-            key_prefix: "/".into(),
-        };
-        let mut vars = Wrapper::Sccache(self.sccache.clone()).vars(Some(&store));
+    fn build(&self, without: &[&str]) -> JoinHandle<Output> {
+        let mut vars = Wrapper::Sccache(self.sccache.clone()).vars(Some(&store()));
         vars.retain(|(k, _)| !without.contains(&k.as_str()));
-        self.command(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        let build = self
+            .command(env!("CARGO"))
             .envs(vars)
             .env("CARGO_INCREMENTAL", "0")
             .args(["build", "--offline"])
             .current_dir(self.dir.path().join("ws"))
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap()
+            .unwrap();
+        let compiles = self.path("compiles");
+        std::thread::spawn(move || {
+            let out = build.wait_with_output().unwrap();
+            // Says nothing: ends a wait for a compile that will now never call.
+            drop(UnixStream::connect(compiles));
+            out
+        })
     }
 
-    fn until_compiling(&self, build: &mut Child) {
-        until("the compile to start", || {
-            assert!(build.try_wait().unwrap().is_none(), "the build ended early");
-            self.dir.path().join("compiling").exists()
-        });
+    fn until_compiling(&self) {
+        let (mut compile, _) = self.compiles.accept().unwrap();
+        let called = compile.read(&mut [0]).unwrap();
+        assert_eq!(called, 1, "the build ended before its compile started");
+        self.held.borrow_mut().push(compile);
     }
 
-    /// Whether any server holds this test's port: one at a time can.
+    /// Blocks until a server reports how its start went: false when the socket was still held.
+    fn until_serving(&self) -> bool {
+        let (mut server, _) = self.ready.accept().unwrap();
+        let mut status = Vec::new();
+        server.read_to_end(&mut status).unwrap();
+        // A length, then the variant's number: `Ok` or `AddrInUse`.
+        match status.get(4..8) {
+            Some([0, 0, 0, 0]) => true,
+            Some([0, 0, 0, 1] | [1, 0, 0, 0]) => false,
+            _ => panic!("the server did not start: {status:?}"),
+        }
+    }
+
     fn listening(&self) -> bool {
-        std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok()
+        UnixStream::connect(self.path("sccache")).is_ok()
     }
 
-    fn server(&self) -> Command {
-        let mut c = self.command(&self.sccache);
-        c.stdin(Stdio::null())
+    /// A server that runs as the unit's child does: in the foreground, until told to stop.
+    fn server(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut c = self.command(program);
+        c.env("SCCACHE_STARTUP_NOTIFY", self.path("ready"))
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         c
     }
 
+    fn compile_requests(&self) -> u64 {
+        let out = self
+            .command(&self.sccache)
+            .args(["--show-stats", "--stats-format", "json"])
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["stats"]["compile_requests"].as_u64().unwrap()
+    }
+
     fn unit(&self) -> Unit<'_> {
-        let store = Store {
-            endpoint: "http://127.0.0.1:1".into(),
-            key_prefix: "/".into(),
-        };
-        let mut args = server_unit_args(&self.sccache, &store, self.dir.path());
+        let mut args = server_unit_args(&self.sccache, &store(), self.dir.path());
         let exec = args.pop().unwrap();
         let setenv = args
             .iter()
@@ -173,7 +234,7 @@ pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
 impl Drop for World {
     fn drop(&mut self) {
         self.go();
-        let _ = self.server().arg("--stop-server").status();
+        let _ = self.command(&self.sccache).arg("--stop-server").output();
     }
 }
 
@@ -186,17 +247,30 @@ struct Unit<'a> {
 }
 
 impl Unit<'_> {
+    /// `ExecStartPre`, then the server, again as `Restart=always` would until one serves: a
+    /// server told to stop may answer before it has let go of the socket.
     fn start(&mut self) {
-        let command = |program: &str| {
-            let mut c = self.world.command(program);
-            c.envs(self.setenv.iter().cloned())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            c
-        };
-        let _ = command(&self.pre[0]).args(&self.pre[1..]).status().unwrap();
-        self.child = Some(command(&self.exec).process_group(0).spawn().unwrap());
+        loop {
+            let _ = self
+                .world
+                .command(&self.pre[0])
+                .args(&self.pre[1..])
+                .envs(self.setenv.iter().cloned())
+                .output()
+                .unwrap();
+            let child = self.child.insert(
+                self.world
+                    .server(&self.exec)
+                    .envs(self.setenv.iter().cloned())
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            );
+            if self.world.until_serving() {
+                return;
+            }
+            let _ = child.wait();
+        }
     }
 
     /// The whole group, as a unit's cgroup is: the server and the compilers under it.
@@ -208,27 +282,12 @@ impl Unit<'_> {
         }
     }
 
-    /// `Restart=always`, until the unit's process lives and its port answers.
-    fn up(&mut self) {
-        until("the unit's server to answer", || {
-            let Some(child) = self.child.as_mut() else {
-                self.start();
-                return false;
-            };
-            if child.try_wait().unwrap().is_some() {
-                self.child = None;
-                return false;
-            }
-            self.world.listening()
-        });
-    }
-
     /// With the unit stopped nothing answers: the one server there was is the unit's.
     fn assert_holds_the_port(mut self) {
         assert!(self.child.as_mut().unwrap().try_wait().unwrap().is_none());
         assert!(self.world.listening());
         self.stop();
-        until("the port to fall silent", || !self.world.listening());
+        assert!(!self.world.listening());
     }
 }
 
@@ -238,16 +297,8 @@ impl Drop for Unit<'_> {
     }
 }
 
-/// A wait with no bound of its own: the test runner's deadline ends one that never comes.
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    eprintln!("waiting for {what}");
-    while !done() {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-fn succeeded(build: Child) -> String {
-    let Output { status, stderr, .. } = build.wait_with_output().unwrap();
+fn succeeded(build: JoinHandle<Output>) -> String {
+    let Output { status, stderr, .. } = build.join().unwrap();
     let stderr = String::from_utf8_lossy(&stderr).into_owned();
     assert!(status.success(), "{stderr}");
     stderr
@@ -258,11 +309,11 @@ fn succeeded(build: Child) -> String {
 fn a_build_compiling_through_the_unit_survives_its_restart_and_leaves_only_the_units_server() {
     let w = World::new();
     let mut unit = w.unit();
-    unit.up();
-    let mut build = w.build(&[]);
-    w.until_compiling(&mut build);
+    unit.start();
+    let build = w.build(&[]);
+    w.until_compiling();
     unit.stop();
-    unit.up();
+    unit.start();
     w.go();
     let said = succeeded(build);
     assert!(
@@ -277,21 +328,21 @@ fn a_build_compiling_through_the_unit_survives_its_restart_and_leaves_only_the_u
 fn a_stray_server_on_the_port_gives_way_to_the_units_and_its_compile_does_not_fail() {
     let w = World::new();
     let mut stray = w
-        .server()
+        .server(&w.sccache)
         .env("SCCACHE_START_SERVER", "1")
         .env("SCCACHE_NO_DAEMON", "1")
         .env("SCCACHE_IDLE_TIMEOUT", "0")
         .spawn()
         .unwrap();
-    until("the stray to answer", || w.listening());
-    let mut build = w.build(&[]);
-    w.until_compiling(&mut build);
+    assert!(w.until_serving(), "no stray");
+    let build = w.build(&[]);
+    w.until_compiling();
+    assert!(w.compile_requests() > 0, "the compile is not the stray's");
     let mut unit = w.unit();
     unit.start();
     w.go();
     succeeded(build);
-    until("the stray to exit", || stray.try_wait().unwrap().is_some());
-    unit.up();
+    stray.wait().unwrap();
     unit.assert_holds_the_port();
 }
 
