@@ -355,6 +355,27 @@ mod full_repositories {
             self.with_env(base, |env| urgent_over(&a, env, &st))
         }
 
+        /// One pass of the pool's service, over a disk with `free` percent of it free.
+        fn pool_pass(&self, free: u64) {
+            use spira_config::build_dir::pool;
+            let registry =
+                spira_config::repos::Registry::new(None, &Default::default(), self.dir.path());
+            let limits = pool::Limits {
+                budget_bytes: 1 << 30,
+                floor_pct: 10,
+                registry: &registry,
+            };
+            let disk = |_: &std::path::Path| {
+                Some(pool::Disk {
+                    used: 100 - free,
+                    free,
+                    total: 100,
+                })
+            };
+            let now = std::time::SystemTime::now();
+            pool::sweep(&[self.base()], &limits, &|| false, now, &disk, &|_| 0);
+        }
+
         fn counted(&self) -> String {
             self.with_env(&self.base().display().to_string(), |env| {
                 ready_by_rune_over(&Args::parse(&[]).unwrap(), env, &unsunk(), &open)
@@ -656,6 +677,53 @@ mod full_repositories {
         let fx = Fixture::new();
         let err = fx.urgent("", &["builder"], Arc::new(Urgent)).unwrap_err();
         assert!(err.contains("build folders cannot be counted"), "{err}");
+    }
+
+    #[test_id(tm7b2rc)]
+    #[test]
+    fn an_item_is_not_claimed_while_its_disk_stays_short_and_is_once_there_is_room() {
+        let fx = Fixture::new();
+        let base = fx.base().display().to_string();
+        let rework = || {
+            let a = Args::parse(&["builder".into(), "--json".into(), "--dropped".into()]).unwrap();
+            let o = fx.with_env(&base, |env| {
+                rune_ready_over(&a, env, fx.dir.path(), "builder", &|| {
+                    over(Arc::new(Reworked))
+                })
+            });
+            serde_json::from_str::<Value>(o.out.trim()).unwrap()["dropped"].clone()
+        };
+        fx.pool_pass(1);
+        for _ in 0..3 {
+            assert_eq!(fx.counted(), "builder 0\n");
+            assert_eq!(
+                fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
+                ""
+            );
+        }
+        assert_eq!(
+            rework(),
+            json!([{ "id": "sp-full", "rule": "build-disk-short" }])
+        );
+        fx.pool_pass(50);
+        assert_eq!(
+            fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
+            "sp-full\t0\t0\t0\n"
+        );
+    }
+
+    #[test_id(tp9d4xs)]
+    #[test]
+    fn a_repository_with_an_idle_folder_is_still_claimed_from_while_the_disk_is_short() {
+        let fx = Fixture::new();
+        let base = fx.base().display().to_string();
+        let [held, _gate] = fx.fill_spira();
+        fx.pool_pass(1);
+        held.release();
+        assert_eq!(
+            fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
+            "sp-full\t0\t0\t0\n"
+        );
     }
 
     #[test_id(tttj1hp)]

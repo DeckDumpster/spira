@@ -72,8 +72,8 @@ pub enum Abort {
     /// The harness cannot start the session (config it needs is absent): the work is not at
     /// fault, so the teardown records a harness red and charges no attempt.
     Harness(String),
-    /// Every build folder of the bead's repository is leased: nothing is wrong with the work or
-    /// the harness, so the teardown releases the bead and parks nothing.
+    /// No build folder can be had, at the ceiling or for want of room: nothing is wrong with the
+    /// work or the harness, so the teardown releases the bead and parks nothing.
     LeaseRefused(String),
     /// The session finished but its result could not be synced to Home: the attempt holds it
     /// pending, so the teardown leaves the item, its claim and its slot as they are.

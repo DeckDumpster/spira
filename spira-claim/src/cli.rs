@@ -913,6 +913,7 @@ fn urgent_over(a: &Args, env: &Env, st: &Store) -> Result<String, String> {
     for p in &parts {
         let full = full_repo_labels(env, &home, &p.name)?;
         withhold_full(&mut v, &p.name, &full, &env.config.home_repo);
+        withhold_short(&mut v, &p.name, &home, env)?;
     }
     let mut out = String::new();
     for r in v.rows.iter().filter(|r| !rank::is_container(r)) {
@@ -1032,9 +1033,49 @@ fn withhold_full(view: &mut Viewed, rune: &str, full: &[String], home: &str) {
         };
         if taking.iter().any(|t| t == rune) {
             taking.retain(|t| t != rune);
-            view.leased_out.insert(r.id.clone());
+            view.no_folder.insert(r.id.clone(), "build-folders-leased");
         }
     }
+}
+
+/// Takes `rune`, if it builds, off every row whose dwarf the lease would refuse for want of room.
+fn withhold_short(
+    view: &mut Viewed,
+    rune: &str,
+    home: &std::path::Path,
+    env: &Env,
+) -> Result<(), String> {
+    if spira_config::runes::rune_get(home, rune, "RUNE_BUILDS", "0") != "1" {
+        return Ok(());
+    }
+    let bases = spira_config::build_dir::parse_bases(&env.config.build_base);
+    let mut asked = BTreeMap::new();
+    for r in &view.rows {
+        let Some(taking) = view.runes.get_mut(&r.id) else {
+            continue;
+        };
+        if !taking.iter().any(|t| t == rune) {
+            continue;
+        }
+        let repo = r
+            .label_value("repo:")
+            .filter(|repo| !repo.is_empty())
+            .unwrap_or(&env.config.home_repo);
+        let short = match asked.get(repo) {
+            Some(short) => *short,
+            None => {
+                let short = spira_config::build_dir::refused_for_room(&bases, repo)
+                    .map_err(|e| format!("{rune}: build folders cannot be counted: {e}"))?;
+                asked.insert(repo.to_string(), short);
+                short
+            }
+        };
+        if short {
+            taking.retain(|t| t != rune);
+            view.no_folder.insert(r.id.clone(), "build-disk-short");
+        }
+    }
+    Ok(())
 }
 
 /// The shared and per-rune exclusions that decide which rune a bead belongs to.
@@ -1104,8 +1145,8 @@ struct Viewed {
     ready_since: HashMap<String, i64>,
     /// The REWORK beads the claim path left out, with the rule that did it.
     dropped: Vec<Dropped>,
-    /// The rows [`withhold_full`] took a rune off.
-    leased_out: BTreeSet<String>,
+    /// The rows a rune was taken off for want of a build folder, and the rule that did.
+    no_folder: BTreeMap<String, &'static str>,
     /// The operator's order of groups, with the parents' content its rules read; with no bias, none.
     groups: Option<Groups>,
 }
@@ -1266,7 +1307,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         express,
         ready_since,
         dropped,
-        leased_out: BTreeSet::new(),
+        no_folder: BTreeMap::new(),
         groups,
     })
 }
@@ -1593,8 +1634,8 @@ fn taken_split<'a>(view: &'a Viewed, rune: &str) -> (Vec<&'a rank::ReadyRow>, Ve
     for r in &view.rows {
         let rule = if ready::is_deferred(r, now) {
             "deferred"
-        } else if view.leased_out.contains(&r.id) {
-            "build-folders-leased"
+        } else if let Some(rule) = view.no_folder.get(&r.id) {
+            rule
         } else if !view
             .runes
             .get(&r.id)
@@ -1697,11 +1738,14 @@ fn rune_ready_over(
         Ok(f) => f,
         Err(e) => return unanswered(a, "rune_ready", 1, &e),
     };
-    let view = match open().and_then(|st| claimable_over(a, env, &st)) {
-        Ok(mut v) => {
+    let view = match open()
+        .and_then(|st| claimable_over(a, env, &st))
+        .and_then(|mut v| {
             withhold_full(&mut v, me, &full, &env.config.home_repo);
-            v
-        }
+            withhold_short(&mut v, me, home, env)?;
+            Ok(v)
+        }) {
+        Ok(v) => v,
         Err(e) => return unanswered(a, "rune_ready", 1, first_line(&e)),
     };
     let (mine, dropped) = taken_split(&view, me);
@@ -1815,6 +1859,11 @@ fn ready_by_rune_over(
     }
     for (rune, labels) in &full {
         withhold_full(&mut view, rune, labels, &env.config.home_repo);
+        // A count that cannot be had takes the rune off nothing and is said.
+        if let Err(e) = withhold_short(&mut view, rune, &home, env) {
+            warnings.push(e);
+            parts.retain(|p| p.name != *rune);
+        }
     }
     if !a.has("--no-publish") {
         if let Err(e) = machine_judged(a, env, &st, true) {

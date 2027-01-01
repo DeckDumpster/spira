@@ -1454,6 +1454,21 @@ pub fn full_repositories(bases: &[PathBuf], ceiling: usize) -> Result<Vec<String
     Ok(full)
 }
 
+/// Whether [`lease_for`] would refuse `repo` for want of room now: the pool's service says no
+/// base has any, and the repository has no folder it may take.
+pub fn refused_for_room(bases: &[PathBuf], repo: &str) -> Result<bool, LeaseError> {
+    if bases.is_empty() || bases.iter().any(|b| pool::no_room(b).is_none()) || !valid_repo(repo) {
+        return Ok(false);
+    }
+    // Asked first: the allocation lock would make the directory of a repository with no folder.
+    if repo_folders(bases, repo).is_empty() {
+        return Ok(true);
+    }
+    let _alloc = alloc_lock(bases, repo)?;
+    let (found, trimming) = take_idle(&indexes(bases, repo), None);
+    Ok(found.is_none() && !trimming)
+}
+
 /// `dir` can be listed, or is not there.
 fn readable(dir: &Path) -> std::io::Result<()> {
     match std::fs::read_dir(dir) {
@@ -2129,7 +2144,11 @@ fn evict_budget(
                     return false;
                 }
                 remove_any(&c.path);
-                true
+                let left = std::fs::symlink_metadata(&c.path).is_ok();
+                if left {
+                    eprintln!("cannot delete idle build directory {}", c.path.display());
+                }
+                !left
             }
         },
     )
