@@ -131,7 +131,7 @@ it started from is no longer current and exits so that systemd restarts it on th
 1. The test carries `#[test_id(t......)]`, minted by the test registry. The harness lists it as
    `module::name::id`, and the `test.result` record carries that id.
 2. It takes a `TempDir` for files, a `ChildGuard` for any process it starts, `env(...)` for environment edits
-   and `bin_exe("name")` for a built program. `bin_exe` refuses a binary older than its sources, so a test never
+   and `bin_exe("name")` for a built program. `bin_exe` refuses a binary cargo would rebuild, so a test never
    passes against yesterday's build.
 3. For telemetry it points the code under test at one of the fixture sinks, or at `FakeStore`, `FakeLogs` or
    `Collector` from `spira-otel`. For messaging it starts `testkit::broker::Broker`, which runs the real

@@ -82,20 +82,24 @@ returned:
 1. Declared: the name is the package's own name, one of its `[[bin]]` or `src/bin` targets, or a program of a
    package listed in `test-bins`. Otherwise nothing guarantees the build made it.
 2. Built: the file exists.
-3. Fresh: no file the binary is compiled from is newer than the binary. The candidate inputs are `Cargo.toml`
-   and `src/**` of the member that builds the binary and of every crate it reaches through non-dev `path`
-   dependencies (including build and target-specific ones). A newer candidate only counts if cargo's dep-info
-   says it is compiled in: `<bin>.d` beside the binary when present, otherwise the `deps/<crate>-<hash>.d`
-   file of the unit the binary is hard-linked to plus those of each linkable library build. A test-only module
-   or a manifest edit that cargo did not relink for does not make the binary stale. If a crate with a newer
-   file has no dep-info at all, the binary cannot be judged and is refused. The verdict is cached per binary
-   per process.
+3. Fresh: cargo would not rebuild it. Cargo's fingerprints record which units a binary was built from and,
+   by the time of each unit's `dep-*` file (its stamp; a build script run's `output`), when each read its
+   sources. The binary is refused when a file one of those units read is newer than the unit's stamp, or when a
+   library, proc macro or build script run among them is newer than the binary. A file dated after the binary
+   but not after the stamp (a reused build folder whose sources were re-dated and whose stamps were dated after
+   them) is no reason, and nor is a build that the binary was not built from.
 
-   Two limits follow from what cargo records. A `<bin>.d` that names no file of these crates describes
-   another tree, so the `deps/` files are read in that case too. And which library build a binary linked is
-   not recorded anywhere readable, so every linkable build of a library counts and so does every `path`
-   dependency, enabled or not: a target directory that holds builds with other feature sets can refuse a
-   binary for a file it did not take.
+   The candidate sources are `Cargo.toml` and `src/**` of the member that builds the binary and of every crate
+   it reaches through non-dev `path` dependencies (including build and target-specific ones). A candidate only
+   counts if cargo's dep-info or a build script's `rerun-if-changed` says it was read, so a test-only module or a manifest edit does not make the
+   binary stale.
+
+   Where the units cannot all be followed (a unit, its stamp or its dep-info is gone), the binary's own time
+   stands in for the stamps: a newer candidate counts if `<bin>.d` beside the binary lists it or, without that
+   file, the `deps/<crate>-<hash>.d` of the unit the binary is hard-linked to or of any linkable library build
+   does. If a crate with a newer file has no dep-info at all, the binary cannot be judged and is refused. Where
+   the binary is a copy rather than a hard link of its unit's output, this is always the judgement. The verdict
+   is cached per binary per process.
 
 `bin_exe` builds and runs nothing. It refuses a stale binary because `cargo test -p <crate>` does not rebuild
 another crate's binary, and a stale one fails a test later with a misleading cause.
@@ -139,7 +143,9 @@ it.
 |---|---|---|---|
 | `bin_exe` | Building package not declared | "binary N is neither built by this crate nor declared: add "PKG", the package that builds it, to `test-bins` ..." naming the manifest | Add the package to `test-bins`. |
 | `bin_exe` | File absent | "binary N is not built at PATH: build it with cargo before running this test" | Build it. |
-| `bin_exe` | A compiled-in source is newer | "binary N at PATH was built T and FILE changed after it (T2): rebuild it with `cargo build -p PKG --bins`, or run the test through `testenv --tests <test> <branch>`" | Rebuild. |
+| `bin_exe` | A source is newer than the stamp of the unit that read it | "binary N at PATH was built T and FILE changed (T2) after the unit that read it was compiled (T3): rebuild it with `cargo build -p PKG --bins`, or run the test through `testenv --tests <test> <branch>`" | Rebuild. |
+| `bin_exe` | A library, proc macro or build script run it was built from is newer | "binary N at PATH was built T and FILE, which cargo built it from, was built after it (T2): rebuild ..." | Rebuild. |
+| `bin_exe` | Units not followed, a compiled-in source is newer than the binary | "binary N at PATH was built T and FILE changed after it (T2): rebuild ..." | Rebuild. |
 | `bin_exe` | Newer file, no dep-info for its crate | "... cargo left no dep-info for PKG ... cannot be judged: run `cargo clean --profile P -p PKG`, then `cargo build ...`" | Clean that package and rebuild. |
 | `bin_exe` | No workspace member builds the name | "no member of ROOT builds it, so it cannot be declared or judged" | Fix the name. |
 | `manifest_dir` | `CARGO_MANIFEST_DIR` unset | "... is not set: this test reads its crate's tree at run time — run it under cargo test or cargo nextest" | Run under cargo. |
@@ -158,9 +164,9 @@ it.
 
 Unit tests in `src/lib.rs`. They cover `TempDir` freshness and removal (including after a panic), `env_read`
 nesting against a concurrent `env`, the declaration check, and the staleness judgement in detail using
-fabricated workspaces with controlled modification times and hand-written dep-info files, in both the layout
-`cargo build` leaves and the layout a round's test profile leaves. `alive`, `gone` and `gone_in` are tested against the
+fabricated workspaces with controlled modification times and hand-written dep-info and fingerprint files, in
+both the layout cargo wrote before 1.100 and since. `alive`, `gone` and `gone_in` are tested against the
 test process itself and forked children, and `Signal` and `await_file` against a thread that does or does not
 give the signal. `settle_git_refs` is tested on a fresh repository with one commit. `tests/it/`
-covers a broker that exits before it is ready. The rest of the broker module, the OTLP sinks, `write_exe`,
+checks the staleness judgement against a workspace the real cargo built, and covers a broker that exits before it is ready. The rest of the broker module, the OTLP sinks, `write_exe`,
 `ChildGuard` and the other git helpers have no tests here; they are exercised by the tests that use them.
