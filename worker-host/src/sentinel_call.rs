@@ -490,6 +490,8 @@ fn arm(run: &Path, home: &Path, beads: &[String]) -> (Waiting, Option<u64>) {
     }
     for base in spira_config::build_dir::configured_bases() {
         w.dir(&base, Filter::Visible);
+        // Hidden, and its removal is room coming back.
+        w.file(&base.join(spira_config::build_dir::pool::NO_ROOM));
         for repo in subdirs(&base) {
             w.dir(&repo, Filter::Visible);
         }
@@ -698,9 +700,14 @@ fn gather_fresh(
     snap.band = (!snap.holds.is_empty())
         .then(|| as_decided(&holds::read_band(&run)))
         .transpose()?;
+    // A reactive rune's exclusions are not asked, so a short disk is keyed here.
+    let short: Vec<bool> = spira_config::build_dir::configured_bases()
+        .iter()
+        .map(|b| spira_config::build_dir::pool::no_room(b).is_some())
+        .collect();
     // The claim verbs read the pinned settings first.
     let local = format!(
-        "{}{reactive:?}{pinned:?}",
+        "{}{reactive:?}{short:?}{pinned:?}",
         local_inputs(&run, &snap, &express_parts, beads)
     );
     snap.marker_ends_ms = marker_ends_ms(&run, snap_ms);

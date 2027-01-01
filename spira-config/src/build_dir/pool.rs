@@ -12,7 +12,7 @@ use std::os::unix::fs::MetadataExt;
 pub const RELEASED_DIR: &str = ".released";
 const LOW_SPACE: &str = "low-space";
 /// Under a base: why the service has no room for another folder there.
-const NO_ROOM: &str = ".no-room";
+pub const NO_ROOM: &str = ".no-room";
 const LEDGER: &str = ".pool.json";
 const LEDGER_VERSION: u32 = 1;
 
@@ -146,7 +146,7 @@ fn say_room(
 }
 
 /// The service's statement that `base` has no room for another folder.
-pub(super) fn no_room(base: &Path) -> Option<String> {
+pub fn no_room(base: &Path) -> Option<String> {
     std::fs::read_to_string(base.join(NO_ROOM)).ok()
 }
 

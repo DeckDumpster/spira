@@ -1481,6 +1481,25 @@ pub fn refused_for_room(bases: &[PathBuf], repo: &str) -> Result<bool, LeaseErro
     Ok(!takeable)
 }
 
+/// Those of `known` and of the repositories with folders under `bases` that
+/// [`refused_for_room`] says would be refused.
+pub fn refused_repositories_for_room(
+    bases: &[PathBuf],
+    known: Vec<String>,
+) -> Result<Vec<String>, LeaseError> {
+    let mut repos: BTreeSet<String> = known.into_iter().collect();
+    for dir in bases.iter().flat_map(|b| repo_dirs(b)) {
+        repos.extend(dir.file_name().and_then(|n| n.to_str()).map(str::to_string));
+    }
+    let mut refused = Vec::new();
+    for repo in repos {
+        if refused_for_room(bases, &repo)? {
+            refused.push(repo);
+        }
+    }
+    Ok(refused)
+}
+
 /// `dir` can be listed, or is not there.
 fn readable(dir: &Path) -> std::io::Result<()> {
     match std::fs::read_dir(dir) {

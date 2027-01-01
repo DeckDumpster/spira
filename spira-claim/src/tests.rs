@@ -281,9 +281,19 @@ mod full_repositories {
             let dir = testkit::TempDir::new("claim-full-repo");
             let runes = dir.path().join("runes");
             // Locked before anything resolves: the runes directory comes from the environment.
+            let map = spira_config::process::fixture_repo_map(dir.path(), &["spira", "other"]);
+            // The registry is read from the config document alone.
+            let toml = spira_config::process::fixture_toml(
+                dir.path(),
+                &[("SPIRA_REPO_MAP", map.to_str().unwrap())],
+            );
             let _env = testkit::env(&[
                 ("SPIRA_HOME", Some(dir.path().to_str().unwrap())),
                 ("SPIRA_RUNES_DIR", Some(runes.to_str().unwrap())),
+                (
+                    spira_config::process::TOML_ENV,
+                    Some(toml.to_str().unwrap()),
+                ),
             ]);
             std::fs::create_dir_all(&runes).unwrap();
             std::fs::write(
@@ -704,6 +714,16 @@ mod full_repositories {
         assert_eq!(
             rework(),
             json!([{ "id": "sp-full", "rule": "build-disk-short" }])
+        );
+        let exclude = fx
+            .with_env(&base, |env| {
+                rune_exclude_str(env, fx.dir.path(), "builder", "own")
+            })
+            .unwrap();
+        assert!(
+            exclude.split(',').any(|x| x == "repo:spira")
+                && exclude.split(',').any(|x| x == "repo:other"),
+            "{exclude}"
         );
         fx.pool_pass(50);
         assert_eq!(

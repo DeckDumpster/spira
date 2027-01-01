@@ -100,6 +100,8 @@ cannot answer is a cannot-tell, never an empty set. For a rune that leases a bui
 (`RUNE_BUILDS=1`, unless it is also `RUNE_REACTIVE=1`, which no ceiling holds back), `rune-ready` and `bulk-ready-by-rune` withhold every bead of a repository whose build
 directories are all leased (a bead naming no repository counts as the home repository's), and `urgent`
 does the same per rune. Build directories that cannot be counted are an error, not "none is full".
+While the pool's service says no base has room, the same three, and `rune-exclude`, also withhold from
+every building rune, reactive ones too, each repository with no folder it may take.
 
 **Stack proposal.** A bead whose prerequisites have been certified but not landed can be built on top of
 them. `stack <id>` walks the bead's `blocks` edges. Its own row must exist, be READY or REWORK, and carry

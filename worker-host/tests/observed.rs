@@ -344,6 +344,18 @@ fn a_build_lease_taken_and_returned_is_heard() {
     });
 }
 
+#[test_id(tc8m4vj)]
+#[test]
+fn a_disk_running_short_and_having_room_again_are_heard() {
+    let w = world();
+    let env = w.program();
+    let said = w.base.join(build_dir::pool::NO_ROOM);
+    heard(&w, "no room said", &env, || put(said.clone(), "short"));
+    heard(&w, "no room withdrawn", &env, || {
+        std::fs::remove_file(&said).unwrap();
+    });
+}
+
 fn put(path: PathBuf, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
