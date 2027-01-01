@@ -1465,8 +1465,20 @@ pub fn refused_for_room(bases: &[PathBuf], repo: &str) -> Result<bool, LeaseErro
         return Ok(true);
     }
     let _alloc = alloc_lock(bases, repo)?;
-    let (found, trimming) = take_idle(&indexes(bases, repo), None);
-    Ok(found.is_none() && !trimming)
+    let now = SystemTime::now();
+    // Not `take_idle`: its write-open wakes the watcher of the bases, which asks this again.
+    let takeable = indexes(bases, repo).iter().any(|(repo_dir, index)| {
+        index
+            .idle
+            .iter()
+            .filter(|(n, _)| index.slots.contains(n))
+            .any(|(n, _)| {
+                let dir = repo_dir.join(n.to_string());
+                !(index.gated.contains(n) && reserved(&dir, now))
+                    && (!taken(&dir) || side(&dir, "trim").exists())
+            })
+    });
+    Ok(!takeable)
 }
 
 /// `dir` can be listed, or is not there.
