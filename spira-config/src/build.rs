@@ -188,8 +188,9 @@ pub fn server_unit_args(sccache_bin: &Path, store: &Store, tmp: &Path) -> Vec<St
         &format!("--unit={SERVER_UNIT}"),
         // A stray server on the port is asked to stop; any other program there is left alone.
         // With the unit's SCCACHE_START_SERVER the same command would serve instead of stop.
+        // Bounded, or a holder that never answers ends the start in a timeout, which no alarm counts.
         &format!(
-            "--property=ExecStartPre=-{}/env -u SCCACHE_START_SERVER {} --stop-server",
+            "--property=ExecStartPre=-{0}/timeout 30 {0}/env -u SCCACHE_START_SERVER {1} --stop-server",
             system_paths::USR_BIN,
             sccache_bin.display()
         ),
@@ -761,6 +762,7 @@ codegen-units = 4
         assert!(
             args.iter()
                 .any(|a| a.starts_with("--property=ExecStartPre=-")
+                    && a.contains("/timeout 30 ")
                     && a.ends_with("env -u SCCACHE_START_SERVER opt/bin/sccache --stop-server")),
             "{args:?}"
         );

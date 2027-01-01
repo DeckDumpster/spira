@@ -264,7 +264,7 @@ impl Unit<'_> {
     /// `ExecStartPre`, then the server, again as `Restart=always` would until one serves: a
     /// server told to stop may answer before it has let go of the socket.
     fn start(&mut self) {
-        loop {
+        for _ in 0..200 {
             let _ = self
                 .world
                 .command(&self.pre[0])
@@ -285,6 +285,7 @@ impl Unit<'_> {
             }
             let _ = child.wait();
         }
+        panic!("the socket was still held after 200 starts of the unit");
     }
 
     /// The whole group, as a unit's cgroup is: the server and the compilers under it.

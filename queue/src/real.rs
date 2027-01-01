@@ -1673,12 +1673,15 @@ impl Scripts for RealScripts {
                 );
             }
         }
+        let wrapper = spira_config::build::wrapper_from_env()?;
+        let store = spira_config::build::Store::from_env();
         let build_from = std::time::Instant::now();
         // FORK-EDGE: machine leg cargo (release build)
         let (rc, out) = run_combined(
             Command::new("cargo")
                 .args(["build", "-q", "--profile", "release", "--workspace"])
                 .args(spira_config::build::one_shot("release"))
+                .envs(wrapper.env(store.as_ref()))
                 .envs(spira_config::build::cargo_home_env_from_process())
                 .envs(spira_config::build::base_dirs(wt, Some(&dir)))
                 .current_dir(wt)
@@ -3891,6 +3894,7 @@ mod tests {
             bindir.join("cargo"),
             &format!("#!/bin/sh\necho \"$*\" >> {}\n{cargo_body}", log.display()),
         );
+        testkit::write_exe(bindir.join("sccache"), "#!/bin/sh\n");
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let path = format!(
             "{}:{}",
@@ -3901,6 +3905,7 @@ mod tests {
             ("SPIRA_TOML", Some(toml.display().to_string())),
             ("SPIRA_HOME", Some(home.display().to_string())),
             ("PATH", Some(path)),
+            ("SPIRA_BUILD_CACHE", None),
         ];
         (d, env, base, log, home)
     }
@@ -4013,7 +4018,7 @@ mod tests {
     #[test]
     fn the_release_build_cleans_what_differs_from_the_directorys_record_before_building_and_still_reports_a_failed_build(
     ) {
-        let (d, env, base, log, home) = release_world("kcuvbg-clean", "d=\"$(dirname \"$0\")\"; [ ! -e \"$d/fail\" ] || case \"$1\" in build) echo boom; exit 3;; esac; [ ! -e \"$d/failclean\" ] || case \"$1\" in clean) echo no; exit 4;; esac\n");
+        let (d, env, base, log, home) = release_world("kcuvbg-clean", "d=\"$(dirname \"$0\")\"; echo \"$RUSTC_WRAPPER\" >> \"$d/wrapper\"; [ ! -e \"$d/fail\" ] || case \"$1\" in build) echo boom; exit 3;; esac; [ ! -e \"$d/failclean\" ] || case \"$1\" in clean) echo no; exit 4;; esac\n");
         let _env = with_env(&env);
         let (old, tip) = (d.path().join("old"), d.path().join("tip"));
         crate_tree(&old, "pub fn f() {}\n");
@@ -4059,6 +4064,11 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("build -q --profile release")),
             "built: {lines:?}"
+        );
+        let wrappers = fs::read_to_string(d.path().join("bin/wrapper")).unwrap();
+        assert!(
+            wrappers.lines().any(|l| l.ends_with("/bin/sccache")),
+            "the build asks for its compiler wrapper: {wrappers:?}"
         );
         assert!(
             wt.join("target/release").is_symlink(),
