@@ -711,6 +711,8 @@ impl Cache {
     fn attach(
         &self,
         cname: &str,
+        tree: &Path,
+        workdir: &str,
         deadline: Option<Instant>,
         log: &dyn Fn(&str),
     ) -> Result<Attached, &'static str> {
@@ -778,6 +780,45 @@ impl Cache {
             self.remove(&run);
             return Err("cache-dir");
         }
+        let guard_path = run.join("guard.json");
+        let previous: Option<foreign_cache::guard::OverlayPlan> =
+            if self.share.is_some() && guard_path.is_file() {
+                std::fs::read(&guard_path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+            } else {
+                None
+            };
+        match foreign_cache::guard::prepare_overlay(
+            &overlay.lower,
+            &overlay.upper,
+            tree,
+            workdir,
+            previous.as_ref(),
+        ) {
+            Ok(Some(plan)) => {
+                if let Err(e) = serde_json::to_vec(&plan)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| std::fs::write(&guard_path, b).map_err(|e| e.to_string()))
+                {
+                    log(&format!("{cname}: cannot record target guard: {e}"));
+                    if self.share.is_none() {
+                        self.remove(&run);
+                    }
+                    return Err("cache-dir");
+                }
+            }
+            Ok(None) => {
+                let _ = std::fs::remove_file(&guard_path);
+            }
+            Err(e) => {
+                log(&format!("{cname}: cannot guard warm target: {e}"));
+                if self.share.is_none() {
+                    self.remove(&run);
+                }
+                return Err("cache-dir");
+            }
+        }
         Ok(Attached {
             _shared: shared,
             overlay,
@@ -809,8 +850,50 @@ impl Cache {
         match exclusive {
             Some(_ex) => {
                 let held = Instant::now();
-                match move_into(&run.join("upper"), &self.dir.join("target")) {
-                    Ok(()) => {}
+                let target = self.dir.join("target");
+                let guard_path = run.join("guard.json");
+                let plan = if guard_path.is_file() {
+                    match std::fs::read(&guard_path)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<foreign_cache::guard::OverlayPlan>(&b).ok())
+                    {
+                        Some(p) => Some(p),
+                        None => {
+                            log(&format!("{cname}: warm cache publish skipped: unreadable target guard (not a verdict)"));
+                            self.remove(&run);
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(plan) = &plan {
+                    if !foreign_cache::guard::target_unchanged(&target, plan) {
+                        log(&format!("{cname}: warm cache publish skipped: the warm target changed during the run (not a verdict)"));
+                        self.remove(&run);
+                        return;
+                    }
+                    if let Err((path, e)) = foreign_cache::guard::prepare_publish(&target, plan) {
+                        log(&format!(
+                            "{cname}: warm cache publish failed (not a verdict; the warm target is stale): {}: {e}",
+                            path.display()
+                        ));
+                        log(&format!(
+                            "{cname}: warm cache merge held the lock {}s",
+                            held.elapsed().as_secs()
+                        ));
+                        self.remove(&run);
+                        return;
+                    }
+                }
+                match move_into(&run.join("upper"), &target) {
+                    Ok(()) => {
+                        if let Some(plan) = &plan {
+                            if let Err(e) = foreign_cache::guard::finish_publish(&target, plan) {
+                                log(&format!("{cname}: warm target record not written (not a verdict): {e}"));
+                            }
+                        }
+                    }
                     Err((path, e)) => log(&format!(
                         "{cname}: warm cache publish failed (not a verdict; the warm target is stale): {}: {e}",
                         path.display()
@@ -1029,10 +1112,13 @@ impl TierRun<'_> {
                         t.display()
                     ));
                 }
-                match self
-                    .cache
-                    .attach(&cname, self.deadline.map(|d| d + *excused), self.log)
-                {
+                match self.cache.attach(
+                    &cname,
+                    self.tree,
+                    &self.decl.workdir,
+                    self.deadline.map(|d| d + *excused),
+                    self.log,
+                ) {
                     Ok(a) => {
                         *excused += a.waited;
                         Some(a)
@@ -2400,5 +2486,549 @@ mod tests {
             let e = Decl::parse(text).unwrap_err();
             assert!(e.contains(needle), "{text:?} -> {e}");
         }
+    }
+
+    /// Runs real `cargo` against a single fixed workdir and a merged view of `req.overlays[0]`
+    /// (honoring Linux `0:0` whiteouts in `upper`), then copies files created or modified by
+    /// `cargo` back into `upper` — matching what a container's bind mount and overlayfs do.
+    struct CargoOverlayRuntime {
+        base: crate::fixture::fake::FakeRuntime,
+        ctr_work: PathBuf,
+        ctr_target: PathBuf,
+        /// Optional barrier reached while the container is running (inside `LOCK_SH`), for
+        /// proving two runs genuinely overlap.
+        overlap: Option<std::sync::Arc<std::sync::Barrier>>,
+    }
+
+    impl CargoOverlayRuntime {
+        fn new(root: &Path) -> Self {
+            CargoOverlayRuntime {
+                base: crate::fixture::fake::FakeRuntime::new(),
+                ctr_work: root.join("ctr-work"),
+                ctr_target: root.join("ctr-target"),
+                overlap: None,
+            }
+        }
+    }
+
+    fn is_whiteout(path: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::symlink_metadata(path)
+                .is_ok_and(|m| m.file_type().is_char_device() && m.rdev() == 0)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            false
+        }
+    }
+
+    fn set_mtime(path: &Path, at: std::time::SystemTime) {
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_modified(at));
+    }
+
+    fn copy_with_mtime(src: &Path, dst: &Path) {
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let meta = std::fs::symlink_metadata(src).unwrap();
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(src).unwrap();
+            let _ = std::fs::remove_file(dst);
+            std::os::unix::fs::symlink(target, dst).unwrap();
+            return;
+        }
+        let _ = std::fs::remove_file(dst);
+        std::fs::copy(src, dst).unwrap();
+        let _ = std::fs::set_permissions(dst, meta.permissions());
+        if let Ok(m) = meta.modified() {
+            set_mtime(dst, m);
+        }
+    }
+
+    fn mirror_tree(src: &Path, dst: &Path, whiteout_root: Option<&Path>) {
+        if !src.is_dir() {
+            return;
+        }
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap().flatten() {
+            let name = entry.file_name();
+            let s = entry.path();
+            let d = dst.join(&name);
+            let w = whiteout_root.map(|r| r.join(&name));
+            if is_whiteout(&s) || w.as_deref().is_some_and(is_whiteout) {
+                continue;
+            }
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                mirror_tree(&s, &d, w.as_deref());
+            } else {
+                copy_with_mtime(&s, &d);
+            }
+        }
+    }
+
+    fn snapshot_files(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, std::time::SystemTime>) {
+        let dir = root.join(rel);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let r = rel.join(entry.file_name());
+            let p = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.is_dir() {
+                snapshot_files(root, &r, out);
+            } else if let Ok(m) = meta.modified() {
+                out.insert(r, m);
+            }
+        }
+    }
+
+    impl ContainerRuntime for CargoOverlayRuntime {
+        fn run_once(&self, req: &crate::runtime::RunRequest) -> crate::runtime::ExecOutcome {
+            if let Some(b) = &self.overlap {
+                b.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.ctr_work);
+            mirror_tree(&req.mount, &self.ctr_work, None);
+            let _ = std::fs::remove_dir_all(&self.ctr_target);
+            std::fs::create_dir_all(&self.ctr_target).unwrap();
+            let ov = req.overlays.first();
+            if let Some(ov) = ov {
+                #[cfg(not(target_os = "macos"))]
+                mirror_tree(&ov.lower, &self.ctr_target, Some(&ov.upper));
+                mirror_tree(&ov.upper, &self.ctr_target, None);
+            }
+            let mut before = BTreeMap::new();
+            snapshot_files(&self.ctr_target, Path::new(""), &mut before);
+
+            // test-scaffolding: runs real cargo on a throwaway local workspace with no deps
+            let mut cmd = std::process::Command::new(&req.argv[0]);
+            cmd.args(&req.argv[1..])
+                .current_dir(&self.ctr_work)
+                .env("CARGO_TARGET_DIR", &self.ctr_target)
+                .env("CARGO_INCREMENTAL", "0")
+                .env("CARGO_TERM_COLOR", "never");
+            let out = cmd.output().expect("cargo runs");
+            let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+            combined.push_str(&String::from_utf8_lossy(&out.stderr));
+            std::fs::write(&req.output, &combined).unwrap();
+
+            if let Some(ov) = ov {
+                let mut after = BTreeMap::new();
+                snapshot_files(&self.ctr_target, Path::new(""), &mut after);
+                for (rel, mtime) in after {
+                    if before.get(&rel) == Some(&mtime) {
+                        continue;
+                    }
+                    let dst = ov.upper.join(&rel);
+                    // Replacing a whiteout on a parent directory creates a real directory in upper.
+                    for anc in rel.ancestors().skip(1) {
+                        if anc.as_os_str().is_empty() {
+                            break;
+                        }
+                        let p = ov.upper.join(anc);
+                        if is_whiteout(&p) {
+                            std::fs::remove_file(&p).unwrap();
+                        }
+                    }
+                    if is_whiteout(&dst) {
+                        std::fs::remove_file(&dst).unwrap();
+                    }
+                    copy_with_mtime(&self.ctr_target.join(&rel), &dst);
+                }
+            }
+            crate::runtime::ExecOutcome {
+                rc: out.status.code().unwrap_or(1),
+                output: combined,
+            }
+        }
+        fn exec(&self, req: &crate::runtime::ExecRequest) -> crate::runtime::ExecOutcome {
+            self.base.exec(req)
+        }
+        fn inspect(&self, name: &str, format: &str) -> Option<String> {
+            self.base.inspect(name, format)
+        }
+        fn exists(&self, name: &str) -> bool {
+            self.base.exists(name)
+        }
+        fn names_with_prefix(&self, prefix: &str) -> Vec<String> {
+            self.base.names_with_prefix(prefix)
+        }
+        fn list_containers(&self) -> Result<Vec<String>, String> {
+            self.base.list_containers()
+        }
+        fn inspect_container(&self, name: &str) -> Result<Option<crate::whose::Container>, String> {
+            self.base.inspect_container(name)
+        }
+        fn purge(&self, name: &str) {
+            self.base.purge(name)
+        }
+        fn rename(&self, from: &str, to: &str) -> bool {
+            self.base.rename(from, to)
+        }
+        fn testenv_detached(&self, args: &[String]) {
+            self.base.testenv_detached(args)
+        }
+        fn testenv(
+            &self,
+            args: &[String],
+            deadline: Option<Instant>,
+        ) -> crate::runtime::ExecOutcome {
+            self.base.testenv(args, deadline)
+        }
+        fn copy_out(
+            &self,
+            name: &str,
+            from: &str,
+            to: &Path,
+            deadline: Option<Instant>,
+        ) -> Result<(), String> {
+            self.base.copy_out(name, from, to, deadline)
+        }
+    }
+
+    fn write_workspace(dir: &Path, lib_src: &str, app_src: &str, mtime: std::time::SystemTime) {
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n",
+            ),
+            (
+                "crates/lib_a/Cargo.toml",
+                "[package]\nname = \"lib_a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("crates/lib_a/src/lib.rs", lib_src),
+            (
+                "crates/app/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nlib_a = { path = \"../lib_a\" }\n",
+            ),
+            ("crates/app/src/lib.rs", app_src),
+            (
+                "crates/stable/Cargo.toml",
+                "[package]\nname = \"stable\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "crates/stable/src/lib.rs",
+                "pub fn steady() -> u32 { 7 }\n#[test]\nfn steady_ok() { assert_eq!(steady(), 7); }\n",
+            ),
+        ];
+        for (rel, body) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+            set_mtime(&p, mtime);
+        }
+    }
+
+    fn compiled_crates(cargo_log: &str) -> Vec<String> {
+        cargo_log
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("Compiling "))
+            .filter_map(|rest| rest.split_whitespace().next())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test_id(t7fkn1a)]
+    #[test]
+    fn a_second_tree_with_older_mtimes_compiles_its_own_source_and_a_third_run_rebuilds_nothing() {
+        let tmp = testkit::TempDir::new("foreign-two-trees");
+        let root = tmp.path();
+        let tree1 = root.join("tree1");
+        let tree2 = root.join("tree2");
+        let now = std::time::SystemTime::now();
+        let older = now - Duration::from_secs(3600);
+        write_workspace(
+            &tree1,
+            "pub fn value() -> u32 { 1 }\n",
+            "pub fn read() -> u32 { lib_a::value() }\n#[test]\nfn uses_value() { println!(\"SAW_VALUE={}\", read()); assert_eq!(read(), 1); }\n",
+            now,
+        );
+        write_workspace(
+            &tree2,
+            "pub const EXTRA: u32 = 2;\npub fn value() -> u32 { EXTRA }\n",
+            "pub fn read() -> u32 { lib_a::value() }\n#[test]\nfn uses_value() { println!(\"SAW_VALUE={}\", read()); assert_eq!(read(), lib_a::EXTRA); assert_eq!(lib_a::EXTRA, 2); }\n",
+            older,
+        );
+
+        let cache = Cache::new(&root.join("cache"), "proj");
+        let decl = Decl::parse(
+            "image = \"i\"\n[tier.gate]\nargv = [\"cargo\", \"test\", \"--offline\", \"--\", \"--nocapture\"]\n",
+        )
+        .unwrap();
+        let rt = CargoOverlayRuntime::new(root);
+        let log = |_: &str| {};
+
+        let run_on = |tree: &Path, tag: &str| -> (Outcome, String) {
+            let results = root.join(format!("results-{tag}"));
+            std::fs::create_dir_all(&results).unwrap();
+            let tr = TierRun {
+                cache: &cache,
+                rt: &rt,
+                host: &crate::fixture::fake::NO_HOST,
+                repo: "proj",
+                decl: &decl,
+                tree,
+                results: &results,
+                key: tag,
+                deadline: None,
+                log: &log,
+                jobs: 2,
+                pids_limit: 128,
+                sccache_endpoint: None,
+                deny_list: None,
+                session: None,
+                isolated: None,
+            };
+            let (outcome, _) = tr.run("gate");
+            let text = std::fs::read_to_string(results.join("gate.log")).unwrap_or_default();
+            (outcome, text)
+        };
+
+        let (o1, log1) = run_on(&tree1, "run1");
+        assert_eq!(o1, Outcome::Pass, "run 1 failed:\n{log1}");
+        assert!(log1.contains("SAW_VALUE=1"), "run 1 log:\n{log1}");
+
+        let (o2, log2) = run_on(&tree2, "run2");
+        assert_eq!(o2, Outcome::Pass, "run 2 failed:\n{log2}");
+        assert!(
+            log2.contains("SAW_VALUE=2"),
+            "run 2 ran tree1's stale build instead of tree2's own source:\n{log2}"
+        );
+        let built2 = compiled_crates(&log2);
+        assert!(
+            !built2.iter().any(|c| c == "stable"),
+            "unchanged crate should stay warm on run 2: {built2:?}\n{log2}"
+        );
+
+        let (o3, log3) = run_on(&tree2, "run3");
+        assert_eq!(o3, Outcome::Pass, "run 3 failed:\n{log3}");
+        assert!(log3.contains("SAW_VALUE=2"), "run 3 log:\n{log3}");
+        let built3 = compiled_crates(&log3);
+        assert!(
+            built3.is_empty(),
+            "third run of unchanged tree2 rebuilt crates {built3:?}:\n{log3}"
+        );
+    }
+
+    #[test_id(t7fkn5e)]
+    #[test]
+    fn a_stopped_round_or_untracked_build_in_target_does_not_poison_a_later_run() {
+        let tmp = testkit::TempDir::new("foreign-stopped-round");
+        let root = tmp.path();
+        let tree1 = root.join("tree1");
+        let tree2 = root.join("tree2");
+        let now = std::time::SystemTime::now();
+        let older = now - Duration::from_secs(3600);
+        // Same app source in both trees; only lib_a's implementation differs.
+        let app_src = "pub fn read() -> u32 { lib_a::value() }\n#[test]\nfn uses_value() { println!(\"SAW_VALUE={}\", read()); }\n";
+        write_workspace(&tree1, "pub fn value() -> u32 { 1 }\n", app_src, now);
+        write_workspace(&tree2, "pub fn value() -> u32 { 2 }\n", app_src, older);
+
+        let cache = Cache::new(&root.join("cache"), "proj");
+        cache.prepare().unwrap();
+        let decl = Decl::parse(
+            "image = \"i\"\n[tier.gate]\nargv = [\"cargo\", \"test\", \"--offline\", \"--\", \"--nocapture\"]\n",
+        )
+        .unwrap();
+        let rt = CargoOverlayRuntime::new(root);
+        let log = |_: &str| {};
+        let run_on = |tree: &Path, tag: &str| -> (Outcome, String) {
+            let results = root.join(format!("results-{tag}"));
+            std::fs::create_dir_all(&results).unwrap();
+            let tr = TierRun {
+                cache: &cache,
+                rt: &rt,
+                host: &crate::fixture::fake::NO_HOST,
+                repo: "proj",
+                decl: &decl,
+                tree,
+                results: &results,
+                key: tag,
+                deadline: None,
+                log: &log,
+                jobs: 2,
+                pids_limit: 128,
+                sccache_endpoint: None,
+                deny_list: None,
+                session: None,
+                isolated: None,
+            };
+            let (o, _) = tr.run("gate");
+            (
+                o,
+                std::fs::read_to_string(results.join("gate.log")).unwrap_or_default(),
+            )
+        };
+
+        // Prime target with tree2 so its record matches tree2.
+        let (o, log0) = run_on(&tree2, "prime");
+        assert_eq!(o, Outcome::Pass, "{log0}");
+        assert!(log0.contains("SAW_VALUE=2"), "{log0}");
+
+        // Simulate a landing round that compiled tree1 directly into cache/target and stopped
+        // without finishing (both clean_in_place-without-finish AND an untracked direct compile).
+        let target = cache.dir.join("target");
+        let _stopped =
+            foreign_cache::guard::clean_in_place(&target, &tree1, system_paths::guest::WORK)
+                .unwrap();
+        let _ = std::fs::remove_dir_all(&rt.ctr_work);
+        mirror_tree(&tree1, &rt.ctr_work, None);
+        // test-scaffolding: simulates a host round compiling directly in target
+        let st = std::process::Command::new("cargo")
+            .args(["test", "--offline", "--no-run"])
+            .current_dir(&rt.ctr_work)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_INCREMENTAL", "0")
+            .status()
+            .unwrap();
+        assert!(st.success());
+
+        let (o_after_stopped, log_after_stopped) = run_on(&tree2, "after-stopped");
+        assert_eq!(o_after_stopped, Outcome::Pass, "{log_after_stopped}");
+        assert!(
+            log_after_stopped.contains("SAW_VALUE=2"),
+            "after stopped round:\n{log_after_stopped}"
+        );
+
+        // Now simulate a completely untracked write directly into target (leaving tree2's record
+        // on disk, with tree1 compiled directly on top of it at a newer mtime).
+        let _ = std::fs::remove_dir_all(&rt.ctr_work);
+        mirror_tree(&tree1, &rt.ctr_work, None);
+        // test-scaffolding: simulates an untracked write into target
+        let st = std::process::Command::new("cargo")
+            .args(["test", "--offline", "--no-run"])
+            .current_dir(&rt.ctr_work)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_INCREMENTAL", "0")
+            .status()
+            .unwrap();
+        assert!(st.success());
+
+        let (o_after_untracked, log_after_untracked) = run_on(&tree2, "after-untracked");
+        assert_eq!(o_after_untracked, Outcome::Pass, "{log_after_untracked}");
+        assert!(
+            log_after_untracked.contains("SAW_VALUE=2"),
+            "after untracked write:\n{log_after_untracked}"
+        );
+    }
+
+    #[test_id(t7fkn6f)]
+    #[test]
+    fn overlapping_runs_of_two_trees_share_the_cache_and_each_builds_its_own_source() {
+        let tmp = testkit::TempDir::new("foreign-overlap");
+        let root = tmp.path();
+        let tree1 = root.join("tree1");
+        let tree2 = root.join("tree2");
+        let now = std::time::SystemTime::now();
+        let older = now - Duration::from_secs(3600);
+        let app_src = "pub fn read() -> u32 { lib_a::value() }\n#[test]\nfn uses_value() { println!(\"SAW_VALUE={}\", read()); }\n";
+        write_workspace(&tree1, "pub fn value() -> u32 { 1 }\n", app_src, now);
+        write_workspace(&tree2, "pub fn value() -> u32 { 2 }\n", app_src, older);
+
+        let cache = Cache::new(&root.join("cache"), "proj");
+        let decl = Decl::parse(
+            "image = \"i\"\n[tier.gate]\nargv = [\"cargo\", \"test\", \"--offline\", \"--\", \"--nocapture\"]\n",
+        )
+        .unwrap();
+        let log = |_: &str| {};
+
+        // Prime cache/target with tree1.
+        let rt0 = CargoOverlayRuntime::new(&root.join("rt0"));
+        let res0 = root.join("res0");
+        std::fs::create_dir_all(&res0).unwrap();
+        let (o0, _) = TierRun {
+            cache: &cache,
+            rt: &rt0,
+            host: &crate::fixture::fake::NO_HOST,
+            repo: "proj",
+            decl: &decl,
+            tree: &tree1,
+            results: &res0,
+            key: "prime",
+            deadline: None,
+            log: &log,
+            jobs: 2,
+            pids_limit: 128,
+            sccache_endpoint: None,
+            deny_list: None,
+            session: None,
+            isolated: None,
+        }
+        .run("gate");
+        assert_eq!(o0, Outcome::Pass);
+
+        // Now run tree1 and tree2 concurrently under LOCK_SH, synchronized at a barrier inside
+        // run_once so both are guaranteed to overlap while reading the shared lower layer.
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut rt1 = CargoOverlayRuntime::new(&root.join("rt1"));
+        rt1.overlap = Some(barrier.clone());
+        let mut rt2 = CargoOverlayRuntime::new(&root.join("rt2"));
+        rt2.overlap = Some(barrier);
+        let res1 = root.join("res1");
+        let res2 = root.join("res2");
+        std::fs::create_dir_all(&res1).unwrap();
+        std::fs::create_dir_all(&res2).unwrap();
+
+        let (r1, r2) = std::thread::scope(|s| {
+            let h1 = s.spawn(|| {
+                TierRun {
+                    cache: &cache,
+                    rt: &rt1,
+                    host: &crate::fixture::fake::NO_HOST,
+                    repo: "proj",
+                    decl: &decl,
+                    tree: &tree1,
+                    results: &res1,
+                    key: "ov1",
+                    deadline: None,
+                    log: &log,
+                    jobs: 2,
+                    pids_limit: 128,
+                    sccache_endpoint: None,
+                    deny_list: None,
+                    session: None,
+                    isolated: None,
+                }
+                .run("gate")
+            });
+            let h2 = s.spawn(|| {
+                TierRun {
+                    cache: &cache,
+                    rt: &rt2,
+                    host: &crate::fixture::fake::NO_HOST,
+                    repo: "proj",
+                    decl: &decl,
+                    tree: &tree2,
+                    results: &res2,
+                    key: "ov2",
+                    deadline: None,
+                    log: &log,
+                    jobs: 2,
+                    pids_limit: 128,
+                    sccache_endpoint: None,
+                    deny_list: None,
+                    session: None,
+                    isolated: None,
+                }
+                .run("gate")
+            });
+            (h1.join().unwrap(), h2.join().unwrap())
+        });
+        let log1 = std::fs::read_to_string(res1.join("gate.log")).unwrap();
+        let log2 = std::fs::read_to_string(res2.join("gate.log")).unwrap();
+        assert_eq!(r1.0, Outcome::Pass, "{log1}");
+        assert_eq!(r2.0, Outcome::Pass, "{log2}");
+        assert!(log1.contains("SAW_VALUE=1"), "{log1}");
+        assert!(log2.contains("SAW_VALUE=2"), "{log2}");
     }
 }

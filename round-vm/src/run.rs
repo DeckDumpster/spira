@@ -4696,6 +4696,30 @@ fn run_pass_in(
                 return 2;
             }
         };
+        let foreign_guard = match foreign_cache_dir(env.cfg, args).filter(|_| _cache.is_some()) {
+            Some(dir) => {
+                let target = dir.join("target");
+                let workdir = args
+                    .ci_workdir
+                    .as_deref()
+                    .unwrap_or(system_paths::guest::WORK);
+                match spira_config::foreign_cache::guard::clean_in_place(
+                    &target,
+                    &args.tree_dir,
+                    workdir,
+                ) {
+                    Ok(pending) => pending.map(|p| (target, p)),
+                    Err(why) => {
+                        let why = format!("cannot guard the warm target: {why}");
+                        refuse(format_args!("{why}"));
+                        record_incomplete(env, args, &why);
+                        progress.finish(&results_dir, 2);
+                        return 2;
+                    }
+                }
+            }
+            None => None,
+        };
         crate::host::reclaim(&plan.home);
         let work = plan.home.join("round-work");
         let keeps = plan
@@ -4724,6 +4748,12 @@ fn run_pass_in(
             &keep,
             facts,
         );
+        if let Some((target, pending)) = foreign_guard.filter(|_| code == 0) {
+            if let Err(why) = spira_config::foreign_cache::guard::finish_in_place(&target, &pending)
+            {
+                eprintln!("round-vm run: warm target record not written: {why}");
+            }
+        }
         crate::host::reclaim(&plan.home);
         // Under the host slot still: no other pass has touched the build.
         if let Some(root) = keeps.filter(|_| code == 0 && args.only.is_none()) {
@@ -14994,6 +15024,56 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert!(
             spira_config::foreign_cache::try_flock(&cache, libc::LOCK_EX).is_some(),
             "freed when the round ends"
+        );
+    }
+
+    #[test_id(t7fkn7g)]
+    #[test]
+    fn a_host_foreign_round_cleans_stale_workspace_units_and_records_only_a_green_build() {
+        let fx = fixture();
+        let args = foreign_args(&fx);
+        let tree = &args.tree_dir;
+        fs::create_dir_all(tree.join("src")).unwrap();
+        fs::write(tree.join("Cargo.toml"), "[package]\nname = \"solo\"\n").unwrap();
+        fs::write(tree.join("src/lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+
+        let cache = fx.cfg.run_dir.join("foreign-cache/sp");
+        let target = cache.join("target");
+        let stale = target.join("debug/build/solo/0123456789abcdef/fingerprint");
+        let ext = target.join("debug/build/ext/1111111111111111/fingerprint");
+        fs::create_dir_all(&stale).unwrap();
+        fs::create_dir_all(&ext).unwrap();
+        fs::write(stale.join("invoked.timestamp"), "").unwrap();
+        fs::write(ext.join("invoked.timestamp"), "").unwrap();
+
+        let mut plan = host_plan(FakeRemote::green(), CALM);
+        plan.foreign_remote = Box::new(FakeRemote::green());
+        let rc = go_with_host(&fx, &FakeRemote::green(), &plan, &args);
+        assert_eq!(rc, 0);
+        assert!(
+            !target.join("debug/build/solo/0123456789abcdef").exists(),
+            "stale workspace unit is cleaned before the round runs"
+        );
+        assert!(ext.exists(), "external dependency stays warm");
+        assert!(
+            target
+                .join(spira_config::foreign_cache::guard::RECORD_FILE)
+                .is_file(),
+            "a passing round records the target"
+        );
+
+        // A failing round clears the record and does not write a new one.
+        let mut red = FakeRemote::green();
+        red.rc = Ok(1);
+        let mut plan_red = host_plan(FakeRemote::green(), CALM);
+        plan_red.foreign_remote = Box::new(red);
+        let rc_red = go_with_host(&fx, &FakeRemote::green(), &plan_red, &args);
+        assert_ne!(rc_red, 0);
+        assert!(
+            !target
+                .join(spira_config::foreign_cache::guard::RECORD_FILE)
+                .exists(),
+            "a failing round leaves the target unrecorded"
         );
     }
 
