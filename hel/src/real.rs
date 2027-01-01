@@ -655,7 +655,7 @@ mod tests {
     #[test]
     fn an_empty_gh_key_is_the_gh_on_path_from_config_and_pinned() {
         let dir = testkit::TempDir::new("hel-real-empty-gh");
-        testkit::write_exe(&dir.join("gh"), "#!/bin/sh\necho abc123\n");
+        testkit::write_exe(dir.join("gh"), "#!/bin/sh\necho abc123\n");
         let run = dir.join("run").display().to_string();
         let toml = spira_config::process::fixture_toml(
             dir.path(),
