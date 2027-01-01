@@ -2,6 +2,7 @@
 extern crate spira_test_id;
 
 mod clock_relay;
+mod freshness;
 mod package;
 #[cfg(target_os = "linux")]
 mod scaling;

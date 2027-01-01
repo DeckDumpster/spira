@@ -15,6 +15,7 @@ pub mod filing_store;
 pub mod held_lane;
 #[path = "../tests/support/lc_store.rs"]
 pub mod lc_store;
+mod linked;
 pub mod registry;
 pub mod round_site;
 #[cfg(target_os = "linux")]
@@ -328,7 +329,8 @@ fn bin_beside(test_exe: &Path, name: &str) -> PathBuf {
 /// and nextest differ on it, and there is one way to find the binary.
 ///
 /// A binary that is neither the crate's own nor built by a package in its
-/// `[package.metadata.spira] test-bins` is refused, because nothing builds it for the test, and so is one older than the sources it is built from.
+/// `[package.metadata.spira] test-bins` is refused, because nothing builds it for the test, and so is one cargo would rebuild: a source
+/// changed after the unit that read it was compiled, or a linked library newer than the program.
 pub fn bin_exe(name: &str) -> PathBuf {
     let dir = manifest_dir();
     if let Err(why) = declared_bin(&dir, name) {
@@ -445,7 +447,7 @@ fn staleness(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
     verdict
 }
 
-/// Why `bin` is older than what it is built from; None when it is not. Reads files only, and
+/// Why cargo would rebuild `bin`; None when it would not. Reads files only, and
 /// panics or refuses where it cannot tell, since a pass would run the binary unchecked.
 fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
     let (root, package, dir) =
@@ -456,37 +458,68 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
             bin.display()
         )
     });
+    let linked = linked::linked(&root, bin, name);
+    let provenance = |judged_by: &str| {
+        format!(
+            " [the binary is member {package}'s, built into the `{}` target dir {}; judged by {judged_by}]",
+            bin.parent()
+                .and_then(Path::file_name)
+                .and_then(OsStr::to_str)
+                .unwrap_or("?"),
+            bin.parent().unwrap_or(bin).display(),
+        )
+    };
+    let relinked = linked
+        .iter()
+        .flat_map(|l| &l.libraries)
+        .filter(|(at, _)| *at > built)
+        .max();
+    if let Some((at, library)) = relinked {
+        return Some(format!(
+            "binary {name} at {} was built {} and {}, a library linked into it, was built after it ({}): \
+             rebuild it with `cargo build -p {package} --bins`{}",
+            bin.display(),
+            utc(built),
+            library.display(),
+            utc(*at),
+            provenance("cargo's fingerprints")
+        ));
+    }
+    // cargo's rule: a file is newer than the stamp of the unit that read it. With no stamp to be
+    // had, the binary's own time stands in.
+    let stamp = |file: &Path| linked.as_ref().and_then(|l| l.reads.get(file)).copied();
     let crates = build_inputs(&dir, name);
     let newer: Vec<(SystemTime, usize, &PathBuf)> = crates
         .iter()
         .enumerate()
         .flat_map(|(i, c)| c.files.iter().map(move |f| (i, f)))
         .filter_map(|(i, f)| Some((modified(f)?, i, f)))
-        .filter(|(changed, ..)| *changed > built)
+        .filter(|(changed, _, f)| *changed > stamp(f).unwrap_or(built))
         .collect();
     if newer.is_empty() {
         return None;
     }
     // cargo does not relink for a file it left out of the binary (a cfg(test) module, a manifest
     // edit), so only what its dep-info lists can make the binary stale.
-    let (compiled, unknown, judged_by) = compiled_inputs(&root, bin, name, &crates);
+    let (compiled, unknown, judged_by) =
+        compiled_inputs(&root, bin, name, &crates, linked.as_ref());
+    let provenance = provenance(&judged_by);
     let head = |changed: SystemTime, file: &Path| {
+        let since = match stamp(file) {
+            Some(at) => format!(
+                "{} changed ({}) after the unit that read it was compiled ({})",
+                file.display(),
+                utc(changed),
+                utc(at)
+            ),
+            None => format!("{} changed after it ({})", file.display(), utc(changed)),
+        };
         format!(
-            "binary {name} at {} was built {} and {} changed after it ({})",
+            "binary {name} at {} was built {} and {since}",
             bin.display(),
             utc(built),
-            file.display(),
-            utc(changed)
         )
     };
-    let provenance = format!(
-        " [the binary is member {package}'s, built into the `{}` target dir {}; judged by {judged_by}]",
-        bin.parent()
-            .and_then(Path::file_name)
-            .and_then(OsStr::to_str)
-            .unwrap_or("?"),
-        bin.parent().unwrap_or(bin).display(),
-    );
     if let Some((changed, _, file)) = newer.iter().filter(|(.., f)| compiled.contains(*f)).max() {
         return Some(format!(
             "{}: rebuild it with `cargo build -p {package} --bins`{provenance}",
@@ -519,23 +552,27 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
 /// The files cargo's dep-info says `bin` is compiled from, and the indices into `crates` of
 /// those it says nothing about. cargo writes `<bin>.d` beside the binary only when the build
 /// asked for that binary; otherwise rustc's own dep-info in the unit's `out/` holds the binary's
-/// sources, and one more for each library it links.
+/// sources, and one more for each library it links. Where the units it links are known, only
+/// theirs count.
 fn compiled_inputs(
     root: &Path,
     bin: &Path,
     name: &str,
     crates: &[CrateInputs],
+    linked: Option<&linked::Linked>,
 ) -> (BTreeSet<PathBuf>, BTreeSet<usize>, String) {
+    let read = || linked.into_iter().flat_map(|l| l.reads.keys().cloned());
     let describes =
         |inputs: &BTreeSet<PathBuf>, i: usize| crates[i].files.iter().any(|f| inputs.contains(f));
     if let Ok(text) = std::fs::read_to_string(bin.with_extension("d")) {
-        let inputs = dep_info_inputs(root, &text);
+        let mut inputs = dep_info_inputs(root, &text);
         if (0..crates.len()).any(|i| describes(&inputs, i)) {
             let by = format!(
                 "{} ({} inputs)",
                 bin.with_extension("d").display(),
                 inputs.len()
             );
+            inputs.extend(read());
             return (inputs, BTreeSet::new(), by);
         }
     }
@@ -550,6 +587,9 @@ fn compiled_inputs(
             }
             compiled.extend(inputs);
         }
+    }
+    if linked.is_some() {
+        compiled = read().collect();
     }
     let by = format!(
         "the unit dep-info beside it, no usable {} ({} compiled inputs)",
@@ -1317,6 +1357,119 @@ mod tests {
                 assert!(why.contains(&needle), "{needle:?} missing from {why}");
             }
         }
+    }
+
+    /// Where cargo keeps the fingerprint of the unit `<krate>-<hash>`.
+    fn fingerprint_dir(t: &Path, stem: &str, split: bool) -> PathBuf {
+        match split {
+            true => unit_out(t, stem, true).with_file_name("fingerprint"),
+            false => t.join(format!("target/unittest/.fingerprint/{stem}")),
+        }
+    }
+
+    /// [`round_workspace_in`] with cargo's fingerprints: `tool` links the `dep` built as
+    /// `dep-{LIB_HASH}`, each unit stamped at 150 and the library built at 180.
+    fn fingerprinted_workspace(split: bool) -> TempDir {
+        let t = round_workspace_in(split);
+        let unit = |stem: &str, kind: &str, hash: u64, deps: &str| {
+            let dir = fingerprint_dir(&t, stem, split);
+            std::fs::create_dir_all(&dir).unwrap();
+            let local = r#"[{"CheckDepInfo":{"dep_info":"x","fingerprint":"mtime"}}]"#;
+            let json = format!(r#"{{"deps":[{deps}],"local":{local}}}"#);
+            std::fs::write(dir.join(format!("{kind}.json")), json).unwrap();
+            std::fs::write(dir.join(kind), format!("{:016x}", hash.swap_bytes())).unwrap();
+            std::fs::write(dir.join(format!("dep-{kind}")), "").unwrap();
+            age(&dir.join(format!("dep-{kind}")), 150);
+        };
+        let dep = format!(r#"[1,"dep",false,{}]"#, u64::MAX);
+        unit(&format!("tool-{BIN_HASH}"), "bin-tool", 7, &dep);
+        unit(&format!("dep-{LIB_HASH}"), "lib-dep", u64::MAX, "");
+        let rlib =
+            unit_out(&t, &format!("dep-{LIB_HASH}"), split).join(format!("libdep-{LIB_HASH}.rlib"));
+        std::fs::write(&rlib, "").unwrap();
+        age(&rlib, 180);
+        t
+    }
+
+    fn restamp(t: &Path, split: bool, secs: u64) {
+        for (stem, kind) in [
+            (format!("tool-{BIN_HASH}"), "dep-bin-tool"),
+            (format!("dep-{LIB_HASH}"), "dep-lib-dep"),
+        ] {
+            age(&fingerprint_dir(t, &stem, split).join(kind), secs);
+        }
+    }
+
+    #[test_id(t70njrk)]
+    #[test]
+    fn a_file_dated_after_the_binary_but_before_its_units_stamp_is_accepted() {
+        for split in [true, false] {
+            let t = fingerprinted_workspace(split);
+            for source in ["me/src/main.rs", "dep/src/lib.rs"] {
+                age(&t.join(source), 300);
+            }
+            restamp(&t, split, 400);
+            assert_eq!(round_tool(&t), t.join("target/unittest/tool"), "{split}");
+        }
+    }
+
+    #[test_id(tbzq1xy)]
+    #[test]
+    fn a_file_changed_after_the_unit_that_read_it_was_compiled_is_refused() {
+        // 160 is before the binary was built: the stamp alone decides.
+        for (split, changed, at) in [
+            (true, "me/src/main.rs", 160),
+            (false, "dep/src/lib.rs", 160),
+            (true, "dep/src/lib.rs", 300),
+        ] {
+            let t = fingerprinted_workspace(split);
+            age(&t.join(changed), at);
+            let why = round_refusal(&t);
+            let needle = format!("{} changed (", t.join(changed).display());
+            assert!(
+                why.contains(&needle)
+                    && why.contains(
+                        "after the unit that read it was compiled (1970-01-01T00:02:30Z)"
+                    )
+                    && why.contains("`cargo build -p me --bins`"),
+                "{why}"
+            );
+        }
+    }
+
+    #[test_id(tkm05ub)]
+    #[test]
+    fn a_binary_older_than_a_library_it_links_is_refused_and_one_it_does_not_link_is_no_reason() {
+        for split in [true, false] {
+            let t = fingerprinted_workspace(split);
+            let other = format!("dep-{HARNESS_HASH}");
+            let unlinked = unit_out(&t, &other, split).join(format!("lib{other}.rlib"));
+            std::fs::write(&unlinked, "").unwrap();
+            age(&unlinked, 300);
+            assert_eq!(round_tool(&t), t.join("target/unittest/tool"), "{split}");
+
+            let t = fingerprinted_workspace(split);
+            let linked = unit_out(&t, &format!("dep-{LIB_HASH}"), split)
+                .join(format!("libdep-{LIB_HASH}.rlib"));
+            age(&linked, 300);
+            let why = round_refusal(&t);
+            let needle = format!(
+                "{}, a library linked into it, was built after it",
+                linked.display()
+            );
+            assert!(why.contains(&needle), "{needle:?} missing from {why}");
+        }
+    }
+
+    #[test_id(tvdjz7w)]
+    #[test]
+    fn a_changed_file_is_refused_where_a_units_stamp_is_gone() {
+        let t = fingerprinted_workspace(true);
+        let dir = fingerprint_dir(&t, &format!("dep-{LIB_HASH}"), true);
+        std::fs::remove_file(dir.join("dep-lib-dep")).unwrap();
+        age(&t.join("dep/src/lib.rs"), 300);
+        let why = round_refusal(&t);
+        assert!(why.contains("dep/src/lib.rs changed after it"), "{why}");
     }
 
     #[test_id(trmua45)]
