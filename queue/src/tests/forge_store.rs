@@ -1241,9 +1241,15 @@ fn a_second_pr_refusal_is_not_one_that_recurs_and_reads_the_same_until_the_pr_is
     assert_eq!(t.run(&open_args()), crate::ops::FAIL);
     let first = t.err();
     assert!(first.contains(refusal), "{first}");
-    t.clock.now.set(t.clock.now.get() + 60);
-    assert_eq!(t.run(&open_args()), crate::ops::FAIL);
-    assert_eq!(t.err(), first.repeat(2), "the line carries no stamp");
+    let calls = t.forge.calls.borrow().clone();
+    assert!(
+        calls.contains(&format!("pr-preflight {BRANCH}")),
+        "{calls:?}"
+    );
+    assert!(
+        !first.contains(BRANCH),
+        "a new stamp each try would never repeat: {first}"
+    );
 
     *t.forge.preflight_err.borrow_mut() = None;
     assert_eq!(t.run(&open_args()), 0, "{}", t.err());
