@@ -470,13 +470,26 @@ enum Probe {
     Trimming,
 }
 
+/// What a lease passes through on its way to a folder: where a test sets the order of events.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    FoundHeld,
+    Waiting,
+}
+
 /// Only under the repository's allocation lock, or a probe's own lock reads as a deletion.
-fn probe(dir: &Path) -> Probe {
-    match try_lock(dir) {
-        Some(lock) => Probe::Idle(lock),
-        None if !holder_of(dir).is_empty() => Probe::Leased,
-        None if side(dir, "trim").exists() => Probe::Trimming,
-        None => Probe::Deleting,
+fn probe(dir: &Path, note: &mut dyn FnMut(Step)) -> Probe {
+    // Read before the lock is tried: a trim lets go of the lock before its mark, so no mark
+    // here means its lock is already free.
+    let trimming = side(dir, "trim").exists();
+    if let Some(lock) = try_lock(dir) {
+        return Probe::Idle(lock);
+    }
+    note(Step::FoundHeld);
+    match () {
+        _ if !holder_of(dir).is_empty() => Probe::Leased,
+        _ if trimming => Probe::Trimming,
+        _ => Probe::Deleting,
     }
 }
 
@@ -1331,6 +1344,18 @@ pub fn lease_for_profile(
     kind: HolderKind,
     profile: Option<&str>,
 ) -> Result<Lease, LeaseError> {
+    lease_noting(bases, who, repo, ceiling, kind, profile, &mut |_| {})
+}
+
+fn lease_noting(
+    bases: &[PathBuf],
+    who: &str,
+    repo: &str,
+    ceiling: usize,
+    kind: HolderKind,
+    profile: Option<&str>,
+    note: &mut dyn FnMut(Step),
+) -> Result<Lease, LeaseError> {
     if !valid_repo(repo) {
         return Err(LeaseError::BadRepository(repo.to_string()));
     }
@@ -1355,11 +1380,12 @@ pub fn lease_for_profile(
         if leased >= ceiling {
             break (alloc, leased, None);
         }
-        let (found, trimming) = take_idle(&seen, profile);
+        let (found, trimming) = take_idle(&seen, profile, note);
         if found.is_some() || !trimming {
             break (alloc, leased, found);
         }
         drop(alloc);
+        note(Step::Waiting);
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
     if leased >= ceiling {
@@ -1389,6 +1415,7 @@ pub fn lease_for_profile(
 fn take_idle(
     seen: &[(PathBuf, Index)],
     profile: Option<&str>,
+    note: &mut dyn FnMut(Step),
 ) -> (Option<(PathBuf, SlotLock)>, bool) {
     let mut idle: Vec<(u128, bool, PathBuf)> = seen
         .iter()
@@ -1408,7 +1435,7 @@ fn take_idle(
         if gated && reserved(&dir, now) {
             continue;
         }
-        let lock = match probe(&dir) {
+        let lock = match probe(&dir, note) {
             Probe::Idle(lock) => lock,
             Probe::Trimming => {
                 trimming = true;
@@ -1475,10 +1502,20 @@ pub fn refused_for_room(bases: &[PathBuf], repo: &str) -> Result<bool, LeaseErro
             .any(|(n, _)| {
                 let dir = repo_dir.join(n.to_string());
                 !(index.gated.contains(n) && reserved(&dir, now))
-                    && (!taken(&dir) || side(&dir, "trim").exists())
+                    && takeable_by_a_lease(&dir, &mut |_| {})
             })
     });
     Ok(!takeable)
+}
+
+/// Whether a lease could have `dir`: idle, or being trimmed. The mark is read first, as in [`probe`].
+fn takeable_by_a_lease(dir: &Path, note: &mut dyn FnMut(Step)) -> bool {
+    let trimming = side(dir, "trim").exists();
+    if !taken(dir) {
+        return true;
+    }
+    note(Step::FoundHeld);
+    trimming
 }
 
 /// Those of `known` and of the repositories with folders under `bases` that
@@ -1546,6 +1583,22 @@ pub fn lease_dir_noting(
     wait: std::time::Duration,
     mut on_wait: impl FnMut(),
 ) -> std::io::Result<Result<Lease, Refused>> {
+    lease_dir_stepping(bases, dir, who, kind, owner, wait, &mut |s| {
+        if s == Step::Waiting {
+            on_wait();
+        }
+    })
+}
+
+fn lease_dir_stepping(
+    bases: &[PathBuf],
+    dir: &Path,
+    who: &str,
+    kind: HolderKind,
+    owner: &str,
+    wait: std::time::Duration,
+    note: &mut dyn FnMut(Step),
+) -> std::io::Result<Result<Lease, Refused>> {
     let repository = || {
         slot_number(dir.file_name()?.to_str()?)?;
         let repo_dir = dir.parent()?;
@@ -1570,6 +1623,8 @@ pub fn lease_dir_noting(
         if !is_slot(dir) {
             return Ok(Err(Refused::Gone));
         }
+        // Read before the lock is tried, as in [`probe`].
+        let trimming = side(dir, "trim").exists();
         if let Some(mut f) = try_lock(dir) {
             claim(&mut f, who);
             mark_live(&Index::read(dir.parent().unwrap_or(dir)), dir);
@@ -1579,8 +1634,9 @@ pub fn lease_dir_noting(
             break (f, notes);
         }
         drop(alloc);
+        note(Step::FoundHeld);
         let now_holder = holder_of(dir);
-        let late = std::time::Instant::now() >= until && !side(dir, "trim").exists();
+        let late = std::time::Instant::now() >= until && !trimming;
         if late || (!now_holder.is_empty() && now_holder != owner) {
             return Ok(Err(Refused::Held { holder: now_holder }));
         }
@@ -1592,7 +1648,7 @@ pub fn lease_dir_noting(
                 holder_of(dir),
                 dir.display()
             );
-            on_wait();
+            note(Step::Waiting);
             continue;
         }
         std::thread::sleep(std::time::Duration::from_millis(100).min(wait));
