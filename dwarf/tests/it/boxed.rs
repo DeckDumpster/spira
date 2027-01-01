@@ -24,6 +24,8 @@ use testkit::{git, TempDir};
 const ITEM: &str = "sp-x";
 const BRANCH: &str = "spira/sp-x";
 const SECRET: &str = "sign-in-secret-3f9a17c2e8";
+/// A note a session writes to have the host land other work before it is answered.
+const LAND: &str = "land-theirs";
 
 fn require_backend() {
     assert!(
@@ -62,6 +64,10 @@ fn serve(mut client: UnixStream, seen: &Seen, repo: &Path) {
     let mut body = vec![0; head["len"].as_u64().unwrap_or(0) as usize];
     reader.read_exact(&mut body).unwrap();
     let argv = head.get("argv").unwrap_or(&head).to_string();
+    if argv.contains(LAND) {
+        std::fs::write(repo.join("a.txt"), "theirs\n").unwrap();
+        git(repo, &["commit", "-qam", "theirs"]);
+    }
     seen.lock()
         .unwrap()
         .push((argv.clone(), git(repo, &["rev-parse", BRANCH])));
@@ -503,7 +509,7 @@ fn a_submit_refused_for_work_that_landed_meanwhile_is_resolved_in_the_box_and_ac
         "echo mine > a.txt; git commit -qam mine
          refs=$(git rev-parse --git-common-dir)/refs/heads
          base=$(git rev-parse main)
-         touch started; until test -e landed; do sleep 0.1; done
+         work note {LAND}
          mkdir -p $refs; ln -s '{}' $refs/main.lock
          work submit; echo blocked=$?
          rm $refs/main.lock
@@ -516,23 +522,8 @@ fn a_submit_refused_for_work_that_landed_meanwhile_is_resolved_in_the_box_and_ac
          work submit; echo resubmitted=$?",
         outside.join("planted").display()
     ));
-    let (started, landed) = (rig.work.join("started"), rig.work.join("landed"));
-    let repo = rig.repo.clone();
-    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let over = Arc::clone(&ended);
-    let lander = std::thread::spawn(move || {
-        while !started.exists() && !over.load(std::sync::atomic::Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
-        std::fs::write(repo.join("a.txt"), "theirs\n").unwrap();
-        git(&repo, &["commit", "-qam", "theirs"]);
-        let tip = git(&repo, &["rev-parse", "main"]);
-        std::fs::write(&landed, "").unwrap();
-        tip
-    });
     let (rc, log, stop) = rig.launch(&spec);
-    ended.store(true, std::sync::atomic::Ordering::SeqCst);
-    let tip = lander.join().unwrap();
+    let tip = git(&rig.repo, &["rev-parse", "main"]);
     assert_eq!(stop.executor_failure(), None, "{log}");
     assert_eq!(rc, 0, "{log}");
     assert!(log.contains("blocked=3"), "{log}");
