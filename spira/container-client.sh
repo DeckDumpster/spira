@@ -50,14 +50,83 @@ ctr_names() {   # ctr_names <name-regex>: prints the containers whose name match
 ctr_remove() {   # ctr_remove <name>...: removes each container, asking again after a refusal, and confirms it is gone; 1 naming any still there
     local c try gone err left=0
     for c in "$@"; do
-        for try in 1 2 3; do
-            err="$(timeout 90 "${CTR[@]}" "${CTR_RM[@]}" "$c" 2>&1 >/dev/null)"
+        for ((try = 0; try < ${CTR_RM_TRIES:-3}; try++)); do
+            err="$(timeout "${CTR_RM_SECS:-90}" "${CTR[@]}" "${CTR_RM[@]}" "$c" 2>&1 >/dev/null)"
             gone="$(ctr_names "^$c\$")" && [ -z "$gone" ] && continue 2
         done
         echo "could not remove $c: ${CTR_BACKEND:-the backend} still lists it: ${err##*$'\n'}" >&2
         left=1
     done
     return "$left"
+}
+
+preflight_keep() {   # preflight_keep <cache-root> <budget-gib|""> <log> <lock-wait-secs>: removes dead preflight runs' containers and, given a budget, brings the root under it
+    local root="$1" log="$3"
+    (
+        flock -w "$4" 9 || exit 0
+        said="$(_preflight_keep "$root" "$2" 9>&- 2>&1)"
+        [ -z "$said" ] || printf '%s\n' "$said" | tee -a "$log" >&2
+    ) 9>"$root/keep.lock"
+}
+
+_preflight_live() { [ "$1" != "$$" ] && kill -0 "$1" 2>/dev/null; }
+
+# The gate waits on this: its removals share 300 s, one attempt each, the rest left to the next sweep.
+_preflight_keep() {
+    local root="$1" gib="$2" c pid m live=0 names until=$((SECONDS + 300))
+    if [ "$CTR_BACKEND" = podman ]; then
+        [ -d "$root/storage" ] || return 0
+        CTR=(podman --root "$root/storage" --runroot "$root/run")
+    fi
+    names="$(ctr_names "^spira-round-image-preflight-")" \
+        || { echo "preflight-keep: $CTR_BACKEND would not list the containers under $root; nothing removed" >&2; return 0; }
+    for c in $names; do
+        pid="${c#spira-round-image-preflight-}"; pid="${pid%-pkgs}"
+        if _preflight_live "$pid"; then live=1
+        elif [ "$SECONDS" -ge "$until" ]; then echo "preflight-keep: out of time; $c is left for the next sweep" >&2
+        else CTR_RM_SECS=$((until - SECONDS)) CTR_RM_TRIES=1 ctr_remove "$c" || :
+        fi
+    done
+    for m in "$root"/running/*; do
+        [ -e "$m" ] || continue
+        if _preflight_live "${m##*/}"; then live=1; else rm -f "$m"; fi
+    done
+    [ -n "$gib" ] && [ "$live" = 0 ] || return 0
+    _preflight_trim "$root" $((gib * 1048576))
+}
+
+_preflight_kib() {   # the podman store holds other uids' files, so it is measured inside the user namespace
+    local in=()
+    [ "$CTR_BACKEND" != podman ] || in=("${CTR[@]}" unshare)
+    timeout 600 "${in[@]}" du -sk "$1" 2>/dev/null | cut -f1
+}
+
+_preflight_used() { stat -c %Y "$1" 2>/dev/null || echo 0; }
+
+_preflight_trim() {   # _preflight_trim <root> <budget-kib>: least recently used cache and images first; call only with no preflight running
+    local root="$1" max="$2" have when kind what in=() err
+    have="$(_preflight_kib "$root")"
+    [ -n "$have" ] || { echo "preflight-keep: could not measure $root; its bound is not applied" >&2; return 0; }
+    [ "$have" -gt "$max" ] || return 0
+    rm -rf "$root"/tmp/*
+    [ "$CTR_BACKEND" != podman ] || { in=("${CTR[@]}" unshare); timeout 600 "${CTR[@]}" image prune -f >/dev/null 2>&1; }
+    while read -r when kind what; do
+        have="$(_preflight_kib "$root")"
+        [ -n "$have" ] && [ "$have" -gt "$max" ] || break
+        if [ "$kind" = cache ]; then
+            err="$(timeout 600 "${in[@]}" rm -rf "$root/cache/$what" 2>&1)" || echo "preflight-keep: could not remove $root/cache/$what: ${err##*$'\n'}" >&2
+        else
+            err="$(timeout 600 "${CTR[@]}" rmi "$what" 2>&1 >/dev/null)" || echo "preflight-keep: could not remove image $what: ${err##*$'\n'}" >&2
+        fi
+    done < <({
+        for what in "$root"/cache/*; do
+            [ -z "$(ls -A "$what" 2>/dev/null)" ] || echo "$(_preflight_used "$root/used/cache") cache ${what##*/}"
+        done
+        [ "$CTR_BACKEND" != podman ] || timeout 60 "${CTR[@]}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+            | while read -r what; do [ "$what" = "<none>:<none>" ] || echo "$(_preflight_used "$root/used/${what//[\/:]/_}") image $what"; done
+    } | sort -s -n -k1,1)
+    have="$(_preflight_kib "$root")"
+    [ -z "$have" ] || [ "$have" -le "$max" ] || echo "preflight-keep: $root holds ${have} KiB, over its bound of ${max} KiB, with nothing more to remove" >&2
 }
 
 ctr_unanswered() {   # ctr_unanswered <rc> <output>: the client's own last line, or that it gave none in time
