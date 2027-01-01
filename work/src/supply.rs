@@ -256,7 +256,7 @@ pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
                     .into_iter()
                     .filter(|w| !cannot.iter().any(|(seen, _)| seen == &w.to_string()))
                     .collect();
-                record(&mut cannot, supply(tools, want, &left));
+                record(&mut cannot, supply(tools, want, left));
             }
             Err(e) => record(
                 &mut cannot,
