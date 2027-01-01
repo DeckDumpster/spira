@@ -6,19 +6,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use relocate::arrive::{arrive, Arrive};
 use relocate::carry::Source;
+use relocate::handover::handover;
 use relocate::host::Live;
 use relocate::{config, ship};
 use state_store_sqlite::durability::put::{Dest, S3Creds, Uploader};
 
 const USAGE: &str =
-    "usage: spira-move ship | spira-move arrive --from <old backup url> --to <new backup url>
+    "usage: spira-move ship | spira-move handover | spira-move arrive --from <old backup url> --to <new backup url>
   ship    upload the settings, project list, review records, mail and the Concierge's conversation,
           if changed, to spira.lc_backup_url (lc-backup.sh run does this)
+  handover  on the machine being left, halted and with both stores uploaded: record what it holds,
+          so that `arrive` can later bring Spira back to it
   arrive  on a machine with a release installed and its config written: bring it from the backup at
           --from to ready to start, halted. --to is an address nothing was ever uploaded to. Run it
           again to go on after a failure.";
 
-const VERBS: &[&str] = &["ship", "arrive"];
+const VERBS: &[&str] = &["ship", "handover", "arrive"];
 
 // batch-job: one object's upload, bounded by its size
 const PUT_DEADLINE: Duration = Duration::from_secs(3_600);
@@ -90,6 +93,27 @@ fn use_release(release: &std::path::Path, toml: &std::path::Path) -> Result<(), 
     Ok(())
 }
 
+fn release() -> Result<PathBuf, String> {
+    Ok(match env(spira_config::RELEASE_ENV) {
+        Some(r) => PathBuf::from(r),
+        // The release this program is in: <release>/bin/spira-move.
+        None => std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .ancestors()
+            .nth(2)
+            .ok_or("cannot tell which release this is")?
+            .to_path_buf(),
+    })
+}
+
+fn cmd_handover() -> Result<String, String> {
+    let home = env("HOME").ok_or("HOME is not set")?;
+    let toml = config_path(&home)?;
+    let release = release()?;
+    use_release(&release, &toml)?;
+    handover(&Live, &toml, &release)
+}
+
 fn cmd_arrive(args: &[String]) -> Result<(String, bool), String> {
     let (mut from, mut to) = (None, None);
     let mut args = args.iter();
@@ -106,16 +130,7 @@ fn cmd_arrive(args: &[String]) -> Result<(String, bool), String> {
     };
     let home = env("HOME").ok_or("HOME is not set")?;
     let toml = config_path(&home)?;
-    let release = match env(spira_config::RELEASE_ENV) {
-        Some(r) => PathBuf::from(r),
-        // The release this program is in: <release>/bin/spira-move.
-        None => std::env::current_exe()
-            .map_err(|e| e.to_string())?
-            .ancestors()
-            .nth(2)
-            .ok_or("cannot tell which release this is")?
-            .to_path_buf(),
-    };
+    let release = release()?;
     let runtime_dir = match env("XDG_RUNTIME_DIR") {
         Some(d) => PathBuf::from(d),
         None if cfg!(target_os = "macos") => std::env::temp_dir(),
@@ -153,6 +168,9 @@ fn main() -> ExitCode {
     let done = match args.first().map(String::as_str) {
         Some("ship") if args.len() == 1 => {
             cmd_ship().map(|said| (format!("spira-move: {said}"), true))
+        }
+        Some("handover") if args.len() == 1 => {
+            cmd_handover().map(|said| (format!("spira-move: {said}"), true))
         }
         Some("arrive") => cmd_arrive(&args[1..]),
         _ => Err(USAGE.to_string()),

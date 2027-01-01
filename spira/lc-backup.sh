@@ -10,6 +10,7 @@
 #   lc-backup.sh watch [--interval S] [--ticks N]   watchd daemon: mails the crossing into and out of stale
 #   lc-backup.sh health              exit non-zero when the watch loop has stopped polling
 #   lc-backup.sh complete            exit 0 when every database's last upload holds its newest commit and nothing is uncommitted
+#   lc-backup.sh heads [DB...]       per database (default: every one): "<db> <head commit> <uncommitted tables>"
 #   lc-backup.sh explain             after a failed run: put the log's last error line on stderr and in the journal
 #   lc-backup.sh explain-drill       after a failed drill: journal each database's drill.verdict and mail it to the operator
 #
@@ -255,6 +256,23 @@ _lcb_run_stores() {
     return "$rc"
 }
 
+_lcb_head_and_uncommitted() {
+    local now
+    now="$(_lcb_sql "$1" -r csv -q "SELECT CONCAT(HASHOF('HEAD'), ' ', (SELECT COUNT(*) FROM dolt_status))" 2>&1)" \
+        || { echo "lc-backup: $1 cannot be read: $(tr '\n' ' ' <<<"$now")" >&2; return 1; }
+    sed -n '2p' <<<"$now"
+}
+
+cmd_heads() {
+    local db now
+    [ $# -gt 0 ] || set -- $(_lcb_dbs)
+    for db; do
+        _lcb_require_db "$db" || return 1
+        now="$(_lcb_head_and_uncommitted "$db")" || return 1
+        printf '%s %s\n' "$db" "$now"
+    done
+}
+
 cmd_complete() {
     _lcb_refuse_unconfigured || return 1
     local db stamped now rc=0
@@ -262,9 +280,7 @@ cmd_complete() {
         _lcb_require_db "$db" || return 1
         read -r _ stamped _ < "$(_lcb_stamp "$db")" 2>/dev/null \
             || { echo "lc-backup: $db has never been uploaded" >&2; rc=1; continue; }
-        now="$(_lcb_sql "$db" -r csv -q "SELECT CONCAT(HASHOF('HEAD'), ' ', (SELECT COUNT(*) FROM dolt_status))" 2>&1)" \
-            || { echo "lc-backup: $db cannot be read: $(tr '\n' ' ' <<<"$now")" >&2; return 1; }
-        now="$(sed -n '2p' <<<"$now")"
+        now="$(_lcb_head_and_uncommitted "$db")" || return 1
         [ "$now" = "$stamped 0" ] \
             || { echo "lc-backup: $db has changed since its last upload (lc-backup.sh run)" >&2; rc=1; }
     done
@@ -744,9 +760,10 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
         watch)  shift; cmd_watch "$@" ;;
         health) cmd_health; exit $? ;;
         complete) cmd_complete; exit $? ;;
+        heads) shift; cmd_heads "$@"; exit $? ;;
         explain) cmd_explain; exit $? ;;
         explain-drill) cmd_explain_drill; exit $? ;;
-        *) echo "usage: lc-backup.sh run | age [--now EPOCH] | drill [--db NAME [--manifest FILE]] | restore --from DIR --db DB --into DATA_DIR | watch [--interval S] [--ticks N] | health | complete | explain | explain-drill" >&2
+        *) echo "usage: lc-backup.sh run | age [--now EPOCH] | drill [--db NAME [--manifest FILE]] | restore --from DIR --db DB --into DATA_DIR | watch [--interval S] [--ticks N] | health | complete | heads [DB...] | explain | explain-drill" >&2
            exit 2 ;;
     esac
 fi

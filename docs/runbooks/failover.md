@@ -10,7 +10,7 @@ What proves it: `spira-move`'s tests move between two directories with a `file:/
 repositories. *Not rehearsed:* a run between two machines.
 
 Set these before you copy a command: `OLD_URL` (the `spira.lc_backup_url` that was in use), `NEW_URL` (a prefix
-nothing has ever been uploaded to).
+nothing has ever been uploaded to). Each later move has its own `--from`, the prefix in use, and its own unused `--to`.
 
 ## 1. Stop the machine that has it
 
@@ -23,6 +23,7 @@ spira-lc admin-restore check
 lc-backup.sh run
 spira-lc admin-ship-drain
 spira-lc ship-status
+spira-move handover       # records what this machine holds, so Spira can come back to it
 spira-lc lease release    # only with `lease_url` set; after the two uploads
 ```
 
@@ -33,7 +34,8 @@ project list, review records, mail and the Concierge's conversation
 `admin-restore check` changes nothing. It names the items whose commits their repository does not hold, which will
 start again on the new machine, and the repositories it cannot read.
 
-**Success:** `oldest_unshipped` is null. Record `head`: step 3 must reach it.
+**Success:** `oldest_unshipped` is null, and `handover` says `handed over`. Record `head`: step 3 must reach it.
+`handover` records nothing, and says why, unless this machine is halted and both stores are wholly uploaded.
 Then stop the installation's units.
 **If it fails:** an upload that cannot finish loses only what was written after the last good one. Go on
 only if you accept that, and write down the head.
@@ -68,7 +70,8 @@ revision the restore replayed through with the `head` of step 1.
 repeated. Nothing has been claimed, so the old machine can still take over: stop here.
 
 A second run after it finished changes nothing and prints the list again. It refuses to replace the stores of an
-installation that has been started.
+installation that has been started, or holds live items, unless that installation
+[handed over and has done nothing since](#to-go-back).
 
 Then, on a Linux host, install the process-start counter, which takes root and is not part of the install:
 
@@ -97,5 +100,34 @@ the last holder's backup.
 An item that was being worked at the handover is claimed again from the commit the store records for it, when the
 new machine's repository holds it, and otherwise starts again. What its builder had not committed is lost.
 
-The old machine is now the standby. Keep it halted; without the lease it changes nothing even if started. To go back, run this page from step 1 with the two
-machines' places exchanged and another new prefix.
+The old machine is now the standby. Keep it halted and its units stopped. Without a lease nothing stops a standby
+that is started: it claims the same items as the new machine.
+
+## To go back
+
+A machine that was handed over can receive Spira again, any number of times.
+
+1. On the machine that has it, run step 1, `spira-move handover` included.
+2. On the machine going back to, skip step 2: it keeps its release and its answers. When the other machine runs a
+   newer release, unpack that one first, as step 2 does.
+3. On the machine going back to, run step 3 with the prefix in use as `--from` and another unused one as `--to`:
+
+   ```sh
+   spira-move arrive --from "$NEW_URL" --to "$NEXT_URL"
+   ```
+
+4. Run step 4.
+
+`arrive` replaces that machine's stores only when all of this holds, and otherwise changes no file and says what it
+found: it was handed over; it is halted; `world start` has not run on it since; it does not hold the lease; and no
+item and nothing in the planning store changed since the handover. It starts the store's units if they are stopped.
+
+What is replaced is kept under `<run>/move/before`, and an earlier move's directory as `<run>/move.earlier`,
+numbered from the second. Reservations, stops and holds it had at its handover, and mail it had then that the other
+machine has since read or removed, are set aside there too. A reservation, stop or message newer than the handover
+stays.
+
+**A machine with no record of a handover** (it was lost, or left before `spira-move handover` existed) is refused.
+Make sure it has not worked beside the other one, then on it: `world stop --all`, `lc-backup.sh run`,
+`spira-lc admin-ship-drain`, `spira-move handover`. The two uploads go to the prefix that machine last used, which
+keeps what only it holds; step 3 then sets its stores aside.
