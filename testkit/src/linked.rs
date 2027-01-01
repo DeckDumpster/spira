@@ -6,14 +6,15 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::{dep_info_inputs, modified};
+use crate::{dep_info_inputs, files_under, modified, normal};
 
 pub(crate) struct Linked {
     /// Each file a unit read, with the oldest stamp of a unit that read it: cargo calls a unit
     /// stale when a file it read is newer than its stamp.
     pub reads: BTreeMap<PathBuf, SystemTime>,
-    /// Each library linked into the program, with its build time.
-    pub libraries: Vec<(SystemTime, PathBuf)>,
+    /// Each library, proc macro and build script run the program was built from, with its build
+    /// time. The program is linked after all of them.
+    pub built: Vec<(SystemTime, PathBuf)>,
 }
 
 struct Unit {
@@ -109,6 +110,45 @@ fn graph<'a>(units: &'a [Unit], bin: &Path, name: &str) -> Option<Graph<'a>> {
     Some(Graph { by_hash, top: top? })
 }
 
+fn read_at(reads: &mut BTreeMap<PathBuf, SystemTime>, file: PathBuf, stamp: SystemTime) {
+    let oldest = reads.entry(file).or_insert(stamp);
+    *oldest = stamp.min(*oldest);
+}
+
+/// The package a unit belongs to, from where cargo keeps its fingerprint.
+fn package_of(fingerprint: &Path) -> Option<&str> {
+    let unit = match fingerprint.file_name()?.to_str()? {
+        "fingerprint" => return fingerprint.parent()?.parent()?.file_name()?.to_str(),
+        unit => unit,
+    };
+    Some(unit.rsplit_once('-')?.0)
+}
+
+/// A build script's run: cargo stamps what it named in `rerun-if-changed` with the file holding
+/// what it printed. Only a workspace member's files are looked at.
+fn record_rerun(
+    rerun: &serde_json::Value,
+    target: &Path,
+    member: Option<&PathBuf>,
+    found: &mut Linked,
+) -> Option<()> {
+    let output = target.join(rerun.get("output")?.as_str()?);
+    let stamp = modified(&output)?;
+    found.built.push((stamp, output));
+    let Some(member) = member else {
+        return Some(());
+    };
+    for path in rerun.get("paths")?.as_array()? {
+        let path = normal(&member.join(path.as_str()?));
+        let mut files = vec![path.clone()];
+        files_under(&path, &mut files);
+        for file in files {
+            read_at(&mut found.reads, file, stamp);
+        }
+    }
+    Some(())
+}
+
 /// Lowers each file the unit read to the unit's stamp; None where it cannot be told.
 fn record_reads(
     root: &Path,
@@ -124,45 +164,51 @@ fn record_reads(
     for dep_info in dep_infos {
         let text = std::fs::read_to_string(dep_info).ok()?;
         for input in dep_info_inputs(root, &text) {
-            let oldest = reads.entry(input).or_insert(stamp);
-            *oldest = stamp.min(*oldest);
+            read_at(reads, input, stamp);
         }
     }
     Some(())
 }
 
-/// What cargo built into `bin`, the binary target `name`; None where it cannot be followed whole.
-pub(crate) fn linked(root: &Path, bin: &Path, name: &str) -> Option<Linked> {
-    let units = units(bin.parent()?);
+/// What cargo built into `bin`, the binary target `name`, of a workspace whose members'
+/// directories `members` gives by package name; None where it cannot be followed whole.
+pub(crate) fn linked(
+    root: &Path,
+    bin: &Path,
+    name: &str,
+    members: &BTreeMap<String, PathBuf>,
+) -> Option<Linked> {
+    let profile = bin.parent()?;
+    let units = units(profile);
     let graph = graph(&units, bin, name)?;
     let mut found = Linked {
         reads: BTreeMap::new(),
-        libraries: Vec::new(),
+        built: Vec::new(),
     };
     let mut seen = BTreeSet::new();
-    let mut next = vec![(graph.top, true)];
-    while let Some((hash, in_program)) = next.pop() {
-        if !seen.insert((hash, in_program)) {
+    let mut next = vec![graph.top];
+    while let Some(hash) = next.pop() {
+        if !seen.insert(hash) {
             continue;
         }
         let (unit, json) = graph.by_hash.get(&hash)?;
         let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(json).ok()?).ok()?;
         let outputs = unit.outputs();
-        let mut locals = doc.get("local")?.as_array()?.iter();
-        // A build script's run reads no source of its own through rustc.
-        if locals.any(|l| l.get("CheckDepInfo").is_some()) {
-            record_reads(root, unit, &outputs, json, &mut found.reads)?;
+        for local in doc.get("local")?.as_array()? {
+            if local.get("CheckDepInfo").is_some() {
+                record_reads(root, unit, &outputs, json, &mut found.reads)?;
+            } else if let Some(rerun) = local.get("RerunIfChanged") {
+                let member = package_of(&unit.fingerprint).and_then(|p| members.get(p));
+                record_rerun(rerun, profile.parent()?, member, &mut found)?;
+            }
         }
-        // Only an rlib is linked: a build script and a proc macro run at build time.
-        let rlibs: Vec<&PathBuf> = outputs.iter().filter(|o| extension_is(o, "rlib")).collect();
-        let linked_here = hash == graph.top || (in_program && !rlibs.is_empty());
-        if linked_here {
-            for rlib in rlibs {
-                found.libraries.push((modified(rlib)?, rlib.clone()));
+        for output in outputs {
+            if extension_is(&output, "rlib") || extension_is(&output, "so") {
+                found.built.push((modified(&output)?, output));
             }
         }
         for dep in doc.get("deps")?.as_array()? {
-            next.push((dep.get(3)?.as_u64()?, linked_here));
+            next.push(dep.get(3)?.as_u64()?);
         }
     }
     Some(found)

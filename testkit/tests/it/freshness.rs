@@ -32,7 +32,7 @@ fn date(path: &Path, at: SystemTime) {
         .unwrap();
 }
 
-/// Cargo's stamp of each unit of the workspace's members.
+/// Cargo's stamp of each compiled unit of the workspace's members.
 fn stamps(root: &Path) -> Vec<PathBuf> {
     let list = |dir: PathBuf| {
         std::fs::read_dir(dir)
@@ -62,6 +62,12 @@ fn what_cargo_calls_current_is_accepted_and_what_it_would_rebuild_is_refused() {
         ),
         ("me/src/bin/tool.rs", "fn main() { dep::f() }\n"),
         ("me/src/bin/other.rs", "fn main() { dep::f() }\n"),
+        ("me/src/bin/third.rs", "fn main() { dep::f() }\n"),
+        (
+            "dep/build.rs",
+            "fn main() { println!(\"cargo:rerun-if-changed=src/watched\"); }\n",
+        ),
+        ("dep/src/watched", ""),
         (
             "dep/Cargo.toml",
             "[package]\nname = \"dep\"\nedition = \"2021\"\n",
@@ -82,12 +88,14 @@ fn what_cargo_calls_current_is_accepted_and_what_it_would_rebuild_is_refused() {
     for source in [
         "me/src/bin/tool.rs",
         "me/src/bin/other.rs",
+        "me/src/bin/third.rs",
         "dep/src/lib.rs",
     ] {
         date(&t.join(source), later(100));
     }
     let stamps = stamps(&t);
-    assert_eq!(stamps.len(), 3, "{stamps:?}");
+    // Three programs, the library and its build script.
+    assert_eq!(stamps.len(), 5, "{stamps:?}");
     for stamp in &stamps {
         date(stamp, later(200));
     }
@@ -95,12 +103,15 @@ fn what_cargo_calls_current_is_accepted_and_what_it_would_rebuild_is_refused() {
     assert!(!said.contains("Compiling"), "cargo rebuilt: {said}");
     assert_eq!(checked("tool"), t.join("target/debug/tool"));
 
-    date(&t.join("dep/src/lib.rs"), later(300));
-    let why = std::panic::catch_unwind(|| checked("other")).expect_err("cargo would rebuild it");
-    let why = why.downcast_ref::<String>().unwrap();
-    assert!(
-        why.contains("dep/src/lib.rs changed (")
-            && why.contains("after the unit that read it was compiled"),
-        "{why}"
-    );
+    for (changed, name) in [("dep/src/lib.rs", "other"), ("dep/src/watched", "third")] {
+        date(&t.join(changed), later(300));
+        let why = std::panic::catch_unwind(|| checked(name)).expect_err("cargo would rebuild it");
+        let why = why.downcast_ref::<String>().unwrap();
+        assert!(
+            why.contains(&format!("{changed} changed ("))
+                && why.contains("after the unit that read it was compiled"),
+            "{why}"
+        );
+        date(&t.join(changed), later(100));
+    }
 }

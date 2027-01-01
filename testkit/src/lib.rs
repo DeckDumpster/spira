@@ -458,68 +458,38 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
             bin.display()
         )
     });
-    let linked = linked::linked(&root, bin, name);
-    let provenance = |judged_by: &str| {
-        format!(
-            " [the binary is member {package}'s, built into the `{}` target dir {}; judged by {judged_by}]",
-            bin.parent()
-                .and_then(Path::file_name)
-                .and_then(OsStr::to_str)
-                .unwrap_or("?"),
-            bin.parent().unwrap_or(bin).display(),
-        )
-    };
-    let relinked = linked
-        .iter()
-        .flat_map(|l| &l.libraries)
-        .filter(|(at, _)| *at > built)
-        .max();
-    if let Some((at, library)) = relinked {
-        return Some(format!(
-            "binary {name} at {} was built {} and {}, a library linked into it, was built after it ({}): \
-             rebuild it with `cargo build -p {package} --bins`{}",
-            bin.display(),
-            utc(built),
-            library.display(),
-            utc(*at),
-            provenance("cargo's fingerprints")
-        ));
-    }
-    // cargo's rule: a file is newer than the stamp of the unit that read it. With no stamp to be
-    // had, the binary's own time stands in.
-    let stamp = |file: &Path| linked.as_ref().and_then(|l| l.reads.get(file)).copied();
     let crates = build_inputs(&dir, name);
+    let members = crates
+        .iter()
+        .map(|c| (c.package.clone(), c.dir.clone()))
+        .collect();
+    if let Some(linked) = linked::linked(&root, bin, name, &members) {
+        return linked_why(&linked, &crates, bin, &package, built);
+    }
+    // The units cannot be followed, so the binary's own time stands in for their stamps.
     let newer: Vec<(SystemTime, usize, &PathBuf)> = crates
         .iter()
         .enumerate()
         .flat_map(|(i, c)| c.files.iter().map(move |f| (i, f)))
         .filter_map(|(i, f)| Some((modified(f)?, i, f)))
-        .filter(|(changed, _, f)| *changed > stamp(f).unwrap_or(built))
+        .filter(|(changed, ..)| *changed > built)
         .collect();
     if newer.is_empty() {
         return None;
     }
     // cargo does not relink for a file it left out of the binary (a cfg(test) module, a manifest
     // edit), so only what its dep-info lists can make the binary stale.
-    let (compiled, unknown, judged_by) =
-        compiled_inputs(&root, bin, name, &crates, linked.as_ref());
-    let provenance = provenance(&judged_by);
+    let (compiled, unknown, judged_by) = compiled_inputs(&root, bin, name, &crates);
     let head = |changed: SystemTime, file: &Path| {
-        let since = match stamp(file) {
-            Some(at) => format!(
-                "{} changed ({}) after the unit that read it was compiled ({})",
-                file.display(),
-                utc(changed),
-                utc(at)
-            ),
-            None => format!("{} changed after it ({})", file.display(), utc(changed)),
-        };
         format!(
-            "binary {name} at {} was built {} and {since}",
+            "binary {name} at {} was built {} and {} changed after it ({})",
             bin.display(),
             utc(built),
+            file.display(),
+            utc(changed)
         )
     };
+    let provenance = provenance(bin, &package, &judged_by);
     if let Some((changed, _, file)) = newer.iter().filter(|(.., f)| compiled.contains(*f)).max() {
         return Some(format!(
             "{}: rebuild it with `cargo build -p {package} --bins`{provenance}",
@@ -549,30 +519,77 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
     ))
 }
 
+/// Which member built `bin`, where, and what the verdict was reached from.
+fn provenance(bin: &Path, package: &str, judged_by: &str) -> String {
+    format!(
+        " [the binary is member {package}'s, built into the `{}` target dir {}; judged by {judged_by}]",
+        bin.parent()
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .unwrap_or("?"),
+        bin.parent().unwrap_or(bin).display(),
+    )
+}
+
+/// cargo's own rule over the units `bin` was built from: a build newer than the program, or a
+/// file newer than the stamp of the unit that read it.
+fn linked_why(
+    linked: &linked::Linked,
+    crates: &[CrateInputs],
+    bin: &Path,
+    package: &str,
+    built: SystemTime,
+) -> Option<String> {
+    let why = |since: String| {
+        format!(
+            "binary {name} at {} was built {} and {since}: rebuild it with `cargo build -p {package} --bins`{}",
+            bin.display(),
+            utc(built),
+            provenance(bin, package, "cargo's fingerprints"),
+            name = bin.file_name().and_then(OsStr::to_str).unwrap_or("?"),
+        )
+    };
+    if let Some((at, output)) = linked.built.iter().filter(|(at, _)| *at > built).max() {
+        return Some(why(format!(
+            "{}, which cargo built it from, was built after it ({})",
+            output.display(),
+            utc(*at)
+        )));
+    }
+    let (changed, file, stamp) = crates
+        .iter()
+        .flat_map(|c| &c.files)
+        .filter_map(|f| Some((modified(f)?, f, *linked.reads.get(f)?)))
+        .filter(|(changed, _, stamp)| changed > stamp)
+        .max()?;
+    Some(why(format!(
+        "{} changed ({}) after the unit that read it was compiled ({})",
+        file.display(),
+        utc(changed),
+        utc(stamp)
+    )))
+}
+
 /// The files cargo's dep-info says `bin` is compiled from, and the indices into `crates` of
 /// those it says nothing about. cargo writes `<bin>.d` beside the binary only when the build
 /// asked for that binary; otherwise rustc's own dep-info in the unit's `out/` holds the binary's
-/// sources, and one more for each library it links. Where the units it links are known, only
-/// theirs count.
+/// sources, and one more for each library it links.
 fn compiled_inputs(
     root: &Path,
     bin: &Path,
     name: &str,
     crates: &[CrateInputs],
-    linked: Option<&linked::Linked>,
 ) -> (BTreeSet<PathBuf>, BTreeSet<usize>, String) {
-    let read = || linked.into_iter().flat_map(|l| l.reads.keys().cloned());
     let describes =
         |inputs: &BTreeSet<PathBuf>, i: usize| crates[i].files.iter().any(|f| inputs.contains(f));
     if let Ok(text) = std::fs::read_to_string(bin.with_extension("d")) {
-        let mut inputs = dep_info_inputs(root, &text);
+        let inputs = dep_info_inputs(root, &text);
         if (0..crates.len()).any(|i| describes(&inputs, i)) {
             let by = format!(
                 "{} ({} inputs)",
                 bin.with_extension("d").display(),
                 inputs.len()
             );
-            inputs.extend(read());
             return (inputs, BTreeSet::new(), by);
         }
     }
@@ -587,9 +604,6 @@ fn compiled_inputs(
             }
             compiled.extend(inputs);
         }
-    }
-    if linked.is_some() {
-        compiled = read().collect();
     }
     let by = format!(
         "the unit dep-info beside it, no usable {} ({} compiled inputs)",
@@ -721,6 +735,7 @@ fn building_member(manifest_dir: &Path, name: &str) -> Result<(PathBuf, String, 
 
 struct CrateInputs {
     package: String,
+    dir: PathBuf,
     /// The crate name of its library target.
     lib: Option<String>,
     files: Vec<PathBuf>,
@@ -756,6 +771,7 @@ fn build_inputs(dir: &Path, name: &str) -> Vec<CrateInputs> {
         files_under(&dir.join("src"), &mut files);
         found.push(CrateInputs {
             package,
+            dir: dir.clone(),
             lib,
             files,
         });
@@ -1454,11 +1470,25 @@ mod tests {
             age(&linked, 300);
             let why = round_refusal(&t);
             let needle = format!(
-                "{}, a library linked into it, was built after it",
+                "{}, which cargo built it from, was built after it",
                 linked.display()
             );
             assert!(why.contains(&needle), "{needle:?} missing from {why}");
         }
+    }
+
+    #[test_id(tp3mq8d)]
+    #[test]
+    fn a_binary_older_than_a_proc_macro_it_was_built_with_is_refused() {
+        let t = fingerprinted_workspace(true);
+        let so = unit_out(&t, &format!("dep-{LIB_HASH}"), true).join("libdep.so");
+        std::fs::write(&so, "").unwrap();
+        age(&so, 300);
+        let why = round_refusal(&t);
+        assert!(
+            why.contains("libdep.so, which cargo built it from"),
+            "{why}"
+        );
     }
 
     #[test_id(tvdjz7w)]

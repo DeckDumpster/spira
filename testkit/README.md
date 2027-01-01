@@ -82,16 +82,16 @@ returned:
 1. Declared: the name is the package's own name, one of its `[[bin]]` or `src/bin` targets, or a program of a
    package listed in `test-bins`. Otherwise nothing guarantees the build made it.
 2. Built: the file exists.
-3. Fresh: cargo would not rebuild it. Cargo records, in each unit's fingerprint, which library builds that
-   unit links and, by the time of its `dep-*` file (the unit's stamp), when it read its sources. The binary is
-   refused when a file that a unit built into it read is newer than that unit's stamp, or when a library linked
-   into it is newer than the binary. A file dated after the binary but not after the stamp (a reused build
-   folder whose sources were re-dated and whose stamps were dated after them) is no reason, and nor is a build
-   of a library that the binary does not link.
+3. Fresh: cargo would not rebuild it. Cargo's fingerprints record which units a binary was built from and,
+   by the time of each unit's `dep-*` file (its stamp; a build script run's `output`), when each read its
+   sources. The binary is refused when a file one of those units read is newer than the unit's stamp, or when a
+   library, proc macro or build script run among them is newer than the binary. A file dated after the binary
+   but not after the stamp (a reused build folder whose sources were re-dated and whose stamps were dated after
+   them) is no reason, and nor is a build that the binary was not built from.
 
    The candidate sources are `Cargo.toml` and `src/**` of the member that builds the binary and of every crate
    it reaches through non-dev `path` dependencies (including build and target-specific ones). A candidate only
-   counts if cargo's dep-info says it was read, so a test-only module or a manifest edit does not make the
+   counts if cargo's dep-info or a build script's `rerun-if-changed` says it was read, so a test-only module or a manifest edit does not make the
    binary stale.
 
    Where the units cannot all be followed (a unit, its stamp or its dep-info is gone), the binary's own time
@@ -144,7 +144,7 @@ it.
 | `bin_exe` | Building package not declared | "binary N is neither built by this crate nor declared: add "PKG", the package that builds it, to `test-bins` ..." naming the manifest | Add the package to `test-bins`. |
 | `bin_exe` | File absent | "binary N is not built at PATH: build it with cargo before running this test" | Build it. |
 | `bin_exe` | A source is newer than the stamp of the unit that read it | "binary N at PATH was built T and FILE changed (T2) after the unit that read it was compiled (T3): rebuild it with `cargo build -p PKG --bins`, or run the test through `testenv --tests <test> <branch>`" | Rebuild. |
-| `bin_exe` | A linked library is newer | "binary N at PATH was built T and LIB, a library linked into it, was built after it (T2): rebuild ..." | Rebuild. |
+| `bin_exe` | A library, proc macro or build script run it was built from is newer | "binary N at PATH was built T and FILE, which cargo built it from, was built after it (T2): rebuild ..." | Rebuild. |
 | `bin_exe` | Units not followed, a compiled-in source is newer than the binary | "binary N at PATH was built T and FILE changed after it (T2): rebuild ..." | Rebuild. |
 | `bin_exe` | Newer file, no dep-info for its crate | "... cargo left no dep-info for PKG ... cannot be judged: run `cargo clean --profile P -p PKG`, then `cargo build ...`" | Clean that package and rebuild. |
 | `bin_exe` | No workspace member builds the name | "no member of ROOT builds it, so it cannot be declared or judged" | Fix the name. |
