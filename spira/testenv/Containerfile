@@ -167,12 +167,23 @@ RUN printf 'spirauser:1:1000\nspirauser:1002:64534\n' > /etc/subuid && \
     setcap cap_setuid+ep /usr/bin/newuidmap && \
     setcap cap_setgid+ep /usr/bin/newgidmap
 
-# ── What an install run in this image needs, on the bare system PATH ────────
-# `release smoke-local` installs a release here; without either of these it cannot complete.
+# Where rustup leaves a toolchain in a user's home, which is the only place a boxed session
+# takes one from.
+RUN _home="$(getent passwd spirauser | cut -d: -f6)" && \
+    mkdir -p "$_home/.cargo" && \
+    ln -s /usr/local/cargo/bin "$_home/.cargo/bin" && \
+    ln -s /usr/local/rustup "$_home/.rustup" && \
+    chown -Rh spirauser:spirauser "$_home/.cargo" "$_home/.rustup"
+
+# ── What an install run in this image needs, with none of the image's own environment ──
+# `release smoke-local` installs a release here; without each of these it cannot complete.
 RUN for t in nix podman; do \
         env -i PATH=/usr/local/bin:/usr/bin:/bin "$t" --version || \
             { echo "testenv: $t does not run from the system PATH: release smoke-local cannot complete in this image" >&2; exit 1; }; \
-    done
+    done; \
+    _home="$(getent passwd spirauser | cut -d: -f6)"; \
+    env -i HOME="$_home" RUSTUP_HOME="$_home/.rustup" "$_home/.cargo/bin/cargo" --version || \
+        { echo "testenv: cargo does not run from spirauser's home: release smoke-local cannot complete in this image" >&2; exit 1; }
 
 # Where spira-broker.service renders its ExecStart (spira_config::SPIRA_ENV_REL). A link into
 # the store, as an install leaves it: `nix build -o` replaces such a link and nothing else.
