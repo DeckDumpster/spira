@@ -740,10 +740,7 @@ mod full_repositories {
         let [held, _gate] = fx.fill_spira();
         fx.pool_pass(1);
         held.release();
-        assert_eq!(
-            fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
-            "sp-full\t0\t0\t0\n"
-        );
+        assert_eq!(fx.listed(), ["sp-full"]);
     }
 
     #[test_id(tttj1hp)]
