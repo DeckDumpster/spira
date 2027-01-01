@@ -11,6 +11,9 @@ pub struct Toolbox {
     /// A host directory and where it is mounted read-only.
     pub mounts: Vec<(PathBuf, String)>,
     pub env: Vec<(String, String)>,
+    /// The host's cargo home, whose registry `mounts` hands on and a supplied crate goes into.
+    #[serde(default)]
+    pub cargo_home: PathBuf,
 }
 
 impl Toolbox {
@@ -63,6 +66,7 @@ mod tests {
             dirs: vec!["a".into()],
             mounts: vec![("r".into(), "cargo/registry".into())],
             env: vec![("PATH".into(), "a/bin".into())],
+            cargo_home: "c".into(),
         };
         assert_eq!(Toolbox::parse(Some(&t.to_json())).unwrap(), Some(t.clone()));
         assert_eq!(Toolbox::parse(Some("")).unwrap(), None);

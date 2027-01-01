@@ -19,6 +19,7 @@ use dwarf::session::{Launcher, RealLauncher, SessionSpec, Stop};
 use spira_store::session_door::{Binding, SessionDoor};
 use spira_test_id::test_id;
 use system_paths::boxed::{MARKER, SIGNIN, SIGNIN_DIR, STATUS, WORK};
+use testkit::registry::{Package, Registry};
 use testkit::{git, TempDir};
 
 const ITEM: &str = "sp-x";
@@ -1083,6 +1084,142 @@ fn a_repository_with_no_check_policy_runs_its_checks_in_the_boxs_own_toolchain()
     assert!(log.contains("row-output"), "{log}");
     assert!(log.contains("conf.toml.d"), "{log}");
     assert_eq!(rig.relayed_submits(), 1, "{log}");
+}
+
+/// Gives the rig's home the toolchain running this test, and a cargo config that reads `registry`
+/// where crates.io is, with an empty crate cache.
+fn host_toolchain(rig: &Rig, registry: &Registry) {
+    let cargo = PathBuf::from(std::env::var("CARGO").unwrap())
+        .canonicalize()
+        .unwrap();
+    let bin = cargo.parent().unwrap();
+    let sysroot = bin.parent().unwrap();
+    let bin_name = bin.file_name().unwrap();
+    let cargo_home = rig.root.join("home/.cargo");
+    let cargo_bin = cargo_home.join("bin");
+    std::fs::create_dir_all(&cargo_bin).unwrap();
+    std::os::unix::fs::symlink(sysroot, rig.root.join("home/.rustup")).unwrap();
+    for tool in ["cargo", "rustc"] {
+        let target = Path::new("../../.rustup").join(bin_name).join(tool);
+        std::os::unix::fs::symlink(target, cargo_bin.join(tool)).unwrap();
+    }
+    std::fs::write(
+        cargo_home.join("config.toml"),
+        registry.in_place_of_crates_io(),
+    )
+    .unwrap();
+}
+
+#[test_id(tcr8b0x)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_boxed_session_adds_a_crate_the_host_lacks_and_builds_checks_and_submits_with_it() {
+    require_backend();
+    let rig = Rig::new();
+    rig.declare(None);
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("test-registry"),
+        rig.root.join("model-bin/test-registry"),
+    )
+    .unwrap();
+    let published = rig.root.join("published");
+    std::fs::create_dir_all(&published).unwrap();
+    let listening = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host_addr = listening.local_addr().unwrap();
+    let probe = TcpStream::connect(host_addr).unwrap();
+    let accepted = listening.accept().unwrap();
+    drop((probe, accepted));
+    listening.set_nonblocking(true).unwrap();
+    let mut package = Package::new("standin", "0.1.0");
+    // Its build script probes the host listener, an outside address and its own interfaces.
+    package.build = format!(
+        "fn main() {{\n\
+            let host = std::net::TcpStream::connect(\"{host_addr}\").is_ok();\n\
+            let outside = match std::net::TcpStream::connect(\"192.0.2.1:80\") {{\n\
+                Ok(_) => \"reached\",\n\
+                Err(e) if e.kind() == std::io::ErrorKind::NetworkUnreachable => \"unreachable\",\n\
+                Err(_) => \"other\",\n\
+            }};\n\
+            let dev = std::fs::read_to_string(\"{proc_net_dev}\").unwrap();\n\
+            let ifaces: Vec<&str> = dev\n\
+                .lines()\n\
+                .skip(2)\n\
+                .filter_map(|l| l.split(':').next())\n\
+                .map(str::trim)\n\
+                .collect();\n\
+            println!(\"cargo:rustc-env=BUILD_NET=host={{host}} outside={{outside}} ifaces={{}}\", ifaces.join(\",\"));\n\
+        }}\n",
+        proc_net_dev = system_paths::PROC_NET_DEV
+    );
+    package.lib = "pub fn build_net() -> &'static str { env!(\"BUILD_NET\") }\n".to_string();
+    let registry = Registry::serve(&published, &[package]);
+    host_toolchain(&rig, &registry);
+    // The box has no cargo home config of the host's, so the tree names the stand-in too.
+    let skeleton = format!(
+        "mkdir -p src .cargo\n\
+         printf '[package]\\nname = \"rig\"\\nversion = \"0.0.0\"\\nedition = \"2021\"\\n[workspace]\\n' > Cargo.toml\n\
+         echo 'fn main() {{}}' > src/main.rs\n\
+         echo /target > .gitignore\n\
+         cat > .cargo/config.toml <<'CARGO'\n{}CARGO\n{}",
+        registry.in_place_of_crates_io(),
+        declaring(&[("uses", "cargo run -q")], &[])
+    );
+    land(&rig, &skeleton);
+
+    let log = rig.run_in_box(
+        "work crates --add standin@0.1.0; echo added=$?
+         cargo add -q standin@0.1.0; echo named=$?
+         echo 'fn main() { println!(\"build-net={}\", standin::build_net()) }' > src/main.rs
+         cargo run -q; echo built=$?
+         git add -A; git commit -qm standin
+         work checks; echo checked=$?
+         work submit; echo submitted=$?",
+    );
+    for step in ["added=0", "named=0", "built=0", "checked=0", "submitted=0"] {
+        assert!(log.contains(step), "{step}: {log}");
+    }
+    let expected = "build-net=host=false outside=unreachable ifaces=lo\n";
+    // Once from the box's own build, once from the row's.
+    assert!(log.matches(expected).count() >= 2, "{log}");
+    assert_eq!(
+        log.matches("build-net=").count(),
+        log.matches(expected).count(),
+        "{log}"
+    );
+    assert_eq!(
+        listening.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "nothing reached the host listener"
+    );
+    assert_eq!(rig.relayed_submits(), 1, "{log}");
+}
+
+#[test_id(tcr8b0y)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_box_starts_with_its_locks_crates_supplied_and_is_told_which_could_not_be() {
+    require_backend();
+    let rig = Rig::new();
+    let published = rig.root.join("published");
+    std::fs::create_dir_all(&published).unwrap();
+    let registry = Registry::serve(&published, &[Package::new("standin", "0.1.0")]);
+    host_toolchain(&rig, &registry);
+    let mut lock = String::new();
+    for (name, version) in [("standin", "0.1.0"), ("gone", "1.0.0")] {
+        lock.push_str(&format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        ));
+    }
+    land(
+        &rig,
+        &format!("cat > Cargo.lock <<'LOCK'\n{lock}LOCK\ngit add -A && git commit -qm lock\n"),
+    );
+    let log = rig.run_in_box("work prime; ls $CARGO_HOME/registry/src/*/");
+    assert!(log.contains("cannot supply gone@1.0.0"), "{log}");
+    assert!(log.contains("work blocked"), "{log}");
+    assert!(log.contains("work crates --add"), "{log}");
+    assert!(log.contains("standin-0.1.0"), "{log}");
 }
 
 #[test_id(tm2wq8j)]

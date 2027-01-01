@@ -315,9 +315,9 @@ pub static ENTRIES: &[Entry] = &[
     },
     Entry {
         verb: "crates",
-        does: "Prints the `-p` words for your diff: touched crates plus their direct dependents.",
+        does: "Prints the `-p` words for your diff: touched crates plus their direct dependents. In a box, `--add` gets a crate.",
         when: "Before `cargo build`/`check`, or to see what `work test` selects when you name no `-p`. Run tests with `work test`. Empty output means nothing buildable changed. Never use `--workspace`.",
-        args: &["[<base>]   (default local/main)"],
+        args: &["[<base>]   (default local/main), or in a box `--add <name>@<version> [--features a,b]`, which has the host fetch a crate of crates.io and what it needs"],
         checks: &["run it inside your worktree, where git and cargo can see the diff"],
         refusals: &[
             Refusal { id: R::CratesGit, text: "git diff {base}...HEAD failed", fix: "check the base ref exists (`local/main` by default) and that you are in your worktree" },
@@ -563,6 +563,9 @@ const BUILDER: &[&str] = &[
     "show", "issue", "test", "checks", "submit", "logs", "ask", "note",
 ];
 const SKULD: &[&str] = &["show", "issue", "read", "search", "sheet"];
+
+/// What a boxed session is told besides: it has no network, so cargo cannot fetch.
+pub const BOX_CRATES: &str = "\nThis session is in a box with no network. For a crate this machine may not have, run `work crates --add <name>@<version> [--features a,b]`: the host fetches it from crates.io with what it needs, and then `cargo add` or an edit of Cargo.toml works. If it cannot be supplied, say so with `work blocked`; do not work around it.\n";
 
 /// What `persona` is told of its tools: each command's own description, and nothing written twice.
 ///
