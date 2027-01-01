@@ -12,7 +12,7 @@ pub fn bring_up(host: &Landing, git: &dyn Fn(&[&str]) -> Result<String, String>)
             host.name, host.now
         ))
     };
-    let current = match git(&["rev-parse", "--verify", "-q", &host.full]) {
+    let current = match git(&["rev-parse", "--verify", &host.full]) {
         Ok(c) => c.trim().to_string(),
         Err(why) => return still_old(&why),
     };

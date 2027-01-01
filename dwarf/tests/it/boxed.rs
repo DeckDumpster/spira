@@ -502,20 +502,26 @@ fn a_submit_refused_for_work_that_landed_meanwhile_is_resolved_in_the_box_and_ac
     let spec = rig.spec(&format!(
         "echo mine > a.txt; git commit -qam mine
          refs=$(git rev-parse --git-common-dir)/refs/heads
+         base=$(git rev-parse main)
          touch started; until test -e landed; do sleep 0.1; done
          mkdir -p $refs; ln -s '{}' $refs/main.lock
          work submit; echo blocked=$?
          rm $refs/main.lock
          work submit; echo submitted=$?
          echo remotes=$(git remote)
+         for verb in checks test; do
+           git update-ref refs/heads/main $base; work $verb; echo after-$verb=$(git rev-parse main)
+         done
          git merge -q main || {{ echo both > a.txt; git commit -qam merged; }}
          work submit; echo resubmitted=$?",
         outside.join("planted").display()
     ));
     let (started, landed) = (rig.work.join("started"), rig.work.join("landed"));
     let repo = rig.repo.clone();
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let over = Arc::clone(&ended);
     let lander = std::thread::spawn(move || {
-        while !started.exists() {
+        while !started.exists() && !over.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::yield_now();
         }
         std::fs::write(repo.join("a.txt"), "theirs\n").unwrap();
@@ -525,6 +531,7 @@ fn a_submit_refused_for_work_that_landed_meanwhile_is_resolved_in_the_box_and_ac
         tip
     });
     let (rc, log, stop) = rig.launch(&spec);
+    ended.store(true, std::sync::atomic::Ordering::SeqCst);
     let tip = lander.join().unwrap();
     assert_eq!(stop.executor_failure(), None, "{log}");
     assert_eq!(rc, 0, "{log}");
@@ -536,6 +543,12 @@ fn a_submit_refused_for_work_that_landed_meanwhile_is_resolved_in_the_box_and_ac
         "{log}"
     );
     assert!(log.contains("remotes=\n"), "{log}");
+    for verb in ["checks", "test"] {
+        assert!(
+            log.contains(&format!("after-{verb}={tip}\n")),
+            "{verb}: {log}"
+        );
+    }
     assert!(log.contains("resubmitted=0"), "{log}");
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{log}");
     assert!(!rig.state().exists(), "{log}");
