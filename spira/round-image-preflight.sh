@@ -41,6 +41,8 @@ cleanup() {
     local rc=$?
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && [ -n "$inputs" ] && declare -F ctr_report_inputs >/dev/null && ctr_report_inputs round-image-preflight $inputs spira/round-image-preflight.sh
     local c
+    # A slow disk's removals and waits are bounded here, not by the gate's deadline.
+    [ -z "$running" ] || echo "gate-own-clock begin"
     # The guard and the next sweep take whatever this is cut off from removing.
     if [ -n "$cname" ]; then
         CTR_RM_SECS=600 ctr_remove "$cname" "$cname-pkgs"
@@ -49,6 +51,7 @@ cleanup() {
     if [ -n "$running" ]; then
         rm -f "$running"
         CTR_RM_SECS=600 preflight_keep "$ROOT" "$SPIRA_PREFLIGHT_CACHE_BUDGET_GIB" "$guard_log" 600
+        echo "gate-own-clock end"
     fi
     rm -rf ${stage:+"$stage"}; rm -f ${list:+"$list"}
 }
@@ -135,10 +138,12 @@ guard_log="$SPIRA_RUN/run-guard.log"
 mkdir -p "$SPIRA_RUN" 2>/dev/null && { : >>"$guard_log"; } 2>/dev/null || guard_log="$ROOT/run-guard.log"
 # Marked as running before anything under the root is made or used: a trim removes what no marked run holds.
 mkdir -p "$ROOT/running" "$ROOT/used" || exit 75
+echo "gate-own-clock begin"
 preflight_keep "$ROOT" "" "$guard_log" 600
 ( flock -w 1800 9 && : > "$ROOT/running/$$" ) 9>"$ROOT/keep.lock" \
     || { echo "round-image-preflight: could not run: $ROOT/keep.lock stayed taken" >&2; exit 75; }
 running="$ROOT/running/$$"
+echo "gate-own-clock end"
 CACHE="$ROOT/cache"
 mkdir -p "$CACHE/registry" "$CACHE/target" "$CACHE/toolchains" "$ROOT/tmp" || exit 75
 [ "$CTR_BACKEND" != podman ] || mkdir -p "$ROOT/storage" "$ROOT/run" || exit 75

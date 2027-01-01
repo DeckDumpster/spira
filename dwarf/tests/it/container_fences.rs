@@ -1780,7 +1780,7 @@ fn the_preflight_guests_apt_get_skips_only_the_install_the_image_carries() {
 
 /// A removal that takes 40 s: any `timeout` allowing it less has cut it off. Nothing waits.
 const SLOW_REMOVAL: &str = r#"#!/bin/bash
-case " $* " in *" rm -f "*) [ "$1" -ge 40 ] || exit 124 ;; esac
+case " $* " in *" rm -f "*) echo "$*" >> "$STUB_STATE/../removals"; [ "$1" -ge 40 ] || exit 124 ;; esac
 exec "$(dirname "$0")/../sysbin/timeout" "$@"
 "#;
 
@@ -1815,6 +1815,16 @@ fn a_round_image_preflight_waits_for_a_slow_removal_of_its_own_and_of_a_leftover
         let (rc, out) = rig.preflight(&["--force"]);
         assert_eq!(rc, 0, "{out}");
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        // A later pass would clear what the run's own removal gave up on, so read each deadline.
+        let removals = std::fs::read_to_string(rig.dir.join("removals")).unwrap();
+        let own = |l: &str| l.contains("spira-round-image-preflight-") && !l.contains(DEAD);
+        assert!(removals.lines().any(own), "{removals}");
+        for line in removals.lines() {
+            let secs: u64 = line.split(' ').next().unwrap().parse().unwrap();
+            assert!(secs >= 40, "cut off: {removals}");
+        }
+        let (_, after) = out.split_once("fence: round-image-preflight").unwrap();
+        assert!(after.contains("gate-own-clock begin"), "{out}");
         rig.assert_endpoint_only();
     }
 }
