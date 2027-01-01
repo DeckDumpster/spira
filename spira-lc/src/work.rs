@@ -176,17 +176,60 @@ fn cmd_show(host: &Host, bead_id: &str) -> (i32, String) {
                 None,
             )
             .map(crate::facts::shape);
-            (
-                0,
-                with_logs(
-                    show_text(&text, &row, facts),
-                    kept_entries(host, bead_id).len(),
-                ),
-            )
+            let shown = with_logs(
+                show_text(&text, &row, facts),
+                kept_entries(host, bead_id).len(),
+            );
+            (0, shown + &request_line(host, bead_id))
         }
-        (1, _) => (0, format!("{text}\nLIFECYCLE: no row\n")),
+        (1, _) => (
+            0,
+            format!("{text}\nLIFECYCLE: no row\n{}", request_line(host, bead_id)),
+        ),
         (_, e) => (CANNOT_TELL, e),
     }
+}
+
+/// The bead's newest recorded request and where it stands; empty when it has none.
+fn request_line(host: &Host, bead_id: &str) -> String {
+    let (code, out) =
+        crate::plane::call(host, &[s("work-request"), s("latest"), bead_id.to_string()]);
+    let read = serde_json::from_str::<serde_json::Value>(&out);
+    match read {
+        Ok(r) if code == 0 => request_said(&r),
+        _ => format!(
+            "LAST REQUEST: cannot tell: {}\n",
+            out.split_whitespace().collect::<Vec<_>>().join(" ")
+        ),
+    }
+}
+
+fn request_said(r: &serde_json::Value) -> String {
+    let Some(id) = r["id"].as_str() else {
+        return String::new();
+    };
+    let verb = r["argv"][2].as_str().unwrap_or("");
+    let rerun = r["rerun"] == true;
+    let stands = match r["state"].as_str() {
+        Some("done") => {
+            let code = r["code"].as_i64().unwrap_or(i64::from(CANNOT_TELL));
+            let again = if rerun {
+                "run again after a restart cut it off, then "
+            } else {
+                ""
+            };
+            let why = r["output"]
+                .as_str()
+                .and_then(|o| o.lines().next())
+                .filter(|_| code != 0)
+                .map_or(String::new(), |l| format!(": {l}"));
+            format!("{again}ended with exit {code}{why}")
+        }
+        _ if r["lost"] == true => "cut off by a restart, not yet dealt with".into(),
+        Some(state) if rerun => format!("{state} to run again: a restart cut it off"),
+        state => state.unwrap_or("in an unknown state").into(),
+    };
+    format!("LAST REQUEST: {id} work {verb} — {stands}\n")
 }
 
 const LOGS_KIND: &str = spira_config::fact_kind::SEND_BACK_LOGS.as_str();
@@ -3941,6 +3984,11 @@ pub fn exec(host: &Host, id: &str) -> (i32, String) {
         Ok(r) => r,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: work-exec {id}: {e}")),
     };
+    let runner = spira_config::session::own_holder("work-exec");
+    let (adopted, said) = call(&["work-request", "adopt", id, "--runner", &runner]);
+    if adopted != 0 {
+        return (adopted, said);
+    }
     if request.ask.is_some() {
         let (held, said) = call(&["work-request", "fence", id]);
         if held != 0 {
@@ -5554,6 +5602,9 @@ mod tests {
             finished_at: None,
             ask: None,
             answer: None,
+            runners: Vec::new(),
+            rerun: false,
+            claim: None,
         };
         serde_json::to_string(&vec![r]).unwrap()
     }
@@ -7575,6 +7626,9 @@ mod tests {
             finished_at: None,
             ask: None,
             answer: None,
+            runners: Vec::new(),
+            rerun: false,
+            claim: None,
         };
         let (code, out) = super::run_recorded(&crate::control::served::process(), &row);
         assert_eq!(code, crate::CANNOT_TELL, "{out}");

@@ -346,3 +346,36 @@ fn a_running_request_whose_claim_a_successor_took_is_finished_refused_by_the_fen
     let request: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(request["answer"], "refused");
 }
+
+#[test_id(tw3j6ha)]
+#[test]
+fn a_submit_cut_off_after_it_applied_is_run_again_and_answers_submitted_with_one_submit() {
+    let rig = Rig::new(FakeControl::RUNNING);
+    rig.ask();
+    let id = rig.send()["receipt"].as_str().unwrap().to_string();
+    rig.json(&[
+        "work-request",
+        "take",
+        &id,
+        "--runner",
+        "broker-exec@4000000000.1",
+    ]);
+    rig.event("holder-1", json!({"Submit": {"tip": TIP}}), None);
+    rig.json(&["work-request", "cut", &id]);
+    let runner = format!("test@{}", std::process::id());
+    rig.json(&["work-request", "take", &id, "--runner", &runner]);
+
+    let ran = rig.w.run(&["work-exec", &id]);
+    assert!(ran.status.success(), "{ran:?}");
+
+    let request = rig.json(&["work-request", "show", &id]);
+    assert_eq!(
+        (request["code"].as_i64(), request["answer"].as_str()),
+        (Some(0), Some("applied")),
+        "{request}"
+    );
+    assert_eq!(rig.send()["state"], "applied");
+    let history = rig.json(&["history", "sp-a"]);
+    let submits = history.to_string().matches(r#""event":"Submit""#).count();
+    assert_eq!(submits, 1, "{history}");
+}

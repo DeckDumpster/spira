@@ -1474,7 +1474,7 @@ pub fn utc_stamp(t: i64) -> String {
 
 /// What a client prints, on stderr with exit 3, when it stops waiting on recorded request `id`.
 /// `record` is the request's last `work-request show` answer: a request not yet started is never
-/// run; one that started runs to its end.
+/// run; one that started runs to its end, or is cut off by a restart.
 pub fn record_timeout(id: &str, record: &str) -> String {
     let r: serde_json::Value = serde_json::from_str(record).unwrap_or_default();
     let at = |k: &str| {
@@ -1482,6 +1482,12 @@ pub fn record_timeout(id: &str, record: &str) -> String {
             .map_or("an unknown time".to_string(), utc_stamp)
     };
     let waited = RECORD_WAIT.as_secs();
+    if r["rerun"] == true || r["lost"] == true {
+        return format!(
+            "refused: request {id} started at {}, a restart cut it off, and after {waited}s it has no answer yet. Part of its effect may have happened, and more may still land: `work show` says where the request and the item stand before you repeat it.",
+            at("started_at")
+        );
+    }
     if r["state"] == "running" {
         return format!(
             "refused: request {id} started at {} and was still running after {waited}s; it runs to its end and records its answer. Its effect may still land: `work show` says where the item stands before you repeat it.",
@@ -1586,6 +1592,12 @@ mod tests {
     #[test]
     fn a_client_that_stops_waiting_on_a_started_request_does_not_say_it_will_not_run() {
         let running = r#"{"state":"running","queued_at":1796660954,"started_at":1796660960}"#;
+        let cut = r#"{"state":"queued","rerun":true,"started_at":1}"#;
+        let said_cut = super::record_timeout("wr-9", cut);
+        assert!(
+            said_cut.contains("a restart cut it off") && !said_cut.contains("will not be run"),
+            "{said_cut}"
+        );
         let said = super::record_timeout("wr-9", running);
         assert!(said.contains("started at"), "{said}");
         assert!(!said.contains("will not be run"), "{said}");

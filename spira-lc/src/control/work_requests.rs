@@ -6,6 +6,7 @@
 use lifecycle::attempt::{AttemptState, FenceToken};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use spira_config::{admission::RealProcs, session};
 use state_store::{Backend, Compare, Object, Request, Result, Selector, Txn};
 
 use super::store::Store;
@@ -20,6 +21,9 @@ pub const OUTPUT_MAX: usize = 48 * 1024;
 
 const TRUNCATED_NOTE: &str = "[output truncated: the last 49152 bytes follow]\n";
 const ATTEMPTS: usize = 16;
+
+/// The exit code of a request a restart cut off: the broker's code for a runner it ended.
+const CUT_OFF: i32 = 124;
 
 pub const QUEUED: &str = "queued";
 pub const RUNNING: &str = "running";
@@ -79,12 +83,35 @@ pub struct WorkRequest {
     /// What a finished ask's request settled; `None` for a request that is not an ask's.
     #[serde(default)]
     pub answer: Option<Answer>,
+    /// The processes running it, as `<name>@<pid>.<starttime>`.
+    #[serde(default)]
+    pub runners: Vec<String>,
+    /// A restart cut it off and it was queued to run again.
+    #[serde(default)]
+    pub rerun: bool,
+    /// The bead's claim when a submit was recorded.
+    #[serde(default)]
+    pub claim: Option<u64>,
 }
 
 impl WorkRequest {
     /// When its caller stops waiting for it to start, in epoch seconds; `None` when none is recorded.
     pub fn caller_gave_up_at(&self) -> Option<i64> {
         (self.wait_ms > 0).then(|| self.queued_at + (self.wait_ms / 1000) as i64)
+    }
+
+    /// Running with every recorded runner gone. A request that records none is never lost this way.
+    pub fn lost(&self) -> bool {
+        self.state == RUNNING
+            && !self.runners.is_empty()
+            && self
+                .runners
+                .iter()
+                .all(|r| session::session_gone(r, &RealProcs))
+    }
+
+    fn is_submit(&self) -> bool {
+        self.argv.get(2).is_some_and(|v| v == "submit")
     }
 }
 
@@ -204,7 +231,7 @@ impl<B: Backend> Store<B> {
                 .unwrap_or(0)
                 + 1;
             let id = format!("wr-{n}");
-            let rec = WorkRequest {
+            let mut rec = WorkRequest {
                 id: id.clone(),
                 bead: new.bead.into(),
                 actor: new.actor.into(),
@@ -221,7 +248,13 @@ impl<B: Backend> Store<B> {
                 finished_at: None,
                 ask: new.ask.clone(),
                 answer: None,
+                runners: Vec::new(),
+                rerun: false,
+                claim: None,
             };
+            if rec.is_submit() {
+                rec.claim = self.claim_rev(new.bead)?;
+            }
             let mut t = Txn::new()
                 .when(Compare::ModRev(
                     keys::WORK_REQUEST_SEQ.into(),
@@ -232,6 +265,10 @@ impl<B: Backend> Store<B> {
                     Object::new(serde_json::json!({ "n": n })),
                 )
                 .put(&keys::work_request(&id), encode(&rec))
+                .put(
+                    &keys::work_request_latest(new.bead),
+                    Object::new(serde_json::json!({ "id": id })),
+                )
                 .put(
                     &format!("{}{id}", keys::work_request_index(QUEUED)),
                     Object::new(Value::Null),
@@ -266,6 +303,18 @@ impl<B: Backend> Store<B> {
             .transpose()
     }
 
+    /// The newest request recorded for `bead`.
+    pub fn latest_work_request(&self, bead: &str) -> Result<Option<WorkRequest>> {
+        let id = self
+            .contract()
+            .get(&keys::work_request_latest(bead))?
+            .and_then(|i| i.value.data["id"].as_str().map(str::to_string));
+        match id {
+            Some(id) => self.work_request(&id),
+            None => Ok(None),
+        }
+    }
+
     /// The requests in `state` (`queued` or `running`), oldest first.
     pub fn work_requests_in(&self, state: &str) -> Result<Vec<WorkRequest>> {
         let prefix = keys::work_request_index(state);
@@ -293,6 +342,10 @@ impl<B: Backend> Store<B> {
     /// Moves a queued request to running; refused when it is not queued. One whose caller's wait
     /// has ended at `at` is finished abandoned instead and never starts.
     pub fn take_work_request(&self, id: &str, at: i64, base: &str) -> Result<Take> {
+        self.take_as(id, None, at, base)
+    }
+
+    fn take_as(&self, id: &str, runner: Option<&str>, at: i64, base: &str) -> Result<Take> {
         let taken = self.move_work_request(id, base, "take", |r| {
             if r.state != QUEUED {
                 return Err(r.state.clone());
@@ -311,11 +364,64 @@ impl<B: Backend> Store<B> {
             }
             r.state = RUNNING.into();
             r.started_at = Some(at);
+            r.runners = runner.map(str::to_string).into_iter().collect();
             Ok(())
         })?;
         Ok(match taken {
             Take::Taken(r) if r.state == DONE => Take::Abandoned(r),
             other => other,
+        })
+    }
+
+    /// Adds `runner` to those running a request; refused when it is not running.
+    fn adopt_work_request(&self, id: &str, runner: &str, base: &str) -> Result<Take> {
+        self.move_work_request(id, base, "adopt", |r| {
+            if r.state != RUNNING {
+                return Err(r.state.clone());
+            }
+            r.runners.push(runner.to_string());
+            Ok(())
+        })
+    }
+
+    /// A running request whose runners are gone: a submit is queued to run once more, anything
+    /// else is finished saying it was cut off. A finished or live request is left as it is.
+    pub fn cut_work_request(&self, id: &str, at: i64, base: &str) -> Result<Take> {
+        let claim = match self.work_request(id)? {
+            Some(r) if r.is_submit() => self.claim_rev(&r.bead)?,
+            _ => None,
+        };
+        self.move_work_request(id, base, "cut", move |r| {
+            if !r.lost() {
+                return Err(r.state.clone());
+            }
+            r.runners.clear();
+            // An ask's request is fenced when it is next taken.
+            let taken_over = r.ask.is_none() && r.claim != claim;
+            if r.is_submit() && !r.rerun && !taken_over {
+                r.state = QUEUED.into();
+                r.rerun = true;
+                // It already started, so it runs however long its caller waits.
+                r.wait_ms = 0;
+                return Ok(());
+            }
+            let verb = r.argv.get(2).map_or("", String::as_str);
+            let why = if taken_over {
+                "a later claim now holds the item, so it was not run again"
+            } else if r.rerun {
+                "it had already been run again once, so it was not run a third time"
+            } else {
+                "it was not run again"
+            };
+            r.output = format!(
+                "cut off: a restart ended the runner of {} (`work {verb}`) before it recorded an answer; {why}. Part of its effect may have happened. Before you repeat it, read `work show` for the item's state and notes, and for a filing `work search` for the item it would have filed.",
+                r.id
+            );
+            r.state = DONE.into();
+            r.code = Some(CUT_OFF);
+            r.finished_at = Some(at);
+            r.answer = r.ask.as_ref().map(|_| Answer::Undecided);
+            Ok(())
         })
     }
 
@@ -378,10 +484,12 @@ impl<B: Backend> Store<B> {
             let index = |state: &str| format!("{}{id}", keys::work_request_index(state));
             let mut t = Txn::new()
                 .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
-                .put(&key, encode(&rec))
-                .delete(&index(&from));
-            if rec.state != DONE {
-                t = t.put(&index(&rec.state), Object::new(Value::Null));
+                .put(&key, encode(&rec));
+            if rec.state != from {
+                t = t.delete(&index(&from));
+                if rec.state != DONE {
+                    t = t.put(&index(&rec.state), Object::new(Value::Null));
+                }
             }
             if self
                 .contract()
@@ -439,11 +547,20 @@ fn stale_fence<B: Backend>(
     })
 }
 
-fn shown(r: &WorkRequest) -> String {
-    serde_json::to_string(r).unwrap_or_default()
+/// The record, with `lost` added while its runners are gone and nothing has dealt with it.
+fn view(r: &WorkRequest) -> Value {
+    let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
+    if r.lost() {
+        v["lost"] = true.into();
+    }
+    v
 }
 
-/// `work-request put|take|fence|finish|show|list`: JSON on every path; exit 2 ("cannot tell") with the
+fn shown(r: &WorkRequest) -> String {
+    view(r).to_string()
+}
+
+/// `work-request put|take|adopt|cut|fence|finish|show|latest|list`: JSON on every path; exit 2 ("cannot tell") with the
 /// reason, 3 for a take or finish the request's state refuses.
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) -> (i32, String) {
     let cannot = |e: String| (CANNOT_TELL, format!("cannot tell: {VERB}: {e}"));
@@ -497,7 +614,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
             if let Some(stale) = stale_fence(store, &id, QUEUED, base, now) {
                 return stale;
             }
-            match store.take_work_request(&id, now, base) {
+            match store.take_as(&id, flag(rest, "--runner").as_deref(), now, base) {
                 Ok(Take::Taken(r)) => (0, shown(&r)),
                 Ok(Take::Abandoned(r)) => (REFUSED, r.output),
                 Ok(Take::NotQueued(state)) => (
@@ -505,6 +622,39 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
                     format!("refused: {VERB} {id} is {state}, not queued"),
                 ),
                 Ok(Take::Absent) => (REFUSED, format!("refused: {VERB} {id}: no such request")),
+                Err(e) => cannot(e.to_string()),
+            }
+        }
+        Some(part @ ("adopt" | "cut")) => {
+            let id = match id() {
+                Ok(i) => i,
+                Err(e) => return cannot(e),
+            };
+            let done = if part == "cut" {
+                store.cut_work_request(&id, now, base)
+            } else if let Some(runner) = flag(rest, "--runner") {
+                store.adopt_work_request(&id, &runner, base)
+            } else {
+                return cannot("adopt needs --runner".into());
+            };
+            match done {
+                Ok(Take::Taken(r)) => (0, shown(&r)),
+                Ok(Take::NotQueued(state)) => (
+                    REFUSED,
+                    format!("refused: {VERB} {part} {id}: it is {state}, left as it is"),
+                ),
+                Ok(Take::Abandoned(r)) => (REFUSED, r.output),
+                Ok(Take::Absent) => (REFUSED, format!("refused: {VERB} {id}: no such request")),
+                Err(e) => cannot(e.to_string()),
+            }
+        }
+        Some("latest") => {
+            let bead = match id() {
+                Ok(i) => i,
+                Err(e) => return cannot(e),
+            };
+            match store.latest_work_request(&bead) {
+                Ok(r) => (0, r.map_or(Value::Null, |r| view(&r)).to_string()),
                 Err(e) => cannot(e.to_string()),
             }
         }
@@ -554,13 +704,13 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
         }
         Some("list") => match flag(rest, "--state").as_deref() {
             Some(s @ (QUEUED | RUNNING)) => match store.work_requests_in(s) {
-                Ok(rs) => (0, serde_json::to_string(&rs).unwrap_or_default()),
+                Ok(rs) => (0, Value::from_iter(rs.iter().map(view)).to_string()),
                 Err(e) => cannot(e.to_string()),
             },
             _ => cannot("list needs --state queued|running".into()),
         },
         other => cannot(format!(
-            "{other:?} is not put, take, fence, finish, show or list"
+            "{other:?} is not put, take, adopt, cut, fence, finish, show, latest or list"
         )),
     }
 }
@@ -790,6 +940,86 @@ mod tests {
             s.work_requests_in(QUEUED).unwrap().is_empty(),
             "finishing removes it from the queue"
         );
+    }
+
+    /// A session no process table holds: a pid past any the kernel gives out.
+    const GONE: &str = "broker-exec@4000000000.1";
+
+    fn running(s: &Store<MemBackend>, verb: &str, runner: &str) -> String {
+        let argv = ["work", "sp-a", verb].map(String::from);
+        let new = NewRequest {
+            bead: "sp-a",
+            actor: "builder",
+            argv: &argv,
+            stdin: None,
+            bound_ms: 300_000,
+            wait_ms: 5_000,
+            ask: None,
+        };
+        let id = s.put_work_request(&new, 10, verb).unwrap();
+        s.take_as(&id, Some(runner), 11, &format!("take-{id}"))
+            .unwrap();
+        id
+    }
+
+    #[test_id(tm2x7qd)]
+    #[test]
+    fn a_cut_off_filing_is_ended_at_once_saying_so_and_is_not_run_again() {
+        let s = store();
+        let id = running(&s, "file-followup", GONE);
+        assert_eq!(view(&s.work_request(&id).unwrap().unwrap())["lost"], true);
+        s.cut_work_request(&id, 12, "c1").unwrap();
+        let r = s.latest_work_request("sp-a").unwrap().unwrap();
+        assert_eq!(
+            (r.id.as_str(), r.state.as_str(), r.code),
+            (id.as_str(), DONE, Some(CUT_OFF))
+        );
+        for said in [
+            "a restart ended the runner",
+            "Part of its effect may have happened",
+            "Before you repeat it, read `work show`",
+        ] {
+            assert!(r.output.contains(said), "{said}: {}", r.output);
+        }
+        assert!(s.work_requests_in(QUEUED).unwrap().is_empty());
+        assert!(s.work_requests_in(RUNNING).unwrap().is_empty());
+    }
+
+    #[test_id(tb9k3nf)]
+    #[test]
+    fn a_cut_off_submit_is_queued_once_more_whatever_its_caller_waited_and_ended_the_next_time() {
+        let s = store();
+        let id = running(&s, "submit", GONE);
+        s.cut_work_request(&id, 12, "c1").unwrap();
+        let Take::Taken(again) = s.take_as(&id, Some(GONE), 9_000, "t2").unwrap() else {
+            panic!("a request cut off is run again however late");
+        };
+        assert!(again.rerun && again.state == RUNNING);
+        s.cut_work_request(&id, 9_001, "c2").unwrap();
+        let r = s.work_request(&id).unwrap().unwrap();
+        assert_eq!((r.state.as_str(), r.code), (DONE, Some(CUT_OFF)));
+        assert!(
+            r.output.contains("already been run again once"),
+            "{}",
+            r.output
+        );
+    }
+
+    #[test_id(th6p1vc)]
+    #[test]
+    fn a_request_with_a_live_runner_is_neither_lost_nor_cut() {
+        let s = store();
+        let id = running(&s, "submit", &session::own_holder("broker-exec"));
+        s.adopt_work_request(&id, GONE, "a1").unwrap();
+        assert_eq!(
+            view(&s.work_request(&id).unwrap().unwrap())["lost"],
+            Value::Null
+        );
+        assert_eq!(
+            s.cut_work_request(&id, 12, "c1").unwrap(),
+            Take::NotQueued(RUNNING.into())
+        );
+        assert!(s.work_requests_in(QUEUED).unwrap().is_empty());
     }
 
     #[test_id(t99zc8n)]

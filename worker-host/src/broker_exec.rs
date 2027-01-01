@@ -1,7 +1,8 @@
 //! `broker.exec.run`: takes one queued `work` request, runs `spira-lc work-exec <id>` under its
 //! bound, and finishes the request with exit 124 and the stage it reached when its runner did not
 //! record an answer. A request already taken is refused by the store, and one already run under
-//! the same key is left, so a restart does not run a request twice.
+//! the same key is left, so a restart does not run a request twice. A lost job asks the store to
+//! cut the request, which queues it again or ends it.
 
 use std::path::Path;
 use std::time::Duration;
@@ -53,11 +54,20 @@ fn once(
 pub type Exec<'a> = &'a dyn Fn(&str, u64) -> (i32, String);
 
 fn run_job(lc: &LcClient, job: &Job, exec: Exec) -> Result<String, String> {
+    if job.lost {
+        return match lc.call(&["work-request", "cut", &job.id]) {
+            Ok(r) if r.code == 0 => Ok(format!("{}: cut off by a restart", job.id)),
+            Ok(r) if r.code == 3 => Ok(format!("{}: not lost, left as it is", job.id)),
+            Ok(r) => Err(format!("{}: cut: {}", job.id, r.text())),
+            Err(e) => Err(format!("{}: cut: {e}", job.id)),
+        };
+    }
     if job.stale {
         let reason = "the scheduler lost the runner while the request was running (stage: running); nothing recorded its answer";
         return finish(lc, &job.id, reason).map(|()| format!("{}: finished stale", job.id));
     }
-    match lc.call(&["work-request", "take", &job.id]) {
+    let runner = spira_config::session::own_holder("broker-exec");
+    match lc.call(&["work-request", "take", &job.id, "--runner", &runner]) {
         Ok(r) if r.code == 0 => {}
         Ok(r) if r.code == 3 => return Ok(format!("{}: not queued, left to its runner", job.id)),
         Ok(r) => return Err(format!("{}: take: {}", job.id, r.text())),
