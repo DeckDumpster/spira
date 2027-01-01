@@ -587,6 +587,11 @@ impl Rig {
             .env("STUB_RULES", self.dir.join("rules"))
             .env("STUB_ENDPOINT", &self.endpoint)
             .env("STUB_STORAGE", self.dir.join("daemon-storage"))
+            // gate-sweep.sh removes old batch homes; unset, it looks in the host's /tmp.
+            .env(
+                "SPIRA_BATCH_HOME_GLOB",
+                self.dir.join("homes/spira-batch-*"),
+            )
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null());
         c
