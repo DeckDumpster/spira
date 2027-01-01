@@ -271,6 +271,10 @@ fn what_no_check_started_is_left_running() {
         ("PATH", path.as_path()),
         ("HOME", d.path()),
         ("SPIRA_WORK_BEAD_ID", std::path::Path::new("sp-x")),
+        ("GIT_AUTHOR_NAME", std::path::Path::new("t")),
+        ("GIT_AUTHOR_EMAIL", std::path::Path::new("t@t")),
+        ("GIT_COMMITTER_NAME", std::path::Path::new("t")),
+        ("GIT_COMMITTER_EMAIL", std::path::Path::new("t@t")),
     ];
     let o = work(&d, &env, &["checks"]);
     let said = String::from_utf8_lossy(&o.stdout);
