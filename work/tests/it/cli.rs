@@ -126,7 +126,7 @@ fn a_submit_that_changes_the_brief_is_told_to_drop_the_change_and_submit() {
 
 /// `leave.sh <name> <mode>` leaves a child that never ends by itself and is running once the
 /// script goes on; `<name>.pid` holds its pid. Mode `apart` gives the child a session of its own
-/// and none of the output.
+/// and none of the output; mode `hang` never ends the script either.
 pub(crate) const LEAVE: &str = r#"mkfifo "$1.up" "$1.never"
 child="echo up > $1.up; read x < $1.never"
 if [ "$2" = apart ]; then
@@ -138,6 +138,7 @@ echo $! > "$1.pid"
 read x < "$1.up"
 echo "said by $1"
 echo "erred by $1" >&2
+if [ "$2" = hang ]; then read x < "$1.never"; fi
 "#;
 
 /// `work checks` of `rows`, in a repository where `cargo <mode>` runs [`LEAVE`] as `cargo-<mode>`.
@@ -149,7 +150,11 @@ fn checks_leaving(d: &testkit::TempDir, rows: &str) -> Output {
     std::fs::write(d.path().join("leave.sh"), LEAVE).unwrap();
     testkit::write_exe(
         d.path().join("tools/cargo"),
-        "#!/bin/sh\nexec sh leave.sh \"cargo-$1\" \"$1\"\n",
+        "#!/bin/sh\nsh leave.sh \"cargo-$1\" \"$1\" || exit\n[ \"$1\" != build ] || { mkdir -p \"$CARGO_TARGET_DIR/debug\" && cp tool.sh \"$CARGO_TARGET_DIR/debug/tool\"; }\n",
+    );
+    testkit::write_exe(
+        d.path().join("tool.sh"),
+        "#!/bin/sh\nsh leave.sh tool held\n",
     );
     testkit::git(d.path(), &["add", "-A"]);
     testkit::git(d.path(), &["commit", "-qm", "base"]);
@@ -172,6 +177,8 @@ fn assert_ended_and_named(d: &testkit::TempDir, said: &str, row: &str, name: &st
     assert!(testkit::gone(pid), "{pid} outlived the checks");
 }
 
+/// The `hang` rows never end, so each is cut however loaded the host is; how far it got is not
+/// asserted.
 #[test_id(tbn4k7r)]
 #[test]
 fn a_check_ends_with_its_program_and_what_it_left_running_is_ended_and_named() {
@@ -180,21 +187,35 @@ fn a_check_ends_with_its_program_and_what_it_left_running_is_ended_and_named() {
         &d,
         "[[check]]\nname = \"plain\"\nrun = \"sh leave.sh plain held\"\n\
          [[check]]\nname = \"apart\"\nrun = \"sh leave.sh apart apart\"\n\
-         [[check]]\nname = \"unit\"\nrun = \"cargo test\"\n",
+         [[check]]\nname = \"unit\"\nrun = \"cargo test\"\n\
+         [[check]]\nname = \"built\"\nrun = \"tool\"\nbuild = \"tool\"\n\
+         [[check]]\nname = \"cut\"\nrun = \"sh leave.sh cut hang\"\nbudget_ms = 100\n\
+         [[check]]\nname = \"later\"\nrun = \"cargo hang\"\nbudget_ms = 100\ndeferred_to = \"round\"\n",
     );
     let said = String::from_utf8_lossy(&o.stdout);
     let err = String::from_utf8_lossy(&o.stderr);
-    assert_eq!(o.status.code(), Some(0), "{said}{err}");
+    assert_ne!(o.status.code(), Some(0), "{said}{err}");
+    assert!(said.contains("-- cut: FAIL (exit status: 124)"), "{said}");
+    assert!(said.contains("-- later: deferred to the round"), "{said}");
+    for name in ["cut", "cargo-hang"] {
+        // A row cut before it started its child has left no pid.
+        if let Ok(pid) = std::fs::read_to_string(d.path().join(format!("{name}.pid"))) {
+            assert!(testkit::gone(pid.trim().parse().unwrap()), "{name}: {said}");
+        }
+    }
     for (row, name) in [
         ("plain", "plain"),
         ("apart", "apart"),
         ("unit", "cargo-test"),
+        ("built", "tool"),
     ] {
         assert_ended_and_named(&d, &said, row, name);
         assert!(said.contains(&format!("said by {name}\n")), "{said}");
         assert!(err.contains(&format!("erred by {name}\n")), "{err}");
         assert!(said.contains(&format!("-- {row}: ok\n")), "{said}");
     }
+    // The build step's own output is not shown.
+    assert_ended_and_named(&d, &said, "built", "cargo-build");
 }
 
 /// The row's budget is spent when the script writes to `cut`, so its child, in a session of its own

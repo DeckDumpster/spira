@@ -1779,11 +1779,11 @@ fn checks(args: &[String], via: &str) -> i32 {
 /// where the box's end would otherwise take what it left running without a word.
 fn supervise(row: &str, prog: &str, args: &[String]) -> i32 {
     let ran = contained::adopt_orphans().and_then(|()| {
-        spira_config::bounded::bounded_for(prog, "0")
+        let mut program = spira_config::bounded::bounded_for(prog, "0")
             .join_group()
             .args(args)
-            .spawn()?
-            .wait()
+            .spawn()?;
+        contained::wait(&mut program)
     });
     print!("{}", work::left_running(row, &contained::end_all(&[]).left));
     match ran {

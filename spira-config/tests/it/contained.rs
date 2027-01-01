@@ -58,3 +58,26 @@ fn a_program_that_outlives_its_deadline_is_cut_and_what_the_cut_missed_is_ended_
         assert!(testkit::gone(pid(name)), "{name} outlived the cut");
     }
 }
+
+#[test_id(tr8k4wd)]
+#[test]
+fn an_orphan_that_ends_while_the_program_runs_is_gone_to_the_program() {
+    let d = testkit::TempDir::new("contained-reap");
+    // Loops for ever on an orphan that ends and is never reaped.
+    let script = "(sleep 1d >/dev/null 2>&1 & echo $! > orphan.pid)
+        read p < orphan.pid
+        kill -9 $p
+        while kill -0 $p 2>/dev/null; do :; done
+        echo gone";
+    let mut program = spira_config::bounded::bounded_for("sh", "1d");
+    program
+        .args(["-c", script])
+        .env_clear()
+        .env("PATH", system_paths::SYSTEM_PATH_MIN)
+        .current_dir(d.path());
+
+    let (out, left) = contained::output(&mut program).unwrap();
+
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "gone\n");
+    assert_eq!(left, []);
+}

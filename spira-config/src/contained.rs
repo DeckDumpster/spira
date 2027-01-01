@@ -4,14 +4,17 @@
 
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::process::{Output, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::bounded::Bounded;
+use crate::bounded::{Bounded, BoundedChild};
 use spira_provider_sdk::{exit_fd, process};
 
 /// A killed process that will not die (another user's) is left after this.
 const REAP_LIMIT: Duration = Duration::from_secs(5);
+
+/// How often an orphan that has ended is reaped while the program runs.
+const REAP_EVERY: Duration = Duration::from_millis(100);
 
 /// A process that was still running when its end was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +129,27 @@ fn poll(fds: &[RawFd], limit: Option<Instant>) -> io::Result<Vec<bool>> {
     }
 }
 
+/// Reaps the orphans that have ended, so one the program waits to see gone is gone. Those in `own`
+/// have a waiter of their own.
+fn reap_ended(own: &[u32]) {
+    for p in crate::bounded::children(std::process::id()) {
+        if !own.contains(&p) && process::info(p).is_some_and(|i| i.ended) {
+            // SAFETY: a null status pointer is allowed.
+            unsafe { libc::waitpid(p as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
+        }
+    }
+}
+
+/// `program`'s status once it has ended, its orphans reaped as they end.
+pub fn wait(program: &mut BoundedChild) -> io::Result<ExitStatus> {
+    let exited = exit_fd::exit_fd(program.id())?;
+    let tick = || Some(Instant::now() + REAP_EVERY);
+    while !poll(&[exited.as_raw_fd()], tick())?[0] {
+        reap_ended(&[program.id()]);
+    }
+    program.wait()
+}
+
 /// Ends every process below this one and reaps them, but for those in `keep` and what is below
 /// them. All are stopped before any is killed, so none can start another behind the walk. Reap
 /// every child of your own first: it reaps any.
@@ -235,9 +259,12 @@ pub fn output(program: &mut Bounded) -> io::Result<(Output, Vec<Left>)> {
             if open[1] { err } else { -1 },
         ]
     };
+    let own: Vec<u32> = before.iter().copied().chain([child.id()]).collect();
     loop {
         let [o, e] = fds(open, out.as_raw_fd(), err.as_raw_fd());
-        let ready = poll(&[exited.as_raw_fd(), o, e], None)?;
+        let tick = Some(Instant::now() + REAP_EVERY);
+        let ready = poll(&[exited.as_raw_fd(), o, e], tick)?;
+        reap_ended(&own);
         if ready[0] {
             break;
         }
