@@ -14,8 +14,9 @@ use state_store_sqlite::durability::revlog::{LATEST, REVLOG};
 use state_store_sqlite::durability::ship;
 
 use crate::bucket::Bucket;
-use crate::carry::{Project, Thing, PROJECTS_FILE, SESSION_FILE, SETTINGS_FILE, THINGS};
+use crate::carry::{Project, Source, Thing, PROJECTS_FILE, SESSION_FILE, SETTINGS_FILE, THINGS};
 use crate::fetch::{self, Fetch};
+use crate::handover::{self, Record, Tools};
 use crate::host::{Host, LONG, SHORT};
 use crate::merge::{merge, reroot, Homes};
 use crate::place::{move_aside, move_to, put, under};
@@ -26,6 +27,8 @@ pub const HALT_WHY: &str = "moving: loading the stores";
 const LC_UNIT: &str = "lc-serve.service";
 /// How often, and how long apart, the store is asked whether it serves.
 const SERVES_TRIES: u32 = 60;
+/// What a refused machine is told to do to hand over.
+const HAND_OVER: &str = "to hand it over: `world stop --all`, `lc-backup.sh run`, `spira-lc admin-ship-drain`, `spira-move handover`";
 
 pub struct Arrive<'a> {
     pub host: &'a dyn Host,
@@ -75,6 +78,12 @@ pub fn arrive(a: &Arrive) -> Result<Report, String> {
     let run = config::path(&doc, "run")?;
     let work = run.join("move");
     let journal = read_journal(&work)?;
+    // A finished move asked for with other addresses is over: this is the next one.
+    let next = journal.as_ref().is_some_and(|j| {
+        j.done.contains(LAST)
+            && (j.from.as_str(), j.to.as_str()) != (a.from.as_str(), a.to.as_str())
+    });
+    let journal = journal.filter(|_| !next);
     let first = journal.is_none();
     let mut r = Run {
         a,
@@ -95,6 +104,10 @@ pub fn arrive(a: &Arrive) -> Result<Report, String> {
     let complete = r.journal.done.contains(LAST);
     if !complete {
         r.guard(first)?;
+        if next {
+            // Kept whole: the journal, the download and what that move replaced.
+            move_aside(a.host, &r.work, &r.run.join("move.earlier"))?;
+        }
         fs::create_dir_all(&r.work).map_err(|e| format!("{}: {e}", r.work.display()))?;
         r.save()?;
         r.step("fetch", Run::fetch)?;
@@ -122,15 +135,16 @@ fn read_journal(work: &Path) -> Result<Option<Journal>, String> {
 }
 
 impl Run<'_, '_> {
-    /// The installed release's own file for a tool.
-    fn tool(&self, name: &str) -> Result<String, String> {
-        let release = self.a.release.display().to_string();
-        spira_config::release_env::resolve_tool(name, Some(&release))
+    fn tools(&self) -> Tools<'_> {
+        Tools {
+            host: self.a.host,
+            release: &self.a.release,
+        }
     }
 
     /// A tool of the release, run whatever it exits with.
     fn ask(&self, name: &str, args: &[&str], secs: u64) -> Result<crate::host::Ran, String> {
-        let program = self.tool(name)?;
+        let program = self.tools().path(name)?;
         let mut argv = vec![program.as_str()];
         argv.extend(args);
         Ok(self.a.host.run(&argv, None, secs))
@@ -138,10 +152,7 @@ impl Run<'_, '_> {
 
     /// A tool of the release that must succeed; its stdout.
     fn must(&self, name: &str, args: &[&str], secs: u64) -> Result<String, String> {
-        let program = self.tool(name)?;
-        let mut argv = vec![program.as_str()];
-        argv.extend(args);
-        self.a.host.must(&argv, None, secs)
+        self.tools().must(name, args, secs)
     }
 
     fn save(&self) -> Result<(), String> {
@@ -166,26 +177,9 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Never replaces the stores of an installation that has been started, or that holds work.
+    /// Never replaces work that no other machine has.
     fn guard(&self, first: bool) -> Result<(), String> {
-        let started = carried_stops::started_path(&self.run);
-        if started.exists() {
-            return Err(format!(
-                "this installation has been started ({}); its stores are not replaced",
-                started.display()
-            ));
-        }
-        if !self.journal.done.contains("aside") {
-            let live = self.ask("spira-lc", &["list", "--live", "--bare"], SHORT)?;
-            let rows: Vec<serde_json::Value> =
-                serde_json::from_str(live.out.trim()).unwrap_or_default();
-            if live.code == 0 && !rows.is_empty() {
-                return Err(format!(
-                    "this installation holds {} live item(s); its stores are not replaced",
-                    rows.len()
-                ));
-            }
-        }
+        self.nothing_lost()?;
         if first {
             if self.a.from.trim_end_matches('/') == self.a.to.trim_end_matches('/') {
                 return Err("--to is --from: the new backup address has to be a new one".into());
@@ -196,6 +190,118 @@ impl Run<'_, '_> {
                     self.a.to
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Whether this move has begun to move this machine's stores aside.
+    fn replacing(&self) -> bool {
+        self.journal.done.contains("replacing") || self.journal.done.contains("aside")
+    }
+
+    /// The handover this machine stands on; kept with the move once its stores are being replaced.
+    fn record(&self) -> Result<Option<Record>, String> {
+        if self.replacing() {
+            if let Some(kept) = handover::read(&self.work)? {
+                return Ok(Some(kept));
+            }
+        }
+        handover::read(&self.run)
+    }
+
+    /// A machine that has worked must have handed over, and done nothing since.
+    fn nothing_lost(&self) -> Result<(), String> {
+        let started = handover::started(&self.run)?;
+        let Some(record) = self.record()? else {
+            let stamp = carried_stops::started_path(&self.run);
+            if started.is_some() {
+                return Err(format!(
+                    "this installation has been started ({}) and holds no record of a handover; its stores are not replaced; {HAND_OVER}",
+                    stamp.display()
+                ));
+            }
+            let store = config::path(&self.doc()?, "lc_store_path")?;
+            if !self.replacing() && store.exists() {
+                let live = self.served(|r| {
+                    let out = r.must("spira-lc", &["list", "--live", "--bare"], SHORT)?;
+                    serde_json::from_str::<Vec<serde_json::Value>>(out.trim())
+                        .map_err(|e| e.to_string())
+                })?;
+                if !live.is_empty() {
+                    return Err(format!(
+                        "this installation holds {} live item(s) and no record of a handover; its stores are not replaced; {HAND_OVER}",
+                        live.len()
+                    ));
+                }
+            }
+            return Ok(());
+        };
+        if !handover::halted(&self.run) {
+            return Err(format!(
+                "this installation is not halted, so it is active; its stores are not replaced; {HAND_OVER}"
+            ));
+        }
+        if started != record.started {
+            return Err(format!(
+                "this installation has been started since it handed over; its stores are not replaced; {HAND_OVER}"
+            ));
+        }
+        if self.replacing() {
+            return Ok(());
+        }
+        if !config::value(&self.doc()?, "lease_url").is_empty()
+            && self.served(|r| r.tools().holds_lease())?
+        {
+            return Err("this installation holds the active-installation lease, so it is active; its stores are not replaced; `spira-lc lease release`".into());
+        }
+        let mut changed = Vec::new();
+        if self.served(|r| r.tools().control())? != record.control {
+            changed.push("items in the control store");
+        }
+        let dbs: Vec<String> = record.planning.keys().cloned().collect();
+        if self.served(|r| r.tools().planning(&dbs))? != record.planning {
+            changed.push("the planning store");
+        }
+        if !changed.is_empty() {
+            return Err(format!(
+                "{} changed since this installation handed over, so it may hold work no other machine has; its stores are not replaced. If that work is to be given up, or has been carried over: {HAND_OVER}",
+                changed.join(" and ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// `ask`, and once more with the stores' units started: a halted machine's may be stopped.
+    fn served<T>(&self, ask: impl Fn(&Self) -> Result<T, String>) -> Result<T, String> {
+        ask(self)
+            .or_else(|e| {
+                let dolt = config::value(&self.doc()?, "dolt_unit");
+                if ![dolt.as_str(), LC_UNIT]
+                    .iter()
+                    .all(|u| self.a.unit_dir.join(u).is_file())
+                {
+                    return Err(e);
+                }
+                self.unit(&["start", &dolt])?;
+                self.unit(&["start", LC_UNIT])?;
+                self.wait_serving()?;
+                ask(self)
+            })
+            .map_err(|e| {
+                format!(
+                    "cannot tell what this installation holds, so its stores are not replaced: {e}"
+                )
+            })
+    }
+
+    fn wait_serving(&self) -> Result<(), String> {
+        let mut tries = 0;
+        while let Err(e) = self.must("spira-lc", &["ship-status"], SHORT) {
+            tries += 1;
+            if tries >= SERVES_TRIES {
+                return Err(format!("{LC_UNIT} does not serve: {e}"));
+            }
+            self.a.host.pause(Duration::from_secs(1));
         }
         Ok(())
     }
@@ -408,11 +514,17 @@ impl Run<'_, '_> {
         let instance = config::value(&self.doc()?, "instance");
         let ran = self.ask("spira-install", &[&instance], LONG)?;
         match ran.code {
-            0 => Ok(()),
-            // Installed; what it found not ready is what `doctor --needs` reports below.
-            3 => Ok(()),
-            code => Err(format!("spira-install exited {code}: {}", ran.said())),
+            // 3 is installed; what it found not ready is what `doctor --needs` reports below.
+            0 | 3 => {}
+            code => return Err(format!("spira-install exited {code}: {}", ran.said())),
         }
+        // What the install itself wrote to the planning store is not work done here.
+        if let Some(mut record) = handover::read(&self.run)? {
+            let dbs: Vec<String> = record.planning.keys().cloned().collect();
+            record.planning = self.served(|r| r.tools().planning(&dbs))?;
+            handover::write(&self.run, &record)?;
+        }
+        Ok(())
     }
 
     fn halt(&mut self) -> Result<(), String> {
@@ -563,6 +675,10 @@ impl Run<'_, '_> {
     }
 
     fn load(&mut self) -> Result<(), String> {
+        // Asked again here: the download and the install take long.
+        if !self.replacing() {
+            self.nothing_lost()?;
+        }
         for unit in self.units()? {
             self.stop_unit(&unit)?;
         }
@@ -578,6 +694,16 @@ impl Run<'_, '_> {
 
         // Recorded apart: run again after a store is in place, this would move that one aside.
         if !self.journal.done.contains("aside") {
+            self.journal.done.insert("replacing".into());
+            self.save()?;
+            let record = handover::path(&self.run);
+            move_aside(self.a.host, &record, &handover::path(&self.work))?;
+            // Lifted elsewhere since, they would otherwise stand beside what is restored.
+            if let Some(record) = self.record()? {
+                for rel in carried_stops::unchanged(&self.run, &record.stops)? {
+                    move_aside(self.a.host, &self.run.join(&rel), &before.join(&rel))?;
+                }
+            }
             let mut files = self.replaced(&doc)?;
             files.extend(dbs.iter().map(|db| data.join(db)));
             if new_registry.is_file() {
@@ -646,14 +772,7 @@ impl Run<'_, '_> {
             self.must("spira-lc", &[account], SHORT)?;
         }
         self.unit(&["start", LC_UNIT])?;
-        let mut tries = 0;
-        while let Err(e) = self.must("spira-lc", &["ship-status"], SHORT) {
-            tries += 1;
-            if tries >= SERVES_TRIES {
-                return Err(format!("{LC_UNIT} does not serve: {e}"));
-            }
-            self.a.host.pause(Duration::from_secs(1));
-        }
+        self.wait_serving()?;
         self.must("spira-lc", &["skew-check"], SHORT).map(drop)
     }
 
@@ -668,6 +787,9 @@ impl Run<'_, '_> {
                 continue;
             };
             let aside = before.join(thing.what().replace(' ', "-"));
+            if thing == Thing::Mail {
+                self.unsent_mail(&doc, &entry, &root, &aside)?;
+            }
             for dir in &entry.dirs {
                 let to = under(&root, dir)?;
                 fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
@@ -683,6 +805,30 @@ impl Run<'_, '_> {
             }
         }
         self.conversation(&doc)
+    }
+
+    /// Moves aside the messages here that the other machine no longer has where they are: one it
+    /// read or archived, and one this machine held at its handover that is gone there.
+    fn unsent_mail(
+        &self,
+        doc: &SpiraToml,
+        theirs: &Entry,
+        root: &Path,
+        aside: &Path,
+    ) -> Result<(), String> {
+        let handed = self.record()?.map(|r| r.mail).unwrap_or_default();
+        let messages: BTreeSet<_> = theirs.files.keys().filter_map(|k| message(k)).collect();
+        let source = Source {
+            doc,
+            host: self.a.host,
+        };
+        for (rel, _) in source.collect(Thing::Mail)?.files {
+            let moved = message(&rel).is_some_and(|m| messages.contains(&m));
+            if !theirs.files.contains_key(&rel) && (moved || handed.contains(&rel)) {
+                move_aside(self.a.host, &under(root, &rel)?, &under(aside, &rel)?)?;
+            }
+        }
+        Ok(())
     }
 
     fn conversation(&mut self, doc: &SpiraToml) -> Result<(), String> {
@@ -851,6 +997,13 @@ impl Run<'_, '_> {
             text: text.join("\n"),
         })
     }
+}
+
+/// A maildir file's mailbox and message name, whatever its flags and whether it was read.
+fn message(rel: &str) -> Option<(&str, &str)> {
+    let (dir, file) = rel.rsplit_once('/')?;
+    let (mailbox, sub) = dir.rsplit_once('/')?;
+    matches!(sub, "new" | "cur").then(|| (mailbox, file.split(':').next().unwrap_or(file)))
 }
 
 /// The client's name for the folder it keeps a directory's sessions in.

@@ -448,10 +448,15 @@ fn complete_holds_only_while_the_last_upload_has_everything_the_database_does() 
     assert!(!ok && said.contains("never been uploaded"), "{said}");
     b.lc_backup(&["run"]);
     b.lc_backup(&["complete"]);
+    let heads = || b.lc_backup(&["heads"]);
+    let uploaded = heads();
+    assert!(uploaded.trim_end().ends_with(" 0"), "{uploaded}");
     b.served("INSERT INTO t VALUES (900001, 'uncommitted')");
+    assert!(heads().trim_end().ends_with(" 1"), "{}", heads());
     let (ok, said) = complete();
     assert!(!ok && said.contains("changed since"), "{said}");
     b.served("CALL DOLT_COMMIT('-Am', 'committed')");
+    assert_ne!(heads(), uploaded, "a commit moves the head");
     let (ok, said) = complete();
     assert!(!ok && said.contains("changed since"), "{said}");
     b.lc_backup(&["run"]);

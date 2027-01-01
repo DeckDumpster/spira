@@ -211,6 +211,43 @@ pub fn describe(c: &Carried) -> Vec<String> {
     out
 }
 
+/// The records under `run` that still say what they said in `then`, by path under `run`. The halt
+/// of the whole work plane is not one of them: it is what keeps the machine stopped.
+pub fn unchanged(run: &Path, then: &Carried) -> Result<Vec<PathBuf>, String> {
+    let now = capture(run)?;
+    let stops = scoped_stop::dir(Path::new(""));
+    let mut out = Vec::new();
+    for s in now
+        .repo_stops
+        .iter()
+        .filter(|s| then.repo_stops.contains(s))
+    {
+        out.push(stops.join(format!("repo-{}.json", s.repo)));
+    }
+    for r in now
+        .reservations
+        .iter()
+        .filter(|r| then.reservations.contains(r))
+    {
+        out.push(stops.join(format!("reserve-{}.json", r.bead)));
+    }
+    for h in &now.holds {
+        if then
+            .holds
+            .iter()
+            .any(|t| (&t.repo, &t.text) == (&h.repo, &h.text))
+        {
+            out.push(pause_file(Path::new(""), &h.repo));
+        }
+    }
+    for (name, text) in &now.stamps {
+        if name != "world.halted" && then.stamps.get(name) == Some(text) {
+            out.push(PathBuf::from(name));
+        }
+    }
+    Ok(out)
+}
+
 fn write_new(path: &Path, body: &str) -> Result<(), String> {
     let dir = path.parent().ok_or("no parent directory")?;
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

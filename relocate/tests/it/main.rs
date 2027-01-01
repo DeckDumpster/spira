@@ -4,7 +4,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,10 @@ use std::time::Duration;
 
 use relocate::arrive::{arrive, mangle, Arrive, Report};
 use relocate::carry::Source;
+use relocate::handover::handover;
 use relocate::host::{Host, Live, Ran};
 use relocate::{config, ship};
+use spira_config::scoped_stop;
 use spira_config::writers::{self, Writer};
 use state_store_sqlite::durability::put::{Dest, Uploader};
 use state_store_sqlite::durability::revlog::{run_name, snapshot_name};
@@ -178,9 +180,13 @@ impl World {
 
     /// The old machine's upload of the five things.
     fn ship(&self, now: u64) -> String {
-        let doc = config::load(&self.toml(&self.old())).unwrap();
+        self.ship_from(&self.old(), &self.backup(), now)
+    }
+
+    fn ship_from(&self, home: &Path, backup: &Path, now: u64) -> String {
+        let doc = config::load(&self.toml(home)).unwrap();
         let up = Uploader {
-            dest: Dest::File(self.backup()),
+            dest: Dest::File(backup.to_path_buf()),
             creds: None,
             deadline: Duration::from_secs(60),
         };
@@ -188,15 +194,10 @@ impl World {
             doc: &doc,
             host: &Live,
         };
-        let home = self.old().display().to_string();
-        ship::ship(
-            &source,
-            &home,
-            &up,
-            &self.old().join("run/carried-ship"),
-            now,
-        )
-        .unwrap()
+        let state = home
+            .join("run/carried-ship")
+            .join(backup.file_name().unwrap());
+        ship::ship(&source, &home.display().to_string(), &up, &state, now).unwrap()
     }
 
     /// What lc-serve and lc-backup had put there: two snapshots, runs, a database, the registry.
@@ -258,6 +259,7 @@ impl World {
         .map(|k| (k, Writer::Install))
         .to_vec();
         writers::record(&toml, &read(&toml), &answered).unwrap();
+        self.release_into(&new);
         write(&new.join("run/lc-control.db"), "the fresh store");
         write(&new.join("run/statutes/s"), "shipped");
         write(&new.join("dolt/spira/.dolt/fresh"), "fresh");
@@ -265,7 +267,11 @@ impl World {
             &new.join("db/.beads/metadata.json"),
             "{\"dolt_database\":\"sp\"}",
         );
-        let release = new.join("releases/current");
+    }
+
+    /// An installed release's tools and units under `home`.
+    fn release_into(&self, home: &Path) {
+        let release = home.join("releases/current");
         for tool in [
             "bin/spira-lc",
             "bin/spira-install",
@@ -288,20 +294,24 @@ impl World {
             "spira-x.service",
         ] {
             write(
-                &new.join("units").join(unit),
+                &home.join("units").join(unit),
                 &format!("x {}\n", release.display()),
             );
         }
-        write(&new.join("units/dolt-beads.service"), "dolt sql-server\n");
-        write(&new.join("units/other.service"), "not ours\n");
+        write(&home.join("units/dolt-beads.service"), "dolt sql-server\n");
+        write(&home.join("units/other.service"), "not ours\n");
     }
 
     fn arrive(&self, host: &Stand, to: &str) -> Result<Report, String> {
-        let new = self.new_home();
+        let from = format!("file://{}", self.backup().display());
+        self.arrive_on(&self.new_home(), host, &from, to)
+    }
+
+    fn arrive_on(&self, new: &Path, host: &Stand, from: &str, to: &str) -> Result<Report, String> {
         arrive(&Arrive {
             host,
-            toml: self.toml(&new),
-            from: format!("file://{}", self.backup().display()),
+            toml: self.toml(new),
+            from: from.to_string(),
             to: to.to_string(),
             home: new.display().to_string(),
             unit_dir: new.join("units"),
@@ -316,8 +326,25 @@ impl World {
     }
 }
 
+/// The contents of the last file by name in `dir`.
+fn newest(dir: &Path) -> Option<String> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    fs::read_to_string(files.pop()?).ok()
+}
+
 #[derive(Default)]
 struct Stand {
+    /// The machine the commands run on; its store files are what they read.
+    home: PathBuf,
+    holds_lease: Cell<bool>,
+    unshipped: Cell<bool>,
+    /// Commands starting with this fail every time.
+    down: Cell<Option<&'static str>>,
     ran: RefCell<Vec<String>>,
     /// The first command starting with this fails once.
     fails: RefCell<Option<&'static str>>,
@@ -340,8 +367,10 @@ impl Host for Stand {
         let line = [&[name], &argv[1..]].concat().join(" ");
         self.ran.borrow_mut().push(line.clone());
         let failing = self.fails.borrow().is_some_and(|f| line.starts_with(f));
-        if failing {
-            self.fails.borrow_mut().take();
+        if failing || self.down.get().is_some_and(|d| line.starts_with(d)) {
+            if failing {
+                self.fails.borrow_mut().take();
+            }
             return Ran {
                 code: 1,
                 err: "stopped here".into(),
@@ -355,13 +384,47 @@ impl Host for Stand {
         let mut ran = Ran::default();
         match (name, argv.get(1).copied()) {
             ("git" | "mv", _) => return Live.run(argv, cwd, secs),
-            ("spira-lc", Some("list")) => ran.out = "[]".into(),
-            ("spira-lc", Some("admin-restore")) if argv.contains(&"--out") => {
-                write(&after("--out"), "the old store");
+            ("spira-lc", Some("list")) => {
+                let store = fs::read_to_string(self.home.join("run/lc-control.db"));
+                ran.out = store
+                    .ok()
+                    .filter(|s| s.starts_with('['))
+                    .unwrap_or_else(|| "[]".into());
             }
-            ("lc-backup.sh", _) => {
-                let into = after("--into").join(after("--db"));
-                write(&into.join(".dolt/loaded"), "the old database");
+            ("spira-lc", Some("ship-status")) => {
+                let waiting = if self.unshipped.get() {
+                    "{\"rev\":2}"
+                } else {
+                    "null"
+                };
+                ran.out = format!("{{\"head\":2,\"oldest_unshipped\":{waiting}}}");
+            }
+            ("spira-lc", Some("lease")) => {
+                ran.out = format!("{{\"holds\":{}}}", self.holds_lease.get());
+            }
+            ("spira-lc", Some("admin-restore")) if argv.contains(&"--out") => {
+                let held = newest(&after("--from").join("snapshot"));
+                let held = held.filter(|s| s.starts_with('['));
+                write(&after("--out"), held.as_deref().unwrap_or("the old store"));
+            }
+            ("lc-backup.sh", Some("heads")) => {
+                for db in &argv[2..] {
+                    let at = self.home.join("dolt").join(db).join(".dolt/loaded");
+                    let head = fs::read_to_string(at).unwrap_or_default().replace(' ', "-");
+                    ran.out.push_str(&format!("{db} {head} 0\n"));
+                }
+            }
+            ("lc-backup.sh", Some("restore")) => {
+                let (from, db) = (after("--from"), after("--db"));
+                let held = newest(&from.join(&db).join("files"));
+                let held = held.filter(|s| s.starts_with("planning "));
+                write(
+                    &after("--into").join(db).join(".dolt/loaded"),
+                    held.as_deref().unwrap_or("the old database"),
+                );
+            }
+            ("world", Some("stop")) if self.home.join("run").is_dir() => {
+                write(&self.home.join("run/world.halted"), "stopped");
             }
             ("testenv", _) if argv.contains(&"--no-build") => {
                 ran.code = spira_config::recipe::IMAGE_ABSENT_RC;
@@ -515,6 +578,9 @@ fn a_move_stopped_at_any_step_goes_on_and_never_replaces_a_started_installation(
         *host.fails.borrow_mut() = Some(stop);
         let why = w.arrive(&host, &w.to()).map(|r| r.text).unwrap_err();
         assert!(why.contains("Run the same command again"), "{stop}: {why}");
+        let elsewhere = format!("{}-2", w.to());
+        let why = w.arrive(&host, &elsewhere).map(|r| r.text).unwrap_err();
+        assert!(why.contains("was begun"), "{why}");
     }
     assert!(w.arrive(&host, &w.to()).unwrap().ready);
     assert_eq!(read(&new.join("run/lc-control.db")), "the old store");
@@ -524,10 +590,6 @@ fn a_move_stopped_at_any_step_goes_on_and_never_replaces_a_started_installation(
     );
     assert!(new.join("run/move/before/spira/.dolt/fresh").is_file());
 
-    let elsewhere = format!("{}-2", w.to());
-    let why = w.arrive(&host, &elsewhere).map(|r| r.text).unwrap_err();
-    assert!(why.contains("was begun"), "{why}");
-
     fs::remove_dir_all(new.join("run/move")).unwrap();
     write(&new.join("run/world.started"), "then");
     let why = w.arrive(&host, &w.to()).map(|r| r.text).unwrap_err();
@@ -536,4 +598,283 @@ fn a_move_stopped_at_any_step_goes_on_and_never_replaces_a_started_installation(
     write(&w.dir.path().join("new-backup/snapshot/1"), "used");
     let why = w.arrive(&host, &w.to()).map(|r| r.text).unwrap_err();
     assert!(why.contains("uploaded to before"), "{why}");
+}
+
+impl World {
+    /// What `home` holds, as its lc-serve and lc-backup had uploaded it to `backup`.
+    fn upload(&self, home: &Path, backup: &Path, rev: u64) {
+        let items = read(&home.join("run/lc-control.db"));
+        write(&backup.join("snapshot").join(snapshot_name(rev)), &items);
+        write(&backup.join("sum").join(snapshot_name(rev)), "sum");
+        write(
+            &backup.join("spira/manifests/20260101-h1"),
+            "5:__DOLT__:l:r:g:aaaa:1",
+        );
+        let planning = read(&home.join("dolt/spira/.dolt/loaded"));
+        write(&backup.join("spira/files/aaaa"), &planning);
+        write(&backup.join("archive/test-registry-1.sqlite"), "registry");
+        self.ship_from(home, backup, rev);
+    }
+
+    fn handover(&self, home: &Path, host: &Stand) -> Result<String, String> {
+        handover(host, &self.toml(home), &home.join("releases/current"))
+    }
+
+    /// `world start`, and the work then done.
+    fn work(&self, home: &Path, when: &str) {
+        let _ = fs::remove_file(home.join("run/world.halted"));
+        write(&home.join("run/world.started"), when);
+        write(&home.join("run/lc-control.db"), &items(when));
+        write(
+            &home.join("dolt/spira/.dolt/loaded"),
+            &format!("planning {when}"),
+        );
+    }
+}
+
+fn items(version: &str) -> String {
+    format!("[{{\"bead_id\":\"sp-live\",\"version\":\"{version}\",\"state\":\"READY\"}}]")
+}
+
+fn set_aside(homes: &[&Path]) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    for home in homes {
+        for kept in ["run/move/before", "run/move.earlier/before"] {
+            if home.join(kept).is_dir() {
+                everything(&home.join(kept), &mut all);
+            }
+        }
+    }
+    all
+}
+
+fn has_latest(home: &Path, version: &str) {
+    assert_eq!(read(&home.join("run/lc-control.db")), items(version));
+    assert_eq!(
+        read(&home.join("dolt/spira/.dolt/loaded")),
+        format!("planning {version}")
+    );
+}
+
+/// `arrive` on `home` refuses, saying `why`, and changes no file.
+fn refused(w: &World, home: &Path, host: &Stand, from: &str, to: &str, why: &str) {
+    let mut before = BTreeMap::new();
+    everything(home, &mut before);
+    let said = w
+        .arrive_on(home, host, from, to)
+        .map(|r| r.text)
+        .unwrap_err();
+    assert!(said.contains(why), "{why}: {said}");
+    let mut after = BTreeMap::new();
+    everything(home, &mut after);
+    assert!(before == after, "{why}: a refusal changed a file");
+}
+
+fn there_and_back(lease: bool) {
+    let w = World::make();
+    let (a, b) = (w.old(), w.new_home());
+    let url = |n: &str| format!("file://{}", w.dir.path().join(n).display());
+    let on = |home: &Path| Stand {
+        home: home.to_path_buf(),
+        ..Stand::default()
+    };
+    let (on_a, on_b) = (on(&a), on(&b));
+    w.install_new();
+    if lease {
+        let toml = w.toml(&a);
+        let mut doc: toml::Table = toml::from_str(&read(&toml)).unwrap();
+        doc["spira"]
+            .as_table_mut()
+            .unwrap()
+            .insert("lease_url".into(), "s3://bucket/lease".into());
+        write(&toml, &toml::to_string(&doc).unwrap());
+    }
+    w.release_into(&a);
+    let answered: Vec<(&str, Writer)> = [
+        "spira.run",
+        "spira.db",
+        "spira.dolt_data",
+        "spira.releases",
+        "spira.agent",
+    ]
+    .map(|k| (k, Writer::Install))
+    .to_vec();
+    writers::record(&w.toml(&a), &read(&w.toml(&a)), &answered).unwrap();
+    write(
+        &a.join("db/.beads/metadata.json"),
+        "{\"dolt_database\":\"spira\"}",
+    );
+    write(&a.join("run/mail/operator/new/2"), "to be deleted");
+    let run = a.join("run");
+    for id in ["sp-held", "sp-lifted"] {
+        scoped_stop::reserve(&run, id, "them", "by hand", "", 5).unwrap();
+    }
+    w.work(&a, "a1");
+
+    // A hands over to B.
+    let why = w.handover(&a, &on_a).unwrap_err();
+    assert!(why.contains("not halted"), "{why}");
+    write(&a.join("run/world.halted"), "handing over");
+    on_a.unshipped.set(true);
+    let why = w.handover(&a, &on_a).unwrap_err();
+    assert!(why.contains("admin-ship-drain"), "{why}");
+    on_a.unshipped.set(false);
+    *on_a.fails.borrow_mut() = Some("lc-backup.sh complete");
+    let why = w.handover(&a, &on_a).unwrap_err();
+    assert!(why.contains("lc-backup.sh run"), "{why}");
+    assert!(!a.join("run/handover.json").exists());
+    w.upload(&a, &w.dir.path().join("u0"), 1);
+    w.handover(&a, &on_a).unwrap();
+    assert!(
+        w.arrive_on(&b, &on_b, &url("u0"), &url("u1"))
+            .unwrap()
+            .ready
+    );
+    has_latest(&b, "a1");
+    let first = set_aside(&[&a, &b]);
+    assert!(!first.is_empty());
+
+    // B works, reads a message, deletes another, and hands back.
+    w.work(&b, "b1");
+    let mailbox = b.join("run/mail/operator");
+    fs::create_dir_all(mailbox.join("cur")).unwrap();
+    fs::rename(mailbox.join("new/1"), mailbox.join("cur/1:2,S")).unwrap();
+    fs::remove_file(mailbox.join("new/2")).unwrap();
+    write(&b.join("run/world.halted"), "handing back");
+    w.upload(&b, &w.dir.path().join("u1"), 2);
+    w.handover(&b, &on_b).unwrap();
+
+    let (from, to) = (url("u1"), url("u2"));
+    let record = a.join("run/handover.json");
+    let kept = read(&record);
+    fs::remove_file(&record).unwrap();
+    refused(&w, &a, &on_a, &from, &to, "no record of a handover");
+    write(&record, &kept);
+    fs::remove_file(a.join("run/world.halted")).unwrap();
+    refused(&w, &a, &on_a, &from, &to, "not halted");
+    write(&a.join("run/world.halted"), "handing over");
+    write(&a.join("run/world.started"), "later");
+    refused(&w, &a, &on_a, &from, &to, "started since");
+    write(&a.join("run/world.started"), "a1");
+    write(&a.join("run/lc-control.db"), &items("a1-more"));
+    refused(
+        &w,
+        &a,
+        &on_a,
+        &from,
+        &to,
+        "items in the control store changed",
+    );
+    write(&a.join("run/lc-control.db"), &items("a1"));
+    write(&a.join("dolt/spira/.dolt/loaded"), "planning more");
+    refused(&w, &a, &on_a, &from, &to, "the planning store changed");
+    write(&a.join("dolt/spira/.dolt/loaded"), "planning a1");
+    for silent in ["spira-lc list", "lc-backup.sh heads"] {
+        on_a.down.set(Some(silent));
+        refused(&w, &a, &on_a, &from, &to, "cannot tell");
+    }
+    on_a.down.set(None);
+    // Units that were stopped are started and asked again.
+    let started = on_a.count("supervise start lc-serve.service");
+    *on_a.fails.borrow_mut() = Some("spira-lc list");
+    write(&a.join("run/lc-control.db"), &items("a1-more"));
+    refused(
+        &w,
+        &a,
+        &on_a,
+        &from,
+        &to,
+        "items in the control store changed",
+    );
+    write(&a.join("run/lc-control.db"), &items("a1"));
+    assert_eq!(on_a.count("supervise start lc-serve.service"), started + 1);
+    if lease {
+        on_a.holds_lease.set(true);
+        refused(
+            &w,
+            &a,
+            &on_a,
+            &from,
+            &to,
+            "holds the active-installation lease",
+        );
+        on_a.holds_lease.set(false);
+    } else {
+        assert_eq!(on_a.count("spira-lc lease"), 0);
+    }
+
+    // Set after the handover: both stay.
+    scoped_stop::reserve(&run, "sp-later", "them", "since", "", 9).unwrap();
+    write(&a.join("run/mail/operator/new/3"), "arrived since");
+    for stop in ["spira-install", "supervise start lc-serve.service"] {
+        *on_a.fails.borrow_mut() = Some(stop);
+        let why = w
+            .arrive_on(&a, &on_a, &from, &to)
+            .map(|r| r.text)
+            .unwrap_err();
+        assert!(why.contains("Run the same command again"), "{stop}: {why}");
+    }
+    assert!(w.arrive_on(&a, &on_a, &from, &to).unwrap().ready);
+    has_latest(&a, "b1");
+    assert_eq!(
+        scoped_stop::reserved_ids(&run)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["sp-later"]
+    );
+    assert!(a
+        .join("run/move/before/scoped-stops/reserve-sp-lifted.json")
+        .is_file());
+    let mail = a.join("run/mail/operator");
+    assert!(mail.join("cur/1:2,S").is_file() && !mail.join("new/1").exists());
+    assert!(!mail.join("new/2").exists() && mail.join("new/3").is_file());
+    assert_eq!(
+        read(&a.join("run/move/before/the-mail/operator/new/1")),
+        "a message"
+    );
+    assert_eq!(read(&a.join("run/move/before/lc-control.db")), items("a1"));
+    let second = set_aside(&[&a, &b]);
+    for (path, bytes) in &first {
+        assert_eq!(second.get(path), Some(bytes), "{}", path.display());
+    }
+    let mut before = BTreeMap::new();
+    everything(&a, &mut before);
+    w.arrive_on(&a, &on_a, &from, &to).unwrap();
+    let mut after = BTreeMap::new();
+    everything(&a, &mut after);
+    assert!(before == after, "a finished move run again changed a file");
+
+    // And to B once more, which has arrived before.
+    w.work(&a, "a2");
+    write(&a.join("run/world.halted"), "handing over again");
+    w.upload(&a, &w.dir.path().join("u2"), 3);
+    w.handover(&a, &on_a).unwrap();
+    assert!(
+        w.arrive_on(&b, &on_b, &url("u2"), &url("u3"))
+            .unwrap()
+            .ready
+    );
+    has_latest(&b, "a2");
+    let third = set_aside(&[&a, &b]);
+    for (path, bytes) in &second {
+        // B's first move is now the earlier one.
+        let moved = match path.strip_prefix(b.join("run/move")) {
+            Ok(rest) => b.join("run/move.earlier").join(rest),
+            Err(_) => path.clone(),
+        };
+        assert_eq!(third.get(&moved), Some(bytes), "{}", path.display());
+    }
+    assert_eq!(read(&b.join("run/move/before/lc-control.db")), items("b1"));
+}
+
+#[test_id(tfvtvsp)]
+#[test]
+fn a_machine_that_handed_over_receives_again_and_any_other_is_refused_without_a_lease() {
+    there_and_back(false);
+}
+
+#[test_id(torgj24)]
+#[test]
+fn a_machine_that_handed_over_receives_again_and_any_other_is_refused_with_a_lease() {
+    there_and_back(true);
 }

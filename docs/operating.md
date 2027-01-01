@@ -704,7 +704,7 @@ Left out, and named for a person to supply: a setting whose value is a credentia
 `_file` or `_key` name, and a review record that holds a key or a token. Mail and the conversation go as they are.
 Items' branches, the wiki and sign-ins do not travel.
 
-`spira-move arrive` brings these to another machine: see the [failover runbook](runbooks/failover.md).
+`spira-move arrive` brings these to another machine, or back to one that ran `spira-move handover`: see the [failover runbook](runbooks/failover.md).
 
 ## The active-installation lease
 
