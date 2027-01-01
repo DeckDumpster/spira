@@ -181,17 +181,17 @@ pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
         self.held.borrow_mut().push(compile);
     }
 
-    /// Blocks until a server reports how its start went: false when the socket was still held.
-    fn until_serving(&self) -> bool {
+    /// Blocks until a server reports that it serves.
+    fn until_serving(&self) {
         let (mut server, _) = self.ready.accept().unwrap();
         let mut status = Vec::new();
         server.read_to_end(&mut status).unwrap();
-        // A length, then the variant's number: `Ok` or `AddrInUse`.
-        match status.get(4..8) {
-            Some([0, 0, 0, 0]) => true,
-            Some([0, 0, 0, 1] | [1, 0, 0, 0]) => false,
-            _ => panic!("the server did not start: {status:?}"),
-        }
+        // A length, then the variant's number: `Ok` is the first.
+        assert_eq!(
+            status.get(4..8),
+            Some(&[0; 4][..]),
+            "the server did not start: {status:?}"
+        );
     }
 
     fn listening(&self) -> bool {
@@ -261,31 +261,34 @@ struct Unit<'a> {
 }
 
 impl Unit<'_> {
-    /// `ExecStartPre`, then the server, again as `Restart=always` would until one serves: a
-    /// server told to stop may answer before it has let go of the socket.
-    fn start(&mut self) {
-        for _ in 0..200 {
-            let _ = self
-                .world
-                .command(&self.pre[0])
-                .args(&self.pre[1..])
+    /// `ExecStartPre`: true when there was a server to stop.
+    fn clear(&self) -> bool {
+        self.world
+            .command(&self.pre[0])
+            .args(&self.pre[1..])
+            .envs(self.setenv.iter().cloned())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
+    fn serve(&mut self) {
+        self.child = Some(
+            self.world
+                .server(&self.exec)
                 .envs(self.setenv.iter().cloned())
-                .output()
-                .unwrap();
-            let child = self.child.insert(
-                self.world
-                    .server(&self.exec)
-                    .envs(self.setenv.iter().cloned())
-                    .process_group(0)
-                    .spawn()
-                    .unwrap(),
-            );
-            if self.world.until_serving() {
-                return;
-            }
-            let _ = child.wait();
-        }
-        panic!("the socket was still held after 200 starts of the unit");
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        );
+        self.world.until_serving();
+    }
+
+    /// As systemd does: what clears the port may fail.
+    fn start(&mut self) {
+        self.clear();
+        self.serve();
     }
 
     /// The whole group, as a unit's cgroup is: the server and the compilers under it.
@@ -353,15 +356,17 @@ fn a_stray_server_on_the_port_gives_way_to_the_units_and_its_compile_does_not_fa
         .env("SCCACHE_IDLE_TIMEOUT", "0")
         .spawn()
         .unwrap();
-    assert!(w.until_serving(), "no stray");
+    w.until_serving();
     let build = w.build(&[]);
     w.until_compiling();
     assert!(w.compile_requests() > 0, "the compile is not the stray's");
     let mut unit = w.unit();
-    unit.start();
+    assert!(unit.clear(), "the stray was not told to stop");
     w.go();
-    succeeded(build);
+    // Its exit is what says the socket is released.
     stray.wait().unwrap();
+    unit.serve();
+    succeeded(build);
     unit.assert_holds_the_port();
 }
 
