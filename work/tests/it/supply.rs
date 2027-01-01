@@ -174,3 +174,68 @@ fn the_committed_locks_crates_are_supplied_and_the_ones_that_cannot_be_are_named
     assert!(!said.contains("cannot supply standin@"), "{said}");
     assert_eq!(host.cached(".crate"), ["standin-0.1.0.crate"]);
 }
+
+#[test_id(tsup0a5)]
+#[test]
+fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
+    let mut yanked = Package::new("standin-yanked", "0.1.0");
+    yanked.yanked = true;
+    let packages = vec![
+        Package::new("standin", "0.1.0"),
+        Package::new("standin", "0.1.1"),
+        yanked,
+    ];
+    let host = Host::new(&packages);
+    // Pre-populate the yanked crate as already cached and unpacked in the host's registry.
+    let reg = "127.0.0.1-cached";
+    std::fs::create_dir_all(host.cargo_home.join(format!("registry/cache/{reg}"))).unwrap();
+    std::fs::write(
+        host.cargo_home
+            .join(format!("registry/cache/{reg}/standin-yanked-0.1.0.crate")),
+        "",
+    )
+    .unwrap();
+    std::fs::create_dir_all(
+        host.cargo_home
+            .join(format!("registry/src/{reg}/standin-yanked-0.1.0")),
+    )
+    .unwrap();
+    std::fs::write(
+        host.cargo_home
+            .join(format!("registry/src/{reg}/standin-yanked-0.1.0/.cargo-ok")),
+        "{\"v\":1}",
+    )
+    .unwrap();
+
+    let tree = host.dir.join("tree");
+    std::fs::create_dir_all(tree.join("sub")).unwrap();
+    git(&tree, &["init", "-q", "-b", "main"]);
+    let io = "registry+https://github.com/rust-lang/crates.io-index";
+    let lock = |entries: &[(&str, &str)]| -> String {
+        entries
+            .iter()
+            .map(|(n, v)| {
+                format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{io}\"\n")
+            })
+            .collect()
+    };
+    std::fs::write(
+        tree.join("Cargo.lock"),
+        lock(&[("standin", "0.1.0"), ("standin-yanked", "0.1.0")]),
+    )
+    .unwrap();
+    std::fs::write(tree.join("sub/Cargo.lock"), lock(&[("standin", "0.1.1")])).unwrap();
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-q", "-m", "locks"]);
+
+    let o = host.work(&tree, &["--locked-crates"]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert_eq!(
+        host.cached(".crate"),
+        [
+            "standin-0.1.0.crate",
+            "standin-0.1.1.crate",
+            "standin-yanked-0.1.0.crate",
+        ]
+    );
+}

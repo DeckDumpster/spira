@@ -170,10 +170,31 @@ fn held(cargo_home: &Path, name: &str, version: &str) -> bool {
         .any(|registry| registry.path().join(&file).is_file())
 }
 
+/// Whether `cargo_home` already holds the crate both compressed and unpacked (`.cargo-ok`), so
+/// an offline box with a read-only cache can build it without another fetch.
+fn cached_unpacked(cargo_home: &Path, name: &str, version: &str) -> bool {
+    let stem = format!("{name}-{version}");
+    let file = format!("{stem}.crate");
+    let src_root = cargo_home.join("registry/src");
+    std::fs::read_dir(cargo_home.join("registry/cache"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|registry| {
+            registry.path().join(&file).is_file()
+                && src_root
+                    .join(registry.file_name())
+                    .join(&stem)
+                    .join(".cargo-ok")
+                    .is_file()
+        })
+}
+
 /// A crate nothing can supply, and why.
 type Cannot = (String, String);
 
-/// Of the crates `lock` names: those of crates.io, and each that nothing can supply, with why.
+/// Of the crates `lock` names: those of crates.io the host lacks, and each that nothing can
+/// supply, with why.
 fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<Cannot>), String> {
     let lock: toml::Table = lock.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let (mut fetch, mut cannot) = (Vec::new(), Vec::new());
@@ -196,7 +217,9 @@ fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<Cannot>), 
                 cannot.push((crate_, why));
             }
         } else if let Some(w) = wanted(name, version, Vec::new(), false) {
-            fetch.push(w);
+            if !cached_unpacked(cargo_home, name, version) {
+                fetch.push(w);
+            }
         } else {
             cannot.push((crate_, "its name or version cannot be read".to_string()));
         }
@@ -209,25 +232,38 @@ fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<Cannot>), 
 pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
     let at = |args: &[&str]| git(tree, &[], args);
     let listed = at(&["ls-tree", "-r", "--full-tree", "--name-only", "-z", "HEAD"])?;
-    let (mut want, mut cannot) = (Vec::new(), Vec::new());
+    let until = Instant::now() + Duration::from_secs(LOCKED_SECS);
+    let left = || until.saturating_duration_since(Instant::now()).as_secs();
+    let mut cannot: Vec<Cannot> = Vec::new();
+    let record = |cannot: &mut Vec<Cannot>, more: Vec<Cannot>| {
+        for (what, why) in more {
+            if !cannot.iter().any(|(seen, _)| seen == &what) {
+                cannot.push((what, why));
+            }
+        }
+    };
     for path in listed
         .split('\0')
         .filter(|p| Path::new(p).file_name().is_some_and(|n| n == "Cargo.lock"))
     {
         let text = at(&["cat-file", "blob", &format!("HEAD:{path}")])?;
+        // Each lockfile is resolved on its own so patch versions from separate lockfiles do not
+        // collide in one synthetic manifest.
         match missing(&text, &tools.cargo_home) {
-            Ok((w, c)) => {
-                want.extend(
-                    w.into_iter()
-                        .filter(|w| !want.contains(w))
-                        .collect::<Vec<_>>(),
-                );
-                cannot.extend(c);
+            Ok((want, c)) => {
+                record(&mut cannot, c);
+                let want: Vec<Wanted> = want
+                    .into_iter()
+                    .filter(|w| !cannot.iter().any(|(seen, _)| seen == &w.to_string()))
+                    .collect();
+                record(&mut cannot, supply(tools, want, &left));
             }
-            Err(e) => cannot.push((path.to_string(), format!("it cannot be read: {e}"))),
+            Err(e) => record(
+                &mut cannot,
+                vec![(path.to_string(), format!("it cannot be read: {e}"))],
+            ),
         }
     }
-    cannot.extend(supply(tools, want));
     if cannot.is_empty() {
         return Ok(());
     }
@@ -240,15 +276,14 @@ pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
 
 /// Fetches what of `want` the host lacks: all at once, and if that fails one at a time, to say
 /// which could not be.
-fn supply(tools: &Toolbox, want: Vec<Wanted>) -> Vec<Cannot> {
-    let until = Instant::now() + Duration::from_secs(LOCKED_SECS);
-    let left = || until.saturating_duration_since(Instant::now()).as_secs();
-    let tried = |crates: &[Wanted]| {
-        run_fetch(tools, crates, true, FETCH_SECS).or_else(|_| match left() {
-            // `timeout 0` would be no limit at all.
+fn supply(tools: &Toolbox, want: Vec<Wanted>, left: impl Fn() -> u64) -> Vec<Cannot> {
+    let tried = |crates: &[Wanted]| match left() {
+        // `timeout 0` would be no limit at all.
+        0 => Err(format!("not fetched within {LOCKED_SECS} seconds")),
+        secs => run_fetch(tools, crates, true, secs).or_else(|_| match left() {
             0 => Err(format!("not fetched within {LOCKED_SECS} seconds")),
             secs => run_fetch(tools, crates, false, secs),
-        })
+        }),
     };
     if want.is_empty() || tried(&want).is_ok() {
         return Vec::new();
@@ -297,6 +332,24 @@ mod tests {
         let home = testkit::TempDir::new("supply-held");
         std::fs::create_dir_all(home.join("registry/cache/other-1")).unwrap();
         std::fs::write(home.join("registry/cache/other-1/mine-1.0.0.crate"), "").unwrap();
+        std::fs::create_dir_all(home.join("registry/cache/index.crates.io-1")).unwrap();
+        std::fs::write(
+            home.join("registry/cache/index.crates.io-1/ready-1.0.0.crate"),
+            "",
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.join("registry/src/index.crates.io-1/ready-1.0.0")).unwrap();
+        std::fs::write(
+            home.join("registry/src/index.crates.io-1/ready-1.0.0/.cargo-ok"),
+            "{\"v\":1}",
+        )
+        .unwrap();
+        // Compressed only: not unpacked, so still needed.
+        std::fs::write(
+            home.join("registry/cache/index.crates.io-1/packed-1.0.0.crate"),
+            "",
+        )
+        .unwrap();
         let package = |name: &str, source: &str| {
             format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{source}\n")
         };
@@ -305,15 +358,34 @@ mod tests {
             package("mine", "source = \"registry+https://other\""),
             package("theirs", "source = \"registry+https://other\""),
             package("pinned", "source = \"git+https://x#0\""),
+            package("ready", &format!("source = \"{CRATES_IO}\"")),
+            package("packed", &format!("source = \"{CRATES_IO}\"")),
             package("public", &format!("source = \"{CRATES_IO}\"")),
         ]
         .concat();
         let (fetch, cannot) = missing(&lock, home.path()).unwrap();
         assert_eq!(
             fetch,
-            [wanted("public", "1.0.0", Vec::new(), false).unwrap()]
+            [
+                wanted("packed", "1.0.0", Vec::new(), false).unwrap(),
+                wanted("public", "1.0.0", Vec::new(), false).unwrap(),
+            ]
         );
         let cannot: Vec<&str> = cannot.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(cannot, ["theirs@1.0.0", "pinned@1.0.0"]);
+    }
+
+    #[test_id(tcrs4n3)]
+    #[test]
+    fn supply_stops_at_its_deadline_without_running_offline_cargo() {
+        let want = vec![wanted("public", "1.0.0", Vec::new(), false).unwrap()];
+        let cannot = supply(&Toolbox::default(), want, || 0);
+        assert_eq!(cannot.len(), 1);
+        assert_eq!(cannot[0].0, "public@1.0.0");
+        assert!(
+            cannot[0].1.contains("not fetched within"),
+            "{}",
+            cannot[0].1
+        );
     }
 }

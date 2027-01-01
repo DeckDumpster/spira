@@ -934,7 +934,13 @@ impl HostTools {
         if !registry.is_dir() {
             return Err(format!("{} holds no config registry", registry.display()));
         }
-        let cargo_registry = Path::new(home).join(".cargo/registry");
+        let cargo_home = spec
+            .env
+            .get("CARGO_HOME")
+            .filter(|c| !c.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(home).join(".cargo"));
+        let cargo_registry = cargo_home.join("registry");
         // Mounted even when empty: what the host supplies later has to show in the box.
         make(&cargo_registry)?;
         Ok(HostTools {
@@ -1810,5 +1816,52 @@ mod tests {
         std::fs::create_dir_all(d.join("refs/heads/spira")).unwrap();
         std::fs::write(d.join(name), "ref: refs/heads/main\n").unwrap();
         assert!(read_ref(&d, name).is_err());
+    }
+
+    #[test_id(tbxch01)]
+    #[test]
+    fn host_tools_uses_configured_cargo_home_when_set_and_falls_back_to_home() {
+        let d = testkit::TempDir::new("box-cargo-home");
+        let home = d.join("home");
+        let custom = d.join("custom-cargo");
+        let bin = d.join("bin");
+        let release = d.join("release");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("work"), "").unwrap();
+        std::fs::create_dir_all(release.join("spira/conf.d")).unwrap();
+        let make_spec = |cargo_home: Option<&Path>| SessionSpec {
+            prog: String::new(),
+            args: Vec::new(),
+            stdin_file: d.join("task"),
+            log: d.join("log"),
+            cwd: d.path().to_path_buf(),
+            env: [
+                ("HOME", home.display().to_string()),
+                ("PATH", bin.display().to_string()),
+                (env_names::RELEASE, release.display().to_string()),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .chain(cargo_home.map(|c| ("CARGO_HOME".to_string(), c.display().to_string())))
+            .collect(),
+            timeout: None,
+            halted: None,
+            boxed: None,
+        };
+        let host = HostTools::of(&make_spec(Some(&custom))).unwrap();
+        assert_eq!(host.cargo_registry, custom.join("registry"));
+        assert!(custom.join("registry").is_dir());
+        assert!(!home.join(".cargo/registry").exists());
+        let tools = toolbox(&host);
+        assert_eq!(tools.cargo_home, custom);
+        assert!(tools
+            .mounts
+            .iter()
+            .any(|(src, _)| src == &custom.join("registry")));
+
+        let fallback = HostTools::of(&make_spec(None)).unwrap();
+        assert_eq!(fallback.cargo_registry, home.join(".cargo/registry"));
+        assert_eq!(toolbox(&fallback).cargo_home, home.join(".cargo"));
     }
 }

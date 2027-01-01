@@ -19,6 +19,7 @@ pub struct Package {
     pub build: String,
     /// The index names a checksum its file does not have.
     pub wrong_checksum: bool,
+    pub yanked: bool,
 }
 
 impl Package {
@@ -32,6 +33,7 @@ impl Package {
             lib: String::new(),
             build: "fn main() {}\n".to_string(),
             wrong_checksum: false,
+            yanked: false,
         }
     }
 }
@@ -72,8 +74,8 @@ fn pack(dir: &Path, package: &Package) -> (Vec<u8>, String) {
         false => sum[..64].to_string(),
     };
     let line = format!(
-        "{{\"name\":\"{name}\",\"vers\":\"{version}\",\"deps\":{},\"cksum\":\"{sum}\",\"features\":{},\"yanked\":false}}\n",
-        package.deps, package.features
+        "{{\"name\":\"{name}\",\"vers\":\"{version}\",\"deps\":{},\"cksum\":\"{sum}\",\"features\":{},\"yanked\":{}}}\n",
+        package.deps, package.features, package.yanked
     );
     (std::fs::read(file).unwrap(), line)
 }
@@ -87,7 +89,7 @@ fn index_path(name: &str) -> String {
 }
 
 impl Registry {
-    /// Serves `packages`, one version of each name, until the process ends.
+    /// Serves `packages` until the process ends.
     pub fn serve(dir: &Path, packages: &[Package]) -> Registry {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -97,7 +99,10 @@ impl Registry {
         )]);
         for package in packages {
             let (file, line) = pack(dir, package);
-            served.insert(index_path(package.name), line.into_bytes());
+            served
+                .entry(index_path(package.name))
+                .or_default()
+                .extend_from_slice(line.as_bytes());
             let download = format!("dl/{}/{}/download", package.name, package.version);
             served.insert(download, file);
         }
