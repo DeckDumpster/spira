@@ -11,6 +11,7 @@ pub mod brief;
 pub mod confined;
 pub mod contract;
 pub mod help;
+pub mod landing;
 pub mod mail;
 pub mod packages;
 pub mod reads;
