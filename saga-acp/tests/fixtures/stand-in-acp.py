@@ -80,6 +80,7 @@ def crowd():
     ready = bg.stdout.readline().strip()
     assert ready.startswith("ready:") and ready != "ready:0", ready
     running = "going"
+    reaped = False
     try:
         for turn in range(25):
             calls = ["c%d-%d" % (turn, i) for i in range(4)]
@@ -126,11 +127,13 @@ def crowd():
             done.set()
             pid, st = os.waitpid(bg.pid, os.WNOHANG | os.WUNTRACED)
             if pid != 0 or stopped(bg.pid):
-                is_stopped = (pid != 0 and os.WIFSTOPPED(st)) or stopped(bg.pid)
+                is_stopped = os.WIFSTOPPED(st) if pid != 0 else True
                 running = "stopped" if is_stopped else "ended"
-                if pid == 0 or os.WIFSTOPPED(st):
+                if is_stopped:
                     bg.kill()
                     bg.wait()
+                else:
+                    reaped = True
                 echoer.join()
                 break
             echoer.join()
@@ -152,12 +155,9 @@ def crowd():
             if bg.wait() != 0:
                 running = "failed"
     finally:
-        if bg.poll() is None:
-            try:
-                bg.kill()
-                bg.wait()
-            except OSError:
-                pass
+        if not reaped and bg.poll() is None:
+            bg.kill()
+            bg.wait()
     with open("running.txt", "w") as f:
         f.write(running)
 
