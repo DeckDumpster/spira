@@ -4039,7 +4039,7 @@ fn needs_alone_fails_on_a_lack_and_a_fixture_is_only_warned() {
 fn a_process_counter_that_is_not_running_is_warned_of_with_its_command() {
     let f = Fake::default();
     f.set("SPIRA_RELEASES", "rel");
-    assert_eq!(check_proc_starts(&f), Vec::new());
+    assert!(check_proc_starts(&f).is_empty());
     for state in [Some("inactive"), Some("failed"), None] {
         *f.system_state.borrow_mut() = state.map(String::from);
         let out = check_needs(&f);
