@@ -2367,6 +2367,10 @@ fn unresolved_programs() -> Vec<String> {
         )),
         _ => {}
     }
+    // A box's rows run on its host, which is where their programs resolve.
+    if in_a_box() {
+        return out;
+    }
     let root = spira_config::bounded::bounded("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()

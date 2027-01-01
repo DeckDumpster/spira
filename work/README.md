@@ -81,8 +81,13 @@ fixes comes back as a commit, made with no hook or filter defined, which the box
 
 The image is that of the first check of the repository's registered `isolation = "offline"` policy. It
 holds `sh`, `git` and whatever the rows run; the release's `bin/` and `spira/` are mounted read-only
-ahead of its `PATH`. A flake dev shell is not entered. Refused by name, before any row runs: no such
-policy, an image not on the host, or a row declaring `needs = ["network"]` (or any other need).
+ahead of its `PATH`. Refused by name, before any row runs: no such policy, an image not on the host,
+a row declaring `needs = ["network"]` (or any other need), or a dev shell the host cannot enter.
+
+Where the flake on the repository's landing ref declares a dev shell, the host evaluates it (cached as
+for an unboxed run) and each row gets its variables, with its `PATH` ahead of the release's and the
+image's; the store is mounted read-only. The branch's own `flake.nix` is never evaluated, so a change to
+the dev shell takes effect for a box once it lands.
 
 The container's config is the host's `[spira]` table whole, since a program there refuses any key left
 undeclared, with this repository's registry entry alone. Two keys differ: `spira.path` also carries the
