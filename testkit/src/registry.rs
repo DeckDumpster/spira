@@ -44,6 +44,10 @@ pub struct Registry {
 }
 
 fn run(command: &mut Command) -> Vec<u8> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: no scheduler task starts it"
+    )]
     let out = command.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     out.stdout
