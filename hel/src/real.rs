@@ -52,8 +52,7 @@ pub struct Real {
     status: String,
     settings: BTreeMap<String, String>,
     pub submitted_label: String,
-    /// `SPIRA_GH`, a registered config key — empty for a `Real::minimal` instance (the
-    /// chokepoint subcommands never call `pr_merged_tip`, so it is never resolved for them).
+    /// `SPIRA_GH`, a registered config key; empty means the system gh.
     gh: String,
     beads: RefCell<Option<BTreeMap<String, Value>>>,
     /// The sweep's one `spira-lc list`, keyed by bead id: the claim witness for every bead
@@ -194,7 +193,7 @@ impl Real {
     fn gh_spawn(&self, argv: &[&str], dir: &Path) -> std::io::Result<std::process::Output> {
         Command::new("timeout")
             .arg(self.setting("gh_timeout", "5"))
-            .arg(&self.gh)
+            .arg(if self.gh.is_empty() { "gh" } else { &self.gh })
             .args(argv)
             .current_dir(dir)
             .stdin(Stdio::null())
@@ -650,6 +649,32 @@ mod tests {
             ),
             (Some("hel:pr-view"), Some("fresh"), 1)
         );
+    }
+
+    #[test_id(tq7hc2m)]
+    #[test]
+    fn an_empty_gh_key_is_the_gh_on_path_from_config_and_pinned() {
+        let dir = testkit::TempDir::new("hel-real-empty-gh");
+        testkit::write_exe(dir.join("gh"), "#!/bin/sh\necho abc123\n");
+        let run = dir.join("run").display().to_string();
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_GH", ""), ("SPIRA_RUN", &run)],
+        );
+        let path = format!("{}:{}", dir.path().display(), testkit::script_path());
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.to_str().unwrap())),
+            ("PATH", Some(&path)),
+        ]);
+        let (configured, _) = Real::new(dir.path().to_path_buf(), None).unwrap();
+        let pinned =
+            Real::minimal(dir.path().to_path_buf(), dir.join("run"), None).with_gh("", "60");
+        for r in [configured, pinned] {
+            assert_eq!(
+                r.pr_merged_tip(dir.path(), "spira/sp-x").as_deref(),
+                Some("abc123")
+            );
+        }
     }
 
     #[test_id(tfyenyn)]
