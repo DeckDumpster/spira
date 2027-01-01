@@ -99,11 +99,12 @@ impl World {
         };
         write(
             "Cargo.toml",
-            "[workspace]\nmembers = [\"slow\", \"user\"]\nresolver = \"2\"\n",
+            "[workspace]\nmembers = [\"after\", \"slow\", \"user\"]\nresolver = \"2\"\n",
         );
         for (name, more) in [
             ("slow", "[lib]\nproc-macro = true\n"),
             ("user", "[dependencies]\nslow = { path = \"../slow\" }\n"),
+            ("after", "[dependencies]\nuser = { path = \"../user\" }\n"),
         ] {
             write(
                 &format!("{name}/Cargo.toml"),
@@ -129,6 +130,8 @@ pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
             ),
         );
         write("user/src/lib.rs", "slow::wait!();\n");
+        // Starts only once `user` has compiled.
+        write("after/src/lib.rs", "pub use user::waited;\n");
     }
 
     /// Lets every compile finish, those waiting and those still to come.
@@ -141,7 +144,8 @@ pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
     /// `cargo build` with the variables a harness build gets on a host with a shared store.
     fn build(&self, without: &[&str]) -> JoinHandle<Output> {
         let mut vars = Wrapper::Sccache(self.sccache.clone()).vars(Some(&store()));
-        vars.retain(|(k, _)| !without.contains(&k.as_str()));
+        // Nor the stand-in store, which no server could start on: a stray would go unseen.
+        vars.retain(|(k, _)| !without.contains(&k.as_str()) && !k.starts_with("SCCACHE_WEBDAV_"));
         let build = self
             .command(env!("CARGO"))
             .envs(vars)
@@ -313,13 +317,17 @@ fn a_build_compiling_through_the_unit_survives_its_restart_and_leaves_only_the_u
     let build = w.build(&[]);
     w.until_compiling();
     unit.stop();
-    unit.start();
     w.go();
     let said = succeeded(build);
     assert!(
         said.contains("compiling locally instead"),
         "the restart cut no compile: {said}"
     );
+    assert!(
+        !w.listening(),
+        "a compile with the unit away started a server"
+    );
+    unit.start();
     unit.assert_holds_the_port();
 }
 
@@ -360,11 +368,6 @@ fn a_build_while_the_unit_is_stopped_compiles_uncached_and_starts_no_server() {
     assert!(!w.listening());
     // Without the guard the same build does start one, and it is found.
     std::fs::remove_dir_all(w.dir.path().join("ws/target")).unwrap();
-    // (Nor the stand-in store, which no server could start on.)
-    succeeded(w.build(&[
-        spira_config::build::NO_SERVER.0,
-        "SCCACHE_WEBDAV_ENDPOINT",
-        "SCCACHE_WEBDAV_KEY_PREFIX",
-    ]));
+    succeeded(w.build(&[spira_config::build::NO_SERVER.0]));
     assert!(w.listening());
 }

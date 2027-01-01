@@ -43,11 +43,20 @@ pub struct Carry {
 
 /// The unit's tally after this look; `None` drops it. A stop by SIGTERM is no failure, and a
 /// timeout is another rule's.
-fn tally(prev: Option<&Failed>, run: &UnitDetail, now: u64) -> Option<Failed> {
+fn tally(
+    prev: Option<&Failed>,
+    run: &UnitDetail,
+    restarts_for_ever: bool,
+    now: u64,
+) -> Option<Failed> {
     let result = run.result.as_deref().unwrap_or_default();
     let invocation = run.invocation_id.clone().unwrap_or_default();
-    let restarting =
-        run.sub_state.as_deref() == Some("auto-restart") && !matches!(result, "" | "success");
+    let excused =
+        result == "timeout" || (result == "signal" && run.exit == Some(Exit::Signal(SIGTERM)));
+    let restarting = restarts_for_ever
+        && run.sub_state.as_deref() == Some("auto-restart")
+        && !excused
+        && !matches!(result, "" | "success");
     match run.active_state.as_deref().unwrap_or_default() {
         // A unit that never comes up is never `failed`: it waits to restart. It counts as one
         // stretch of failing, each run seen as one more.
@@ -63,8 +72,7 @@ fn tally(prev: Option<&Failed>, run: &UnitDetail, now: u64) -> Option<Failed> {
                 runs: 1,
             },
         }),
-        "failed" if result == "timeout" => None,
-        "failed" if result == "signal" && run.exit == Some(Exit::Signal(SIGTERM)) => None,
+        "failed" if excused => None,
         "failed" => Some(match prev {
             Some(p) if p.invocation == invocation && p.since > 0 => p.clone(),
             Some(p) if p.invocation == invocation => Failed {
@@ -102,7 +110,7 @@ fn failures(
         .into_iter()
         .filter_map(|unit| {
             let next = match units.detail(&UnitHandle::named(unit)) {
-                Ok(run) => tally(prev.get(unit), &run, now),
+                Ok(run) => tally(prev.get(unit), &run, *unit == cache, now),
                 Err(_) => prev.get(unit).cloned(),
             };
             next.map(|n| (unit.clone(), n))
@@ -300,23 +308,29 @@ mod tests {
     #[test_id(t9qe1ua)]
     #[test]
     fn each_failed_run_counts_once_and_a_timeout_a_sigterm_stop_or_a_success_drops_the_count() {
-        let first = tally(None, &run("failed", "i1", "exit-code"), 100).unwrap();
+        let first = tally(None, &run("failed", "i1", "exit-code"), false, 100).unwrap();
         assert_eq!((first.since, first.runs), (100, 1));
-        let same = tally(Some(&first), &run("failed", "i1", "exit-code"), 200).unwrap();
+        let same = tally(Some(&first), &run("failed", "i1", "exit-code"), false, 200).unwrap();
         assert_eq!((same.since, same.runs), (100, 1));
-        let starting = tally(Some(&same), &run("activating", "i2", "success"), 250).unwrap();
+        let starting = tally(Some(&same), &run("activating", "i2", "success"), false, 250).unwrap();
         assert_eq!((starting.since, starting.runs), (0, 1));
-        let second = tally(Some(&starting), &run("failed", "i2", "exit-code"), 300).unwrap();
+        let second = tally(
+            Some(&starting),
+            &run("failed", "i2", "exit-code"),
+            false,
+            300,
+        )
+        .unwrap();
         assert_eq!((second.since, second.runs), (300, 2));
         assert_eq!(
-            tally(Some(&second), &run("failed", "i3", "timeout"), 400),
+            tally(Some(&second), &run("failed", "i3", "timeout"), false, 400),
             None
         );
         let mut term = run("failed", "i3", "signal");
         term.exit = Some(Exit::Signal(SIGTERM));
-        assert_eq!(tally(Some(&second), &term, 400), None);
+        assert_eq!(tally(Some(&second), &term, false, 400), None);
         assert_eq!(
-            tally(Some(&second), &run("active", "i3", "success"), 400),
+            tally(Some(&second), &run("active", "i3", "success"), false, 400),
             None
         );
     }
@@ -387,6 +401,12 @@ mod tests {
             );
             carry = next;
         }
+        // A timeout is another rule's, and no other unit is judged while it waits to restart.
+        let mut waiting = run("activating", "i1", "timeout");
+        waiting.sub_state = Some("auto-restart".into());
+        assert_eq!(tally(None, &waiting, true, 100), None);
+        waiting.result = Some("exit-code".into());
+        assert_eq!(tally(None, &waiting, false, 100), None);
         let (once, _) = look(&Carry::default(), "activating", "auto-restart", "i1", 100);
         let (up, samples) = look(&once, "active", "running", "i2", 400);
         assert_eq!(up, Carry::default());
