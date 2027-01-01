@@ -5,15 +5,18 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use repo_contract::ports::Ports;
+use repo_contract::shell::{DevShell, ShellEnv};
 use spira_provider_sdk::env_names;
 use system_paths::boxed::{KEPT_ANSWERS, KEPT_ANSWERS_ENV, TEST_REGISTRY, TEST_REGISTRY_COPY};
 use testenv::confined::{git, Confined, Job, Ran, Source};
 
-/// The rows' PATH: the release before the image's own, as it is before the host's.
-const WITH_RELEASE: &str =
-    r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
+/// The rows' PATH: the dev shell's, then the release, then the image's own.
+const WITH_RELEASE: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; exec "$@""#;
 /// A row that declares `build`: `$1` is its package and its program.
-const BUILD_THEN_RUN: &str = r#"PATH="$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
+const BUILD_THEN_RUN: &str = r#"PATH="${WORK_SHELL_PATH:+$WORK_SHELL_PATH:}$SPIRA_RELEASE/bin:$SPIRA_RELEASE/spira:$PATH"; export PATH; cargo build -p "$1" --bin "$1" && exec "${CARGO_TARGET_DIR:-target}/debug/$@""#;
+/// The dev shell's PATH, for the two scripts above: set as PATH it would lose the image's.
+const SHELL_PATH_ENV: &str = "WORK_SHELL_PATH";
 /// Where `{record}` points, below the container's own temporary directory.
 const RECORD: &str = "spira-check-record.json";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,6 +32,8 @@ pub struct Session {
     /// The repository's registry name.
     repo: Option<String>,
     runner: Option<Confined>,
+    /// Set by `preflight`.
+    shell: Option<ShellEnv>,
 }
 
 /// What one confined run is handed: the host's `shares` of the machine, `mounts`, and its kept
@@ -66,6 +71,17 @@ fn job<'a>(
         ro_mounts: mounts,
         timeout,
     }
+}
+
+/// The variables a row is handed from the dev shell; none without one.
+fn shell_vars(shell: Option<&ShellEnv>) -> impl Iterator<Item = (String, String)> + '_ {
+    shell
+        .into_iter()
+        .flat_map(ShellEnv::row_vars)
+        .map(|(k, v)| match k.as_str() {
+            "PATH" => (SHELL_PATH_ENV.to_string(), v.clone()),
+            _ => (k.clone(), v.clone()),
+        })
 }
 
 fn release_mounts() -> Vec<(PathBuf, String)> {
@@ -130,6 +146,7 @@ impl Session {
             },
             common,
             runner: None,
+            shell: None,
         })
     }
 
@@ -178,7 +195,26 @@ impl Session {
         }
         self.runner()
             .map(drop)
+            .and_then(|()| {
+                self.shell = self.dev_shell()?;
+                Ok(())
+            })
             .map_err(|why| cannot_run(&names(rows), &why))
+    }
+
+    /// The dev shell of the repository's landing ref: the host evaluates its flake, so never the
+    /// one in the commit under test.
+    fn dev_shell(&self) -> Result<Option<ShellEnv>, String> {
+        let Some(repo) = self.repo.as_deref() else {
+            return Ok(None);
+        };
+        match repo_contract::real::Real::from_env()?.shell_env(repo, None) {
+            Ok(DevShell::Entered(env)) => Ok(Some(env)),
+            Ok(DevShell::Undeclared) => Ok(None),
+            Ok(DevShell::DoesNotEnter(why)) | Err(why) => Err(format!(
+                "needs the dev shell of the landing ref, which the host cannot enter: {why}"
+            )),
+        }
     }
 
     /// The host's test registry as it stands, so that a row's deny list is the host's; `None`
@@ -235,6 +271,7 @@ impl Session {
     fn run(
         &mut self,
         argv: Vec<String>,
+        shell: Option<&ShellEnv>,
         mut mounts: Vec<(PathBuf, String)>,
         timeout: Duration,
     ) -> Result<Ran, String> {
@@ -254,7 +291,7 @@ impl Session {
             },
             Vec::from,
         );
-        let job = job(
+        let mut job = job(
             &source,
             &self.bead,
             argv,
@@ -263,6 +300,8 @@ impl Session {
             spira_config::toolbox::kept_lint_answers(),
             timeout,
         );
+        // A later variable wins, so the dev shell's go first.
+        job.env = shell_vars(shell).chain(job.env).collect();
         let ran = self.runner().and_then(|runner| runner.run(job));
         if let Some(copy) = copy {
             let _ = std::fs::remove_file(copy);
@@ -275,6 +314,7 @@ impl Session {
         &mut self,
         script: &str,
         argv: &[String],
+        shell: Option<&ShellEnv>,
         mounts: Vec<(PathBuf, String)>,
         timeout: Duration,
     ) -> Result<Ran, String> {
@@ -284,7 +324,7 @@ impl Session {
         );
         let mut all = ["sh", "-c", &script, "sh"].map(String::from).to_vec();
         all.extend(argv.iter().cloned());
-        self.run(all, mounts, timeout)
+        self.run(all, shell, mounts, timeout)
     }
 
     /// One row's expanded `argv`; `Err` is why it could not run confined.
@@ -294,9 +334,11 @@ impl Session {
         } else {
             WITH_RELEASE
         };
+        let shell = self.shell.clone();
         self.script(
             script,
             argv,
+            shell.as_ref(),
             Vec::new(),
             Duration::from_millis(row.budget_ms.max(1)),
         )
@@ -316,7 +358,7 @@ impl Session {
         ]
         .map(String::from)
         .to_vec();
-        let ran = self.run(argv, Vec::new(), METADATA_TIMEOUT)?;
+        let ran = self.run(argv, None, Vec::new(), METADATA_TIMEOUT)?;
         if ran.rc != 0 {
             return Err(format!("cargo metadata failed with exit status {}", ran.rc));
         }
@@ -346,6 +388,7 @@ impl Session {
             .script(
                 WITH_RELEASE,
                 &argv,
+                None,
                 vec![(exe, at.clone())],
                 CONTRACT_TIMEOUT,
             )

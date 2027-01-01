@@ -19,7 +19,12 @@ impl World {
         std::fs::create_dir(&repo).unwrap();
         testkit::git(&repo, &["init", "-q", "-b", "spira/sp-x"]);
         testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "change"]);
-        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let run = dir.path().join("run").display().to_string();
+        let bin = dir.path().join("bin").display().to_string();
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_RUN", &run), ("SPIRA_NIX_PROFILE_BIN", &bin)],
+        );
         let mut text = std::fs::read_to_string(&toml).unwrap();
         text.push_str(&format!(
             "\n[repo.house]\npath = \"{}\"\nmode = \"hold\"\nbase = \"spira/sp-x\"\n",
@@ -91,4 +96,108 @@ fn narrowing_is_refused_for_a_repository_with_no_sandbox_and_nothing_runs() {
     let (code, said) = w.work("0 GREEN ran=3", &["--confined", "-p", "x"]);
     assert_eq!(code, Some(work::REFUSED), "{said}");
     assert!(!said.contains("VERDICT"), "{said}");
+}
+
+/// Stands in for a rootless podman: a container's command runs here, in its checkout, with the
+/// variables the run named.
+const PODMAN: &str = r#"#!/bin/sh
+case "$1" in info) echo true; exit 0;; run) ;; *) exit 0;; esac
+for a; do case "$a" in *-access) exit 0;; esac; done
+while [ "$#" -gt 0 ] && ! { [ "$1" = sh ] && [ "$2" = -c ]; }; do
+  case "$1" in
+    -e) export "$2"; shift;;
+    -v) case "$2" in *:/work:Z) cd "${2%:/work:Z}" || exit 125;; esac; shift;;
+  esac
+  shift
+done
+exec "$@"
+"#;
+
+#[test_id(tdk7w3n)]
+#[test]
+fn a_boxed_check_gets_the_variables_and_tools_of_the_landed_dev_shell() {
+    let w = World::new();
+    let at = w.dir.path().canonicalize().unwrap();
+    testkit::write_exe(at.join("bin/podman"), PODMAN);
+    let tools = at.join("shell-bin");
+    std::fs::create_dir(&tools).unwrap();
+    testkit::write_exe(
+        tools.join("shell-tool"),
+        "#!/bin/sh\necho \"setting=$SHELL_SETTING\"\n",
+    );
+
+    let commit = |path: &str, text: &str| {
+        let file = w.repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+        testkit::git(&w.repo, &["add", path]);
+        testkit::git(&w.repo, &["commit", "-q", "-m", path]);
+    };
+    let landed = "{ outputs = _: { devShells = { }; }; }\n";
+    commit("flake.nix", landed);
+    commit(
+        ".spira/checks.toml",
+        "[[check]]\nname = \"tool\"\nrun = \"shell-tool\"\nbudget_ms = 60000\n",
+    );
+    testkit::git(&w.repo, &["branch", "landed"]);
+    // Evaluating the session's own flake would miss the cache below and fail.
+    commit(
+        "flake.nix",
+        "{ outputs = _: { devShells = { x = 1; }; }; }\n",
+    );
+    let text = std::fs::read_to_string(&w.toml).unwrap();
+    std::fs::write(
+        &w.toml,
+        text.replace("base = \"spira/sp-x\"", "base = \"landed\""),
+    )
+    .unwrap();
+
+    let cache = at.join("run/repo-contract/shell");
+    std::fs::create_dir_all(&cache).unwrap();
+    let key = repo_contract::shell::cache_key(landed.as_bytes(), b"");
+    let exported = |value: String| serde_json::json!({"type": "exported", "value": value});
+    let env = serde_json::json!({"variables": {
+        "PATH": exported(tools.display().to_string()),
+        "SHELL_SETTING": exported("from-the-shell".into()),
+    }});
+    std::fs::write(cache.join(format!("{key}.json")), env.to_string()).unwrap();
+
+    let checks = || {
+        let out = Command::new(testkit::bin_exe("work"))
+            .args(["checks", "--confined"])
+            .current_dir(&w.repo)
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:{}", at.join("bin").display(), system_paths::USR_BIN),
+            )
+            .env("HOME", &at)
+            .env("SPIRA_HOME", spira_config::process::spira_home())
+            .env("SPIRA_TOML", &w.toml)
+            .env("SPIRA_WORK_BEAD_ID", "sp-x")
+            .env(
+                system_paths::boxed::TOOLBOX_ENV,
+                spira_config::toolbox::Toolbox::default().to_json(),
+            )
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&said).into_owned(),
+        )
+    };
+    let (code, said) = checks();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("setting=from-the-shell"), "{said}");
+
+    std::fs::remove_file(cache.join(format!("{key}.json"))).unwrap();
+    testkit::write_exe(
+        at.join("bin/nix"),
+        "#!/bin/sh\necho no-shell-today >&2; exit 1\n",
+    );
+    let (code, said) = checks();
+    assert_eq!(code, Some(work::REFUSED), "{said}");
+    assert!(said.contains("no-shell-today"), "{said}");
+    assert!(!said.contains("== tool"), "{said}");
 }

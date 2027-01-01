@@ -2374,37 +2374,12 @@ fn unresolved_programs() -> Vec<String> {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     if let Some(root) = root.as_deref().map(std::path::Path::new) {
-        let shell = flake_shell(root);
-        let row_dirs = match &shell {
-            Ok(s) => work::row_dirs(s.as_ref(), work::trusted::process_dirs(false)),
-            Err(e) => {
-                out.push(format!(
-                    "`work checks` cannot enter the repository's dev shell: {e}"
-                ));
-                Vec::new()
-            }
-        };
-        for row in work::declared_rows(root)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.build.is_none())
-        {
-            let argv = work::done_argv(&row.run);
-            let Ok(entered) = &shell else {
-                break;
-            };
-            if let Some(prog) = argv
-                .first()
-                .filter(|p| work::row_program(root, p, entered.as_ref(), &row_dirs).is_err())
-            {
-                let within = if matches!(shell, Ok(Some(_))) {
-                    " in the repository's flake dev shell"
-                } else {
-                    ""
-                };
-                out.push(format!("check {:?} runs {prog:?}, which resolves nowhere{within}; `work checks` will fail it", row.name));
-            }
-        }
+        out.extend(work::row_warnings(
+            root,
+            in_a_box(),
+            || flake_shell(root),
+            work::trusted::process_dirs(false),
+        ));
     }
     out
 }
