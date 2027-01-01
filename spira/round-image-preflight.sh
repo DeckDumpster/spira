@@ -13,9 +13,11 @@
 # The packages are installed once per base image content and install line, into an image of their
 # own; the setup runs on that. The container work runs under SPIRA_PREFLIGHT_TIMEOUT and tells the
 # gate so (`gate-own-clock`). `gate run-guard` removes the containers however this process ends.
+# What still stays, `preflight_keep` removes, here and from gate-sweep.sh.
 #
 # Under SPIRA_PREFLIGHT_CACHE_ROOT it keeps cache/, tmp/ and, on podman, storage/ (graphroot) and run/
-# (runroot, so layer-mount records never share a file with other containers'). On docker the daemon
+# (runroot, so layer-mount records never share a file with other containers'). All of it is held
+# under SPIRA_PREFLIGHT_CACHE_BUDGET_GIB while no preflight runs. On docker the daemon
 # keeps its own storage, and that directory too must not be on a rotational disk.
 # An unusable backend (SPIRA_CONTAINER_BACKEND) is exit 75, never a fall to the other one.
 
@@ -34,15 +36,23 @@ while [ $# -gt 0 ]; do
     esac
 done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-log="" list="" stage="" inputs="" cname="" CTR=() CTR_RM=()
+log="" list="" stage="" inputs="" cname="" ROOT="" running="" CTR=() CTR_RM=()
 cleanup() {
     local rc=$?
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && [ -n "$inputs" ] && declare -F ctr_report_inputs >/dev/null && ctr_report_inputs round-image-preflight $inputs spira/round-image-preflight.sh
     local c
-    for c in ${cname:+"$cname" "$cname-pkgs"}; do
-        timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$c" >/dev/null 2>&1
-        rm -f "/tmp/$c.cid"
-    done
+    # A slow disk's removals and waits are bounded here, not by the gate's deadline.
+    [ -z "$running" ] || echo "gate-own-clock begin"
+    # The guard and the next sweep take whatever this is cut off from removing.
+    if [ -n "$cname" ]; then
+        CTR_RM_SECS=600 ctr_remove "$cname" "$cname-pkgs"
+        for c in "$cname" "$cname-pkgs"; do rm -f "/tmp/$c.cid"; done
+    fi
+    if [ -n "$running" ]; then
+        rm -f "$running"
+        preflight_keep "$ROOT" "$SPIRA_PREFLIGHT_CACHE_BUDGET_GIB" "$guard_log" 600
+        echo "gate-own-clock end"
+    fi
     rm -rf ${stage:+"$stage"}; rm -f ${list:+"$list"}
 }
 trap cleanup EXIT
@@ -124,6 +134,16 @@ for what_path in "SPIRA_PREFLIGHT_CACHE_ROOT:$ROOT" ${storage:+"the $CTR_BACKEND
         *) echo "round-image-preflight: $what resolves to $path, whose disk cannot be read from ${SYSFS}; refusing" >&2; exit 75 ;;
     esac
 done
+guard_log="$SPIRA_RUN/run-guard.log"
+mkdir -p "$SPIRA_RUN" 2>/dev/null && { : >>"$guard_log"; } 2>/dev/null || guard_log="$ROOT/run-guard.log"
+# Marked as running before anything under the root is made or used: a trim removes what no marked run holds.
+mkdir -p "$ROOT/running" "$ROOT/used" || exit 75
+echo "gate-own-clock begin"
+preflight_keep "$ROOT" "" "$guard_log" 600
+( flock -w 1800 9 && : > "$ROOT/running/$$" ) 9>"$ROOT/keep.lock" \
+    || { echo "round-image-preflight: could not run: $ROOT/keep.lock stayed taken" >&2; exit 75; }
+running="$ROOT/running/$$"
+echo "gate-own-clock end"
 CACHE="$ROOT/cache"
 mkdir -p "$CACHE/registry" "$CACHE/target" "$CACHE/toolchains" "$ROOT/tmp" || exit 75
 [ "$CTR_BACKEND" != podman ] || mkdir -p "$ROOT/storage" "$ROOT/run" || exit 75
@@ -150,8 +170,6 @@ pkg_only=0
 }
 
 # The trap above does not outlive a SIGKILL, and bash holds a SIGTERM back until the client returns.
-guard_log="$SPIRA_RUN/run-guard.log"
-mkdir -p "$SPIRA_RUN" 2>/dev/null && { : >>"$guard_log"; } 2>/dev/null || guard_log="$ROOT/run-guard.log"
 # A release without the subcommand is served by the tree's own gate.
 # batch-job: compiles the tree's gate
 guard_exe="$(gate run-guard exe </dev/null 2>/dev/null)" \
@@ -203,6 +221,8 @@ if [ -n "$apt_line" ]; then
     esac
 fi
 apt_secs=$((SECONDS - start))
+for used in "$IMAGE" "$run_image"; do : > "$ROOT/used/${used//[\/:]/_}"; done
+[ "$pkg_only" = 1 ] || : > "$ROOT/used/cache"
 if [ "$rc" = 0 ] && [ "$pkg_only" = 0 ]; then
     timeout "$(left)" "${CTR_START[@]}" run --name "$cname" --cidfile "/tmp/$cname.cid" --network host "${mounts[@]}" \
         -e "PREFLIGHT_INSTALLED=$apt_line" "$run_image" \
