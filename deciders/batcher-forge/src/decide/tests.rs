@@ -905,6 +905,7 @@ fn a_held_round_waits_on_a_record_with_no_pr_and_is_dropped_under_the_disabled_h
     let swept = turn(observed(pooled(&[])), &failed.carry, &half);
     assert_eq!(names(&swept), [SETTLE_WANTED]);
     assert_eq!(state_of(&swept.carry), State::Opening);
+    assert_eq!(swept.next_wake_ms, Some(NOW + CADENCE_MS));
     let off = turn_as(false, observed(pooled(&["b1"])), &failed.carry, &none());
     assert!(off.effects.is_empty());
     assert_eq!(state_of(&off.carry), State::Disabled);

@@ -2310,6 +2310,19 @@ fn pr_create_refuses_a_second_open_installation_pr_and_opens_nothing() {
     assert!(!created(&gh));
 }
 
+#[test_id(tehm8pp)]
+#[test_id(tehm8pp)]
+#[test]
+fn a_listed_pr_the_forge_reads_as_over_does_not_refuse_and_one_it_reads_open_does() {
+    let view = ["pr", "view", "22", "--json", "state", "-q", ".state"];
+    for (state, code) in [("CLOSED\n", 0), ("MERGED\n", 0), ("OPEN\n", 1)] {
+        let gh = creatable(r#"[{"number":22,"headRefName":"spira/queue/a"}]"#);
+        gh.on(&view, 0, state);
+        let out = pr_create(&gh, repo(), "spira/queue/b", "main", "t", b"", "");
+        assert_eq!((out.code, created(&gh)), (code, code == 0), "{state}");
+    }
+}
+
 #[test_id(t5upgj2)]
 #[test]
 fn pr_create_with_the_override_opens_the_second_pr() {

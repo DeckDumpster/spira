@@ -235,8 +235,9 @@ impl Decide {
                     .iter()
                     .any(|l| matches!(l.cause, super::cut::Cause::Uncertified))
             });
+        let holds = snap.enabled && next.repos.values().any(|r| r.holding);
         let mut decision = self.stepped(input, next, acts);
-        decision.next_wake_ms = waits_on_verdict.then_some(input.now_ms + CADENCE_MS);
+        decision.next_wake_ms = (waits_on_verdict || holds).then_some(input.now_ms + CADENCE_MS);
         decision
     }
 
