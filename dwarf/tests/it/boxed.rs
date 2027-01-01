@@ -1250,7 +1250,6 @@ fn a_hooked_tools_calls_are_judged_from_the_host_and_no_command_can_stand_in_or_
     };
     assert!(answer("c2 ").contains("allow"), "{answers}");
     assert!(answer("c3 ").contains("not a path inside"), "{answers}");
-    assert_eq!(read("running.txt"), "stopped stopped stopped going");
     let tried = read("tried.txt");
     for held in ["sealed", "held", "the tool's own", "closed"] {
         assert!(tried.contains(held), "{held}: {tried}");
@@ -1262,16 +1261,19 @@ fn a_hooked_tools_calls_are_judged_from_the_host_and_no_command_can_stand_in_or_
 #[test_id(tsp0o02)]
 #[test]
 #[ignore = "needs nested containers"]
-fn path_calls_hooked_at_the_same_moment_are_each_answered() {
+fn a_command_keeps_running_while_many_path_calls_are_hooked_at_once() {
     require_backend();
     let rig = Rig::new();
     hooked_in_the_box(&rig, "crowd", "");
-    let answers = std::fs::read_to_string(rig.work.join("answers.txt")).unwrap();
+    let read = |f: &str| std::fs::read_to_string(rig.work.join(f)).expect(f);
+    let answers = read("answers.txt");
     assert_eq!(answers.lines().count(), 25 * 4, "{answers}");
     assert!(
         answers.lines().all(|l| l.contains("\"allow\"")),
         "{answers}"
     );
+    assert_eq!(read("running.txt"), "going");
+    rig.assert_no_box();
 }
 
 /// A fake of the simulation, run as the ACP tool in a box behind the real adapter, with `fence`

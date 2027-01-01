@@ -429,9 +429,9 @@ The client is `saga-adapter acp` (crate `saga-acp`). It runs on the host and rea
   Only a single permission is ever granted, never a standing one.
 - **Hook.** With `hook`, the box mounts a hooks file over the tool's own and asks the adapter on a socket only the
   tool's user can open. Each call is judged once, before it runs. A file tool reaches the work tree and `/tmp`,
-  links followed, and the fences judge a link by where it leads too. While any such call is being judged or
-  has not finished, the commands already running are stopped, so none of them can swap the path under it; a
-  command the tool starts in that time is not stopped. A stop that does not answer refuses the call. A tool or argument the adapter does not know (`saga-acp/src/hook.rs`) is recorded and refused,
+  links followed, and the fences judge a link by where it leads too. Commands are not stopped while a file tool
+  is judged or runs, so a command racing that window could swap a checked path for a link before the tool uses
+  it. A tool or argument the adapter does not know (`saga-acp/src/hook.rs`) is recorded and refused,
   and a call that completes without having been asked about ends the session. The work tree's `.agents`,
   `_agents`, `.agent` and `_agent` are mounted read-only and may hold only `skills` and `rules`, since other
   config there turns the hook off or runs a program as the tool's user.

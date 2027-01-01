@@ -3,10 +3,9 @@
 //! Init sets up the forwarders and the second user, proves both, and only then starts the tool.
 //! A shell started by the container's root drops to that user before it runs anything.
 
-use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{lchown, FileExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{lchown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -15,11 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use spira_config::bounded::{bounded, how_it_ended, Bounded, Counted as _};
+use spira_config::bounded::Counted as _;
 
 use system_paths::boxed::{
-    GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RESUME_COMMAND, RUN, SIGNIN, SOCKETS,
-    STATUS, TARGET, USAGE, WORK,
+    GIT, HOOK_COMMAND, HOOK_SOCKET, INIT, REAL_SHELLS, RUN, SIGNIN, SOCKETS, STATUS, TARGET, USAGE,
+    WORK,
 };
 
 use crate::boxed::{forward_tcp, forward_unix, Inside, NOT_SET_UP, USAGE_REFUSED};
@@ -43,8 +42,6 @@ pub fn dispatch() -> Option<i32> {
         "box-init" => Some(init()),
         "box-probe" => Some(probe(args.get(2).is_none())),
         "box-hook" => Some(hook()),
-        "box-resume" => Some(resume()),
-        "box-signal" => Some(signal_all(args.get(2)?.to_str()?)),
         _ => None,
     }
 }
@@ -57,14 +54,9 @@ fn inside() -> Result<Inside, String> {
 
 /// Stands where a shell was: the real one, as the second user when root asked.
 fn shell(args: &[std::ffi::OsString]) -> i32 {
-    // The two shell commands that stay the tool's user: its hooks, run without a shell.
-    if args.len() == 3 && args[1] == "-c" {
-        if args[2] == HOOK_COMMAND {
-            return hook();
-        }
-        if args[2] == RESUME_COMMAND {
-            return resume();
-        }
+    // The one shell command that stays the tool's user: its hook, run without a shell.
+    if args.len() == 3 && args[1] == "-c" && args[2] == HOOK_COMMAND {
+        return hook();
     }
     let fail = |why: String| {
         eprintln!("box shell: {why}");
@@ -105,193 +97,36 @@ fn shell(args: &[std::ffi::OsString]) -> i32 {
 /// Over the fences' own deadlines, under the hook's.
 const HOOK_ANSWER: Duration = Duration::from_secs(300);
 
-/// One signal's turn and sending. A refusal may spend two, a stop and a continue, within 5 s.
-const SIGNAL_LIMIT: Duration = Duration::from_millis(2500);
-
-/// The tool's pre-tool hook.
+/// The tool's pre-tool hook. The tool runs a call whose hook fails, so every end of this one
+/// that is not the adapter's answer is a `deny`.
 fn hook() -> i32 {
-    let mut said = String::new();
-    let read = std::io::stdin().read_to_string(&mut said);
-    let answer = match path_calls().and_then(|calls| {
-        read.map_err(|e| e.to_string())?;
-        Ok(calls)
-    }) {
-        Ok(calls) => calls.judged(&said, ask_the_fences),
-        Err(why) => deny(&why),
-    };
+    let answer = judge_hook(
+        // SAFETY: getuid only reads this process's id.
+        unsafe { libc::getuid() },
+        std::io::stdin(),
+        &format!("{RUN}/{HOOK_SOCKET}"),
+    );
     println!("{answer}");
     0
 }
 
-/// After a tool: its path is used.
-fn resume() -> i32 {
-    let mut said = String::new();
-    let _ = std::io::stdin().read_to_string(&mut said);
-    let payload: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
-    let id = payload["toolCall"]["id"].as_str();
-    if let Err(why) = path_calls().and_then(|calls| calls.done(id)) {
-        eprintln!("box hook: {why}");
-    }
-    println!("{{}}");
-    0
-}
-
-fn deny(why: &str) -> String {
-    let reason = format!("the call could not be put to the fences: {why}");
-    serde_json::json!({"decision": "deny", "reason": reason}).to_string()
-}
-
-fn path_calls() -> Result<PathCalls<impl Fn(&str) -> Bounded>, String> {
-    // SAFETY: getuid only reads this process's id.
-    if unsafe { libc::getuid() } != 0 {
-        return Err("the hook is not the tool's own".to_string());
-    }
-    let uid = inside()?.uid;
-    Ok(PathCalls {
-        file: Path::new(RUN).join("path-calls"),
-        limit: SIGNAL_LIMIT,
-        signal: move |signal: &str| {
-            let mut helper = bounded(INIT);
-            helper.args(["box-signal", signal]);
-            // SAFETY: the three calls are async-signal-safe and touch no memory.
-            unsafe {
-                helper.pre_exec(move || {
-                    let dropped = libc::setgroups(0, std::ptr::null()) == 0
-                        && libc::setgid(uid) == 0
-                        && libc::setuid(uid) == 0;
-                    dropped
-                        .then_some(())
-                        .ok_or_else(std::io::Error::last_os_error)
-                });
-            }
-            helper
-        },
+fn judge_hook(uid: u32, mut input: impl Read, socket: &str) -> String {
+    ask_the_fences(uid, &mut input, socket).unwrap_or_else(|why| {
+        let reason = format!("the call could not be put to the fences: {why}");
+        serde_json::json!({"decision": "deny", "reason": reason}).to_string()
     })
 }
 
-/// The path calls being judged or not yet used, in a file the commands cannot open. A command
-/// left running could swap a path for a link in that time, so the commands' user is stopped while
-/// there is one. One signal is sent at a time: its sender is a process of that user, which
-/// another's stop would stop too.
-struct PathCalls<S> {
-    file: PathBuf,
-    signal: S,
-    limit: Duration,
-}
-
-impl<S: Fn(&str) -> Bounded> PathCalls<S> {
-    /// The answer to the hook. Every end but the fences' own `allow` is a `deny`.
-    fn judged(
-        &self,
-        said: &str,
-        ask: impl FnOnce(&serde_json::Value) -> Result<String, String>,
-    ) -> String {
-        let payload: serde_json::Value = serde_json::from_str(said).unwrap_or_default();
-        let call = &payload["toolCall"];
-        let id = call["id"].as_str().unwrap_or_default();
-        let held = if payload.is_null() {
-            Err("the hook was given no JSON".to_string())
-        } else if call["args"].get("Path").is_some() {
-            // Stopped before any path is followed.
-            self.hold(id)
-        } else {
-            Ok(())
-        };
-        let answer = held
-            .and_then(|()| ask(&payload))
-            .unwrap_or_else(|why| deny(&why));
-        let decided: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
-        if decided["decision"] != "allow" {
-            if let Err(why) = self.done(Some(id)) {
-                eprintln!("box hook: {why}");
-            }
-        }
-        answer
+fn ask_the_fences(uid: u32, input: &mut impl Read, socket: &str) -> Result<String, String> {
+    if uid != 0 {
+        return Err("the hook is not the tool's own".to_string());
     }
-
-    /// Stops the commands for `id`.
-    fn hold(&self, id: &str) -> Result<(), String> {
-        self.locked(|open, until| {
-            open.insert(id.to_string());
-            self.send("STOP", until)
-        })
-    }
-
-    /// `id` is used or refused; the commands go on once no call is left. An end that names no
-    /// call ends them all.
-    fn done(&self, id: Option<&str>) -> Result<(), String> {
-        self.locked(|open, until| {
-            match id {
-                Some(id) => drop(open.remove(id)),
-                None => open.clear(),
-            }
-            Ok(open.is_empty().then(|| self.send("CONT", until)))
-        })?
-        .unwrap_or(Ok(()))
-    }
-
-    /// Runs `change` on the open calls as their only writer, and keeps them if it succeeds.
-    fn locked<T>(
-        &self,
-        change: impl FnOnce(&mut BTreeSet<String>, Instant) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let until = Instant::now() + self.limit;
-        let io = |e: std::io::Error| format!("{}: {e}", self.file.display());
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&self.file)
-            .map_err(io)?;
-        while file.try_lock().is_err() {
-            if Instant::now() >= until {
-                return Err("another hook holds the commands".to_string());
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let mut text = String::new();
-        file.read_to_string(&mut text).map_err(io)?;
-        let mut open: BTreeSet<String> = text.lines().map(str::to_string).collect();
-        let made = change(&mut open, until)?;
-        let text: String = open.iter().map(|id| format!("{id}\n")).collect();
-        file.set_len(0)
-            .and_then(|()| file.write_all_at(text.as_bytes(), 0))
-            .map_err(io)?;
-        Ok(made)
-    }
-
-    fn send(&self, signal: &str, until: Instant) -> Result<(), String> {
-        let sent = (self.signal)(signal)
-            .deadline(until.saturating_duration_since(Instant::now()))
-            .status()
-            .map_err(|e| format!("cannot signal the commands: {e}"))?;
-        if sent.success() {
-            Ok(())
-        } else {
-            let secs = self.limit.as_secs_f64().to_string();
-            let ended = how_it_ended(sent.code(), &secs);
-            Err(format!("cannot signal the commands: the signal {ended}"))
-        }
-    }
-}
-
-/// Run as the commands' user, so that one `kill` reaches all of them and nothing else, with no
-/// fork able to slip past it.
-fn signal_all(signal: &str) -> i32 {
-    let signal = match signal {
-        "STOP" => libc::SIGSTOP,
-        "CONT" => libc::SIGCONT,
-        _ => return 2,
-    };
-    // SAFETY: from a process of that user, -1 is the user's other processes; the root's are not.
-    let sent = unsafe { libc::getuid() != 0 && libc::kill(-1, signal) == 0 };
-    // Nobody to signal is not a failure.
-    i32::from(!sent && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
-}
-
-fn ask_the_fences(payload: &serde_json::Value) -> Result<String, String> {
+    let mut said = String::new();
+    input.read_to_string(&mut said).map_err(|e| e.to_string())?;
+    let payload = serde_json::from_str::<serde_json::Value>(&said)
+        .ok()
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| "the hook was given no JSON".to_string())?;
     // Where each path the call names really leads, which only this side of the box can say.
     let resolved: serde_json::Map<String, serde_json::Value> = payload["toolCall"]["args"]
         .as_object()
@@ -300,9 +135,8 @@ fn ask_the_fences(payload: &serde_json::Value) -> Result<String, String> {
         .filter_map(|(k, v)| Some((k.clone(), serde_json::json!(leads_to(v.as_str()?)))))
         .collect();
     let line = serde_json::json!({"payload": payload, "resolved": resolved}).to_string();
-    let socket = format!("{RUN}/{HOOK_SOCKET}");
     let io = |e: std::io::Error| format!("{socket}: {e}");
-    let mut door = UnixStream::connect(&socket).map_err(io)?;
+    let mut door = UnixStream::connect(socket).map_err(io)?;
     door.set_read_timeout(Some(HOOK_ANSWER)).map_err(io)?;
     writeln!(door, "{line}").map_err(io)?;
     let mut answer = String::new();
@@ -588,6 +422,7 @@ mod tests {
     use super::*;
     use spira_test_id::test_id;
     use std::collections::BTreeMap;
+    use std::io::BufRead;
 
     // covers: UC-safety-fences-39
     #[test_id(tacph02)]
@@ -610,28 +445,75 @@ mod tests {
         assert_eq!(leads_to("~/token"), None);
     }
 
-    // Exception to law-a-unit-test-calls-no-binary: a helper process that never returns is the
-    // case under test.
-    #[test_id(tsp0o01)]
+    // covers: UC-safety-fences-39
+    #[test_id(tonkfem)]
     #[test]
-    fn a_hook_whose_stop_never_returns_refuses_the_call_and_asks_nothing() {
-        let d = testkit::TempDir::new("box-stuck-stop");
-        let calls = PathCalls {
-            file: d.path().join("path-calls"),
-            limit: Duration::from_millis(100),
-            signal: |_: &str| {
-                let mut helper = bounded(system_paths::BIN_SH);
-                helper.args(["-c", "exec sleep infinity"]);
-                helper
-            },
-        };
-        let said = r#"{"toolCall":{"id":"c1","name":"read_file","args":{"Path":"/work/a"}}}"#;
-        let answer = calls.judged(said, |_| panic!("an unstopped path was put to the fences"));
-        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
-        assert_eq!(answer["decision"], "deny", "{answer}");
+    fn the_hook_refuses_non_tool_callers_missing_json_and_unanswered_sockets_and_forwards_resolved_paths(
+    ) {
+        let d = testkit::TempDir::new("box-hook");
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let missing = root.join("missing.sock");
+        let missing_str = missing.to_str().unwrap();
+
+        let parse = |s: String| -> serde_json::Value { serde_json::from_str(&s).unwrap() };
+
+        let not_root = parse(judge_hook(1000, &b"{}"[..], missing_str));
+        assert_eq!(not_root["decision"], "deny", "{not_root}");
         assert!(
-            answer["reason"].as_str().unwrap().contains("deadline"),
-            "{answer}"
+            not_root["reason"]
+                .as_str()
+                .unwrap()
+                .contains("the tool's own"),
+            "{not_root}"
+        );
+
+        for bad in ["", "not json", "null"] {
+            let v = parse(judge_hook(0, bad.as_bytes(), missing_str));
+            assert_eq!(v["decision"], "deny", "{bad}: {v}");
+            assert!(
+                v["reason"].as_str().unwrap().contains("no JSON"),
+                "{bad}: {v}"
+            );
+        }
+
+        let call = r#"{"toolCall":{"id":"c1","name":"read_file","args":{"Path":"/work/a"}}}"#;
+        let absent = parse(judge_hook(0, call.as_bytes(), missing_str));
+        assert_eq!(absent["decision"], "deny", "{absent}");
+
+        let closed_path = root.join("closed.sock");
+        let listener = UnixListener::bind(&closed_path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+        });
+        let closed = parse(judge_hook(0, call.as_bytes(), closed_path.to_str().unwrap()));
+        server.join().unwrap();
+        assert_eq!(closed["decision"], "deny", "{closed}");
+
+        std::fs::write(root.join("real"), "").unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
+        let live_path = root.join("live.sock");
+        let listener = UnixListener::bind(&live_path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            stream.write_all(br#"{"decision":"allow"}"#).unwrap();
+            line
+        });
+        let payload = serde_json::json!({
+            "toolCall": {"id": "c2", "name": "read_file", "args": {"Path": link.to_str().unwrap()}}
+        })
+        .to_string();
+        let allowed = parse(judge_hook(0, payload.as_bytes(), live_path.to_str().unwrap()));
+        let received: serde_json::Value = serde_json::from_str(&server.join().unwrap()).unwrap();
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
+        assert_eq!(
+            received["resolved"]["Path"],
+            root.join("real").to_str().unwrap(),
+            "{received}"
         );
     }
 
