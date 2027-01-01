@@ -2495,6 +2495,7 @@ mod tests {
         base: crate::fixture::fake::FakeRuntime,
         ctr_work: PathBuf,
         ctr_target: PathBuf,
+        cargo_home: PathBuf,
         /// Optional barrier reached while the container is running (inside `LOCK_SH`), for
         /// proving two runs genuinely overlap.
         overlap: Option<std::sync::Arc<std::sync::Barrier>>,
@@ -2506,6 +2507,7 @@ mod tests {
                 base: crate::fixture::fake::FakeRuntime::new(),
                 ctr_work: root.join("ctr-work"),
                 ctr_target: root.join("ctr-target"),
+                cargo_home: root.join("cargo-home"),
                 overlap: None,
             }
         }
@@ -2525,11 +2527,41 @@ mod tests {
         }
     }
 
+    /// The toolchain that built this test, over an empty home and nothing inherited.
+    fn fixture_cargo<S: AsRef<std::ffi::OsStr>>(
+        home: &Path,
+        work: &Path,
+        target: &Path,
+        args: &[S],
+    ) -> std::process::Output {
+        let cargo = Path::new(env!("CARGO"));
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: no scheduler task starts it"
+        )]
+        let out = std::process::Command::new(cargo)
+            .args(args)
+            .current_dir(work)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home)
+            .env("CARGO_HOME", home)
+            .env("RUSTC", cargo.with_file_name("rustc"))
+            .env("RUSTDOC", cargo.with_file_name("rustdoc"))
+            .env("CARGO_TARGET_DIR", target)
+            .env("CARGO_INCREMENTAL", "0")
+            .env("CARGO_TERM_COLOR", "never")
+            .output()
+            .expect("cargo runs");
+        out
+    }
+
     fn set_mtime(path: &Path, at: std::time::SystemTime) {
-        let _ = std::fs::File::options()
+        std::fs::File::options()
             .write(true)
             .open(path)
-            .and_then(|f| f.set_modified(at));
+            .and_then(|f| f.set_modified(at))
+            .unwrap();
     }
 
     fn copy_with_mtime(src: &Path, dst: &Path) {
@@ -2610,14 +2642,13 @@ mod tests {
             let mut before = BTreeMap::new();
             snapshot_files(&self.ctr_target, Path::new(""), &mut before);
 
-            // test-scaffolding: runs real cargo on a throwaway local workspace with no deps
-            let mut cmd = std::process::Command::new(&req.argv[0]);
-            cmd.args(&req.argv[1..])
-                .current_dir(&self.ctr_work)
-                .env("CARGO_TARGET_DIR", &self.ctr_target)
-                .env("CARGO_INCREMENTAL", "0")
-                .env("CARGO_TERM_COLOR", "never");
-            let out = cmd.output().expect("cargo runs");
+            assert_eq!(req.argv[0], "cargo");
+            let out = fixture_cargo(
+                &self.cargo_home,
+                &self.ctr_work,
+                &self.ctr_target,
+                &req.argv[1..],
+            );
             let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
             combined.push_str(&String::from_utf8_lossy(&out.stderr));
             std::fs::write(&req.output, &combined).unwrap();
@@ -2881,17 +2912,20 @@ mod tests {
         let _stopped =
             foreign_cache::guard::clean_in_place(&target, &tree1, system_paths::guest::WORK)
                 .unwrap();
-        let _ = std::fs::remove_dir_all(&rt.ctr_work);
-        mirror_tree(&tree1, &rt.ctr_work, None);
-        // test-scaffolding: simulates a host round compiling directly in target
-        let st = std::process::Command::new("cargo")
-            .args(["test", "--offline", "--no-run"])
-            .current_dir(&rt.ctr_work)
-            .env("CARGO_TARGET_DIR", &target)
-            .env("CARGO_INCREMENTAL", "0")
-            .status()
-            .unwrap();
-        assert!(st.success());
+        let build_tree1_into_target = || -> Vec<String> {
+            let _ = std::fs::remove_dir_all(&rt.ctr_work);
+            mirror_tree(&tree1, &rt.ctr_work, None);
+            let out = fixture_cargo(
+                &rt.cargo_home,
+                &rt.ctr_work,
+                &target,
+                &["test", "--offline", "--no-run"],
+            );
+            let log = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{log}");
+            compiled_crates(&log)
+        };
+        build_tree1_into_target();
 
         let (o_after_stopped, log_after_stopped) = run_on(&tree2, "after-stopped");
         assert_eq!(o_after_stopped, Outcome::Pass, "{log_after_stopped}");
@@ -2900,19 +2934,14 @@ mod tests {
             "after stopped round:\n{log_after_stopped}"
         );
 
-        // Now simulate a completely untracked write directly into target (leaving tree2's record
-        // on disk, with tree1 compiled directly on top of it at a newer mtime).
-        let _ = std::fs::remove_dir_all(&rt.ctr_work);
-        mirror_tree(&tree1, &rt.ctr_work, None);
-        // test-scaffolding: simulates an untracked write into target
-        let st = std::process::Command::new("cargo")
-            .args(["test", "--offline", "--no-run"])
-            .current_dir(&rt.ctr_work)
-            .env("CARGO_TARGET_DIR", &target)
-            .env("CARGO_INCREMENTAL", "0")
-            .status()
-            .unwrap();
-        assert!(st.success());
+        // An untracked write over tree2's record: tree1's library is newer than what was just built,
+        // so cargo compiles it.
+        set_mtime(
+            &tree1.join("crates/lib_a/src/lib.rs"),
+            std::time::SystemTime::now(),
+        );
+        let built = build_tree1_into_target();
+        assert!(built.iter().any(|c| c == "lib_a"), "{built:?}");
 
         let (o_after_untracked, log_after_untracked) = run_on(&tree2, "after-untracked");
         assert_eq!(o_after_untracked, Outcome::Pass, "{log_after_untracked}");
