@@ -485,7 +485,11 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
         });
-        let closed = parse(judge_hook(0, call.as_bytes(), closed_path.to_str().unwrap()));
+        let closed = parse(judge_hook(
+            0,
+            call.as_bytes(),
+            closed_path.to_str().unwrap(),
+        ));
         server.join().unwrap();
         assert_eq!(closed["decision"], "deny", "{closed}");
 
@@ -507,7 +511,11 @@ mod tests {
             "toolCall": {"id": "c2", "name": "read_file", "args": {"Path": link.to_str().unwrap()}}
         })
         .to_string();
-        let allowed = parse(judge_hook(0, payload.as_bytes(), live_path.to_str().unwrap()));
+        let allowed = parse(judge_hook(
+            0,
+            payload.as_bytes(),
+            live_path.to_str().unwrap(),
+        ));
         let received: serde_json::Value = serde_json::from_str(&server.join().unwrap()).unwrap();
         assert_eq!(allowed["decision"], "allow", "{allowed}");
         assert_eq!(
