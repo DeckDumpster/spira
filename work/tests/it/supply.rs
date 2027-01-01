@@ -189,10 +189,13 @@ fn the_committed_locks_crates_are_supplied_and_the_ones_that_cannot_be_are_named
 #[test_id(tsup0a5)]
 #[test]
 fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
+    let mut standin_a = Package::new("standin-a", "1.0.0");
+    standin_a.manifest = "[dependencies]\nstandin = \"^0.1\"\n";
+    standin_a.deps = r#"[{"name":"standin","req":"^0.1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}]"#;
     let packages = vec![
         Package::new("standin", "0.1.0"),
         Package::new("standin", "0.1.1"),
-        Package::new("standin-a", "1.0.0"),
+        standin_a,
         Package::new("standin-b", "1.0.0"),
         Package::new("standin-yanked", "0.1.0"),
     ];
@@ -221,26 +224,26 @@ fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
     std::fs::create_dir_all(tree.join("sub")).unwrap();
     git(&tree, &["init", "-q", "-b", "main"]);
     let io = "registry+https://github.com/rust-lang/crates.io-index";
-    let lock = |entries: &[(&str, &str)]| -> String {
+    let lock = |entries: &[(&str, &str, &str)]| -> String {
         entries
             .iter()
-            .map(|(n, v)| {
-                format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{io}\"\n")
+            .map(|(n, v, extra)| {
+                format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"{io}\"\n{extra}")
             })
             .collect()
     };
     std::fs::write(
         tree.join("Cargo.lock"),
         lock(&[
-            ("standin", "0.1.0"),
-            ("standin-a", "1.0.0"),
-            ("standin-yanked", "0.1.0"),
+            ("standin", "0.1.0", ""),
+            ("standin-a", "1.0.0", "dependencies = [\"standin 0.1.0\"]\n"),
+            ("standin-yanked", "0.1.0", ""),
         ]),
     )
     .unwrap();
     std::fs::write(
         tree.join("sub/Cargo.lock"),
-        lock(&[("standin", "0.1.1"), ("standin-b", "1.0.0")]),
+        lock(&[("standin", "0.1.1", ""), ("standin-b", "1.0.0", "")]),
     )
     .unwrap();
     git(&tree, &["add", "."]);

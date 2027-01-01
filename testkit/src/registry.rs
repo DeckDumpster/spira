@@ -20,7 +20,6 @@ pub struct Package {
     pub build: String,
     /// The index names a checksum its file does not have.
     pub wrong_checksum: bool,
-    pub yanked: bool,
 }
 
 impl Package {
@@ -34,7 +33,6 @@ impl Package {
             lib: String::new(),
             build: "fn main() {}\n".to_string(),
             wrong_checksum: false,
-            yanked: false,
         }
     }
 }
@@ -77,8 +75,8 @@ fn pack(dir: &Path, package: &Package) -> (Vec<u8>, String) {
         false => sum[..64].to_string(),
     };
     let line = format!(
-        "{{\"name\":\"{name}\",\"vers\":\"{version}\",\"deps\":{},\"cksum\":\"{sum}\",\"features\":{},\"yanked\":{}}}\n",
-        package.deps, package.features, package.yanked
+        "{{\"name\":\"{name}\",\"vers\":\"{version}\",\"deps\":{},\"cksum\":\"{sum}\",\"features\":{},\"yanked\":false}}\n",
+        package.deps, package.features
     );
     (std::fs::read(file).unwrap(), line)
 }

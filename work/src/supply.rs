@@ -409,20 +409,33 @@ mod tests {
         let package = |name: &str, source: &str| {
             format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{source}\n")
         };
+        let public = format!(
+            "[[package]]\nname = \"public\"\nversion = \"1.0.0\"\nsource = \"{CRATES_IO}\"\n\
+             checksum = \"{}\"\ndependencies = [\"helper 1.0.0\", \"pinned 1.0.0\"]\n",
+            "a".repeat(64)
+        );
         let lock = [
             package("own", ""),
             package("mine", "source = \"registry+https://other\""),
             package("theirs", "source = \"registry+https://other\""),
             package("pinned", "source = \"git+https://x#0\""),
-            package("public", &format!("source = \"{CRATES_IO}\"")),
+            public,
+            package("helper", &format!("source = \"{CRATES_IO}\"")),
         ]
         .concat();
         let (fetch, cannot) = missing(&lock, home.path()).unwrap();
         let names: Vec<Wanted> = fetch.iter().map(|e| e.wanted.clone()).collect();
         assert_eq!(
             names,
-            [wanted("public", "1.0.0", Vec::new(), false).unwrap()]
+            [
+                wanted("public", "1.0.0", Vec::new(), false).unwrap(),
+                wanted("helper", "1.0.0", Vec::new(), false).unwrap(),
+            ]
         );
+        let rendered = lockfile(&names, &fetch);
+        assert!(rendered.contains(&format!("checksum = \"{}\"", "a".repeat(64))), "{rendered}");
+        assert!(rendered.contains("\"helper 1.0.0\""), "{rendered}");
+        assert!(!rendered.contains("\"pinned 1.0.0\""), "{rendered}");
         let cannot: Vec<&str> = cannot.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(cannot, ["theirs@1.0.0", "pinned@1.0.0"]);
     }
