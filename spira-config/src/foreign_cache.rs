@@ -4,6 +4,8 @@
 //! holds it exclusive. A writer that has to wait holds a second lock, its intent, which
 //! readers arriving later wait behind.
 
+pub mod guard;
+
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
