@@ -734,12 +734,17 @@ impl Rig {
         std::fs::create_dir_all(&dir).unwrap();
         let socket = self.door.path().display().to_string();
         let registry = self.root.join("test-registry.sqlite").display().to_string();
+        let builds = self.root.join("builds");
+        spira_config::shares::publish(&builds, &spira_config::shares::Shares { jobs: 3, tests: 5 })
+            .unwrap();
+        let builds = builds.display().to_string();
         let complete = spira_config::process::fixture_toml(
             &dir,
             &[
                 ("SPIRA_ID_PREFIX", "sp"),
                 ("SPIRA_LC_SOCKET", &socket),
                 ("SPIRA_TEST_REGISTRY_PATH", &registry),
+                (spira_config::build_dir::BASE_ENV, &builds),
             ],
         );
         let mut toml = std::fs::read_to_string(complete).unwrap();
@@ -807,21 +812,34 @@ fn land(rig: &Rig, commands: &str) {
 fn a_boxed_sessions_declared_checks_run_confined_and_a_green_submit_is_relayed_once() {
     require_backend();
     let (rig, _image) = confined_rig();
+    let shares = spira_config::shares::Shares { jobs: 3, tests: 5 }.env();
+    // The row prints each of the hand-over as it was given it, whatever the box holds.
+    let printed: String = shares
+        .iter()
+        .map(|(name, _)| format!("echo {name}=${name}\n"))
+        .collect();
     land(
         &rig,
         &declaring(
             &[("mark", "sh mark.sh")],
-            &[("mark.sh", "touch checks-ran; echo row-output")],
+            &[(
+                "mark.sh",
+                &format!("touch checks-ran; echo row-output\n{printed}"),
+            )],
         ),
     );
     let log = rig.run_in_box(
         "echo more >> a.txt; git commit -qam more
+         export CARGO_BUILD_JOBS=99
          work checks; echo checked=$?
          work submit; echo submitted=$?",
     );
     assert!(log.contains("checked=0"), "{log}");
     assert!(log.contains("submitted=0"), "{log}");
     assert!(log.contains("row-output"), "{log}");
+    for (name, value) in shares {
+        assert!(log.contains(&format!("{name}={value}\n")), "{name}: {log}");
+    }
     assert!(!rig.work.join("checks-ran").exists(), "{log}");
     assert_eq!(rig.relayed_submits(), 1, "{log}");
 }

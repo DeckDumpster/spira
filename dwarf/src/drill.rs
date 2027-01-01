@@ -317,6 +317,21 @@ impl<'a> Scratch<'a> {
         std::fs::write(&file, format!("{}\n", self.item))
             .map_err(|e| format!("{}: {e}", file.display()))?;
         git(&["-C", &work, "add", "box-drill.txt"])?;
+        // A source file too, or the plain build skips without asking for what it builds with. One
+        // of a crate with no library, which nothing depends on.
+        let mains = git(&["-C", &work, "ls-files", ":(glob)*/src/main.rs"])?;
+        let main = mains
+            .lines()
+            .find(|p| !self.work.join(p).with_file_name("lib.rs").exists());
+        if let Some(main) = main {
+            let path = self.work.join(main);
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, b"\n// box drill\n"))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            git(&["-C", &work, "add", main])?;
+        }
         let message = format!("{}: box drill", self.item);
         git(&[
             "-C",
@@ -755,6 +770,30 @@ mod tests {
         );
         assert!(!dir.path().join("sp-ab1.drill.log").exists());
         assert!(dir.path().join("sp-ab10.log").exists());
+    }
+
+    #[test_id(tq6wn3d)]
+    #[test]
+    fn the_drills_commit_changes_a_source_file_of_a_crate_nothing_depends_on() {
+        let dir = testkit::TempDir::new("drill-cut");
+        let repo = dir.join("repo");
+        for file in ["a/src/lib.rs", "a/src/main.rs", "b/src/main.rs"] {
+            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(file), "\n").unwrap();
+        }
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        testkit::git(&repo, &["add", "-A"]);
+        testkit::git(&repo, &["commit", "-qm", "base"]);
+        let sh = |program: &str, args: &[&str], stdin: Option<&str>| match program {
+            "git" => output(program, args, stdin),
+            _ => Ok("Created issue: sp-ab1\n".to_string()),
+        };
+        let mut scratch = Scratch::create(&sh, "lc", "hel", "r", &repo, dir.path()).unwrap();
+        scratch.cut("main").unwrap();
+        assert_eq!(
+            testkit::git(&repo, &["diff", "--name-only", "main", "spira/sp-ab1"]),
+            "b/src/main.rs\nbox-drill.txt"
+        );
     }
 
     #[test_id(tdr3n9x)]
