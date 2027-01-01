@@ -19,6 +19,7 @@ use dwarf::session::{Launcher, RealLauncher, SessionSpec, Stop};
 use spira_store::session_door::{Binding, SessionDoor};
 use spira_test_id::test_id;
 use system_paths::boxed::{MARKER, SIGNIN, SIGNIN_DIR, STATUS, WORK};
+use testkit::registry::{Package, Registry};
 use testkit::{git, TempDir};
 
 const ITEM: &str = "sp-x";
@@ -1010,6 +1011,89 @@ fn a_repository_with_no_check_policy_runs_its_checks_in_the_boxs_own_toolchain()
     assert!(log.contains("submitted=0"), "{log}");
     assert!(log.contains("row-output"), "{log}");
     assert!(log.contains("conf.toml.d"), "{log}");
+    assert_eq!(rig.relayed_submits(), 1, "{log}");
+}
+
+/// Gives the rig's home the host's own toolchain, and a cargo config that reads `registry` where
+/// crates.io is, with an empty crate cache.
+fn host_toolchain(rig: &Rig, registry: &Registry) {
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let rustup =
+        std::env::var_os("RUSTUP_HOME").map_or_else(|| home.join(".rustup"), PathBuf::from);
+    let path = std::env::var_os("PATH").unwrap();
+    let bin = std::env::split_paths(&path)
+        .find(|d| d.join("rustup").is_file())
+        .unwrap();
+    let cargo_home = rig.root.join("home/.cargo");
+    std::fs::create_dir_all(&cargo_home).unwrap();
+    std::os::unix::fs::symlink(bin.canonicalize().unwrap(), cargo_home.join("bin")).unwrap();
+    std::os::unix::fs::symlink(
+        rustup.canonicalize().unwrap(),
+        rig.root.join("home/.rustup"),
+    )
+    .unwrap();
+    std::fs::write(
+        cargo_home.join("config.toml"),
+        registry.in_place_of_crates_io(),
+    )
+    .unwrap();
+}
+
+#[test_id(tcr8b0x)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_boxed_session_adds_a_crate_the_host_lacks_and_builds_checks_and_submits_with_it() {
+    require_backend();
+    let rig = Rig::new();
+    rig.declare(None);
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("test-registry"),
+        rig.root.join("model-bin/test-registry"),
+    )
+    .unwrap();
+    let published = rig.root.join("published");
+    std::fs::create_dir_all(&published).unwrap();
+    // Its build script reports whether it can reach the registry it came from.
+    let listening = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut package = Package::new("standin", "0.1.0");
+    package.build = format!(
+        "fn main() {{ let up = std::net::TcpStream::connect(\"{}\").is_ok(); \
+         println!(\"cargo:rustc-env=REACHED={{up}}\"); }}\n",
+        listening.local_addr().unwrap()
+    );
+    package.lib = "pub fn reached() -> &'static str { env!(\"REACHED\") }\n".to_string();
+    let registry = Registry::serve(&published, &[package]);
+    host_toolchain(&rig, &registry);
+    // The box has no cargo home config of the host's, so the tree names the stand-in too.
+    let skeleton = format!(
+        "mkdir -p src .cargo\n\
+         printf '[package]\\nname = \"rig\"\\nversion = \"0.0.0\"\\nedition = \"2021\"\\n[workspace]\\n' > Cargo.toml\n\
+         echo 'fn main() {{}}' > src/main.rs\n\
+         echo /target > .gitignore\n\
+         cat > .cargo/config.toml <<'CARGO'\n{}CARGO\n{}",
+        registry.in_place_of_crates_io(),
+        declaring(&[("uses", "cargo run -q")], &[])
+    );
+    land(&rig, &skeleton);
+
+    let log = rig.run_in_box(
+        "work crates --add standin@0.1.0; echo added=$?
+         cargo add -q standin@0.1.0; echo named=$?
+         echo 'fn main() { println!(\"build-script-reached={}\", standin::reached()) }' > src/main.rs
+         cargo run -q; echo built=$?
+         git add -A; git commit -qm standin
+         work checks; echo checked=$?
+         work submit; echo submitted=$?",
+    );
+    for step in ["added=0", "named=0", "built=0", "checked=0", "submitted=0"] {
+        assert!(log.contains(step), "{step}: {log}");
+    }
+    // Once from the box's own build, once from the row's.
+    assert!(
+        log.matches("build-script-reached=false").count() >= 2,
+        "{log}"
+    );
+    assert!(!log.contains("build-script-reached=true"), "{log}");
     assert_eq!(rig.relayed_submits(), 1, "{log}");
 }
 

@@ -283,6 +283,9 @@ fn prime() -> i32 {
             std::path::Path::new("spira/runes").is_dir(),
         )
     );
+    if in_a_box() {
+        print!("{}", work::help::BOX_CRATES);
+    }
     for w in unresolved_programs() {
         println!("\nwork prime: warning: {w}");
     }
@@ -599,6 +602,11 @@ fn statute_check(args: &[String]) -> i32 {
 /// `local/main`) — touched crates plus direct dependents. Append them to `cargo build`,
 /// `check` or `test`; empty output means nothing buildable changed.
 fn crates(args: &[String]) -> i32 {
+    if let [first, rest @ ..] = args {
+        if first == "--add" {
+            return add_crate(rest);
+        }
+    }
     let base = args.first().map(String::as_str).unwrap_or("local/main");
     let Some(diff) = diff_against(base) else {
         eprintln!("{}", refusal(R::CratesGit, "crates", &[("base", base)]));
@@ -618,6 +626,76 @@ fn crates(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("{}", refusal(R::CratesSelect, "crates", &[("err", &e)]));
+            REFUSED
+        }
+    }
+}
+
+/// The door's `test` carries a box's crate requests to the host behind these.
+const CRATE_FLAG: &str = "--crate";
+const LOCKED_FLAG: &str = "--locked-crates";
+
+/// `work crates --add`: in a box, asks the host to supply a crate this machine lacks.
+fn add_crate(args: &[String]) -> i32 {
+    if !in_a_box() {
+        eprintln!("work crates: refused: this session has the network; use `cargo add`");
+        return REFUSED;
+    }
+    let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
+    let mut req = ["work", &bead, "test", CRATE_FLAG]
+        .map(String::from)
+        .to_vec();
+    req.extend(args.iter().cloned());
+    eprintln!("work: waiting for the host to fetch the crate");
+    match ask_host(&req) {
+        Ok(reply) => {
+            print!("{}", reply.out);
+            eprint!("{}", reply.err);
+            reply.code
+        }
+        Err(e) => {
+            eprintln!("work crates: {e}");
+            CANNOT_TELL
+        }
+    }
+}
+
+fn host_toolbox() -> Result<spira_config::toolbox::Toolbox, String> {
+    work::confined::toolbox()?.ok_or_else(|| "only a box's host supplies crates".to_string())
+}
+
+fn host_crate(args: &[String]) -> i32 {
+    let supplied = work::supply::parse(args).and_then(|w| {
+        host_toolbox()
+            .and_then(|tools| work::supply::fetch(&tools, std::slice::from_ref(&w)))
+            .map(|()| w.clone())
+            .map_err(|why| work::supply::refused(&w.to_string(), &why))
+    });
+    match supplied {
+        Ok(w) => {
+            println!("work crates: {w} and what it needs are in the crate cache; add it with `cargo add` or in Cargo.toml, and build");
+            0
+        }
+        Err(why) => {
+            eprintln!("work crates: refused: {why}");
+            REFUSED
+        }
+    }
+}
+
+/// The crates of the tree's lock files, supplied before its box starts.
+fn host_locked() -> i32 {
+    let supplied = host_toolbox().and_then(|tools| {
+        let root =
+            git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
+        work::supply::locked(&tools, std::path::Path::new(&root))
+    });
+    match supplied {
+        Ok(()) => 0,
+        Err(why) => {
+            println!(
+                "work crates: this branch's Cargo.lock names crates this box does not have.\n{why}"
+            );
             REFUSED
         }
     }
@@ -911,6 +989,8 @@ fn test(args: &[String]) -> i32 {
         if first == "--confined" {
             return match rest {
                 [] => suite_run(true),
+                [flag, spec @ ..] if flag == CRATE_FLAG => host_crate(spec),
+                [flag] if flag == LOCKED_FLAG => host_locked(),
                 _ => refuse_narrowing(rest),
             };
         }

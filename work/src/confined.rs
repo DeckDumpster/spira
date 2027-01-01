@@ -460,7 +460,7 @@ impl Session {
     }
 }
 
-fn toolbox() -> Result<Option<spira_config::toolbox::Toolbox>, String> {
+pub fn toolbox() -> Result<Option<spira_config::toolbox::Toolbox>, String> {
     spira_config::toolbox::Toolbox::parse(
         std::env::var(system_paths::boxed::TOOLBOX_ENV)
             .ok()

@@ -17,6 +17,7 @@ pub mod reads;
 pub mod reuse;
 pub mod review;
 pub mod scratch;
+pub mod supply;
 mod tip;
 pub mod trusted;
 use help::{refusal, R};

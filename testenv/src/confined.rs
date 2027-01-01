@@ -282,6 +282,7 @@ mod tests {
             dirs: vec![PathBuf::from("opt/tools")],
             mounts: vec![(PathBuf::from("reg"), "cache/registry".into())],
             env: Vec::new(),
+            cargo_home: PathBuf::new(),
         };
         lay_root(&d.join("root"), &tools).unwrap();
         let root = d.join("root");

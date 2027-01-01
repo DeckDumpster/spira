@@ -773,6 +773,7 @@ impl Prepared {
                 host.work.clone(),
                 toolbox(&host),
             )?);
+            supply_locked(spec, &self.tree, &host, &state.join("mail"))?;
         }
         let (relays, listen, hosts) = relays(&self.bx)?;
         self.relays = Some(relays);
@@ -885,9 +886,12 @@ impl HostTools {
         if !registry.is_dir() {
             return Err(format!("{} holds no config registry", registry.display()));
         }
+        let cargo_registry = Path::new(home).join(".cargo/registry");
+        // Mounted even when empty: what the host supplies later has to show in the box.
+        make(&cargo_registry)?;
         Ok(HostTools {
             cargo_bin: Path::new(home).join(".cargo/bin"),
-            cargo_registry: Path::new(home).join(".cargo/registry"),
+            cargo_registry,
             rustup: Path::new(home).join(".rustup"),
             env_bin: PathBuf::from(spira_config::spira_env_bin(home)),
             work,
@@ -950,13 +954,11 @@ fn mounts(
     for p in borrowed.unwrap_or_default().lines() {
         m.same(Path::new(p));
     }
-    if host.cargo_registry.is_dir() {
-        m.add(
-            &host.cargo_registry,
-            &format!("{HOME}/.cargo/registry"),
-            "ro",
-        );
-    }
+    m.add(
+        &host.cargo_registry,
+        &format!("{HOME}/.cargo/registry"),
+        "ro",
+    );
     m.add(&tree.work, WORK, if bx.read_only { "ro" } else { "rw" });
     m.add(&bx.state.join("dotgit"), WORK_DOTGIT, "ro");
     m.add(&bx.state.join("git"), GIT, "rw");
@@ -1223,6 +1225,48 @@ fn host_argv<'a>(verb: &str, asked: &'a [String]) -> Vec<&'a str> {
         .collect()
 }
 
+/// What the host's `work` is run with on a box's behalf.
+fn host_work_env(
+    spec: &SessionSpec,
+    toolbox: &spira_config::toolbox::Toolbox,
+) -> BTreeMap<String, String> {
+    let mut env = spec.env.clone();
+    env.insert(
+        system_paths::boxed::TOOLBOX_ENV.to_string(),
+        toolbox.to_json(),
+    );
+    // The container engine of the confined runner is the host user's own, not the session's.
+    host_user_env(&mut env, |k| std::env::var(k).ok());
+    env
+}
+
+/// Supplies the crates of the branch's lock files that the host lacks, as an earlier box may have
+/// added them elsewhere. The session is mailed what could not be: any `work` command prints it.
+fn supply_locked(
+    spec: &SessionSpec,
+    tree: &Tree,
+    host: &HostTools,
+    mail: &Path,
+) -> Result<(), String> {
+    let out = bounded_for(&host.work, CHECKS_SECS)
+        .args(["test", "--confined", "--locked-crates"])
+        .env_clear()
+        .envs(host_work_env(spec, &toolbox(host)))
+        .current_dir(&tree.work)
+        .output()
+        .map_err(|e| format!("cannot run `work` on the host: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let told = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    session::note(&spec.log, &format!("box: {}", told.trim()));
+    put(&mail.join("000000-crates.msg"), told.trim())
+}
+
 /// The box's own session door, in front of the session's: the same requests are admitted, and
 /// before a submit is relayed the box's commits are brought to the host and the submit fences run
 /// there. `work checks` is answered here: the host runs the rows, each in its confined runner, and
@@ -1244,13 +1288,7 @@ fn door(
     let (upstream, persona) = (need(env_names::LC_SOCKET)?, need(env_names::RUNE)?);
     let prefix = bx.id_prefix.clone();
     let state = bx.state.clone();
-    let mut env = spec.env.clone();
-    env.insert(
-        system_paths::boxed::TOOLBOX_ENV.to_string(),
-        toolbox.to_json(),
-    );
-    // The container engine of the confined runner is the host user's own, not the session's.
-    host_user_env(&mut env, |k| std::env::var(k).ok());
+    let env = host_work_env(spec, &toolbox);
     let on_host = Arc::new(move |args: &[&str]| {
         tree.sync(&state)?;
         bounded_for(&work, CHECKS_SECS)
@@ -1354,11 +1392,15 @@ fn toolbox(host: &HostTools) -> spira_config::toolbox::Toolbox {
             .filter(|d| d.is_dir())
             .map(|d| d.to_path_buf())
             .collect(),
-        mounts: Some(&host.cargo_registry)
-            .filter(|r| r.is_dir())
-            .map(|r| (r.clone(), format!("{cargo_home}/registry")))
-            .into_iter()
-            .collect(),
+        mounts: vec![(
+            host.cargo_registry.clone(),
+            format!("{cargo_home}/registry"),
+        )],
+        cargo_home: host
+            .cargo_registry
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
         env: [
             ("PATH", path),
             ("HOME", system_paths::TMP.to_string()),

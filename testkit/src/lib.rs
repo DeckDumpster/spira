@@ -15,6 +15,7 @@ pub mod filing_store;
 pub mod held_lane;
 #[path = "../tests/support/lc_store.rs"]
 pub mod lc_store;
+pub mod registry;
 pub mod round_site;
 #[cfg(target_os = "linux")]
 pub mod scaling;
