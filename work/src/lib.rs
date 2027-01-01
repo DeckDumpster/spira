@@ -392,6 +392,44 @@ pub fn row_program(
     })
 }
 
+/// The rows of the tree at `root` whose program resolves nowhere. A `boxed` session has none to
+/// tell of: its rows run on its host, and entering a dev shell needs what only the host has.
+pub fn row_warnings(
+    root: &Path,
+    boxed: bool,
+    shell: impl FnOnce() -> Result<Option<repo_contract::shell::ShellEnv>, String>,
+    dirs: Vec<std::path::PathBuf>,
+) -> Vec<String> {
+    if boxed {
+        return Vec::new();
+    }
+    let entered = match shell() {
+        Ok(entered) => entered,
+        Err(e) => {
+            return vec![format!(
+                "`work checks` cannot enter the repository's dev shell: {e}"
+            )]
+        }
+    };
+    let dirs = row_dirs(entered.as_ref(), dirs);
+    let within = match entered {
+        Some(_) => " in the repository's flake dev shell",
+        None => "",
+    };
+    declared_rows(root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.build.is_none())
+        .filter_map(|row| {
+            let argv = done_argv(&row.run);
+            let prog = argv.first()?;
+            row_program(root, prog, entered.as_ref(), &dirs).is_err().then(|| {
+                format!("check {:?} runs {prog:?}, which resolves nowhere{within}; `work checks` will fail it", row.name)
+            })
+        })
+        .collect()
+}
+
 /// One row's facts, as `<run>/checks.log` states them.
 pub struct CheckLine<'a> {
     pub ts: &'a str,
@@ -1637,5 +1675,26 @@ mod tests {
         );
         assert_eq!(run(&["b"]), None);
         assert!(run(&["nobody"]).unwrap().ends_with(" --lib --bins"));
+    }
+
+    #[test_id(tw9c5rh)]
+    #[test]
+    fn a_boxed_session_is_warned_of_nothing_and_enters_no_dev_shell() {
+        let root = testkit::TempDir::new("work-row-warnings");
+        std::fs::create_dir(root.join(".spira")).unwrap();
+        std::fs::write(
+            root.join(".spira/checks.toml"),
+            "[[check]]\nname = \"a\"\nrun = \"nowhere-tool\"\nbudget_ms = 1\n",
+        )
+        .unwrap();
+        let refused = || Err("no key".to_string());
+        let said = row_warnings(&root, false, refused, Vec::new());
+        assert!(said[0].contains("cannot enter"), "{said:?}");
+        let said = row_warnings(&root, false, || Ok(None), Vec::new());
+        assert!(said[0].contains("nowhere-tool"), "{said:?}");
+        let never = || -> Result<Option<repo_contract::shell::ShellEnv>, String> {
+            panic!("a box cannot enter a dev shell")
+        };
+        assert!(row_warnings(&root, true, never, Vec::new()).is_empty());
     }
 }

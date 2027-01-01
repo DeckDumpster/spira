@@ -20,7 +20,11 @@ impl World {
         testkit::git(&repo, &["init", "-q", "-b", "spira/sp-x"]);
         testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "change"]);
         let run = dir.path().join("run").display().to_string();
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run)]);
+        let bin = dir.path().join("bin").display().to_string();
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_RUN", &run), ("SPIRA_NIX_PROFILE_BIN", &bin)],
+        );
         let mut text = std::fs::read_to_string(&toml).unwrap();
         text.push_str(&format!(
             "\n[repo.house]\npath = \"{}\"\nmode = \"hold\"\nbase = \"spira/sp-x\"\n",
@@ -158,25 +162,42 @@ fn a_boxed_check_gets_the_variables_and_tools_of_the_landed_dev_shell() {
     }});
     std::fs::write(cache.join(format!("{key}.json")), env.to_string()).unwrap();
 
-    let out = Command::new(testkit::bin_exe("work"))
-        .args(["checks", "--confined"])
-        .current_dir(&w.repo)
-        .env_clear()
-        .env(
-            "PATH",
-            format!("{}:{}", at.join("bin").display(), system_paths::USR_BIN),
+    let checks = || {
+        let out = Command::new(testkit::bin_exe("work"))
+            .args(["checks", "--confined"])
+            .current_dir(&w.repo)
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:{}", at.join("bin").display(), system_paths::USR_BIN),
+            )
+            .env("HOME", &at)
+            .env("SPIRA_HOME", spira_config::process::spira_home())
+            .env("SPIRA_TOML", &w.toml)
+            .env("SPIRA_WORK_BEAD_ID", "sp-x")
+            .env(
+                system_paths::boxed::TOOLBOX_ENV,
+                spira_config::toolbox::Toolbox::default().to_json(),
+            )
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&said).into_owned(),
         )
-        .env("HOME", &at)
-        .env("SPIRA_HOME", spira_config::process::spira_home())
-        .env("SPIRA_TOML", &w.toml)
-        .env("SPIRA_WORK_BEAD_ID", "sp-x")
-        .env(
-            system_paths::boxed::TOOLBOX_ENV,
-            spira_config::toolbox::Toolbox::default().to_json(),
-        )
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
-    assert_eq!(out.status.code(), Some(0), "{said}");
+    };
+    let (code, said) = checks();
+    assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("setting=from-the-shell"), "{said}");
+
+    std::fs::remove_file(cache.join(format!("{key}.json"))).unwrap();
+    testkit::write_exe(
+        at.join("bin/nix"),
+        "#!/bin/sh\necho no-shell-today >&2; exit 1\n",
+    );
+    let (code, said) = checks();
+    assert_eq!(code, Some(work::REFUSED), "{said}");
+    assert!(said.contains("no-shell-today"), "{said}");
+    assert!(!said.contains("== tool"), "{said}");
 }
