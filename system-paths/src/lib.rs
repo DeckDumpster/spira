@@ -26,8 +26,6 @@ pub const INOTIFY_MAX_USER_INSTANCES: &str = "/proc/sys/fs/inotify/max_user_inst
 pub mod boxed {
     /// The work tree.
     pub const WORK: &str = "/work";
-    /// The command the hook runs after a tool: it lets the agent's commands go on.
-    pub const RESUME_COMMAND: &str = "/spira/init box-resume";
     /// The command a tool's pre-tool hook runs; the box's shell runs it as the tool's user, so
     /// that no command of the agent's can kill it.
     pub const HOOK_COMMAND: &str = "/spira/init box-hook";
