@@ -12286,7 +12286,6 @@ sleep() {{ :; }}
             if self.hold_for_attr && job.job == "j1" {
                 wait_until(|| self.batch_running.load(std::sync::atomic::Ordering::SeqCst));
             }
-            assert_ne!(job.job, "j-panics", "the fake rerun panics");
             let running = self.batch_running.load(std::sync::atomic::Ordering::SeqCst);
             self.attrs.lock().unwrap().push((job.job.clone(), running));
             changed();
@@ -15929,10 +15928,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     }
 
     fn serve_with(remote: FakeRemote, jobs: &[(&str, &str)]) -> FakeRemote {
-        serve_in(&TempDir::new(), remote, jobs)
-    }
-
-    fn serve_in(d: &TempDir, remote: FakeRemote, jobs: &[(&str, &str)]) -> FakeRemote {
+        let d = TempDir::new();
         let spool = Spool {
             dir: d.path().join("spool"),
         };
@@ -15977,15 +15973,6 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             );
         });
         remote
-    }
-
-    #[test_id(t01q2qg)]
-    #[test]
-    fn a_rerun_that_panics_is_answered_with_rc_2() {
-        let d = TempDir::new();
-        serve_in(&d, FakeRemote::green(), &[("j-panics", "m1@c1")]);
-        let done = fs::read_to_string(d.path().join("spool/res/j-panics.done"));
-        assert_eq!(done.unwrap(), "rc=2\n");
     }
 
     #[test_id(terqtgv)]

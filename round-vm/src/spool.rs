@@ -505,14 +505,10 @@ impl<'a> Server<'a> {
             );
             sc.spawn(move || {
                 let began = Instant::now();
-                // A panic is answered too: nothing else writes this job's `.done`.
-                let rc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_job(
-                        host, remote, tree, addr, &host_addr, port, toolchain, &req, &res_dir,
-                        &scratch, lock, queue,
-                    )
-                }))
-                .unwrap_or(2);
+                let rc = run_job(
+                    host, remote, tree, addr, &host_addr, port, toolchain, &req, &res_dir,
+                    &scratch, lock, queue,
+                );
                 attr_time.add(began.elapsed());
                 let _ = write_atomic(
                     &res_dir.join(format!("{}.done", req.job)),
