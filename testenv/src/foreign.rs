@@ -2543,7 +2543,8 @@ mod tests {
             .args(args)
             .current_dir(work)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            // Only the linker is looked up here; the toolchain is named outright.
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", home)
             .env("CARGO_HOME", home)
             .env("RUSTC", cargo.with_file_name("rustc"))
