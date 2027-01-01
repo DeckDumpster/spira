@@ -31,20 +31,21 @@ pub struct Session {
     runner: Option<Confined>,
 }
 
-/// What one confined run is handed: `mounts`, and the host's kept `deps-lint` answers from
-/// `kept`. The variable naming them is set with or without any: a container has no source to read
+/// What one confined run is handed: the host's `shares` of the machine, `mounts`, and its kept
+/// `deps-lint` answers from `kept`. The variable naming them is set with or without any: a container has no source to read
 /// one from.
 fn job<'a>(
     source: &'a Source,
     bead: &str,
     argv: Vec<String>,
+    shares: Vec<(String, String)>,
     mut mounts: Vec<(PathBuf, String)>,
     kept: Option<PathBuf>,
     timeout: Duration,
 ) -> Job<'a> {
     let answers = kept.filter(|d| d.is_dir());
     mounts.extend(answers.map(|d| (d, KEPT_ANSWERS.to_string())));
-    let env = [
+    let mut env = [
         (spira_config::RELEASE_ENV, system_paths::boxed::RELEASE),
         (env_names::TOML, system_paths::boxed::CONFIG),
         (gate::engine::BEAD_ENV, bead),
@@ -57,6 +58,7 @@ fn job<'a>(
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .to_vec();
+    env.extend(shares);
     Job {
         source,
         argv,
@@ -244,10 +246,19 @@ impl Session {
             mounts.push((copy.clone(), TEST_REGISTRY_COPY.to_string()));
         }
         let source = self.source.clone();
+        // With none published a row runs without one and refuses by name where it needs a number.
+        let shares = spira_config::shares::configured().map_or_else(
+            |why| {
+                eprintln!("shares: {why}");
+                Vec::new()
+            },
+            Vec::from,
+        );
         let job = job(
             &source,
             &self.bead,
             argv,
+            shares,
             mounts,
             spira_config::toolbox::kept_lint_answers(),
             timeout,
@@ -471,7 +482,7 @@ mod tests {
 
     #[test_id(tr4h8mj)]
     #[test]
-    fn a_job_is_handed_the_hosts_kept_answers_and_told_of_them_even_with_none() {
+    fn a_job_is_handed_the_hosts_shares_and_kept_answers_and_told_of_those_even_with_none() {
         let t = testkit::TempDir::new("confined-answers");
         let source = Source {
             repo: t.path().to_path_buf(),
@@ -479,15 +490,18 @@ mod tests {
             branch: String::new(),
             refs: Vec::new(),
         };
+        let shares = spira_config::shares::Shares { jobs: 3, tests: 5 }.env();
         let handed = |kept| {
             let job = job(
                 &source,
                 "sp-x",
                 Vec::new(),
+                shares.to_vec(),
                 Vec::new(),
                 kept,
                 METADATA_TIMEOUT,
             );
+            assert!(job.env.ends_with(&shares), "{:?}", job.env);
             let told = job.env.iter().find(|(k, _)| k == KEPT_ANSWERS_ENV);
             (told.map(|(_, v)| v.clone()), job.ro_mounts)
         };

@@ -390,7 +390,8 @@ mounts, users, environment and door), with a shell in the tool's place, and runs
 A command the box was ended during is `refused` with how it ended and what it had said, which for a boxed
 `submit` names what it was waiting on.
 It files a scratch item in `--repo` (the Home repository unless named), claims it, puts a manual hold on it
-so no landing pool takes it, and cuts its branch; when it ends the item is dropped and the branch removed
+so no landing pool takes it, and cuts its branch, whose commit adds `box-drill.txt` and a comment in the
+`src/main.rs` of a crate with no library, so that the plain build has something to compile; when it ends the item is dropped and the branch removed
 through `hel destroy-branch`. A branch that holds a commit the drill did not make is kept and named. A box
 that ends before a command runs is reported with its own reason. `ask` is `--dry-run`, so
 it reaches nobody. `review` is a real review on the sign-in: `--sign-in`, else the builder's first
