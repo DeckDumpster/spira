@@ -2724,17 +2724,12 @@ fn cmd_issue(bead_id: &str, args: &[String]) -> (i32, String) {
         );
     }
     let gh = match spira_config::process::cfg("SPIRA_GH") {
+        Ok(g) if g.is_empty() => s("gh"),
         Ok(g) => g,
         Err(e) => return cannot(e),
     };
     let read = |path: String, jq: &str| {
-        crate::bd::tool(
-            &gh,
-            &[s("api"), path, s("-q"), s(jq)],
-            None,
-            "work",
-            TOOL_SECS,
-        )
+        crate::bd::third_party(&gh, &[s("api"), path, s("-q"), s(jq)], TOOL_SECS)
     };
     let at = format!("repos/{slug}/issues/{number}");
     let (code, issue) = read(

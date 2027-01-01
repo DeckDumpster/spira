@@ -823,6 +823,16 @@ pub fn tool_env_noisy(
     spawn_with(cmd, stdin, program, true)
 }
 
+/// [`tool`] for a third-party program the operator may name: a bare name is found on `PATH`.
+pub fn third_party(program: &str, args: &[String], secs: u64) -> (i32, String) {
+    let mut cmd = match crate::proc::command("timeout") {
+        Ok(c) => c,
+        Err(e) => return (2, e),
+    };
+    cmd.arg(secs.to_string()).arg(program).args(args);
+    spawn(cmd, None, program)
+}
+
 /// A bare tool name is the declared release's (`$SPIRA_RELEASE`); a path is taken as given.
 /// Never a `PATH` search or the directory this broker happens to run from.
 fn resolve_tool(program: &str) -> Result<String, String> {
