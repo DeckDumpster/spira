@@ -64,7 +64,7 @@ fn a_queued_request_is_run_keyed_on_its_id_with_its_bound_plus_the_margin_as_dea
     assert_eq!(asked[0].deadline_ms, 30_000 + MARGIN_MS);
     assert_eq!(
         job(asked[0]),
-        Job { id: "r1".into(), bound_ms: 30_000, stale: false }
+        Job { id: "r1".into(), bound_ms: 30_000, ..Job::default() }
     );
     assert_eq!((d.carry, d.next_wake_ms), (None, None));
 }

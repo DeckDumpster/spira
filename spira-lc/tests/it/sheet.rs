@@ -132,6 +132,50 @@ fn a_ready_sheet_hands_the_same_item_to_the_builders_with_the_issue_as_written()
     );
 }
 
+#[test_id(tc7r0se)]
+#[test]
+fn work_show_says_how_the_items_latest_request_ended_after_a_restart_cut_it_off() {
+    let store = world();
+    let id = claimed(&store, 7);
+    let argv = format!(r#"["work","{id}","file-followup"]"#);
+    let put = store.ok(&[
+        "work-request",
+        "put",
+        "--bead",
+        &id,
+        "--actor",
+        "builder",
+        "--argv-json",
+        &argv,
+    ]);
+    let request = serde_json::from_str::<Value>(&put).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    store.ok(&[
+        "work-request",
+        "take",
+        &request,
+        "--runner",
+        "broker-exec@4000000000.1",
+    ]);
+    let running = store.ok(&["work", &id, "show"]);
+    assert!(
+        running.contains(&format!(
+            "LAST REQUEST: {request} work file-followup — cut off by a restart"
+        )),
+        "{running}"
+    );
+    store.ok(&["work-request", "cut", &request]);
+    let ended = store.ok(&["work", &id, "show"]);
+    assert!(
+        ended.contains(&format!(
+            "LAST REQUEST: {request} work file-followup — ended with exit 124: cut off: a restart ended the runner"
+        )),
+        "{ended}"
+    );
+}
+
 #[test_id(tsh33t2)]
 #[test]
 fn an_operators_issue_is_never_refused_and_a_half_filled_sheet_changes_nothing() {

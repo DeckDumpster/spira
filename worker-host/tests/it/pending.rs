@@ -1007,3 +1007,61 @@ fn an_owed_attempt_whose_lapsed_claim_a_successor_took_settles_superseded_and_to
     assert_eq!(rig.show(&next)["holds_slot"], true);
     assert_eq!(releases(&rig, &id), 1);
 }
+
+fn broker_turn(rig: &Rig, exec: worker_host::broker_exec::Exec) -> (String, String) {
+    use deciders::broker_exec::decide;
+    let list = |state: &str| -> Vec<Value> {
+        serde_json::from_value(rig.ok(&["work-request", "list", "--state", state])).unwrap()
+    };
+    let (effects, _) = decide(&list("queued"), &list("running"), 0);
+    let [decider::Effect::Request(run)] = effects.as_slice() else {
+        panic!("one run: {effects:?}");
+    };
+    let said = worker_host::broker_exec::run(rig.store.socket(), &run.input, exec).unwrap();
+    (run.key.clone(), said)
+}
+
+#[test_id(tz5d2km)]
+#[test]
+fn a_submit_running_when_the_executor_restarts_is_run_again_at_once_and_submitted_once() {
+    let (rig, id, _scheduler) = asking_rig();
+    rig.ok(&["send-ask", &id]);
+    rig.ok(&[
+        "work-request",
+        "take",
+        "wr-1",
+        "--runner",
+        "broker-exec@4000000000.1",
+    ]);
+
+    let (key, _) = broker_turn(&rig, &|_, _| unreachable!("the cut runs no program"));
+    assert_eq!(key, "broker.exec:wr-1:lost");
+    let (key, _) = broker_turn(&rig, &|request, _| {
+        let (code, out) = submit_now(&rig, FAKE_TIP, "submit-1");
+        assert_eq!(
+            (code, out["answer"].as_str()),
+            (0, Some("applied")),
+            "{out}"
+        );
+        rig.ok(&[
+            "work-request",
+            "finish",
+            request,
+            "--code",
+            "0",
+            "--answer",
+            "applied",
+        ]);
+        (0, String::new())
+    });
+    assert_eq!(key, "broker.exec:wr-1:again");
+
+    let request = rig.ok(&["work-request", "show", "wr-1"]);
+    assert_eq!(
+        (request["state"].as_str(), request["code"].as_i64()),
+        (Some("done"), Some(0)),
+        "{request}"
+    );
+    assert_eq!(row(&rig)["state"], "SUBMITTED");
+    assert_eq!(requests(&rig), 1);
+}

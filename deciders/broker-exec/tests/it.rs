@@ -97,7 +97,7 @@ fn a_wake_asks_each_queued_request_to_run_once_under_its_id_and_a_quiet_store_as
     let asked = runs(&rig);
     assert_eq!(asked.len(), 1, "{:?}", rig.requested());
     assert_eq!(asked[0].0, "broker.exec:r1");
-    assert_eq!(asked[0].1, Job { id: "r1".into(), bound_ms: 30_000, stale: false });
+    assert_eq!(asked[0].1, Job { id: "r1".into(), bound_ms: 30_000, ..Job::default() });
 }
 
 #[test_id(tnd3l69)]
@@ -123,6 +123,35 @@ fn a_request_whose_runner_was_lost_at_a_restart_is_finished_as_stale_at_its_boun
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert_eq!(asked[1].0, "broker.exec:r1:stale");
     assert!(asked[1].1.stale);
+}
+
+#[test_id(tq4m8rw)]
+#[test]
+fn a_restart_asks_a_request_read_as_lost_to_be_cut_at_once_and_its_second_run_under_a_key_of_its_own() {
+    let store = Arc::new(Requests::default());
+    *store.queued.lock().unwrap() = vec![json!({"id": "r1", "bound_ms": 30_000})];
+    let (stream, tick) = boot(&registered().0);
+    let mut rig = TaskRig::new(1, registered().1)
+        .unwrap()
+        .with_facts(store.clone())
+        .hanging(RUN);
+    rig.tick(stream, tick).unwrap();
+
+    *store.queued.lock().unwrap() = vec![];
+    *store.running.lock().unwrap() =
+        vec![json!({"id": "r1", "bound_ms": 30_000, "started_at": 0, "lost": true})];
+    rig.reopen(registered().1).unwrap();
+    rig.boot_again().unwrap();
+    let asked = runs(&rig);
+    assert_eq!(asked.len(), 2, "no time has passed: {asked:?}");
+    assert_eq!(asked[1].0, "broker.exec:r1:lost");
+    assert!(asked[1].1.lost && !asked[1].1.stale);
+
+    *store.running.lock().unwrap() = vec![];
+    *store.queued.lock().unwrap() = vec![json!({"id": "r1", "bound_ms": 30_000, "rerun": true})];
+    rig.advance(2_000).unwrap();
+    rig.boot_again().unwrap();
+    assert_eq!(runs(&rig).last().unwrap().0, "broker.exec:r1:again");
 }
 
 #[test_id(tntghuh)]
