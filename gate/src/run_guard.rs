@@ -23,6 +23,8 @@ const RUN_SECS: u64 = 6 * 3600;
 /// How much longer than a start's own limit the watch waits for it.
 const START_SPARE_SECS: u64 = 30;
 const CALL_SECS: u64 = 30;
+/// A full, slow disk takes most of a minute per container; a removal cut off leaves it behind.
+const REMOVE_SECS: u64 = 600;
 const LIST_ATTEMPTS: u32 = 3;
 /// What `docker run` itself exits with when it starts nothing.
 const REFUSED: i32 = 125;
@@ -189,7 +191,7 @@ impl Run<'_> {
                 let removing: Vec<_> = wave
                     .iter()
                     .map(|name| {
-                        s.spawn(move || self.client.remove(&self.remove, name, CALL_SECS).err())
+                        s.spawn(move || self.client.remove(&self.remove, name, REMOVE_SECS).err())
                     })
                     .collect();
                 removing
@@ -219,6 +221,8 @@ fn watch(argv: &[String]) -> Result<(), String> {
     }
     let dir = Path::new(dir);
     leave_the_group();
+    // The run's working directory may be removed before it ends, and podman then refuses to start.
+    std::env::set_current_dir("/").map_err(|e| format!("/: {e}"))?;
     let start_secs: u64 = start_secs
         .parse()
         .map_err(|e| format!("start-secs {start_secs}: {e}"))?;

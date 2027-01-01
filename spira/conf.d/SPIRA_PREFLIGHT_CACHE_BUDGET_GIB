@@ -1,0 +1,7 @@
+TYPE=u64
+GROUP=round
+DOC=GIB SPIRA_PREFLIGHT_CACHE_ROOT MAY HOLD. Over it, once no preflight runs, dead containers go first, then the least recently used cache directories and (podman) images until under. Nothing a running preflight uses is removed.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # GIB SPIRA_PREFLIGHT_CACHE_ROOT MAY HOLD. 30 keeps everything a normal run reuses.
+    : "${SPIRA_PREFLIGHT_CACHE_BUDGET_GIB:=30}"
+SPIRA_CONF_DEFAULT_EOF

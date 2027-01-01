@@ -233,7 +233,10 @@ rm) for last; do :; done; [ -f "$state/$last" ] || exit 1
         done
     fi
     unlink "$state/$last"; echo "$last" ;;
+unshare) exec "$@" ;;
+rmi) for last; do :; done; rm "$state/../images/${last##*:}" ;;
 ps)
+    [ -z "${STUB_NEEDS_CWD:-}" ] || env pwd >/dev/null 2>&1 || { echo "error getting current working directory" >&2; exit 1; }
     if [ -n "${STUB_PS_REFUSES:-}" ]; then
         seen="$(cat "$state/../ps-refused" 2>/dev/null || echo 0)"
         if [ "$seen" -lt "$STUB_PS_REFUSES" ]; then echo $((seen + 1)) > "$state/../ps-refused"; echo "Error: the listing is busy" >&2; exit 125; fi
@@ -1770,6 +1773,139 @@ fn the_preflight_guests_apt_get_skips_only_the_install_the_image_carries() {
     assert_eq!(said(&["update", "-qq"]), "real update -qq\n");
 }
 
+/// A removal that takes 40 s: any `timeout` allowing it less has cut it off. Nothing waits.
+const SLOW_REMOVAL: &str = r#"#!/bin/bash
+case " $* " in *" rm -f "*) [ "$1" -ge 40 ] || exit 124 ;; esac
+exec "$(dirname "$0")/../sysbin/timeout" "$@"
+"#;
+
+/// A `du` that counts the GiB written in the `gib` files under the root and in the stub's images.
+const DU_GIB: &str = r#"#!/bin/bash
+for root; do :; done
+{ find "$root" -name gib -exec cat {} +; cat "$STUB_STATE"/../images/* 2>/dev/null; } | awk '{ s += $1 } END { printf "%d\t.\n", s * 1048576 }'
+"#;
+
+const DEAD: &str = "spira-round-image-preflight-999999999";
+
+fn preflight_rig(b: Backend, extra: &[(&str, &str)]) -> Rig {
+    let rig = Rig::with_config(b, true, extra);
+    rig.disk("1:1", 0);
+    rig.disk("2:2", 0);
+    std::fs::create_dir_all(rig.dir.join("cache-root/storage")).unwrap();
+    rig
+}
+
+fn leftover(rig: &Rig, name: &str) {
+    write(rig.dir.join("state").join(name), "exited\n");
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tpf1s0w)]
+#[test]
+fn a_round_image_preflight_waits_for_a_slow_removal_of_its_own_and_of_a_leftover() {
+    for b in BOTH {
+        let rig = preflight_rig(b, &[]);
+        testkit::write_exe(rig.dir.join("bin/timeout"), SLOW_REMOVAL);
+        leftover(&rig, DEAD);
+        let (rc, out) = rig.preflight(&["--force"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tpf2l3k)]
+#[test]
+fn the_sweep_clears_a_dead_preflights_containers_keeps_a_live_one_and_says_what_stays() {
+    for b in BOTH {
+        let mut rig = preflight_rig(b, &[]);
+        let live = format!("spira-round-image-preflight-{}", std::process::id());
+        let pkgs = format!("{DEAD}-pkgs");
+        for n in [DEAD, &pkgs, &live] {
+            leftover(&rig, n);
+        }
+        write(rig.dir.join("batch-ps"), "");
+        let sweep = |rig: &Rig| {
+            let mut c = rig.command("gate-sweep.sh", &[&rig.tree.display().to_string()]);
+            c.env("SPIRA_PODMAN_PS_FILE", rig.dir.join("batch-ps"));
+            let o = c.output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        sweep(&rig);
+        assert_eq!(rig.state(), vec![live.clone()]);
+
+        leftover(&rig, DEAD);
+        rig.set("STUB_RM_REFUSES", "99");
+        sweep(&rig);
+        let log = std::fs::read_to_string(rig.dir.join("run/run-guard.log")).unwrap();
+        let said = |text: &str| {
+            text.lines().any(|l| {
+                l.starts_with(&format!("could not remove {DEAD}: "))
+                    && l.contains("it is changing state")
+            })
+        };
+        assert!(said(&log), "{log}");
+        let (rc, out) = rig.preflight(&["--force"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(said(&out), "{out}");
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tpf3b7q)]
+#[test]
+fn an_over_bound_preflight_root_loses_the_least_recently_used_and_nothing_a_running_one_uses() {
+    let rig = preflight_rig(
+        Backend::Podman,
+        &[("SPIRA_PREFLIGHT_CACHE_BUDGET_GIB", "8")],
+    );
+    testkit::write_exe(rig.dir.join("bin/du"), DU_GIB);
+    let root = rig.dir.join("cache-root");
+    let caches = ["target", "registry", "toolchains"].map(|c| root.join("cache").join(c));
+    for c in &caches {
+        write(c.join("gib"), "2\n");
+    }
+    for (image, used) in [("old", 1_000), ("new", 4_000_000_000)] {
+        write(rig.dir.join("images").join(image), "3\n");
+        let stamp = root.join(format!("used/localhost_spira-preflight-pkgs_{image}"));
+        write(&stamp, "");
+        std::fs::File::options()
+            .append(true)
+            .open(stamp)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(used))
+            .unwrap();
+    }
+    let images = || {
+        let mut v: Vec<String> = std::fs::read_dir(rig.dir.join("images"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let running = root.join(format!("running/{}", std::process::id()));
+    write(&running, "");
+    leftover(&rig, DEAD);
+    let (rc, out) = rig.preflight(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+    assert_eq!(images(), ["new", "old"]);
+    assert!(caches.iter().all(|c| c.join("gib").exists()), "{out}");
+
+    std::fs::remove_file(running).unwrap();
+    let (rc, out) = rig.preflight(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    assert_eq!(images(), ["new"], "{out}");
+    assert_eq!(
+        caches.map(|c| c.join("gib").exists()),
+        [false, true, true],
+        "{out}"
+    );
+}
+
 /// How the preflight is killed: as the gate ends a phase, or with what no trap sees.
 #[derive(Clone, Copy, Debug)]
 enum Kill {
@@ -3182,6 +3318,37 @@ fn a_container_that_cannot_be_removed_is_named_with_the_backends_error() {
                     && l.contains("it is changing state")),
             "{out}"
         );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tpf4c9d)]
+#[test]
+fn the_guard_removes_the_containers_after_the_runs_working_directory_is_gone() {
+    use std::io::BufRead;
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.set("STUB_NEEDS_CWD", "1");
+        write(rig.dir.join("state").join(GUARDED_LOAD), "running\n");
+        let cwd = rig.dir.join("gone");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut run = Command::new("sleep").arg("600").spawn().unwrap();
+        let guard = Guard::new(&rig);
+        let mut watch = guard
+            .watch(run.id())
+            .current_dir(&cwd)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(watch.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        std::fs::remove_dir(&cwd).unwrap();
+        run.kill().unwrap();
+        run.wait().unwrap();
+        assert!(watch.wait().unwrap().success());
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
     }
 }
 
