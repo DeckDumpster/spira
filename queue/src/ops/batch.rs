@@ -1265,10 +1265,8 @@ fn publish(
     }
 
     if let Err(e) = w.forge.pr_preflight(&c.s.forge, path, &batch_br) {
-        // No branch name: the batcher says a repeated refusal once, by this line.
-        w.err(format!(
-            "queue open-batch: forge refuses a batch: {e} — nothing pushed"
-        ));
+        w.err("queue open-batch: nothing pushed");
+        say_refused(w, &e);
         drop_wt();
         // Ends by itself, when the other PR closes or the listing reads again.
         return FAIL;
@@ -1461,11 +1459,24 @@ fn twice<T>(
 
 const OPEN_RETRY_SECS: u64 = 5;
 
-/// A forge that does not answer may yet; one that answers has refused this batch.
+/// The last line of a preflight refusal. No branch name: the batcher says a repeated one once, by
+/// this line.
+fn say_refused(w: &World, why: &str) {
+    w.err(format!("queue open-batch: forge refuses a batch: {why}"));
+}
+
+/// A forge that does not answer, or whose preflight now refuses, may yet; one that answers has
+/// refused this batch.
 fn forge_failed(w: &World, c: &super::Ctx, path: &std::path::Path, branch: &str) -> i32 {
-    match w.forge.queue_prs(&c.s.forge, path) {
-        Some(_) if w.forge.pr_preflight(&c.s.forge, path, branch).is_ok() => super::OPEN_REFUSED,
-        _ => FAIL,
+    if w.forge.queue_prs(&c.s.forge, path).is_none() {
+        return FAIL;
+    }
+    match w.forge.pr_preflight(&c.s.forge, path, branch) {
+        Ok(()) => super::OPEN_REFUSED,
+        Err(e) => {
+            say_refused(w, &e);
+            FAIL
+        }
     }
 }
 

@@ -813,19 +813,22 @@ fn fail_open(open: &Decision<Kept>, carried: &Kept, why: &str) -> Decision<Kept>
 #[test_id(tk3ho1v)]
 #[test]
 fn a_held_round_is_opened_again_without_a_new_cut_and_the_same_error_is_not_said_twice() {
+    const REFUSAL: &str = "forge refuses a batch: this installation already has open PR #47";
     let open = opening(&["b1"]);
-    let first = fail_open(&open, &open.carry, "lock");
+    // A second-PR refusal: the wake it schedules is all the retry needs.
+    let first = fail_open(&open, &open.carry, REFUSAL);
+    assert_eq!(first.next_wake_ms, Some(NOW + CADENCE_MS));
     let retry = look(&first.carry, pooled(&["b1"]));
     assert_eq!(names(&retry), [BATCH_OPEN]);
     assert_eq!(request(&retry, BATCH_OPEN), request(&open, BATCH_OPEN));
-    let second = fail_open(&retry, &retry.carry, "lock");
+    let second = fail_open(&retry, &retry.carry, REFUSAL);
     assert_eq!(names(&second), [CONDITION]);
     assert_eq!(second.next_wake_ms, Some(NOW + CADENCE_MS));
     let again = look(&second.carry, pooled(&["b1"]));
     assert_eq!(names(&again), [BATCH_OPEN]);
     let other = fail_open(&again, &again.carry, "forge down");
     assert_eq!(names(&other), [VERDICT_WRITE, TELL, CONDITION]);
-    let back = fail_open(&again, &other.carry, "lock");
+    let back = fail_open(&again, &other.carry, REFUSAL);
     assert_eq!(names(&back), [CONDITION], "already said");
     let third = look(&back.carry, pooled(&["b1"]));
     let opened = turn(

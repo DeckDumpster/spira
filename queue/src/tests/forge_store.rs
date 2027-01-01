@@ -1252,4 +1252,5 @@ fn a_second_pr_refusal_is_not_one_that_recurs_and_reads_the_same_until_the_pr_is
     let t = forge_world();
     *t.forge.refused_at_create.borrow_mut() = Some(refusal.into());
     assert_eq!(t.run(&open_args()), crate::ops::FAIL);
+    assert_eq!(t.err().lines().last(), first.lines().last());
 }
