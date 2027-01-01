@@ -281,6 +281,8 @@ The site owns placement, transport and supervision, and names every input:
 The container backend and endpoint, `SPIRA_ROUND_VM_HOST_ADDR`, `SPIRA_ROUND_VM_MIRROR_PORT` and
 `SPIRA_ROUND_VM_CTR_FIT_SECS` come from the executor host's own `spira-config`. The round scripts clone from a
 bare mirror the worker keeps in the home, through a rewrite in the home's `.gitconfig`; no git daemon runs.
+The refs it writes there stay until the home is dropped: attribution reruns read the mirror side by side, and
+each clones its own ref and `base` only.
 
 `resume_pass` is the pass's name for an ordinary round and `null` for a job with a `ci_entry`, which
 includes every policy run. It carries no store and no credential: the worker takes `round_vm_resume_url`

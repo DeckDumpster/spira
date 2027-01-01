@@ -118,12 +118,13 @@ impl HostConfig {
 
 /// Fills the bare mirror in the pass's home that the round scripts clone from. They name it by
 /// the host's address, which the home's git config rewrites to the directory: no daemon serves it.
-/// Holds the home's lock: attribution reruns share the home.
+/// Holds the home's lock: attribution reruns share the home. No rerun's ref is removed: a fetch
+/// or clone beside the removal would read it half gone.
 fn fill_mirror(
     home: &Path,
     config: &HostConfig,
     fill: impl FnOnce(&BareMirror) -> Result<(), String>,
-) -> Result<BareMirror, String> {
+) -> Result<(), String> {
     let _lock = FileLock::exclusive(&home.join("worker.lock"))?;
     let mirror = BareMirror(home.join("mirror.git"));
     mirror.init()?;
@@ -135,8 +136,7 @@ fn fill_mirror(
         &format!("url.{}/.insteadOf", home.display()),
         &format!("git://{}:{}/", config.host_addr, config.mirror_port),
     ])?;
-    fill(&mirror)?;
-    Ok(mirror)
+    fill(&mirror)
 }
 
 /// The site's inputs and the host's settings a [`BatchJob`] carries beside the job's own.
@@ -271,7 +271,7 @@ fn batch(args: &[String]) -> Result<i32, String> {
         }
     }
     let round_ref = format!("refs/rounds/{}-{}", std::process::id(), spec.commit);
-    let mirror = fill_mirror(&home, &config, |m| {
+    fill_mirror(&home, &config, |m| {
         m.fetch(&checkout, "HEAD", &round_ref)?;
         match &base {
             Some(base) => m.fetch(base, "HEAD", "refs/heads/base"),
@@ -302,9 +302,6 @@ fn batch(args: &[String]) -> Result<i32, String> {
     let remote = LocalRemote { home };
     deliver_resume_credentials(&remote, &job, credentials.as_deref());
     let ran = remote.run_batch("", &job);
-    if let Err(e) = mirror.drop_ref(&round_ref) {
-        eprintln!("round-vm worker: {e}");
-    }
     match signalled.load(Ordering::SeqCst) {
         0 => ran.map(pass_status),
         sig => Ok(128 + sig),
@@ -344,7 +341,7 @@ fn attr(args: &[String]) -> Result<i32, String> {
     let config = HostConfig::read()?;
     let home = home_of(&named)?;
     let branch = format!("refs/heads/{}", spec.name);
-    let mirror = fill_mirror(&home, &config, |m| m.fetch(&checkout, "HEAD", &branch))?;
+    fill_mirror(&home, &config, |m| m.fetch(&checkout, "HEAD", &branch))?;
     let job = AttrJob {
         host_addr: config.host_addr,
         mirror_port: config.mirror_port,
@@ -355,9 +352,6 @@ fn attr(args: &[String]) -> Result<i32, String> {
         toolchain: spec.toolchain,
     };
     let ran = LocalRemote { home }.run_attr("", &job);
-    if let Err(e) = mirror.drop_ref(&branch) {
-        eprintln!("round-vm worker: {e}");
-    }
     ran.map(pass_status)
 }
 

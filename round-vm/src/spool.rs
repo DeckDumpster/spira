@@ -151,6 +151,11 @@ scope_of() {
     done
     if [ -n "$bare" ] || [ -z "$filters" ]; then filters=""; else filters="-- --exact$filters"; fi
 }
+# Its own ref and the base only: a clone that lists another rerun's ref can meet it half written.
+clone_job() {
+    git clone --quiet --no-local --single-branch --no-tags --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$1" &&
+        git -C "$1" fetch --quiet --no-tags origin "+refs/heads/base*:refs/remotes/origin/base*"
+}
 case "$build" in
 round)
     cd "$HOME/round-work" || exit 2
@@ -166,7 +171,7 @@ round)
 workspace)
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    clone_job "$d" || exit 2
     cd "$d" || exit 2
     "#,
     spira_config::base_dirs_words!("$PWD", "$HOME/attr-target"),
@@ -177,7 +182,7 @@ workspace)
 unit)
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    clone_job "$d" || exit 2
     cd "$d" || exit 2
     scope_of unit
     [ -f "$HOME/round-nextest.toml" ] || { echo "round-vm: no round-nextest.toml on this VM: the round's unit tier has not run here" >&2; exit 2; }
@@ -198,7 +203,7 @@ unit)
 integration)
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    clone_job "$d" || exit 2
     cd "$d" || exit 2
     scope_of integration
     [ -f "$HOME/round-nextest.toml" ] || { echo "round-vm: no round-nextest.toml on this VM: the round's unit tier has not run here" >&2; exit 2; }
@@ -273,7 +278,7 @@ lint)
     [ "${#gated[@]}" -ne 0 ] || { echo "round-vm: the round's members cannot be read: the lint probe does not judge without them" >&2; exit 2; }
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    clone_job "$d" || exit 2
     cd "$d" || exit 2
     "#,
     spira_config::base_dirs_words!("$PWD", "$HOME/attr-target"),
@@ -287,7 +292,7 @@ lint)
 artifacts|dev)
     d="$HOME/attr/$job"
     rm -rf "$d"; mkdir -p "$HOME/attr"
-    git clone --quiet --no-local --reference "$HOME/round-work" --branch "$ref" "git://${host_addr}:${port}/mirror.git" "$d" || exit 2
+    clone_job "$d" || exit 2
     cd "$d" || exit 2
     if [ "$build" = artifacts ]; then
         "$tenv" --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" --repeat-reason "$reason" HEAD "$d"
@@ -820,7 +825,7 @@ mod tests {
         let stub = |name: &str, body: &str| {
             testkit::write_exe(bin.join(name), &format!("#!/bin/bash\n{body}\n"))
         };
-        stub("git", &format!("{}\n{cloned}", "for a; do last=$a; done; mkdir -p \"$last/tools/test-sandbox\"; printf '#!/bin/bash\\n[ \"$1\" = --around ] || exit 97\\n[ -d \"$CARGO_TARGET_DIR\" ] || exit 2\\nshift\\nexport VIA_AROUND=1\\nexec \"$@\"\\n' > \"$last/tools/test-sandbox/runner\"; chmod +x \"$last/tools/test-sandbox/runner\""));
+        stub("git", &format!("{}\n{cloned}", "[ \"$1\" = clone ] || exit 0; for a; do last=$a; done; mkdir -p \"$last/tools/test-sandbox\"; printf '#!/bin/bash\\n[ \"$1\" = --around ] || exit 97\\n[ -d \"$CARGO_TARGET_DIR\" ] || exit 2\\nshift\\nexport VIA_AROUND=1\\nexec \"$@\"\\n' > \"$last/tools/test-sandbox/runner\"; chmod +x \"$last/tools/test-sandbox/runner\""));
         let said = if cargo_rc == 0 {
             ""
         } else {
@@ -886,6 +891,88 @@ mod tests {
             clones.iter().all(|l| l.contains(" --no-local ")),
             "{clones:?}"
         );
+    }
+
+    /// An empty loose ref is listed as the zero commit, as a ref being removed under a reader is.
+    #[test_id(t8h4cl9)]
+    #[test]
+    fn a_rerun_is_judged_while_another_reruns_ref_in_the_mirror_is_half_written() {
+        for (build, result) in [
+            ("workspace", "workspace-build.result"),
+            ("lint", "spira-lint.result"),
+        ] {
+            let d = TempDir::new();
+            let (home, src, mirror) = (
+                d.path().join("home"),
+                d.path().join("src"),
+                d.path().join("mirror.git"),
+            );
+            for dir in [&home.join("attr-target/release"), &src, &mirror] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            testkit::git(&src, &["init", "-q", "-b", "main"]);
+            testkit::git(&src, &["commit", "-q", "--allow-empty", "-m", "a"]);
+            testkit::git(&mirror, &["init", "-q", "--bare"]);
+            let src_path = src.to_str().unwrap();
+            testkit::git(
+                &mirror,
+                &[
+                    "fetch",
+                    "-q",
+                    src_path,
+                    "HEAD:refs/heads/attr-j1",
+                    "HEAD:refs/heads/base",
+                ],
+            );
+            fs::write(mirror.join("refs/heads/attr-j2"), "").unwrap();
+            testkit::git(d.path(), &["clone", "-q", src_path, "home/round-work"]);
+            fs::write(
+                home.join(".gitconfig"),
+                format!(
+                    "[url \"{}/\"]\n\tinsteadOf = git://h:9430/\n",
+                    d.path().display()
+                ),
+            )
+            .unwrap();
+            fs::write(
+                home.join("round-launcher.env"),
+                "export SPIRA_TEST_DENY_LIST=deny\nexport SPIRA_ROUND_MEMBERS=sp-a\n",
+            )
+            .unwrap();
+            fs::create_dir_all(d.path().join("bin")).unwrap();
+            testkit::write_exe(d.path().join("bin/cargo"), "#!/bin/bash\n");
+            testkit::write_exe(
+                home.join("attr-target/release/spira-lint"),
+                "#!/bin/bash\ngit rev-parse --verify --quiet origin/base >/dev/null\n",
+            );
+            let out = std::process::Command::new("bash")
+                .args([
+                    "-c",
+                    REMOTE_ATTR_SCRIPT,
+                    "bash",
+                    "h",
+                    "9430",
+                    "j1",
+                    "attr-j1",
+                ])
+                .args([build, build, ""])
+                .env_clear()
+                .env(
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        d.path().join("bin").display(),
+                        testkit::script_path()
+                    ),
+                )
+                .env("HOME", &home)
+                .env("TMPDIR", d.path())
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{build}: {said}");
+            assert!(home.join("attr-results/j1").join(result).is_file());
+        }
     }
 
     #[test_id(trv2sex)]
