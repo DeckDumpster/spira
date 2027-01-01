@@ -484,10 +484,12 @@ impl<B: Backend> Store<B> {
             let index = |state: &str| format!("{}{id}", keys::work_request_index(state));
             let mut t = Txn::new()
                 .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
-                .put(&key, encode(&rec))
-                .delete(&index(&from));
-            if rec.state != DONE {
-                t = t.put(&index(&rec.state), Object::new(Value::Null));
+                .put(&key, encode(&rec));
+            if rec.state != from {
+                t = t.delete(&index(&from));
+                if rec.state != DONE {
+                    t = t.put(&index(&rec.state), Object::new(Value::Null));
+                }
             }
             if self
                 .contract()
