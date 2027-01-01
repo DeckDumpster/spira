@@ -432,10 +432,14 @@ mod tests {
     fn supply_stops_at_its_deadline_without_running_offline_cargo() {
         let want = vec![wanted("public", "1.0.0", Vec::new(), false).unwrap()];
         let mut calls = 0;
-        let cannot = supply_with(want.clone(), || 0, |_, _, _| {
-            calls += 1;
-            Ok(())
-        });
+        let cannot = supply_with(
+            want.clone(),
+            || 0,
+            |_, _, _| {
+                calls += 1;
+                Ok(())
+            },
+        );
         assert_eq!(calls, 0);
         assert_eq!(cannot.len(), 1);
         assert_eq!(cannot[0].0, "public@1.0.0");
@@ -446,14 +450,18 @@ mod tests {
         );
 
         let mut seen = Vec::new();
-        let ok = supply_with(want, || 42, |_, offline, secs| {
-            seen.push((offline, secs));
-            if offline {
-                Err("miss".into())
-            } else {
-                Ok(())
-            }
-        });
+        let ok = supply_with(
+            want,
+            || 42,
+            |_, offline, secs| {
+                seen.push((offline, secs));
+                if offline {
+                    Err("miss".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
         assert!(ok.is_empty());
         assert_eq!(seen, [(true, 42), (false, 42)]);
     }
