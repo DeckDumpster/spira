@@ -13,6 +13,14 @@ use std::thread::JoinHandle;
 
 use spira_config::build::{find_on, server_unit_args, Store, Wrapper};
 
+/// Read at run time: a path baked in is the compiling host's.
+fn cargo() -> PathBuf {
+    std::env::var_os("CARGO")
+        .map(PathBuf::from)
+        .or_else(|| find_on(&std::env::var("PATH").ok()?, "cargo"))
+        .expect("CARGO, or cargo on PATH")
+}
+
 struct World {
     dir: testkit::TempDir,
     sccache: PathBuf,
@@ -67,10 +75,11 @@ impl World {
         self.dir.path().join(name).display().to_string()
     }
 
-    /// Everything a process here sees: this test's directory and the toolchain that built it,
-    /// nothing of the caller's.
+    /// Everything a process here sees: this test's directory and the toolchain running it,
+    /// nothing else of the caller's.
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
-        let toolchain = Path::new(env!("CARGO")).parent().unwrap();
+        let cargo = cargo();
+        let toolchain = cargo.parent().unwrap();
         let mut c = Command::new(program);
         c.env_clear()
             .env(
@@ -122,7 +131,8 @@ impl World {
 #[proc_macro]
 pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
     let mut test = std::os::unix::net::UnixStream::connect("{compiles}").unwrap();
-    test.write_all(b"c").unwrap();
+    // `go` may have closed its end already.
+    let _ = test.write_all(b"c");
     let _ = test.read(&mut [0]);
     "pub fn waited() {{}}".parse().unwrap()
 }}
@@ -147,7 +157,7 @@ pub fn wait(_: proc_macro::TokenStream) -> proc_macro::TokenStream {{
         // Nor the stand-in store, which no server could start on: a stray would go unseen.
         vars.retain(|(k, _)| !without.contains(&k.as_str()) && !k.starts_with("SCCACHE_WEBDAV_"));
         let build = self
-            .command(env!("CARGO"))
+            .command(cargo())
             .envs(vars)
             .env("CARGO_INCREMENTAL", "0")
             .args(["build", "--offline"])
