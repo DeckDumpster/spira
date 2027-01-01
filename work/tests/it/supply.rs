@@ -261,17 +261,15 @@ fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
     // merging the two lockfiles fails batch resolution on standin@0.1.0 vs 0.1.1 and falls back
     // to fetching one crate at a time.
     assert!(
-        pos("/st/an/standin").max(pos("/st/an/standin-a"))
-            < pos("/dl/standin/0.1.0/download").min(pos("/dl/standin-a/1.0.0/download")),
+        pos("st/an/standin").max(pos("st/an/standin-a"))
+            < pos("dl/standin/0.1.0/download").min(pos("dl/standin-a/1.0.0/download")),
         "{after:?}"
     );
     // Another registry's cache must not skip fetching from the active crates.io registry.
-    let _ = pos("/dl/standin/0.1.1/download");
-    let _ = pos("/dl/standin-b/1.0.0/download");
+    let _ = pos("dl/standin/0.1.1/download");
+    let _ = pos("dl/standin-b/1.0.0/download");
     assert!(
-        !after
-            .iter()
-            .any(|p| p == "/dl/standin-yanked/0.1.0/download"),
+        !after.iter().any(|p| p == "dl/standin-yanked/0.1.0/download"),
         "already-cached yanked crate should not be re-downloaded: {after:?}"
     );
 }

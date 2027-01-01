@@ -121,7 +121,7 @@ impl Registry {
                 let _headers = lines.take_while(|l| !l.is_empty()).count();
                 let raw_path = first.split(' ').nth(1).unwrap_or_default().to_string();
                 let path = raw_path.trim_start_matches('/');
-                h.lock().unwrap().push(raw_path.clone());
+                h.lock().unwrap().push(path.to_string());
                 let body = s.lock().unwrap().get(path).cloned();
                 let (status, body) = match body {
                     Some(body) => ("200 OK", body),
