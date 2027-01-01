@@ -976,5 +976,6 @@ account_five_cost_pct
 account_near_cap_pct
 account_avg_samples
 account_plenty_five_pct
+preflight_cache_budget_gib
 lease_url
 lease_key_file
