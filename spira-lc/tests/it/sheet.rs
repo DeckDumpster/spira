@@ -11,13 +11,14 @@ fn world() -> FilingStore {
     world_with(&[])
 }
 
+const KEYS: [(&str, &str); 3] = [
+    ("SPIRA_RUNES", r#"["builder","skuld"]"#),
+    ("SPIRA_SKULD_LABEL", "draft"),
+    ("SPIRA_PLAN_LABEL", "plan"),
+];
+
 fn world_with(extra: &[(&str, &str)]) -> FilingStore {
-    let base = [
-        ("SPIRA_RUNES", r#"["builder","skuld"]"#),
-        ("SPIRA_SKULD_LABEL", "draft"),
-        ("SPIRA_PLAN_LABEL", "plan"),
-    ];
-    FilingStore::serving("sheet", &[&base[..], extra].concat())
+    FilingStore::serving("sheet", &[&KEYS[..], extra].concat())
 }
 
 fn row(store: &FilingStore, args: &[&str]) -> Value {
@@ -135,7 +136,7 @@ fn a_ready_sheet_hands_the_same_item_to_the_builders_with_the_issue_as_written()
 #[test_id(tc7r0se)]
 #[test]
 fn work_show_says_how_the_items_latest_request_ended_after_a_restart_cut_it_off() {
-    let store = world();
+    let store = FilingStore::serving_without_runner("sheet", &KEYS);
     let id = claimed(&store, 7);
     let argv = format!(r#"["work","{id}","file-followup"]"#);
     let put = store.ok(&[
