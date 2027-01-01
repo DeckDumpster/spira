@@ -84,6 +84,14 @@ holds `sh`, `git` and whatever the rows run; the release's `bin/` and `spira/` a
 ahead of its `PATH`. Refused by name, before any row runs: no such policy, an image not on the host,
 a row declaring `needs = ["network"]` (or any other need), or a dev shell the host cannot enter.
 
+Where a row runs `npm` or `npx`, the host first fetches what every `package-lock.json` locks, as the
+lock files stand where the branch forked from the landing ref: `npm ci --ignore-scripts` with the dev
+shell's `npm` (else the host's) in a copy of the manifests alone, with nothing else of the host's
+environment. Each row gets a private copy of that cache, from a read-only mount, and `npm` is offline,
+so install scripts run in the container. Refused before any row runs, by name: a branch that changes a
+`package-lock.json`, a lock naming a package that is not a registry's, and a fetch that fails. The
+cache is kept in the worktree's git directory. Nothing else a check downloads is fetched.
+
 Where the flake on the repository's landing ref declares a dev shell, the host evaluates it (cached as
 for an unboxed run) and each row gets its variables, with its `PATH` ahead of the release's and the
 image's; the store is mounted read-only. The branch's own `flake.nix` is never evaluated, so a change to

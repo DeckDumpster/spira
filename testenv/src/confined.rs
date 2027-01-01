@@ -49,6 +49,11 @@ pub struct Source {
     pub refs: Vec<(String, String)>,
 }
 
+/// [`offline::open_to_any_identity`] for a tree a job only reads.
+pub fn readable_by_any_identity(path: &Path) -> Result<(), String> {
+    offline::open_to_any_identity(path, false)
+}
+
 /// A fresh repository at `dir` holding the history of `source`'s commit and refs, and nothing else.
 pub fn checkout(source: &Source, dir: &Path) -> Result<(), String> {
     let from = std::fs::canonicalize(&source.repo)

@@ -71,6 +71,10 @@ pub mod boxed {
     pub const TEST_REGISTRY_COPY: &str = "/spira/test-registry.sqlite";
     /// Where a check container copies that to, to open it.
     pub const TEST_REGISTRY: &str = "/tmp/test-registry.sqlite";
+    /// The npm cache the host fetched, as mounted read-only in a boxed session's check containers.
+    pub const PACKAGES: &str = "/spira/packages";
+    /// Names it to the check's shell.
+    pub const PACKAGES_ENV: &str = "WORK_PACKAGES";
     /// The box's system git config.
     pub const GITCONFIG: &str = "/etc/gitconfig";
     /// What waits for `work` to print.
