@@ -1454,6 +1454,52 @@ pub fn full_repositories(bases: &[PathBuf], ceiling: usize) -> Result<Vec<String
     Ok(full)
 }
 
+/// Whether [`lease_for`] would refuse `repo` for want of room now: the pool's service says no
+/// base has any, and the repository has no folder it may take.
+pub fn refused_for_room(bases: &[PathBuf], repo: &str) -> Result<bool, LeaseError> {
+    if bases.is_empty() || bases.iter().any(|b| pool::no_room(b).is_none()) || !valid_repo(repo) {
+        return Ok(false);
+    }
+    // Asked first: the allocation lock would make the directory of a repository with no folder.
+    if repo_folders(bases, repo).is_empty() {
+        return Ok(true);
+    }
+    let _alloc = alloc_lock(bases, repo)?;
+    let now = SystemTime::now();
+    // Not `take_idle`: its write-open wakes the watcher of the bases, which asks this again.
+    let takeable = indexes(bases, repo).iter().any(|(repo_dir, index)| {
+        index
+            .idle
+            .iter()
+            .filter(|(n, _)| index.slots.contains(n))
+            .any(|(n, _)| {
+                let dir = repo_dir.join(n.to_string());
+                !(index.gated.contains(n) && reserved(&dir, now))
+                    && (!taken(&dir) || side(&dir, "trim").exists())
+            })
+    });
+    Ok(!takeable)
+}
+
+/// Those of `known` and of the repositories with folders under `bases` that
+/// [`refused_for_room`] says would be refused.
+pub fn refused_repositories_for_room(
+    bases: &[PathBuf],
+    known: Vec<String>,
+) -> Result<Vec<String>, LeaseError> {
+    let mut repos: BTreeSet<String> = known.into_iter().collect();
+    for dir in bases.iter().flat_map(|b| repo_dirs(b)) {
+        repos.extend(dir.file_name().and_then(|n| n.to_str()).map(str::to_string));
+    }
+    let mut refused = Vec::new();
+    for repo in repos {
+        if refused_for_room(bases, &repo)? {
+            refused.push(repo);
+        }
+    }
+    Ok(refused)
+}
+
 /// `dir` can be listed, or is not there.
 fn readable(dir: &Path) -> std::io::Result<()> {
     match std::fs::read_dir(dir) {
@@ -2129,7 +2175,11 @@ fn evict_budget(
                     return false;
                 }
                 remove_any(&c.path);
-                true
+                let left = std::fs::symlink_metadata(&c.path).is_ok();
+                if left {
+                    eprintln!("cannot delete idle build directory {}", c.path.display());
+                }
+                !left
             }
         },
     )

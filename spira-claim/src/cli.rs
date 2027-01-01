@@ -911,8 +911,8 @@ fn urgent_over(a: &Args, env: &Env, st: &Store) -> Result<String, String> {
     let (home, parts) = urgent_scope(a, env)?;
     let mut v = viewed(a, env, st)?;
     for p in &parts {
-        let full = full_repo_labels(env, &home, &p.name)?;
-        withhold_full(&mut v, &p.name, &full, &env.config.home_repo);
+        let closed = closed_repo_labels(env, &home, &p.name)?;
+        withhold_closed(&mut v, &p.name, &closed, &env.config.home_repo);
     }
     let mut out = String::new();
     for r in v.rows.iter().filter(|r| !rank::is_container(r)) {
@@ -973,13 +973,49 @@ fn rune_exclude_str(
     own: &str,
 ) -> Result<String, String> {
     let mut out = partition_exclude(env, home, me, own);
-    for label in full_repo_labels(env, home, me)? {
+    for (label, _) in closed_repo_labels(env, home, me)? {
         if !out.is_empty() {
             out.push(',');
         }
         out.push_str(&label);
     }
     Ok(out)
+}
+
+/// The `repo:<name>` of each repository a rune may not start in, with the rule that closes it:
+/// those of [`full_repo_labels`], and for a building rune those with no room for its folder.
+fn closed_repo_labels(
+    env: &Env,
+    home: &std::path::Path,
+    me: &str,
+) -> Result<Vec<(String, &'static str)>, String> {
+    let full = full_repo_labels(env, home, me)?;
+    let short = short_repo_labels(env, home, me)?;
+    Ok(full
+        .into_iter()
+        .map(|l| (l, "build-folders-leased"))
+        .chain(short.into_iter().map(|l| (l, "build-disk-short")))
+        .collect())
+}
+
+/// The repositories in which a building rune's lease would be refused for want of room.
+fn short_repo_labels(env: &Env, home: &std::path::Path, me: &str) -> Result<Vec<String>, String> {
+    use spira_config::build_dir as bd;
+    let bases = bd::parse_bases(&env.config.build_base);
+    if spira_config::runes::rune_get(home, me, "RUNE_BUILDS", "0") != "1"
+        || bases.iter().any(|b| bd::pool::no_room(b).is_none())
+        || bases.is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    let mut known = spira_config::repos::Registry::from_env(std::env::vars().collect(), home).all();
+    known.push(env.config.home_repo.clone());
+    let short = bd::refused_repositories_for_room(&bases, known)
+        .map_err(|e| format!("{me}: build folders cannot be counted: {e}"))?;
+    Ok(short
+        .into_iter()
+        .map(|repo| format!("repo:{repo}"))
+        .collect())
 }
 
 /// The `repo:<name>` of each repository a rune may not start in: one a dwarf refused to start in
@@ -1016,23 +1052,26 @@ fn full_build_labels(env: &Env, home: &std::path::Path, me: &str) -> Result<Vec<
         .collect())
 }
 
-/// Takes `rune` off every row of a repository in `full` (as [`full_repo_labels`] names them).
+/// Takes `rune` off every row of a repository in `closed` (as [`closed_repo_labels`] names them).
 /// A row naming no repository builds in `home`.
-fn withhold_full(view: &mut Viewed, rune: &str, full: &[String], home: &str) {
-    let in_full = |r: &&rank::ReadyRow| {
+fn withhold_closed(view: &mut Viewed, rune: &str, closed: &[(String, &'static str)], home: &str) {
+    for r in &view.rows {
         let repo = r
             .label_value("repo:")
             .filter(|repo| !repo.is_empty())
             .unwrap_or(home);
-        full.iter().any(|l| l.strip_prefix("repo:") == Some(repo))
-    };
-    for r in view.rows.iter().filter(in_full) {
+        let Some((_, rule)) = closed
+            .iter()
+            .find(|(l, _)| l.strip_prefix("repo:") == Some(repo))
+        else {
+            continue;
+        };
         let Some(taking) = view.runes.get_mut(&r.id) else {
             continue;
         };
         if taking.iter().any(|t| t == rune) {
             taking.retain(|t| t != rune);
-            view.leased_out.insert(r.id.clone());
+            view.no_folder.insert(r.id.clone(), *rule);
         }
     }
 }
@@ -1104,8 +1143,8 @@ struct Viewed {
     ready_since: HashMap<String, i64>,
     /// The REWORK beads the claim path left out, with the rule that did it.
     dropped: Vec<Dropped>,
-    /// The rows [`withhold_full`] took a rune off.
-    leased_out: BTreeSet<String>,
+    /// The rows a rune was taken off for want of a build folder, and the rule that did.
+    no_folder: BTreeMap<String, &'static str>,
     /// The operator's order of groups, with the parents' content its rules read; with no bias, none.
     groups: Option<Groups>,
 }
@@ -1266,7 +1305,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         express,
         ready_since,
         dropped,
-        leased_out: BTreeSet::new(),
+        no_folder: BTreeMap::new(),
         groups,
     })
 }
@@ -1593,8 +1632,8 @@ fn taken_split<'a>(view: &'a Viewed, rune: &str) -> (Vec<&'a rank::ReadyRow>, Ve
     for r in &view.rows {
         let rule = if ready::is_deferred(r, now) {
             "deferred"
-        } else if view.leased_out.contains(&r.id) {
-            "build-folders-leased"
+        } else if let Some(rule) = view.no_folder.get(&r.id) {
+            rule
         } else if !view
             .runes
             .get(&r.id)
@@ -1693,13 +1732,13 @@ fn rune_ready_over(
     if let Err(e) = spira_config::runes::rune_predicate(home, me) {
         return unanswered(a, "rune_ready", 3, &e.to_string());
     }
-    let full = match full_repo_labels(env, home, me) {
+    let closed = match closed_repo_labels(env, home, me) {
         Ok(f) => f,
         Err(e) => return unanswered(a, "rune_ready", 1, &e),
     };
     let view = match open().and_then(|st| claimable_over(a, env, &st)) {
         Ok(mut v) => {
-            withhold_full(&mut v, me, &full, &env.config.home_repo);
+            withhold_closed(&mut v, me, &closed, &env.config.home_repo);
             v
         }
         Err(e) => return unanswered(a, "rune_ready", 1, first_line(&e)),
@@ -1780,7 +1819,7 @@ fn ready_by_rune_over(
         // the bare own list let the sentinel call builders for epics with open children
         // that no builder could claim (56 calls in 10 minutes, each "nothing ready").
         // A rune with no line reads as "cannot tell", never as a count of nothing full.
-        match full_repo_labels(env, &home, &f) {
+        match closed_repo_labels(env, &home, &f) {
             Ok(labels) => full.push((f.clone(), labels)),
             Err(e) => {
                 warnings.push(e);
@@ -1814,7 +1853,7 @@ fn ready_by_rune_over(
         );
     }
     for (rune, labels) in &full {
-        withhold_full(&mut view, rune, labels, &env.config.home_repo);
+        withhold_closed(&mut view, rune, labels, &env.config.home_repo);
     }
     if !a.has("--no-publish") {
         if let Err(e) = machine_judged(a, env, &st, true) {

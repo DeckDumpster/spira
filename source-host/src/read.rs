@@ -418,6 +418,15 @@ pub fn units(host: &dyn Host) -> UnitsSeen {
 /// `disk.read`: free space on the operator's paths, the store's data directory and the declared
 /// container backend's storage root, each once.
 pub fn disk(host: &dyn Host, ask: &DiskAsk) -> DiskSeen {
+    let bases = spira_config::build_dir::parse_bases(
+        &host
+            .cfg(spira_config::build_dir::BASE_ENV)
+            .unwrap_or_default(),
+    );
+    // This read's backstop is the one look that still happens when no event reports freed space.
+    if let Err(e) = spira_config::build_dir::pool::recheck_room(&bases) {
+        eprintln!("cannot signal the build pool: {e}");
+    }
     let store = host.cfg("SPIRA_DOLT_DATA").unwrap_or_default();
     let mut paths: Vec<String> = ask.paths.clone();
     paths.extend(Some(store.clone()).filter(|s| !s.is_empty()));
@@ -1015,6 +1024,26 @@ mod tests {
             active: map(active),
             files: map(files),
         }
+    }
+
+    #[test_id(ty2g6hn)]
+    #[test]
+    fn the_disk_read_wakes_a_pool_that_says_there_is_no_room() {
+        let d = testkit::TempDir::new("disk-read-wakes-pool");
+        let mut host = Fake::declaring("podman", "");
+        host.config.insert(
+            spira_config::build_dir::BASE_ENV.into(),
+            d.path().display().to_string(),
+        );
+        let mark = d
+            .path()
+            .join(spira_config::build_dir::pool::RELEASED_DIR)
+            .join("low-space");
+        disk(&host, &DiskAsk::default());
+        assert!(!mark.exists());
+        std::fs::write(d.path().join(".no-room"), "short").unwrap();
+        disk(&host, &DiskAsk::default());
+        assert!(mark.exists());
     }
 
     #[test_id(t5yjhcq)]

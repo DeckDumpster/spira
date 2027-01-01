@@ -281,9 +281,19 @@ mod full_repositories {
             let dir = testkit::TempDir::new("claim-full-repo");
             let runes = dir.path().join("runes");
             // Locked before anything resolves: the runes directory comes from the environment.
+            let map = spira_config::process::fixture_repo_map(dir.path(), &["spira", "other"]);
+            // The registry is read from the config document alone.
+            let toml = spira_config::process::fixture_toml(
+                dir.path(),
+                &[("SPIRA_REPO_MAP", map.to_str().unwrap())],
+            );
             let _env = testkit::env(&[
                 ("SPIRA_HOME", Some(dir.path().to_str().unwrap())),
                 ("SPIRA_RUNES_DIR", Some(runes.to_str().unwrap())),
+                (
+                    spira_config::process::TOML_ENV,
+                    Some(toml.to_str().unwrap()),
+                ),
             ]);
             std::fs::create_dir_all(&runes).unwrap();
             std::fs::write(
@@ -353,6 +363,27 @@ mod full_repositories {
             let a = Args::parse(&runes.iter().map(|r| r.to_string()).collect::<Vec<_>>()).unwrap();
             let st = over(service).unwrap();
             self.with_env(base, |env| urgent_over(&a, env, &st))
+        }
+
+        /// One pass of the pool's service, over a disk with `free` percent of it free.
+        fn pool_pass(&self, free: u64) {
+            use spira_config::build_dir::pool;
+            let registry =
+                spira_config::repos::Registry::new(None, &Default::default(), self.dir.path());
+            let limits = pool::Limits {
+                budget_bytes: 1 << 30,
+                floor_pct: 10,
+                registry: &registry,
+            };
+            let disk = |_: &std::path::Path| {
+                Some(pool::Disk {
+                    used: 100 - free,
+                    free,
+                    total: 100,
+                })
+            };
+            let now = std::time::SystemTime::now();
+            pool::sweep(&[self.base()], &limits, &|| false, now, &disk, &|_| 0);
         }
 
         fn counted(&self) -> String {
@@ -656,6 +687,60 @@ mod full_repositories {
         let fx = Fixture::new();
         let err = fx.urgent("", &["builder"], Arc::new(Urgent)).unwrap_err();
         assert!(err.contains("build folders cannot be counted"), "{err}");
+    }
+
+    #[test_id(tm7b2rc)]
+    #[test]
+    fn an_item_is_not_claimed_while_its_disk_stays_short_and_is_once_there_is_room() {
+        let fx = Fixture::new();
+        let base = fx.base().display().to_string();
+        let rework = || {
+            let a = Args::parse(&["builder".into(), "--json".into(), "--dropped".into()]).unwrap();
+            let o = fx.with_env(&base, |env| {
+                rune_ready_over(&a, env, fx.dir.path(), "builder", &|| {
+                    over(Arc::new(Reworked))
+                })
+            });
+            serde_json::from_str::<Value>(o.out.trim()).unwrap()["dropped"].clone()
+        };
+        fx.pool_pass(1);
+        for _ in 0..3 {
+            assert_eq!(fx.counted(), "builder 0\n");
+            assert_eq!(
+                fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
+                ""
+            );
+        }
+        assert_eq!(
+            rework(),
+            json!([{ "id": "sp-full", "rule": "build-disk-short" }])
+        );
+        let exclude = fx
+            .with_env(&base, |env| {
+                rune_exclude_str(env, fx.dir.path(), "builder", "own")
+            })
+            .unwrap();
+        assert!(
+            exclude.split(',').any(|x| x == "repo:spira")
+                && exclude.split(',').any(|x| x == "repo:other"),
+            "{exclude}"
+        );
+        fx.pool_pass(50);
+        assert_eq!(
+            fx.urgent(&base, &["builder"], Arc::new(Urgent)).unwrap(),
+            "sp-full\t0\t0\t0\n"
+        );
+    }
+
+    #[test_id(tp9d4xs)]
+    #[test]
+    fn a_repository_with_an_idle_folder_is_still_claimed_from_while_the_disk_is_short() {
+        let fx = Fixture::new();
+        let _base = fx.base().display().to_string();
+        let [held, _gate] = fx.fill_spira();
+        fx.pool_pass(1);
+        held.release();
+        assert_eq!(fx.listed(), ["sp-full"]);
     }
 
     #[test_id(tttj1hp)]

@@ -12,7 +12,7 @@ use std::os::unix::fs::MetadataExt;
 pub const RELEASED_DIR: &str = ".released";
 const LOW_SPACE: &str = "low-space";
 /// Under a base: why the service has no room for another folder there.
-const NO_ROOM: &str = ".no-room";
+pub const NO_ROOM: &str = ".no-room";
 const LEDGER: &str = ".pool.json";
 const LEDGER_VERSION: u32 = 1;
 
@@ -95,8 +95,58 @@ pub fn signal_low_space(bases: &[PathBuf]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Wake the service while it is saying there is no room: space can come back with nothing else
+/// to tell it so.
+pub fn recheck_room(bases: &[PathBuf]) -> std::io::Result<()> {
+    if bases.iter().any(|b| no_room(b).is_some()) {
+        signal_low_space(bases)?;
+    }
+    Ok(())
+}
+
+/// Bytes a disk is short of the floor.
+fn wanted(k: &Disk, floor_pct: u64) -> u64 {
+    (k.total / 100 * floor_pct).saturating_sub(k.free)
+}
+
+/// The service's word on room, per base. A deferred pass could delete nothing, so it only
+/// refreshes or withdraws what was already said.
+fn say_room(
+    bases: &[PathBuf],
+    floor_pct: u64,
+    disk: &dyn Fn(&Path) -> Option<Disk>,
+    pass: &mut Pass,
+) {
+    let left = if pass.deferred {
+        "nothing is deleted while a landing round builds"
+    } else {
+        "nothing idle is left to delete"
+    };
+    for base in bases {
+        match disk(base).filter(|k| wanted(k, floor_pct) > 0) {
+            Some(k) => {
+                if pass.deferred && no_room(base).is_none() {
+                    continue;
+                }
+                let why = format!(
+                    "{} has {} bytes free, under the {floor_pct}% floor, and {left}",
+                    base.display(),
+                    k.free,
+                );
+                if let Err(e) = crate::write_atomic(&base.join(NO_ROOM), &why) {
+                    pass.notes.push(format!("cannot say there is no room: {e}"));
+                }
+                pass.no_room = Some(why);
+            }
+            None => {
+                let _ = std::fs::remove_file(base.join(NO_ROOM));
+            }
+        }
+    }
+}
+
 /// The service's statement that `base` has no room for another folder.
-pub(super) fn no_room(base: &Path) -> Option<String> {
+pub fn no_room(base: &Path) -> Option<String> {
     std::fs::read_to_string(base.join(NO_ROOM)).ok()
 }
 
@@ -189,7 +239,7 @@ pub(super) fn pool_dirs(bases: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
 
 /// Trim what was released, delete what is surplus, unregistered or over budget, and say whether
 /// there is room. One directory at a time, never a leased one, and none once `building` says a
-/// round is.
+/// round is; the word on room is kept current all the same.
 pub fn sweep(
     bases: &[PathBuf],
     limits: &Limits,
@@ -222,6 +272,7 @@ pub fn sweep(
     }
     if stop() {
         pass.deferred = true;
+        say_room(bases, limits.floor_pct, disk, &mut pass);
         return pass;
     }
     let path = first.join(LEDGER);
@@ -322,8 +373,10 @@ pub fn sweep(
         .filter_map(|b| Some((b.clone(), device(b), disk(b)?)))
         .collect();
     let by_device: BTreeMap<u64, Disk> = disks.iter().map(|(_, d, k)| (*d, *k)).collect();
-    let wanted = |k: &Disk| (k.total / 100 * limits.floor_pct).saturating_sub(k.free);
-    let shortfall: u64 = by_device.values().map(wanted).sum();
+    let shortfall: u64 = by_device
+        .values()
+        .map(|k| wanted(k, limits.floor_pct))
+        .sum();
     let growth: u64 = by_device
         .iter()
         .map(|(d, k)| {
@@ -379,11 +432,11 @@ pub fn sweep(
         let mut freed: u64 = gone.iter().map(|c| c.bytes).sum();
         // Then each short disk, from the folders on that disk alone.
         for (b, d, k) in &disks {
-            if wanted(k) == 0 || stop() {
+            if wanted(k, limits.floor_pct) == 0 || stop() {
                 continue;
             }
             reap(bases);
-            let need = wanted(&disk(b).unwrap_or(*k));
+            let need = wanted(&disk(b).unwrap_or(*k), limits.floor_pct);
             if need == 0 {
                 continue;
             }
@@ -427,28 +480,7 @@ pub fn sweep(
     }
 
     pass.deferred = stopped.get();
-    // A pass cut short cannot say that nothing idle is left.
-    for base in bases.iter().filter(|_| !pass.deferred) {
-        let said = disk(base).filter(|k| wanted(k) > 0).map(|k| {
-            format!(
-                "{} has {} bytes free, under the {}% floor, and nothing idle is left to delete",
-                base.display(),
-                k.free,
-                limits.floor_pct
-            )
-        });
-        match said {
-            Some(why) => {
-                if let Err(e) = crate::write_atomic(&base.join(NO_ROOM), &why) {
-                    pass.notes.push(format!("cannot say there is no room: {e}"));
-                }
-                pass.no_room = Some(why);
-            }
-            None => {
-                let _ = std::fs::remove_file(base.join(NO_ROOM));
-            }
-        }
-    }
+    say_room(bases, limits.floor_pct, disk, &mut pass);
 
     let pooled: u64 = ledger
         .sizes
@@ -795,6 +827,96 @@ mod tests {
         );
         pass(&base, 1000, false, &ten, &roomy);
         lease(&base, "b");
+    }
+
+    fn short(free: u64) -> impl Fn(&Path) -> Option<Disk> {
+        move |_| {
+            Some(Disk {
+                used: 100 - free,
+                free,
+                total: 100,
+            })
+        }
+    }
+
+    #[test_id(tv6c2ma)]
+    #[test]
+    fn while_a_round_builds_the_word_on_room_follows_the_disk_and_the_next_lease_succeeds() {
+        let d = testkit::TempDir::new("pool-round-room");
+        let base = d.path().join("base");
+        let bases = std::slice::from_ref(&base);
+        let _held = lease(&base, "a");
+        let second = || lease_for(bases, "b", "spira", 9, HolderKind::Hand);
+        pass(&base, 1000, true, &ten, &short(1));
+        assert!(
+            no_room(&base).is_none(),
+            "a round can delete nothing to tell"
+        );
+        pass(&base, 1000, false, &ten, &short(1));
+        let still = pass(&base, 1000, true, &ten, &short(2));
+        assert!(still.deferred, "{still:?}");
+        let said = second().unwrap_err().to_string();
+        assert!(said.contains("has 2 bytes free"), "{said}");
+        pass(&base, 1000, true, &ten, &roomy);
+        second().unwrap();
+    }
+
+    #[test_id(th8w3qr)]
+    #[test]
+    fn the_service_is_woken_to_look_again_only_while_it_says_there_is_no_room() {
+        let d = testkit::TempDir::new("pool-recheck");
+        let base = d.path().join("base");
+        let bases = std::slice::from_ref(&base);
+        let mark = base.join(RELEASED_DIR).join(LOW_SPACE);
+        pass(&base, 1000, false, &ten, &roomy);
+        recheck_room(bases).unwrap();
+        assert!(!mark.exists());
+        pass(&base, 1000, false, &ten, &short(1));
+        recheck_room(bases).unwrap();
+        assert!(mark.exists());
+    }
+
+    #[test_id(tn3f9kd)]
+    #[test]
+    fn a_repository_is_refused_for_room_only_with_no_folder_it_may_take() {
+        let d = testkit::TempDir::new("pool-refused");
+        let base = d.path().join("base");
+        let bases = std::slice::from_ref(&base);
+        let refused = |repo| refused_for_room(bases, repo).unwrap();
+        let held = lease(&base, "a");
+        assert!(!refused("spira"), "nothing is said yet");
+        pass(&base, 1000, false, &ten, &short(1));
+        assert!(refused("spira") && refused("other"));
+        assert!(!base.join("other").exists());
+        held.release();
+        assert!(!refused("spira"), "an idle folder is there to take");
+        lease(&base, "b").release_reserved("sp-g").unwrap();
+        assert!(refused("spira"), "a gate's folder is not");
+    }
+
+    #[test_id(te5j8wt)]
+    #[test]
+    fn a_directory_that_cannot_be_removed_is_not_reported_evicted() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = testkit::TempDir::new("pool-unremovable");
+        let base = d.path().join("base");
+        let stray = base.join("leftover");
+        let sealed = stray.join("sealed");
+        fill(&sealed.join("x"));
+        let old = SystemTime::now() - PROFILE_IDLE_AFTER * 2;
+        for p in [sealed.join("x"), sealed.clone(), stray.clone()] {
+            std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        }
+        let set = |mode| {
+            std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        set(0o555);
+        let done = pass(&base, 1, false, &ten, &roomy);
+        let kept = stray.is_dir();
+        set(0o755);
+        assert!(kept, "the directory could be removed after all");
+        assert!(done.deleted.is_empty(), "{done:?}");
+        assert!(done.notes.iter().any(|n| n.contains("budget")), "{done:?}");
     }
 
     #[cfg(target_os = "linux")]

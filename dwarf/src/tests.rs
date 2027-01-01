@@ -6859,16 +6859,44 @@ pub(crate) mod verdict_run {
     /// `runs` builder starts of sp-a, each ending at the build folder lease while a gate holds
     /// repo:spira's one allowed folder, over a ledger that begins as `prior`.
     fn lease_refused_runs(prior: &str, runs: usize) -> Refused {
+        lease_refused_on(prior, runs, false)
+    }
+
+    /// [`lease_refused_runs`], or with `short` the refusal is the pool service's: no room on the
+    /// disk and no folder leased.
+    fn lease_refused_on(prior: &str, runs: usize, short: bool) -> Refused {
+        use spira_config::build_dir as bd;
         let dir = testkit::TempDir::new("dwarf-lease-refused");
         let base = dir.path().join("builds");
-        let _gate = spira_config::build_dir::lease_for(
-            std::slice::from_ref(&base),
-            "gate sp-g.1",
-            "spira",
-            1,
-            spira_config::build_dir::HolderKind::Hand,
-        )
-        .unwrap();
+        let _gate = (!short).then(|| {
+            bd::lease_for(
+                std::slice::from_ref(&base),
+                "gate sp-g.1",
+                "spira",
+                1,
+                bd::HolderKind::Hand,
+            )
+            .unwrap()
+        });
+        if short {
+            let registry =
+                spira_config::repos::Registry::new(None, &BTreeMap::new(), Path::new("x"));
+            let limits = bd::pool::Limits {
+                budget_bytes: 1 << 30,
+                floor_pct: 10,
+                registry: &registry,
+            };
+            let full = |_: &Path| {
+                Some(bd::pool::Disk {
+                    used: 99,
+                    free: 1,
+                    total: 100,
+                })
+            };
+            let now = std::time::SystemTime::now();
+            let bases = std::slice::from_ref(&base);
+            bd::pool::sweep(bases, &limits, &|| false, now, &full, &|_| 0);
+        }
         let toml = spira_config::process::fixture_toml(
             dir.path(),
             &[("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1")],
@@ -7364,9 +7392,34 @@ pub(crate) mod verdict_run {
             .collect();
         assert!(
             notes.len() == 1
-                && notes[0].contains("build folders were all leased")
+                && notes[0].contains("build folders leased")
                 && notes[0].contains("No attempt was charged"),
             "{notes:?}"
+        );
+    }
+
+    #[test_id(tq4n7xe)]
+    #[test]
+    fn a_refusal_for_want_of_room_notes_the_disk_and_not_leased_folders() {
+        let got = lease_refused_on("", 1, true);
+        assert_eq!(got.rcs, [0], "{got:?}");
+        assert_nothing_parked(&got);
+        let notes: Vec<&str> = got
+            .bd
+            .iter()
+            .filter(|a| a[0] == "note")
+            .map(|a| a[2].as_str())
+            .collect();
+        assert!(
+            notes.len() == 1
+                && notes[0].contains("builds has 1 bytes free, under the 10% floor")
+                && !notes[0].contains("folders leased"),
+            "{notes:?}"
+        );
+        assert!(
+            got.log.iter().any(|l| l.contains("1 bytes free")),
+            "{:?}",
+            got.log
         );
     }
 
