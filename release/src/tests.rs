@@ -538,6 +538,36 @@ impl FakeSystemctl {
             .unwrap_or_else(|| "inv-0".into())
     }
 
+    /// What `PartOf=` does: restarting `unit` restarts each running unit that is a part of it.
+    fn cycle_parts_of(&self, unit: &str) {
+        let line = format!("PartOf={unit}");
+        let parts: Vec<String> = fs::read_dir(&self.unit_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| fs::read_to_string(p).is_ok_and(|t| t.lines().any(|l| l == line)))
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .filter(|n| matches!(self.shown(n).active.as_str(), "active" | "activating"))
+            .collect();
+        for p in parts {
+            self.order.borrow_mut().push(format!("carried {p}"));
+            self.cycle(&p);
+            let slow = self
+                .slow_starts
+                .borrow_mut()
+                .get_mut(&p)
+                .is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0);
+            let active = match (self.restart_fails.contains(&p), slow) {
+                (true, _) => "failed",
+                (false, true) => "activating",
+                (false, false) => "active",
+            };
+            self.say_now(&p, None, active);
+            if let Some(st) = self.states.borrow_mut().get_mut(&p) {
+                st.active = active.into();
+            }
+        }
+    }
+
     /// A new invocation of the unit: the old one ends and the new one is `activating`, said now.
     fn cycle(&self, unit: &str) {
         let n = self
@@ -716,6 +746,7 @@ impl Systemctl for FakeSystemctl {
             return Err(format!("{unit}: simulated restart failure"));
         }
         self.cycle(unit);
+        self.cycle_parts_of(unit);
         let text = fs::read_to_string(self.unit_dir.join(unit)).unwrap_or_default();
         for l in text.lines() {
             if let Some(dep) = l.strip_prefix("Requires=") {
@@ -7745,6 +7776,107 @@ fn the_store_restarts_first_and_each_unit_after_every_restarted_unit_it_names() 
         at("lc-serve.service") < at("a-early.service"),
         "Wants= names it"
     );
+}
+
+const RECEIVER_AND_GRAFANA: [(&str, &str, &str); 2] = [
+    (
+        "spira-metrics-grafana.service",
+        "spira-metrics-grafana-prod.service",
+        "[Unit]\nAfter=spira-metrics-alarms-prod.service\nPartOf=spira-metrics-alarms-prod.service\n[Service]\nType=notify\nExecStart=/bin/true grafana\n",
+    ),
+    (
+        "spira-metrics-alarms.service",
+        "spira-metrics-alarms-prod.service",
+        "[Service]\nType=simple\nExecStart=/bin/true alarms\n",
+    ),
+];
+
+fn world_activating_the_receiver_and_grafana() -> (World, FakeSystemctl) {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join(A);
+    for (template, installed, text) in RECEIVER_AND_GRAFANA {
+        file(&rel.join("systemd").join(template), text);
+        file(&w.cfg.unit_dir.join(installed), text);
+    }
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    for (_, installed, _) in RECEIVER_AND_GRAFANA {
+        sc.states.borrow_mut().insert(
+            installed.into(),
+            UnitState {
+                active: "active".into(),
+                result: "success".into(),
+                kind: "simple".into(),
+            },
+        );
+    }
+    (w, sc)
+}
+
+const ONE_GRAFANA_RESTART: [&str; 2] = [
+    "restart spira-metrics-alarms-prod.service",
+    "carried spira-metrics-grafana-prod.service",
+];
+
+#[test_id(t6j4y4u)]
+#[test]
+fn an_activation_restarts_grafana_once_with_the_receiver_it_is_part_of() {
+    let (w, sc) = world_activating_the_receiver_and_grafana();
+    let out = activate_as(&w, &sc, None).unwrap();
+    assert_eq!(*sc.order.borrow(), ONE_GRAFANA_RESTART);
+    assert_eq!(out.restarted.len(), 2, "{:?}", out.restarted);
+}
+
+#[test_id(t4x8s1g)]
+#[test]
+fn an_undone_activation_restarts_grafana_once_on_each_release() {
+    let (w, sc) = world_activating_the_receiver_and_grafana();
+    let reads = FakeReads {
+        refuses: Some("list"),
+        ..FakeReads::serving()
+    };
+    let e = activate_reading(&w, &sc, &reads).unwrap_err();
+    assert!(e.contains("rolled back"), "{e}");
+    assert_eq!(*sc.order.borrow(), ONE_GRAFANA_RESTART.repeat(2));
+}
+
+#[test_id(tlg82h0)]
+#[test]
+fn an_undone_activation_restarts_a_failed_grafana_that_the_receiver_does_not_carry() {
+    let (w, mut sc) = world_activating_the_receiver_and_grafana();
+    sc.restart_fails
+        .insert("spira-metrics-grafana-prod.service".into());
+    activate_as(&w, &sc, None).unwrap_err();
+    let mut want = ONE_GRAFANA_RESTART.to_vec();
+    want.extend([
+        "restart spira-metrics-alarms-prod.service",
+        "restart spira-metrics-grafana-prod.service",
+    ]);
+    assert_eq!(*sc.order.borrow(), want);
+}
+
+#[test_id(tflzb0j)]
+#[test]
+fn a_rollbacks_second_pass_does_not_restart_a_grafana_still_starting_with_the_receiver() {
+    let (w, sc) = world_activating_the_receiver_and_grafana();
+    fs::create_dir_all(w.cfg.releases.join(B)).unwrap();
+    std::os::unix::fs::symlink(B, w.cfg.releases.join("current")).unwrap();
+    let state = w.cfg.state_dir().unwrap();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("history"), format!("{A} landed\n{B} landed\n")).unwrap();
+    for (unit, slow) in [("alarms", 1), ("grafana", 2)] {
+        sc.slow_starts
+            .borrow_mut()
+            .insert(format!("spira-metrics-{unit}-prod.service"), slow);
+    }
+    let _still_starting = rollback_with(&w, &sc);
+    assert_eq!(*sc.order.borrow(), ONE_GRAFANA_RESTART.repeat(2));
 }
 
 #[test_id(tdf3pk0)]

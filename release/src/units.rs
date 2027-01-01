@@ -464,6 +464,21 @@ fn dependencies(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The units of `set` that say `PartOf=unit`: the manager restarts them along with it.
+pub fn restarted_with(unit: &str, set: &[(String, String)]) -> Vec<String> {
+    set.iter()
+        .filter(|(name, text)| {
+            name != unit
+                && text
+                    .lines()
+                    .filter_map(|l| l.trim().split_once('='))
+                    .filter(|(k, _)| k.trim() == "PartOf")
+                    .any(|(_, v)| v.split_whitespace().any(|p| p == unit))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// The units some other unit in `set` depends on.
 pub fn depended_on(set: &[(String, String)]) -> BTreeSet<String> {
     let names: BTreeSet<&str> = set.iter().map(|(n, _)| n.as_str()).collect();

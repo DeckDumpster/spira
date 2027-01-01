@@ -195,7 +195,8 @@ fi
 
 # Ready is the service's own ready line on the pipe its output arrives on; TimeoutStartSec is the deadline.
 start_container() {
-    local name="$1" ready="$2" line notified=0 conmon client_rc=1
+    local name="$1" ready="$2" line notified=0 conmon client_rc=1 stopping=""
+    forwarder=""
     shift 2
     if [ -n "$DAEMON" ]; then
         # The container runs under the daemon, outside the unit's cgroup: only this stops it.
@@ -203,11 +204,17 @@ start_container() {
         # docker run has no --replace.
         daemon_stop "$name" "$own_grace" || exit 2
         timeout 5 "${CTR[@]}" rm -f "$name" >/dev/null 2>&1
+    elif [ "$name" = grafana ]; then
+        # Not the stores: a second signal to one could end it mid-flush.
+        # No ExecStop runs for a unit still starting, and a container not yet up, or not yet handling
+        # the signal, drops it: it is sent until the client exits, or systemd would kill at its deadline.
+        trap '[ -z "$forwarder" ] || kill "$forwarder" 2>/dev/null' EXIT
+        trap 'stopping=1; [ -n "$forwarder" ] || { while :; do timeout -k 1 2 "${CTR[@]}" kill --signal TERM "$name" >/dev/null 2>&1; sleep 1; done & forwarder=$!; }' TERM
     fi
     while IFS= read -r line; do
         printf '%s\n' "$line"
         case "$line" in "metrics-stack: $CTR_BACKEND run exited "*) client_rc="${line##* }" ;; esac
-        [ "$notified" = 0 ] || continue
+        [ "$notified" = 0 ] && [ -z "$stopping" ] || continue
         case "$line" in *"$ready"*) ;; *) continue ;; esac
         if [ -z "$DAEMON" ]; then
             while :; do
@@ -222,8 +229,11 @@ start_container() {
             systemd-notify --ready || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
         fi
         notified=1
+        # From here the unit's ExecStop stops the container.
+        [ -n "$DAEMON" ] || trap - TERM
     done < <("${CTR[@]}" "$@" 2>&1; echo "metrics-stack: $CTR_BACKEND run exited $?")  # batch-job: attached for the container's life
     printf 'metrics-stack: %s output ended\n' "$name" >&2
+    [ -z "$stopping" ] || exit 0
     [ -n "$DAEMON" ] || exit 1
     # A client can die and leave its container running. Its status is the unit's, so a clean stop is not a failure.
     daemon_stop "$name" "$own_grace"
