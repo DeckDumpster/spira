@@ -32,11 +32,7 @@ impl Host {
     fn work(&self, cwd: &Path, args: &[&str]) -> Output {
         // The toolchain's own cargo, which needs no rustup home.
         let cargo = PathBuf::from(std::env::var("CARGO").unwrap());
-        let path = format!(
-            "{}:{}",
-            cargo.parent().unwrap().display(),
-            std::env::var("PATH").unwrap()
-        );
+        let path = cargo.parent().unwrap().display().to_string();
         let tools = Toolbox {
             env: vec![("PATH".into(), path)],
             cargo_home: self.cargo_home.clone(),
@@ -47,6 +43,7 @@ impl Host {
             .args(args)
             .current_dir(cwd)
             .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
             .env(system_paths::boxed::TOOLBOX_ENV, tools.to_json())
             .output()
             .unwrap()

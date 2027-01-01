@@ -1086,24 +1086,23 @@ fn a_repository_with_no_check_policy_runs_its_checks_in_the_boxs_own_toolchain()
     assert_eq!(rig.relayed_submits(), 1, "{log}");
 }
 
-/// Gives the rig's home the host's own toolchain, and a cargo config that reads `registry` where
-/// crates.io is, with an empty crate cache.
+/// Gives the rig's home the toolchain running this test, and a cargo config that reads `registry`
+/// where crates.io is, with an empty crate cache.
 fn host_toolchain(rig: &Rig, registry: &Registry) {
-    let home = PathBuf::from(std::env::var("HOME").unwrap());
-    let rustup =
-        std::env::var_os("RUSTUP_HOME").map_or_else(|| home.join(".rustup"), PathBuf::from);
-    let path = std::env::var_os("PATH").unwrap();
-    let bin = std::env::split_paths(&path)
-        .find(|d| d.join("rustup").is_file())
+    let cargo = PathBuf::from(std::env::var("CARGO").unwrap())
+        .canonicalize()
         .unwrap();
+    let bin = cargo.parent().unwrap();
+    let sysroot = bin.parent().unwrap();
+    let bin_name = bin.file_name().unwrap();
     let cargo_home = rig.root.join("home/.cargo");
-    std::fs::create_dir_all(&cargo_home).unwrap();
-    std::os::unix::fs::symlink(bin.canonicalize().unwrap(), cargo_home.join("bin")).unwrap();
-    std::os::unix::fs::symlink(
-        rustup.canonicalize().unwrap(),
-        rig.root.join("home/.rustup"),
-    )
-    .unwrap();
+    let cargo_bin = cargo_home.join("bin");
+    std::fs::create_dir_all(&cargo_bin).unwrap();
+    std::os::unix::fs::symlink(sysroot, rig.root.join("home/.rustup")).unwrap();
+    for tool in ["cargo", "rustc"] {
+        let target = Path::new("../../.rustup").join(bin_name).join(tool);
+        std::os::unix::fs::symlink(target, cargo_bin.join(tool)).unwrap();
+    }
     std::fs::write(
         cargo_home.join("config.toml"),
         registry.in_place_of_crates_io(),
@@ -1125,15 +1124,34 @@ fn a_boxed_session_adds_a_crate_the_host_lacks_and_builds_checks_and_submits_wit
     .unwrap();
     let published = rig.root.join("published");
     std::fs::create_dir_all(&published).unwrap();
-    // Its build script reports whether it can reach the registry it came from.
     let listening = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host_addr = listening.local_addr().unwrap();
+    let probe = TcpStream::connect(host_addr).unwrap();
+    let accepted = listening.accept().unwrap();
+    drop((probe, accepted));
+    listening.set_nonblocking(true).unwrap();
     let mut package = Package::new("standin", "0.1.0");
+    // Its build script probes the host listener, an outside address and its own interfaces.
     package.build = format!(
-        "fn main() {{ let up = std::net::TcpStream::connect(\"{}\").is_ok(); \
-         println!(\"cargo:rustc-env=REACHED={{up}}\"); }}\n",
-        listening.local_addr().unwrap()
+        "fn main() {{\n\
+            let host = std::net::TcpStream::connect(\"{host_addr}\").is_ok();\n\
+            let outside = match std::net::TcpStream::connect(\"192.0.2.1:80\") {{\n\
+                Ok(_) => \"reached\",\n\
+                Err(e) if e.kind() == std::io::ErrorKind::NetworkUnreachable => \"unreachable\",\n\
+                Err(_) => \"other\",\n\
+            }};\n\
+            let dev = std::fs::read_to_string(\"{proc_net_dev}\").unwrap();\n\
+            let ifaces: Vec<&str> = dev\n\
+                .lines()\n\
+                .skip(2)\n\
+                .filter_map(|l| l.split(':').next())\n\
+                .map(str::trim)\n\
+                .collect();\n\
+            println!(\"cargo:rustc-env=BUILD_NET=host={{host}} outside={{outside}} ifaces={{}}\", ifaces.join(\",\"));\n\
+        }}\n",
+        proc_net_dev = system_paths::PROC_NET_DEV
     );
-    package.lib = "pub fn reached() -> &'static str { env!(\"REACHED\") }\n".to_string();
+    package.lib = "pub fn build_net() -> &'static str { env!(\"BUILD_NET\") }\n".to_string();
     let registry = Registry::serve(&published, &[package]);
     host_toolchain(&rig, &registry);
     // The box has no cargo home config of the host's, so the tree names the stand-in too.
@@ -1151,7 +1169,7 @@ fn a_boxed_session_adds_a_crate_the_host_lacks_and_builds_checks_and_submits_wit
     let log = rig.run_in_box(
         "work crates --add standin@0.1.0; echo added=$?
          cargo add -q standin@0.1.0; echo named=$?
-         echo 'fn main() { println!(\"build-script-reached={}\", standin::reached()) }' > src/main.rs
+         echo 'fn main() { println!(\"build-net={}\", standin::build_net()) }' > src/main.rs
          cargo run -q; echo built=$?
          git add -A; git commit -qm standin
          work checks; echo checked=$?
@@ -1160,12 +1178,19 @@ fn a_boxed_session_adds_a_crate_the_host_lacks_and_builds_checks_and_submits_wit
     for step in ["added=0", "named=0", "built=0", "checked=0", "submitted=0"] {
         assert!(log.contains(step), "{step}: {log}");
     }
+    let expected = "build-net=host=false outside=unreachable ifaces=lo\n";
     // Once from the box's own build, once from the row's.
-    assert!(
-        log.matches("build-script-reached=false").count() >= 2,
+    assert!(log.matches(expected).count() >= 2, "{log}");
+    assert_eq!(
+        log.matches("build-net=").count(),
+        log.matches(expected).count(),
         "{log}"
     );
-    assert!(!log.contains("build-script-reached=true"), "{log}");
+    assert_eq!(
+        listening.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "nothing reached the host listener"
+    );
     assert_eq!(rig.relayed_submits(), 1, "{log}");
 }
 

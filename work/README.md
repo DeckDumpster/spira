@@ -76,9 +76,10 @@ policy has its tiers run as the commit declares them, in containers that are not
 A box has no network. `work crates --add <name>@<version> [--features a,b]` asks the host, through the
 door's `test` answer, to put that crate of crates.io and what it needs into the host's crate cache,
 which the box and its checks read (`dwarf/README.md`, "A session in a box"); `cargo add` and the build
-then work offline. A crate that cannot be supplied (unknown, a wrong checksum, a git dependency,
-another registry's that the host lacks) is refused by name with the reason, and the session is told to
-`work blocked` rather than work around it.
+then work offline. A check policy's own image does not mount that cache; it holds its own crates. A
+crate that cannot be supplied (unknown, a wrong checksum, a git dependency, another registry's that the
+host lacks) is refused by name with the reason, and the session is told to `work blocked` rather than
+work around it.
 
 ## A boxed session's checks
 
