@@ -4066,8 +4066,9 @@ mod tests {
             "built: {lines:?}"
         );
         let wrappers = fs::read_to_string(d.path().join("bin/wrapper")).unwrap();
+        let sccache = d.path().join("bin/sccache");
         assert!(
-            wrappers.lines().any(|l| l.ends_with("/bin/sccache")),
+            wrappers.lines().any(|l| Path::new(l) == sccache),
             "the build asks for its compiler wrapper: {wrappers:?}"
         );
         assert!(
