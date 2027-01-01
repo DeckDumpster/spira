@@ -269,7 +269,9 @@ fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
     let _ = pos("dl/standin/0.1.1/download");
     let _ = pos("dl/standin-b/1.0.0/download");
     assert!(
-        !after.iter().any(|p| p == "dl/standin-yanked/0.1.0/download"),
+        !after
+            .iter()
+            .any(|p| p == "dl/standin-yanked/0.1.0/download"),
         "already-cached yanked crate should not be re-downloaded: {after:?}"
     );
 }
