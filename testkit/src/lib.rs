@@ -1425,6 +1425,9 @@ mod tests {
                 age(&t.join(source), 300);
             }
             restamp(&t, split, 400);
+            // Nor is a file no unit read: a cfg(test) module, a manifest.
+            age(&t.join("me/src/only_tests.rs"), 900);
+            age(&t.join("me/Cargo.toml"), 900);
             assert_eq!(round_tool(&t), t.join("target/unittest/tool"), "{split}");
         }
     }
