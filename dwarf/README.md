@@ -385,6 +385,10 @@ it may reach, its install directories). Claude Code runs on the host; an ACP too
   session's branch comes back, as copied objects: nothing in the box's git directory is run or read as
   config, and no hook runs in the box. A box holding commits that do not come back (a detached HEAD,
   another ref, a host branch that moved) keeps its git directory.
+  The box's copy of the landing ref starts where the host's was. It is brought up to the host's after a
+  refused `work submit`, and after a `work checks` or `work test` the host answers: the box asks the door
+  where the ref is and moves its own, naming the new commit. The host writes nothing in the box's git
+  directory. A landing ref the session moved itself is left where it is, and the session is told so.
 - **End.** The container is removed however the session ends; one whose `dwarf` is gone ends itself,
   because its lifeline socket closes. The work tree is given back to the host user.
 - **Refusal.** A box that cannot be set up as stated (no rootless podman, an address that is not a

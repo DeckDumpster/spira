@@ -87,6 +87,21 @@ pub enum SubmitStep {
 /// Runs, with the request's argv, before a `work submit` is relayed.
 pub type BeforeSubmit = Box<dyn Fn(&[String]) -> SubmitStep + Send + Sync>;
 
+/// The one argument of the `work checks` with which a box asks what the host's landing ref is at.
+pub const LANDING_ASK: &str = "--landing-ref";
+
+/// The host's landing ref, as its answer to [`LANDING_ASK`] says it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Landing {
+    /// The ref as the session knows it, and its full name.
+    pub name: String,
+    pub full: String,
+    /// The commit the host has it at.
+    pub now: String,
+    /// Every commit the box has been told it was at, the one it started with first.
+    pub given: Vec<String>,
+}
+
 /// What the door answers itself: exit status, stdout, stderr.
 pub struct DoorAnswer {
     pub code: i32,

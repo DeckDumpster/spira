@@ -4,7 +4,7 @@
 //! box: the work tree, the session's own commits, `work` through the session door, and the
 //! addresses the tool declares. See README.md.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
@@ -20,7 +20,7 @@ use spira_config::bounded::bounded_for;
 use spira_config::build_dir as bd;
 use spira_provider_sdk::env_names;
 use spira_store::session_door::{
-    AnswerHere, BeforeSubmit, Binding, DoorAnswer, SessionDoor, SubmitStep,
+    AnswerHere, BeforeSubmit, Binding, DoorAnswer, Landing, SessionDoor, SubmitStep, LANDING_ASK,
 };
 
 use crate::box_review::{self, Reviewer};
@@ -479,6 +479,59 @@ impl Tree {
     }
 }
 
+/// The `(name, commit)` of each line of a file of refs.
+fn listed(file: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(sha, name)| (name.to_string(), sha.to_string()))
+        .collect()
+}
+
+/// Where the host's landing ref is, for the box to bring its own up to. Each commit the box is
+/// told of joins `state/refs`, what the host gave it, so a ref left there is not [`strays`].
+fn landing_ref(tree: &Tree, state: &Path, name: &str) -> Result<Landing, String> {
+    let root = tree.common.parent().unwrap_or(&tree.common);
+    let qualified = spira_config::repos::qualify_base_ref(name, &shown(root));
+    let common = format!("--git-dir={}", tree.common.display());
+    let full = call(
+        "git",
+        &[&common, "rev-parse", "--symbolic-full-name", &qualified],
+    )?;
+    let commit = format!("{full}^{{commit}}");
+    let now = call("git", &[&common, "rev-parse", "--verify", &commit])?;
+    let refs = state.join("refs");
+    let given: Vec<String> = listed(&refs)
+        .into_iter()
+        .filter(|(n, _)| *n == full)
+        .map(|(_, sha)| sha)
+        .collect();
+    if !given.contains(&now) {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&refs)
+            .and_then(|mut f| writeln!(f, "{now} {full}"))
+            .map_err(|e| cannot_write(&refs, e))?;
+    }
+    Ok(Landing {
+        name: name.to_string(),
+        full,
+        now,
+        given,
+    })
+}
+
+/// The landing ref of the session's repository, as the box is told it.
+fn land_of(spec: &SessionSpec, tree: &Tree) -> Option<String> {
+    let root = tree.common.parent().unwrap_or(&tree.common);
+    let reg = spira_config::repos::Registry::from_env_checkout(
+        spec.env.clone().into_iter().collect(),
+        root,
+    );
+    spira_config::repos::landref(&reg, &root.to_string_lossy())
+}
+
 /// What the box's git directory holds that [`Tree::sync`] does not bring over: a HEAD off the
 /// session's branch, or another ref made or moved.
 fn strays(state: &Path, branch: &str) -> Option<String> {
@@ -487,15 +540,8 @@ fn strays(state: &Path, branch: &str) -> Option<String> {
     if head.trim() != format!("ref: {branch}") {
         return Some(format!("the box's HEAD is not on {branch}"));
     }
-    let listed = |file: PathBuf| -> BTreeMap<String, String> {
-        std::fs::read_to_string(file)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| l.split_once(' '))
-            .map(|(sha, name)| (name.to_string(), sha.to_string()))
-            .collect()
-    };
-    let mut now = listed(private.join("packed-refs"));
+    let mut now: BTreeMap<String, String> =
+        listed(&private.join("packed-refs")).into_iter().collect();
     let mut dirs = vec![private.join("refs")];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -507,9 +553,9 @@ fn strays(state: &Path, branch: &str) -> Option<String> {
             }
         }
     }
-    let was = listed(state.join("refs"));
-    now.iter()
-        .find(|(name, sha)| name.as_str() != branch && was.get(*name) != Some(sha))
+    let was: BTreeSet<(String, String)> = listed(&state.join("refs")).into_iter().collect();
+    now.into_iter()
+        .find(|at| at.0 != branch && !was.contains(at))
         .map(|(name, _)| format!("the box holds {name}, which was not brought over"))
 }
 
@@ -1293,6 +1339,7 @@ fn door(
     let prefix = bx.id_prefix.clone();
     let state = bx.state.clone();
     let env = host_work_env(spec, &toolbox);
+    let (land, refs_of, given_in) = (land_of(spec, &tree), tree.clone(), state.clone());
     let on_host = Arc::new(move |args: &[&str]| {
         tree.sync(&state)?;
         bounded_for(&work, CHECKS_SECS)
@@ -1323,6 +1370,18 @@ fn door(
     });
     let (session, session_box) = (spec.clone(), bx.clone());
     let answers: AnswerHere = Box::new(move |verb, asked| {
+        if verb == "checks" && asked == [LANDING_ASK] {
+            let at = land
+                .as_deref()
+                .ok_or_else(|| "the repository has no landing ref".to_string())
+                .and_then(|name| landing_ref(&refs_of, &given_in, name))
+                .and_then(|l| serde_json::to_string(&l).map_err(|e| e.to_string()));
+            let (code, out, err) = match at {
+                Ok(out) => (0, out, String::new()),
+                Err(why) => (2, String::new(), why),
+            };
+            return DoorAnswer { code, out, err };
+        }
         let args = host_argv(verb, asked);
         let ran = match on_host(&args) {
             Ok(o) => DoorAnswer {
@@ -1452,18 +1511,7 @@ fn inside(
     .iter()
     .filter_map(|k| Some((k.to_string(), spec.env.get(*k)?.clone())))
     .collect();
-    let reg = spira_config::repos::Registry::from_env_checkout(
-        spec.env.clone().into_iter().collect(),
-        tree.common.parent().unwrap_or(&tree.common),
-    );
-    if let Some(land) = spira_config::repos::landref(
-        &reg,
-        &tree
-            .common
-            .parent()
-            .unwrap_or(&tree.common)
-            .to_string_lossy(),
-    ) {
+    if let Some(land) = land_of(spec, tree) {
         common.insert(system_paths::boxed::LANDREF_ENV.to_string(), land);
     }
     for (k, v) in [

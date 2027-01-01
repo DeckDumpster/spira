@@ -133,6 +133,14 @@ fn main() {
     // and its fences there too before the request is relayed: nothing the box wrote runs as the
     // host user.
     let boxed = in_a_box();
+    // However a boxed submit was refused, the session may need what has landed to answer it.
+    let end = |code: i32| -> ! {
+        if verb == "submit" && boxed && code != 0 {
+            take_up_landing_ref(&bound);
+        }
+        spira_otel::metrics::process::finish(code);
+        std::process::exit(code)
+    };
     if verb == "submit" && (boxed || !checks_passed_at_tip()) && {
         let (code, waived) = if boxed {
             relayed_checks(&bound, work::unit_red_on_base(&prefix, &verb_args))
@@ -143,11 +151,7 @@ fn main() {
         code != 0
     } {
         eprintln!("work submit: refused: the repository's done checks failed (output above) — fix them, commit, and run `work submit` again; `work checks` runs them alone");
-        {
-            let code = REFUSED;
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
+        end(REFUSED);
     }
     if verb == "submit" && !boxed {
         let refused = submit_fences()
@@ -184,11 +188,7 @@ fn main() {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
-            {
-                let code = REFUSED;
-                spira_otel::metrics::process::finish(code);
-                std::process::exit(code)
-            };
+            end(REFUSED);
         }
     };
 
@@ -234,11 +234,7 @@ fn main() {
         }
         Err(e) => {
             eprintln!("{e}");
-            {
-                let code = REFUSED;
-                spira_otel::metrics::process::finish(code);
-                std::process::exit(code)
-            };
+            end(REFUSED);
         }
     };
 
@@ -262,16 +258,9 @@ fn main() {
     match answer {
         Ok((code, out)) => {
             spira_store::lc_call::print_answer(code, &out);
-            {
-                spira_otel::metrics::process::finish(code);
-                std::process::exit(code)
-            };
+            end(code);
         }
-        Err(e) => {
-            let code = report_unsent(e);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        }
+        Err(e) => end(report_unsent(e)),
     }
 }
 
@@ -915,6 +904,7 @@ fn suite_test(args: &[String]) -> i32 {
         Ok(reply) => {
             print!("{}", reply.out);
             eprint!("{}", reply.err);
+            take_up_landing_ref(&bead);
             reply.code
         }
         Err(e) => {
@@ -1572,6 +1562,25 @@ fn boxed_fences(bead: &str, submit_args: &[String]) -> Result<(), String> {
     contract_gate(Some(&mut session)).map_err(contract_refusal)
 }
 
+/// Brings this box's landing ref up to the host's, and says what came of it.
+fn take_up_landing_ref(bead: &str) {
+    use spira_store::session_door::{Landing, LANDING_ASK};
+    let req = ["work", bead, "checks", LANDING_ASK].map(String::from);
+    let host = ask_host(&req).and_then(|answer| match answer.code {
+        0 => serde_json::from_str::<Landing>(&answer.out).map_err(|e| e.to_string()),
+        _ => Err(answer.text()),
+    });
+    let told = match host {
+        Ok(host) => work::landing::bring_up(&host, &git_output),
+        Err(why) => Some(format!(
+            "this box's copy of the landing ref may be old: {why}"
+        )),
+    };
+    if let Some(told) = told {
+        eprintln!("work: {told}");
+    }
+}
+
 /// `work review` in a box: the host runs the box's own tool over the diff, in a box of its own.
 fn relayed_review(args: &[String]) -> i32 {
     let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
@@ -1755,7 +1764,9 @@ fn checks(args: &[String], via: &str) -> i32 {
         [confined, rest @ ..] if confined == "--confined" => host_checks(rest),
         [] if in_a_box() => {
             let bead = std::env::var(env_names::WORK_BEAD_ID).unwrap_or_default();
-            relayed_checks(&bead, None).0
+            let code = relayed_checks(&bead, None).0;
+            take_up_landing_ref(&bead);
+            code
         }
         _ => run_checks(args, false, via, None).0,
     }

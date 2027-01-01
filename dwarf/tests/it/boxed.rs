@@ -25,6 +25,8 @@ use testkit::{git, TempDir};
 const ITEM: &str = "sp-x";
 const BRANCH: &str = "spira/sp-x";
 const SECRET: &str = "sign-in-secret-3f9a17c2e8";
+/// A note a session writes to have the host land other work before it is answered.
+const LAND: &str = "land-theirs";
 
 fn require_backend() {
     assert!(
@@ -63,6 +65,10 @@ fn serve(mut client: UnixStream, seen: &Seen, repo: &Path) {
     let mut body = vec![0; head["len"].as_u64().unwrap_or(0) as usize];
     reader.read_exact(&mut body).unwrap();
     let argv = head.get("argv").unwrap_or(&head).to_string();
+    if argv.contains(LAND) {
+        std::fs::write(repo.join("a.txt"), "theirs\n").unwrap();
+        git(repo, &["commit", "-qam", "theirs"]);
+    }
     seen.lock()
         .unwrap()
         .push((argv.clone(), git(repo, &["rev-parse", BRANCH])));
@@ -71,11 +77,29 @@ fn serve(mut client: UnixStream, seen: &Seen, repo: &Path) {
             3,
             "refused: the builder persona may not run `work queue`".to_string(),
         )
+    } else if argv.contains("\"submit\"") && !merges(repo) {
+        (3, "refused: conflicts with the landing ref".to_string())
     } else {
         (0, format!("served {argv}"))
     };
     let answer = serde_json::json!({"exit_code": code, "len": out.len()});
     let _ = client.write_all(format!("{answer}\n{out}").as_bytes());
+}
+
+/// The landing-conflict verdict a submit is judged by, on the branch as the host holds it.
+fn merges(repo: &Path) -> bool {
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.code().unwrap_or(-1), text)
+    };
+    spira_config::rebase_check::merge_onto(&run, "main", BRANCH)
+        == spira_config::rebase_check::Merge::Clean
 }
 
 impl Rig {
@@ -472,6 +496,54 @@ fn only_the_work_tree_and_the_sessions_own_commits_reach_the_host() {
     let inside = std::fs::metadata(rig.work.join("inside")).unwrap();
     assert_eq!(inside.uid(), std::fs::metadata(&rig.repo).unwrap().uid());
     assert_eq!(git(&rig.work, &["status", "--porcelain", "inside"]), "");
+}
+
+#[test_id(tcf6n2d)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_submit_refused_for_work_that_landed_meanwhile_is_resolved_in_the_box_and_accepted() {
+    require_backend();
+    let rig = Rig::new();
+    let outside = rig.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let spec = rig.spec(&format!(
+        "echo mine > a.txt; git commit -qam mine
+         refs=$(git rev-parse --git-common-dir)/refs/heads
+         base=$(git rev-parse main)
+         work note {LAND}
+         mkdir -p $refs; ln -s '{}' $refs/main.lock
+         work submit; echo blocked=$?
+         rm $refs/main.lock
+         work submit; echo submitted=$?
+         echo remotes=$(git remote)
+         for verb in checks test; do
+           git update-ref refs/heads/main $base; work $verb; echo after-$verb=$(git rev-parse main)
+         done
+         git merge -q main || {{ echo both > a.txt; git commit -qam merged; }}
+         work submit; echo resubmitted=$?",
+        outside.join("planted").display()
+    ));
+    let (rc, log, stop) = rig.launch(&spec);
+    let tip = git(&rig.repo, &["rev-parse", "main"]);
+    assert_eq!(stop.executor_failure(), None, "{log}");
+    assert_eq!(rc, 0, "{log}");
+    assert!(log.contains("blocked=3"), "{log}");
+    assert!(log.contains("this box's copy is still old: "), "{log}");
+    assert!(log.contains("submitted=3"), "{log}");
+    assert!(
+        log.contains(&format!("landing ref main moved to {tip}")),
+        "{log}"
+    );
+    assert!(log.contains("remotes=\n"), "{log}");
+    for verb in ["checks", "test"] {
+        assert!(
+            log.contains(&format!("after-{verb}={tip}\n")),
+            "{verb}: {log}"
+        );
+    }
+    assert!(log.contains("resubmitted=0"), "{log}");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{log}");
+    assert!(!rig.state().exists(), "{log}");
 }
 
 #[test_id(tw1azm7)]
