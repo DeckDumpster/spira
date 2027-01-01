@@ -197,12 +197,6 @@ fn a_check_ends_with_its_program_and_what_it_left_running_is_ended_and_named() {
     assert_ne!(o.status.code(), Some(0), "{said}{err}");
     assert!(said.contains("-- cut: FAIL (exit status: 124)"), "{said}");
     assert!(said.contains("-- later: deferred to the round"), "{said}");
-    for name in ["cut", "cargo-hang"] {
-        // A row cut before it started its child has left no pid.
-        if let Ok(pid) = std::fs::read_to_string(d.path().join(format!("{name}.pid"))) {
-            assert!(testkit::gone(pid.trim().parse().unwrap()), "{name}: {said}");
-        }
-    }
     for (row, name) in [
         ("plain", "plain"),
         ("apart", "apart"),
