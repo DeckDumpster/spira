@@ -531,6 +531,33 @@ fn a_push_that_failed_tells_a_hand_and_one_lost_at_a_restart_is_asked_again_unch
     assert_eq!(lost.next_wake_ms, None);
 }
 
+#[test_id(t8dzqp8)]
+#[test]
+fn a_look_at_an_open_batch_is_never_given_up_only_spaced_at_the_longest_backoff() {
+    let spent = Carry {
+        failures: decider::RETRIES,
+        ..Carry::default()
+    };
+    let failed = || answered(OBSERVE, "", Answer::Failed("no registry".into()));
+    let open = turn(failed(), &spent, &listed(vec![forge_round("r", "b1", &[])]));
+    assert_eq!(open.next_wake_ms, decider::retry_at_ms(decider::RETRIES, NOW));
+    let none = turn(failed(), &spent, &listed(vec![]));
+    assert_eq!(none.next_wake_ms, None);
+    let known = Carry {
+        repos: [(
+            "r".to_string(),
+            RepoCarry {
+                batch: Some("b1:1".into()),
+                ..RepoCarry::default()
+            },
+        )]
+        .into(),
+        ..spent
+    };
+    let unread = turn_with(failed(), &known, Err("the store is down"));
+    assert_eq!(unread.next_wake_ms, decider::retry_at_ms(decider::RETRIES, NOW));
+}
+
 #[test_id(tv9ep2b)]
 #[test]
 fn a_red_check_starts_the_judgement_unit_and_its_unit_ran_records_it_and_asks_for_the_cut() {

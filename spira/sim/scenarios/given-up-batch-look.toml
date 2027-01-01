@@ -1,0 +1,69 @@
+# Every look queue.step takes at an open batch goes wrong until its retries are spent, and nothing
+# else wakes it. The batch merged meanwhile; a later look still finds it and lands the item.
+id = "tq7gv2k"
+driver = "loop"
+goal = "sp-fg4:LANDED"
+until = 5400000
+
+[[repo]]
+name = "sp-forge"
+lands = "forge"
+
+[[bead]]
+id = "sp-fg1"
+repo = "sp-forge"
+at = 300000
+certified = true
+
+[[bead]]
+id = "sp-fg2"
+repo = "sp-forge"
+at = 720000
+certified = true
+
+[[bead]]
+id = "sp-fg3"
+repo = "sp-forge"
+at = 1140000
+certified = true
+
+[[bead]]
+id = "sp-fg4"
+repo = "sp-forge"
+at = 1560000
+certified = true
+
+[[fail]]
+on = "queue.step.observe"
+at = 1500001
+failure = "no-answer"
+
+[[fail]]
+on = "queue.step.pr_topic"
+at = 1560000
+failure = "refused"
+
+[[fail]]
+on = "queue.step.observe"
+at = 1560001
+failure = "no-answer"
+
+[[fail]]
+on = "queue.step.forge_read"
+at = 1800001
+failure = "refused"
+
+[[fail]]
+on = "queue.step.observe"
+at = 1980000
+failure = "answer-lost"
+
+[[fail]]
+on = "queue.step.observe"
+at = 2400000
+failure = "late-answer"
+
+[[fail]]
+on = "queue.step.observe"
+at = 2820000
+failure = "no-answer"

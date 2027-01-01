@@ -1658,6 +1658,15 @@ pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
         .min()
 }
 
+/// Whether the store, or the carry when the store is unread, holds a batch still open.
+fn batch_open(input: &Input<'_, Carry, Config>) -> bool {
+    let listed = input.facts.ok().and_then(|f| f.read(BATCHES).ok());
+    match listed.and_then(|l| open_batches(l).ok()) {
+        Some(open) => !open.is_empty(),
+        None => input.carried.repos.values().any(|rc| rc.batch.is_some()),
+    }
+}
+
 /// The unit key of the judgement or settling leg in flight.
 fn leg_running(rc: &RepoCarry) -> Option<&str> {
     rc.leg
@@ -2300,7 +2309,12 @@ impl Decide {
         };
         if failed {
             decision.carry.failures = decision.carry.failures.saturating_add(1);
-            if let Some(at) = decider::retry_at_ms(decision.carry.failures, input.now_ms) {
+            // An open batch is awaited, so the look at it is spaced out and never given up.
+            let failures = match batch_open(input) {
+                true => decision.carry.failures.min(decider::RETRIES),
+                false => decision.carry.failures,
+            };
+            if let Some(at) = decider::retry_at_ms(failures, input.now_ms) {
                 decision.next_wake_ms = Some(decision.next_wake_ms.map_or(at, |w| w.min(at)));
             }
         } else if matches!(outcome, Answer::Succeeded(_)) && decision.effects.is_empty() {
