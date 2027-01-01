@@ -3,6 +3,7 @@
 //! and versions: cargo verifies each against the registry's checksum before it writes it, and a
 //! fetch runs no build script.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -107,14 +108,70 @@ fn manifest(crates: &[Wanted]) -> String {
     text
 }
 
+/// One crates.io package entry carried from a branch's `Cargo.lock` into the synthetic fetch
+/// lockfile, so Cargo honors its pinned versions and allows already-locked yanked crates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Locked {
+    wanted: Wanted,
+    checksum: Option<String>,
+    dependencies: Vec<String>,
+}
+
+fn lockfile(crates: &[Wanted], locked: &[Locked]) -> String {
+    let mut text =
+        "version = 4\n\n[[package]]\nname = \"spira-supply\"\nversion = \"0.0.0\"\n".to_string();
+    if !crates.is_empty() {
+        text.push_str("dependencies = [\n");
+        for c in crates {
+            text.push_str(&format!(" \"{} {}\",\n", c.name, c.version));
+        }
+        text.push_str("]\n");
+    }
+    let known: BTreeSet<&str> = locked.iter().map(|l| l.wanted.name.as_str()).collect();
+    for entry in locked {
+        text.push_str(&format!(
+            "\n[[package]]\nname = \"{}\"\nversion = \"{}\"\nsource = \"{CRATES_IO}\"\n",
+            entry.wanted.name, entry.wanted.version
+        ));
+        if let Some(sum) = &entry.checksum {
+            text.push_str(&format!("checksum = \"{sum}\"\n"));
+        }
+        let deps: Vec<&String> = entry
+            .dependencies
+            .iter()
+            .filter(|d| {
+                d.split_whitespace()
+                    .next()
+                    .is_some_and(|n| known.contains(n))
+            })
+            .collect();
+        if !deps.is_empty() {
+            text.push_str("dependencies = [\n");
+            for dep in deps {
+                text.push_str(&format!(" {},\n", toml::Value::String(dep.clone())));
+            }
+            text.push_str("]\n");
+        }
+    }
+    text
+}
+
 /// The host's cargo, on the toolbox's toolchain and cache, in a directory of its own outside every
 /// tree, so that it reads no configuration but the host's.
 pub fn fetch(tools: &Toolbox, crates: &[Wanted]) -> Result<(), String> {
-    run_fetch(tools, crates, false, FETCH_SECS)
+    run_fetch(tools, crates, None, false, FETCH_SECS)
 }
 
-/// `offline`, it succeeds only when the host already holds every one of them.
-fn run_fetch(tools: &Toolbox, crates: &[Wanted], offline: bool, secs: u64) -> Result<(), String> {
+/// `offline`, it succeeds only when the host already holds every one of them in the active
+/// crates.io registry cache. With `locked`, Cargo also reads a synthetic `Cargo.lock` carrying the
+/// branch lockfile's crates.io pins.
+fn run_fetch(
+    tools: &Toolbox,
+    crates: &[Wanted],
+    locked: Option<&[Locked]>,
+    offline: bool,
+    secs: u64,
+) -> Result<(), String> {
     let set = |k: &str| tools.env.iter().find(|(key, _)| key == k).map(|(_, v)| v);
     let path = set("PATH").ok_or("the box's toolbox names no PATH")?;
     let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
@@ -126,6 +183,10 @@ fn run_fetch(tools: &Toolbox, crates: &[Wanted], offline: bool, secs: u64) -> Re
     std::fs::create_dir(&dir).map_err(said)?;
     let ran = std::fs::write(dir.join("Cargo.toml"), manifest(crates))
         .and_then(|()| std::fs::write(dir.join("lib.rs"), ""))
+        .and_then(|()| match locked {
+            Some(entries) => std::fs::write(dir.join("Cargo.lock"), lockfile(crates, entries)),
+            None => Ok(()),
+        })
         .and_then(|()| {
             let mut command = spira_config::bounded::bounded_for(&cargo, &secs.to_string());
             command
@@ -170,32 +231,12 @@ fn held(cargo_home: &Path, name: &str, version: &str) -> bool {
         .any(|registry| registry.path().join(&file).is_file())
 }
 
-/// Whether `cargo_home` already holds the crate both compressed and unpacked (`.cargo-ok`), so
-/// an offline box with a read-only cache can build it without another fetch.
-fn cached_unpacked(cargo_home: &Path, name: &str, version: &str) -> bool {
-    let stem = format!("{name}-{version}");
-    let file = format!("{stem}.crate");
-    let src_root = cargo_home.join("registry/src");
-    std::fs::read_dir(cargo_home.join("registry/cache"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|registry| {
-            registry.path().join(&file).is_file()
-                && src_root
-                    .join(registry.file_name())
-                    .join(&stem)
-                    .join(".cargo-ok")
-                    .is_file()
-        })
-}
-
 /// A crate nothing can supply, and why.
 type Cannot = (String, String);
 
-/// Of the crates `lock` names: those of crates.io the host lacks, and each that nothing can
-/// supply, with why.
-fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<Cannot>), String> {
+/// Of the crates `lock` names: those of crates.io (with their lock metadata), and each that
+/// nothing can supply, with why.
+fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Locked>, Vec<Cannot>), String> {
     let lock: toml::Table = lock.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let (mut fetch, mut cannot) = (Vec::new(), Vec::new());
     let packages = lock.get("package").and_then(|p| p.as_array());
@@ -217,9 +258,21 @@ fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Wanted>, Vec<Cannot>), 
                 cannot.push((crate_, why));
             }
         } else if let Some(w) = wanted(name, version, Vec::new(), false) {
-            if !cached_unpacked(cargo_home, name, version) {
-                fetch.push(w);
-            }
+            let checksum = field("checksum")
+                .filter(|s| plain(s, ""))
+                .map(str::to_string);
+            let dependencies = package
+                .get("dependencies")
+                .and_then(|d| d.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            fetch.push(Locked {
+                wanted: w,
+                checksum,
+                dependencies,
+            });
         } else {
             cannot.push((crate_, "its name or version cannot be read".to_string()));
         }
@@ -235,9 +288,10 @@ pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
     let until = Instant::now() + Duration::from_secs(LOCKED_SECS);
     let left = || until.saturating_duration_since(Instant::now()).as_secs();
     let mut cannot: Vec<Cannot> = Vec::new();
+    let mut failed_io: BTreeSet<String> = BTreeSet::new();
     let record = |cannot: &mut Vec<Cannot>, more: Vec<Cannot>| {
         for (what, why) in more {
-            if !cannot.iter().any(|(seen, _)| seen == &what) {
+            if !cannot.iter().any(|(w, r)| w == &what && r == &why) {
                 cannot.push((what, why));
             }
         }
@@ -247,16 +301,21 @@ pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
         .filter(|p| Path::new(p).file_name().is_some_and(|n| n == "Cargo.lock"))
     {
         let text = at(&["cat-file", "blob", &format!("HEAD:{path}")])?;
-        // Each lockfile is resolved on its own so patch versions from separate lockfiles do not
-        // collide in one synthetic manifest.
+        // Each lockfile is resolved on its own with its pinned crates.io entries so patch
+        // versions from separate lockfiles do not collide and locked yanked crates stay allowed.
         match missing(&text, &tools.cargo_home) {
-            Ok((want, c)) => {
+            Ok((entries, c)) => {
                 record(&mut cannot, c);
-                let want: Vec<Wanted> = want
-                    .into_iter()
-                    .filter(|w| !cannot.iter().any(|(seen, _)| seen == &w.to_string()))
+                let want: Vec<Wanted> = entries
+                    .iter()
+                    .map(|e| e.wanted.clone())
+                    .filter(|w| !failed_io.contains(&w.to_string()))
                     .collect();
-                record(&mut cannot, supply(tools, want, left));
+                let failed = supply(tools, want, &entries, left);
+                for (what, _) in &failed {
+                    failed_io.insert(what.clone());
+                }
+                record(&mut cannot, failed);
             }
             Err(e) => record(
                 &mut cannot,
@@ -276,13 +335,28 @@ pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
 
 /// Fetches what of `want` the host lacks: all at once, and if that fails one at a time, to say
 /// which could not be.
-fn supply(tools: &Toolbox, want: Vec<Wanted>, left: impl Fn() -> u64) -> Vec<Cannot> {
-    let tried = |crates: &[Wanted]| match left() {
+fn supply(
+    tools: &Toolbox,
+    want: Vec<Wanted>,
+    entries: &[Locked],
+    left: impl Fn() -> u64,
+) -> Vec<Cannot> {
+    supply_with(want, left, |crates, offline, secs| {
+        run_fetch(tools, crates, Some(entries), offline, secs)
+    })
+}
+
+fn supply_with(
+    want: Vec<Wanted>,
+    left: impl Fn() -> u64,
+    mut fetch: impl FnMut(&[Wanted], bool, u64) -> Result<(), String>,
+) -> Vec<Cannot> {
+    let mut tried = |crates: &[Wanted]| match left() {
         // `timeout 0` would be no limit at all.
         0 => Err(format!("not fetched within {LOCKED_SECS} seconds")),
-        secs => run_fetch(tools, crates, true, secs).or_else(|_| match left() {
+        secs => fetch(crates, true, secs).or_else(|_| match left() {
             0 => Err(format!("not fetched within {LOCKED_SECS} seconds")),
-            secs => run_fetch(tools, crates, false, secs),
+            secs => fetch(crates, false, secs),
         }),
     };
     if want.is_empty() || tried(&want).is_ok() {
@@ -332,24 +406,6 @@ mod tests {
         let home = testkit::TempDir::new("supply-held");
         std::fs::create_dir_all(home.join("registry/cache/other-1")).unwrap();
         std::fs::write(home.join("registry/cache/other-1/mine-1.0.0.crate"), "").unwrap();
-        std::fs::create_dir_all(home.join("registry/cache/index.crates.io-1")).unwrap();
-        std::fs::write(
-            home.join("registry/cache/index.crates.io-1/ready-1.0.0.crate"),
-            "",
-        )
-        .unwrap();
-        std::fs::create_dir_all(home.join("registry/src/index.crates.io-1/ready-1.0.0")).unwrap();
-        std::fs::write(
-            home.join("registry/src/index.crates.io-1/ready-1.0.0/.cargo-ok"),
-            "{\"v\":1}",
-        )
-        .unwrap();
-        // Compressed only: not unpacked, so still needed.
-        std::fs::write(
-            home.join("registry/cache/index.crates.io-1/packed-1.0.0.crate"),
-            "",
-        )
-        .unwrap();
         let package = |name: &str, source: &str| {
             format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{source}\n")
         };
@@ -358,18 +414,14 @@ mod tests {
             package("mine", "source = \"registry+https://other\""),
             package("theirs", "source = \"registry+https://other\""),
             package("pinned", "source = \"git+https://x#0\""),
-            package("ready", &format!("source = \"{CRATES_IO}\"")),
-            package("packed", &format!("source = \"{CRATES_IO}\"")),
             package("public", &format!("source = \"{CRATES_IO}\"")),
         ]
         .concat();
         let (fetch, cannot) = missing(&lock, home.path()).unwrap();
+        let names: Vec<Wanted> = fetch.iter().map(|e| e.wanted.clone()).collect();
         assert_eq!(
-            fetch,
-            [
-                wanted("packed", "1.0.0", Vec::new(), false).unwrap(),
-                wanted("public", "1.0.0", Vec::new(), false).unwrap(),
-            ]
+            names,
+            [wanted("public", "1.0.0", Vec::new(), false).unwrap()]
         );
         let cannot: Vec<&str> = cannot.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(cannot, ["theirs@1.0.0", "pinned@1.0.0"]);
@@ -379,7 +431,12 @@ mod tests {
     #[test]
     fn supply_stops_at_its_deadline_without_running_offline_cargo() {
         let want = vec![wanted("public", "1.0.0", Vec::new(), false).unwrap()];
-        let cannot = supply(&Toolbox::default(), want, || 0);
+        let mut calls = 0;
+        let cannot = supply_with(want.clone(), || 0, |_, _, _| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(calls, 0);
         assert_eq!(cannot.len(), 1);
         assert_eq!(cannot[0].0, "public@1.0.0");
         assert!(
@@ -387,5 +444,17 @@ mod tests {
             "{}",
             cannot[0].1
         );
+
+        let mut seen = Vec::new();
+        let ok = supply_with(want, || 42, |_, offline, secs| {
+            seen.push((offline, secs));
+            if offline {
+                Err("miss".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert!(ok.is_empty());
+        assert_eq!(seen, [(true, 42), (false, 42)]);
     }
 }

@@ -12,6 +12,7 @@ use testkit::{git, TempDir};
 struct Host {
     dir: TempDir,
     cargo_home: PathBuf,
+    registry: Registry,
 }
 
 impl Host {
@@ -26,7 +27,11 @@ impl Host {
             registry.in_place_of_crates_io(),
         )
         .unwrap();
-        Host { dir, cargo_home }
+        Host {
+            dir,
+            cargo_home,
+            registry,
+        }
     }
 
     fn work(&self, cwd: &Path, args: &[&str]) -> Output {
@@ -156,7 +161,10 @@ fn the_committed_locks_crates_are_supplied_and_the_ones_that_cannot_be_are_named
         format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"{source}\"\n")
     };
     let io = "registry+https://github.com/rust-lang/crates.io-index";
+    // A git entry sharing name@version with a crates.io entry is reported without suppressing
+    // the crates.io fetch.
     let lock = [
+        package("standin", "0.1.0", "git+https://example/standin#0"),
         package("standin", "0.1.0", io),
         package("gone", "1.0.0", io),
         package("pinned", "1.0.0", "git+https://example/x#0"),
@@ -171,38 +179,40 @@ fn the_committed_locks_crates_are_supplied_and_the_ones_that_cannot_be_are_named
     assert_eq!(o.status.code(), Some(3), "{said}");
     assert!(said.contains("cannot supply gone@1.0.0"), "{said}");
     assert!(said.contains("cannot supply pinned@1.0.0"), "{said}");
-    assert!(!said.contains("cannot supply standin@"), "{said}");
+    assert!(
+        said.contains("cannot supply standin@0.1.0: it is a git dependency"),
+        "{said}"
+    );
     assert_eq!(host.cached(".crate"), ["standin-0.1.0.crate"]);
 }
 
 #[test_id(tsup0a5)]
 #[test]
 fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
-    let mut yanked = Package::new("standin-yanked", "0.1.0");
-    yanked.yanked = true;
     let packages = vec![
         Package::new("standin", "0.1.0"),
         Package::new("standin", "0.1.1"),
-        yanked,
+        Package::new("standin-a", "1.0.0"),
+        Package::new("standin-b", "1.0.0"),
+        Package::new("standin-yanked", "0.1.0"),
     ];
     let host = Host::new(&packages);
-    // Pre-populate the yanked crate as already cached and unpacked in the host's registry.
-    let reg = "127.0.0.1-cached";
-    std::fs::create_dir_all(host.cargo_home.join(format!("registry/cache/{reg}"))).unwrap();
+    // Seed the yanked crate into the stand-in registry's real cache directory, then yank it.
+    let seed = host.work(host.dir.path(), &["--crate", "standin-yanked@0.1.0"]);
+    assert_eq!(seed.status.code(), Some(0), "{}", said(&seed));
+    host.registry.yank("standin-yanked", "0.1.0");
+    // A copy under another registry's cache directory must not suppress fetching from crates.io.
+    std::fs::create_dir_all(host.cargo_home.join("registry/cache/other-1")).unwrap();
     std::fs::write(
         host.cargo_home
-            .join(format!("registry/cache/{reg}/standin-yanked-0.1.0.crate")),
+            .join("registry/cache/other-1/standin-0.1.1.crate"),
         "",
     )
     .unwrap();
-    std::fs::create_dir_all(
-        host.cargo_home
-            .join(format!("registry/src/{reg}/standin-yanked-0.1.0")),
-    )
-    .unwrap();
+    std::fs::create_dir_all(host.cargo_home.join("registry/src/other-1/standin-0.1.1")).unwrap();
     std::fs::write(
         host.cargo_home
-            .join(format!("registry/src/{reg}/standin-yanked-0.1.0/.cargo-ok")),
+            .join("registry/src/other-1/standin-0.1.1/.cargo-ok"),
         "{\"v\":1}",
     )
     .unwrap();
@@ -221,21 +231,47 @@ fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
     };
     std::fs::write(
         tree.join("Cargo.lock"),
-        lock(&[("standin", "0.1.0"), ("standin-yanked", "0.1.0")]),
+        lock(&[
+            ("standin", "0.1.0"),
+            ("standin-a", "1.0.0"),
+            ("standin-yanked", "0.1.0"),
+        ]),
     )
     .unwrap();
-    std::fs::write(tree.join("sub/Cargo.lock"), lock(&[("standin", "0.1.1")])).unwrap();
+    std::fs::write(
+        tree.join("sub/Cargo.lock"),
+        lock(&[("standin", "0.1.1"), ("standin-b", "1.0.0")]),
+    )
+    .unwrap();
     git(&tree, &["add", "."]);
     git(&tree, &["commit", "-q", "-m", "locks"]);
 
+    let before = host.registry.hits().len();
     let o = host.work(&tree, &["--locked-crates"]);
     assert_eq!(o.status.code(), Some(0), "{}", said(&o));
-    assert_eq!(
-        host.cached(".crate"),
-        [
-            "standin-0.1.0.crate",
-            "standin-0.1.1.crate",
-            "standin-yanked-0.1.0.crate",
-        ]
+    let hits = host.registry.hits();
+    let after = &hits[before..];
+    let pos = |path: &str| {
+        after
+            .iter()
+            .position(|p| p == path)
+            .unwrap_or_else(|| panic!("missing {path} in {after:?}"))
+    };
+    // Both crates of Cargo.lock resolved in one batch (both index reads before either download);
+    // merging the two lockfiles fails batch resolution on standin@0.1.0 vs 0.1.1 and falls back
+    // to fetching one crate at a time.
+    assert!(
+        pos("/st/an/standin").max(pos("/st/an/standin-a"))
+            < pos("/dl/standin/0.1.0/download").min(pos("/dl/standin-a/1.0.0/download")),
+        "{after:?}"
+    );
+    // Another registry's cache must not skip fetching from the active crates.io registry.
+    let _ = pos("/dl/standin/0.1.1/download");
+    let _ = pos("/dl/standin-b/1.0.0/download");
+    assert!(
+        !after
+            .iter()
+            .any(|p| p == "/dl/standin-yanked/0.1.0/download"),
+        "already-cached yanked crate should not be re-downloaded: {after:?}"
     );
 }

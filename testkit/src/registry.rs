@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 /// A crate it publishes.
 pub struct Package {
@@ -40,6 +41,8 @@ impl Package {
 
 pub struct Registry {
     url: String,
+    served: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    hits: Arc<Mutex<Vec<String>>>,
 }
 
 fn run(command: &mut Command) -> Vec<u8> {
@@ -93,19 +96,21 @@ impl Registry {
     pub fn serve(dir: &Path, packages: &[Package]) -> Registry {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let mut served = BTreeMap::from([(
+        let mut map = BTreeMap::from([(
             "config.json".to_string(),
             format!("{{\"dl\":\"{url}/dl\"}}").into_bytes(),
         )]);
         for package in packages {
             let (file, line) = pack(dir, package);
-            served
-                .entry(index_path(package.name))
+            map.entry(index_path(package.name))
                 .or_default()
                 .extend_from_slice(line.as_bytes());
             let download = format!("dl/{}/{}/download", package.name, package.version);
-            served.insert(download, file);
+            map.insert(download, file);
         }
+        let served = Arc::new(Mutex::new(map));
+        let hits: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (s, h) = (Arc::clone(&served), Arc::clone(&hits));
         std::thread::spawn(move || {
             for mut client in listener.incoming().flatten() {
                 let Ok(reading) = client.try_clone() else {
@@ -114,11 +119,13 @@ impl Registry {
                 let mut lines = BufReader::new(reading).lines().map_while(Result::ok);
                 let first = lines.next().unwrap_or_default();
                 let _headers = lines.take_while(|l| !l.is_empty()).count();
-                let path = first.split(' ').nth(1).unwrap_or_default();
-                let path = path.trim_start_matches('/');
-                let (status, body) = match served.get(path) {
-                    Some(body) => ("200 OK", body.as_slice()),
-                    None => ("404 Not Found", &[][..]),
+                let raw_path = first.split(' ').nth(1).unwrap_or_default().to_string();
+                let path = raw_path.trim_start_matches('/');
+                h.lock().unwrap().push(raw_path.clone());
+                let body = s.lock().unwrap().get(path).cloned();
+                let (status, body) = match body {
+                    Some(body) => ("200 OK", body),
+                    None => ("404 Not Found", Vec::new()),
                 };
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -126,10 +133,35 @@ impl Registry {
                 );
                 let _ = client
                     .write_all(head.as_bytes())
-                    .and_then(|()| client.write_all(body));
+                    .and_then(|()| client.write_all(&body));
             }
         });
-        Registry { url }
+        Registry { url, served, hits }
+    }
+
+    /// Marks `name@version` yanked in the served index.
+    pub fn yank(&self, name: &str, version: &str) {
+        let mut served = self.served.lock().unwrap();
+        let entry = served.get_mut(&index_path(name)).unwrap();
+        let text = String::from_utf8(entry.clone()).unwrap();
+        let needle = format!("\"vers\":\"{version}\"");
+        let updated: String = text
+            .lines()
+            .map(|l| {
+                if l.contains(&needle) {
+                    l.replace("\"yanked\":false", "\"yanked\":true")
+                } else {
+                    l.to_string()
+                }
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        *entry = updated.into_bytes();
+    }
+
+    /// Every request path the registry has received so far, in order.
+    pub fn hits(&self) -> Vec<String> {
+        self.hits.lock().unwrap().clone()
     }
 
     /// A cargo config that puts this registry where crates.io is.
