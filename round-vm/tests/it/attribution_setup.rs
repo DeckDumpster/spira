@@ -206,10 +206,13 @@ impl World {
             .iter()
             .map(|(job, _)| {
                 let done = spool.join(format!("res/{job}.done"));
-                let left = self
-                    .answered_by
-                    .left(format_args!("{} never came", done.display()));
-                testkit::await_file(&done, left, |p| std::fs::read_to_string(p).ok())
+                std::fs::read_to_string(&done)
+                    .unwrap_or_else(|_| {
+                        let left = self
+                            .answered_by
+                            .left(format_args!("{} never came", done.display()));
+                        testkit::await_file(&done, left, |p| std::fs::read_to_string(p).ok())
+                    })
                     .trim()
                     .to_string()
             })
