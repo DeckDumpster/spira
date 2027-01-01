@@ -132,6 +132,7 @@ fn a_branch_that_moved_under_its_rebase_is_not_returned() {
     assert_eq!(leg_asked(&unmoved, WITHDRAW).bead, "b1");
     let mut moved = lone();
     moved.pool[0].tip = "tip-b1-new".into();
+    moved.pool[0].sifted_tip = Some("tip-b1-new".into());
     let after = looked(&over.carry, moved, 0);
     assert!(!names(&after).contains(&WITHDRAW.to_string()));
     assert!(names(&after).contains(&ASSEMBLE.to_string()), "{:?}", names(&after));
