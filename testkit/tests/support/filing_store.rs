@@ -1,7 +1,6 @@
 //! A content store a test files work into: a private dolt, a control store and a product
 //! repository `demo`, empty and with no brief until the test writes one. Served, `spira-lc serve`
-//! runs over it and, unless unrun, `spira-lc work-run` runs what it records as the scheduler's
-//! `work-exec` does.
+//! runs over it and `spira-lc work-run` runs what it records as the scheduler's `work-exec` does.
 //! The test crate lists `bead`, `spira-config`, `spira-lc` and `testenv` among its `test-bins`.
 
 use std::io::{BufRead, BufReader, Write};
@@ -110,29 +109,30 @@ fn answer_status(listener: UnixListener) {
 impl FilingStore {
     /// Served until the value drops, with `extra` config keys declared.
     pub fn serving(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
-        FilingStore::served(tag, extra, true, " ready after ").with_runner()
+        FilingStore::served(tag, extra, true, true, " ready after ")
     }
 
-    /// [`serving`](Self::serving) with no `work-run`: a recorded request stays queued until the
-    /// test takes it.
-    pub fn serving_unrun(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
-        FilingStore::served(tag, extra, true, " ready after ")
+    /// [`serving`](Self::serving) with no `work-run`, so a queued work request stays queued until
+    /// the test takes it.
+    pub fn serving_without_runner(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
+        FilingStore::served(tag, extra, true, false, " ready after ")
     }
 
     /// [`serving`](Self::serving), returning once the server's stderr holds `said`.
     pub fn serving_until(tag: &str, said: &str) -> FilingStore {
-        FilingStore::served(tag, &[], true, said).with_runner()
+        FilingStore::served(tag, &[], true, true, said)
     }
 
     /// [`serving`](Self::serving) with no override of the landing contract, which `demo` fails.
     pub fn serving_enforcing_contract(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
-        FilingStore::served(tag, extra, false, " ready after ").with_runner()
+        FilingStore::served(tag, extra, false, true, " ready after ")
     }
 
     fn served(
         tag: &str,
         extra: &[(&str, &str)],
         override_contract: bool,
+        runner: bool,
         said: &str,
     ) -> FilingStore {
         let dir = TempDir::new(tag);
@@ -154,12 +154,10 @@ impl FilingStore {
         store.socket = socket;
         store.start("serve", Some(said));
         clock_relay::interpose(&store.socket, store.cuts.clone());
+        if runner {
+            store.start("work-run", None);
+        }
         store
-    }
-
-    fn with_runner(mut self) -> FilingStore {
-        self.start("work-run", None);
-        self
     }
 
     /// Stops the server a [`serving`](Self::serving) store started and starts another, returning
