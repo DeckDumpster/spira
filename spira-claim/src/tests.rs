@@ -736,7 +736,7 @@ mod full_repositories {
     #[test]
     fn a_repository_with_an_idle_folder_is_still_claimed_from_while_the_disk_is_short() {
         let fx = Fixture::new();
-        let base = fx.base().display().to_string();
+        let _base = fx.base().display().to_string();
         let [held, _gate] = fx.fill_spira();
         fx.pool_pass(1);
         held.release();
