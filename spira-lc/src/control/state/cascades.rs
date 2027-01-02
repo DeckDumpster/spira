@@ -21,7 +21,6 @@ pub const VERBS: &[&str] = &[
     "requeue-orphans",
 ];
 
-/// A round that opened and showed no sign of life for this long is a phantom.
 /// How long past the batcher's own wait for an undriven round this sweep takes one apart.
 const PHANTOM_BATCH_MARGIN_SECS: i64 = 120;
 
