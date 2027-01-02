@@ -21,6 +21,7 @@ use batcher::unitattr::{PackageGraph, Reach};
 use lifecycle::certify_answer::CertifyCause;
 use rebase_stale::merge_into;
 use spira_config::ejection;
+use spira_config::gate_input::{self, Input};
 use spira_config::gate_source::{DefinitionAnswer, DefinitionSource};
 use spira_config::GateMode;
 use std::path::{Path, PathBuf};
@@ -138,6 +139,8 @@ struct State {
     steps_file: Option<PathBuf>,
     /// The file testenv appends each repo tier's status to (`SPIRA_TESTENV_TIER_EVENTS`).
     tiers_file: Option<PathBuf>,
+    /// What outside the tree the trials read, as a kept verdict records it.
+    inputs: Vec<String>,
     /// The longest declared step of the branch trial's gate command and its seconds.
     slowest_step: Option<(String, u64)>,
     /// `<test>:<red|timeout>/<green|red|timeout|unrun|held|stall>` per test the gate ran once more.
@@ -1062,12 +1065,10 @@ impl<'w, W: World> Trial<'w, W> {
         built.map(|()| format!("built {commit}"))
     }
 
-    /// What every command a trial runs in its tree gets, and so what a unit's fingerprint reads:
-    /// the gate's compiles and the prebuild's are one environment, or no unit one made is fresh
-    /// to the other.
-    fn compile_env(&self, ctx: &Ctx, tree: &Path, tmpdir: &Path) -> Vec<(String, String)> {
+    /// What any tool of the release needs to run, in a trial's tree or not.
+    fn tool_env(&self, ctx: &Ctx) -> Vec<(String, String)> {
         let e = |k: &str, v: &str| (k.to_string(), v.to_string());
-        [
+        vec![
             // Set outright from SPIRA_RELEASE (sp-31gtu): the release's bin/ and spira/, the
             // system dirs, then cargo for the tree builds. Never the inherited PATH.
             e("PATH", &self.s.path),
@@ -1078,6 +1079,18 @@ impl<'w, W: World> Trial<'w, W> {
             // The one source of config: testenv and every tool a step runs refuse without
             // it (2026-10-06: every suites composition was a harness fault, settings-refused).
             e("SPIRA_TOML", ctx.var("SPIRA_TOML")),
+            e("HOME", ctx.var("HOME")),
+            e("TERM", "dumb"),
+            e("SPIRA_RUN", &self.s.run),
+        ]
+    }
+
+    /// What every command a trial runs in its tree gets, and so what a unit's fingerprint reads:
+    /// the gate's compiles and the prebuild's are one environment, or no unit one made is fresh
+    /// to the other.
+    fn compile_env(&self, ctx: &Ctx, tree: &Path, tmpdir: &Path) -> Vec<(String, String)> {
+        let e = |k: &str, v: &str| (k.to_string(), v.to_string());
+        [
             // Everything the trial runs is on the gate's admission (sp-f4ig1): its testenv and
             // cargo take no compile or test slot of their own (no hold-and-wait, no deadlock).
             e(spira_config::admission::INHERIT_ENV, "gate"),
@@ -1086,12 +1099,10 @@ impl<'w, W: World> Trial<'w, W> {
                 spira_config::shares::STEP_JOBS_ENV,
                 ctx.var(spira_config::shares::JOBS_ENV),
             ),
-            e("HOME", ctx.var("HOME")),
             e("TMPDIR", &tmpdir.to_string_lossy()),
-            e("TERM", "dumb"),
-            e("SPIRA_RUN", &self.s.run),
         ]
         .into_iter()
+        .chain(self.tool_env(ctx))
         .chain(self.s.build_env.iter().cloned())
         .chain(spira_config::build::base_dirs(
             tree,
@@ -1138,6 +1149,19 @@ impl<'w, W: World> Trial<'w, W> {
             }
         }
         Ok(())
+    }
+
+    /// Whether everything a kept verdict read outside the tree still answers as it did.
+    fn still_read(&self, ctx: &Ctx, repo: &Path, head: &str) -> bool {
+        let env = self.tool_env(ctx);
+        still_answers(
+            self.w,
+            repo,
+            &env,
+            crate::redcache::recorded_inputs(head)
+                .iter()
+                .map(|l| Input::parse(l)),
+        )
     }
 
     pub fn new(w: &'w W, a: Args) -> Self {
@@ -1666,10 +1690,11 @@ impl<'w, W: World> Trial<'w, W> {
             {
                 if let Some((when, by)) =
                     key::cache_fresh(&entry, ctx.var("SPIRA_VERDICT_TTL"), w.stamp())
+                        .filter(|_| self.still_read(&ctx, &repo, &entry))
                 {
                     self.s.pass_suites = key::cached_suites(&entry);
                     let hit = v(PASS, "cached", format!(
-                        "gate: this exact tree already passed {name}'s gate at {when} ({by})\ngate: key {} — same tree, same changed files, same command, same harness.\ngate: gate PASS covered suites: {}",
+                        "gate: this exact tree already passed {name}'s gate at {when} ({by})\ngate: key {} — same tree, same changed files, same command, same harness, same outside inputs.\ngate: gate PASS covered suites: {}",
                         self.s.key, key::cached_suites(&entry)));
                     if !self.a.release_bins {
                         return hit;
@@ -1683,13 +1708,16 @@ impl<'w, W: World> Trial<'w, W> {
             if let Some(red) = crate::redcache::path(&verdict_dir, &self.s.key)
                 .and_then(|p| w.read(&p))
                 .and_then(|e| crate::redcache::fresh(&e, ctx.var("SPIRA_VERDICT_TTL"), w.stamp()))
+                .filter(|red| {
+                    self.still_read(&ctx, &repo, &crate::redcache::input_lines(&red.inputs))
+                })
             {
                 self.s.suite = red.suite;
                 self.s.replayed = true;
                 self.s.replayed_start = Some(red.started);
                 self.s.replay_note = format!(" replayed=key:{}@{}", self.s.key, red.when);
                 return v(red.status, &red.reason, format!(
-                    "gate: this exact tree was already judged red by {name}'s gate at {} ({}) — repeated, not re-run.\ngate: key {} — same tree, same changed files, same command, same harness.\n{}{}",
+                    "gate: this exact tree was already judged red by {name}'s gate at {} ({}) — repeated, not re-run.\ngate: key {} — same tree, same changed files, same command, same harness, same outside inputs.\n{}{}",
                     red.when, red.by, self.s.key, red.msg, replay_exits(&self.s.bead, &base, &self.s.branch_tip)));
             }
         }
@@ -2210,6 +2238,7 @@ impl<'w, W: World> Trial<'w, W> {
             }
             self.s.slowest_step = parse::longest(steps);
         }
+        note_inputs(&mut self.s.inputs, &out);
         self.s.gate_out = out.clone();
         // Read now: the base trial checks the base out over this tree.
         self.s.red_tests = self.red_tests(&out, &ctx, &repo, &base_rev, &rev, &tree);
@@ -2297,7 +2326,11 @@ impl<'w, W: World> Trial<'w, W> {
                 w.write_atomic(
                     &verdict_dir,
                     &self.s.key,
-                    &format!("{entry}{policy}compose={}\n", self.s.compose),
+                    &format!(
+                        "{entry}{policy}compose={}\n{}",
+                        self.s.compose,
+                        crate::redcache::input_lines(&self.s.inputs)
+                    ),
                 );
             }
             let checked = fence::summary(&fences, &out);
@@ -2598,6 +2631,7 @@ impl<'w, W: World> Trial<'w, W> {
                             &o,
                         );
                     }
+                    note_inputs(&mut self.s.inputs, &o);
                     base_rc = r;
                     base_out = o;
                     base_ran = r != 124 && r != NOVERDICT;
@@ -2657,6 +2691,7 @@ impl<'w, W: World> Trial<'w, W> {
                 &mut Vec::new(),
             );
             base_tiers = take_tiers(w, tiers_file.as_deref());
+            note_inputs(&mut self.s.inputs, &o);
             let before_tests = r != 0
                 && ph
                     .last()
@@ -3647,6 +3682,7 @@ impl<'w, W: World> Trial<'w, W> {
                 self.s.start,
                 &self.s.caller,
                 &self.s.branch_tip,
+                &self.s.inputs,
                 &vd.msg,
             ),
         );
@@ -4975,6 +5011,7 @@ pub fn run_composed<W: World>(
     let proved = fences.filter(|_| comp.suites_off()).and_then(|k| {
         w.read(&k.path)
             .and_then(|e| crate::fencecache::fresh(&e, &k.harness, &cmd, &k.deny))
+            .filter(|o| still_answers(w, tree, env, gate_input::declared(o).into_iter().map(Some)))
     });
     let declared = build_phase.is_some();
     let share_key: String = tree.file_name().map_or("gate".into(), |n| {
@@ -5423,9 +5460,28 @@ pub fn definition_answer<W: World>(w: &W, repo: Option<&str>) -> Result<Definiti
     }
 }
 
+/// Adds the inputs `out` declares to those a kept verdict of this run records.
+fn note_inputs(inputs: &mut Vec<String>, out: &str) {
+    for fields in gate_input::declared(out).iter().map(Input::fields) {
+        if !inputs.contains(&fields) {
+            inputs.push(fields);
+        }
+    }
+}
+
+/// An input that did not parse, or whose command cannot be run now, does not hold.
+fn still_answers<W: World>(
+    w: &W,
+    dir: &Path,
+    env: &[(String, String)],
+    mut inputs: impl Iterator<Item = Option<Input>>,
+) -> bool {
+    inputs.all(|i| i.is_some_and(|i| w.probe(dir, env, &i.argv).is_some_and(|a| i.matches(&a))))
+}
+
 fn replay_exits(bead: &str, base: &str, tip: &str) -> String {
     let bead = if bead.is_empty() { "<bead>" } else { bead };
-    format!("gate: judged again when {base} moves (the key carries the merged tree), or once the red is absolved: queue absolve {bead} --by concierge --reason … --evidence … --evidence-tip {tip}\n")
+    format!("gate: judged again when {base} moves (the key carries the merged tree), when something outside the tree that it judged from changes, or once the red is absolved: queue absolve {bead} --by concierge --reason … --evidence … --evidence-tip {tip}\n")
 }
 
 /// The cargo jobs the gate's caller handed it.

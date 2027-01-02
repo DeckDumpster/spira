@@ -26,6 +26,7 @@ const USAGE: &str = "sop — write, match and recall a Standard Operating Proced
                                 remove it, recording who, when and why
   sop lint                      validate every sop- key against the write validator
   sop alert-runbooks --tree <dir> [--base <rev>]
+  sop alert-runbooks --shelf <slug>...
                                  every provisioned alert rule's runbook is on the shelf
 ";
 

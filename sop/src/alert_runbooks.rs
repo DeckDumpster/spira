@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use spira_config::gate_input::Input;
+
 use crate::logic::{self, Report};
 use crate::ports::Bd;
 use crate::shelf;
@@ -140,6 +142,31 @@ fn read(bd: &dyn Bd) -> Result<Snapshot, String> {
     Ok(Snapshot { raw, keys })
 }
 
+/// Whether each slug resolves, one line each: all a verdict takes from the shelf.
+fn resolved(shelf: &Snapshot, slugs: &BTreeSet<&str>) -> Vec<String> {
+    slugs
+        .iter()
+        .map(|slug| {
+            let held = logic::show(shelf, slug).code == 0;
+            format!("{slug} {}", if held { "held" } else { "missing" })
+        })
+        .collect()
+}
+
+/// The line telling the gate how to ask again what `slugs` resolved to.
+fn gate_input(shelf: &Snapshot, slugs: &BTreeSet<&str>) -> Vec<String> {
+    if slugs.is_empty() {
+        return Vec::new();
+    }
+    // This program's own name, which the gate finds on the release's PATH.
+    let argv = [env!("CARGO_PKG_NAME"), FENCE, "--shelf"]
+        .into_iter()
+        .chain(slugs.iter().copied())
+        .map(str::to_string)
+        .collect();
+    vec![Input::answered(&resolved(shelf, slugs).join("\n"), argv).line()]
+}
+
 /// Judges every rule of `files` against the shelf behind `bd`, resolving a slug as `sop show`
 /// does.
 pub fn judge(bd: &dyn Bd, files: &[(String, String)]) -> Report {
@@ -176,11 +203,17 @@ pub fn judge(bd: &dyn Bd, files: &[(String, String)]) -> Report {
                 .collect()
         })
         .collect();
+    let slugs = rules
+        .iter()
+        .flat_map(|r| r.runbooks.iter().map(String::as_str))
+        .collect();
+    let mut out = gate_input(&shelf, &slugs);
     if !faults.is_empty() {
-        return red(faults);
+        return Report { out, ..red(faults) };
     }
+    out.push(format!("fence: {FENCE} checked {} rules", rules.len()));
     Report {
-        out: vec![format!("fence: {FENCE} checked {} rules", rules.len())],
+        out,
         err: Vec::new(),
         code: 0,
     }
@@ -222,14 +255,33 @@ fn touched(tree: &str, base: &str) -> Result<bool, String> {
     Ok(!out.stdout.is_empty())
 }
 
+/// `sop alert-runbooks --shelf <slug>...`: what a kept verdict of the fence is checked against.
+fn asked(slugs: &[String], bd: &dyn Fn() -> Result<Box<dyn Bd>, String>) -> Report {
+    match bd().and_then(|bd| read(&*bd)) {
+        Ok(shelf) => Report {
+            out: resolved(&shelf, &slugs.iter().map(String::as_str).collect()),
+            err: Vec::new(),
+            code: 0,
+        },
+        Err(e) => unjudged(&e),
+    }
+}
+
 /// `sop alert-runbooks --tree <dir> [--base <rev>]`: with a base, the shelf is read only when the
 /// diff from it changes the alerting directory.
 pub fn main(args: &[String], bd: &dyn Fn() -> Result<Box<dyn Bd>, String>) -> Report {
     let usage = || Report {
         out: Vec::new(),
-        err: vec![format!("usage: sop {FENCE} --tree <dir> [--base <rev>]")],
+        err: vec![format!(
+            "usage: sop {FENCE} --tree <dir> [--base <rev>] | --shelf <slug>..."
+        )],
         code: 2,
     };
+    if let [s, slugs @ ..] = args {
+        if s == "--shelf" && !slugs.is_empty() {
+            return asked(slugs, bd);
+        }
+    }
     let (tree, base) = match args {
         [t, tree] if t == "--tree" => (tree, None),
         [t, tree, b, base] if t == "--tree" && b == "--base" && !base.is_empty() => {
@@ -387,7 +439,34 @@ mod tests {
     fn every_slug_resolving_passes_and_a_renamed_one_is_followed() {
         let r = judged(shelf(), &[("a", "alarm-held"), ("b", "alarm-old")]);
         assert_eq!((r.code, r.err), (0, Vec::<String>::new()));
-        assert_eq!(r.out, ["fence: alert-runbooks checked 2 rules"]);
+        assert_eq!(r.out[1..], ["fence: alert-runbooks checked 2 rules"]);
+    }
+
+    #[test_id(tsh3lfq)]
+    #[test]
+    fn what_a_verdict_declares_is_what_the_shelf_answers_until_a_named_runbook_changes() {
+        let asked_of = |store: Store| {
+            let r = judged(shelf(), &[("a", "alarm-held"), ("b", "alarm-gone")]);
+            let declared = spira_config::gate_input::declared(&r.out.join("\n"));
+            let args: Vec<String> = declared[0].argv[2..].to_vec();
+            let bd = move || {
+                let store = Store(store.0.clone());
+                let bd = RealBd::over(LcClient::over(Arc::new(store), true)).pausing(|_| {});
+                Ok(Box::new(bd) as Box<dyn Bd>)
+            };
+            let now = main(&args, &bd);
+            (now.code, declared[0].matches(&now.out.join("\n")))
+        };
+        let with = |more: &str| {
+            let mut held = shelf().0.unwrap();
+            held[more] = "SYMPTOM: s".into();
+            Store(Ok(held))
+        };
+
+        assert_eq!(asked_of(shelf()), (0, true));
+        assert_eq!(asked_of(with("sop-unnamed")), (0, true));
+        assert_eq!(asked_of(with("sop-alarm-gone")), (0, false));
+        assert_eq!(asked_of(Store(Err("down"))).0, UNJUDGED);
     }
 
     #[test_id(tpc7bru)]

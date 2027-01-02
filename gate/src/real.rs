@@ -234,8 +234,8 @@ impl Real {
         for (k, v) in env {
             c.env(k, v);
         }
-        if let Some(home) = tree_home(tree) {
-            c.env("SPIRA_HOME", home);
+        if let Some((k, home)) = tree_home_env(tree) {
+            c.env(k, home);
         }
         // The gate reads deps-lint's sources; a rule a boxed check left to it really runs.
         c.env_remove(system_paths::boxed::KEPT_ANSWERS_ENV);
@@ -1841,6 +1841,28 @@ impl World for Real {
         self.run_watched(tree, env, timeout, None, None, cmd)
     }
 
+    fn probe(&self, dir: &Path, env: &[(String, String)], argv: &[String]) -> Option<String> {
+        let (program, args) = argv.split_first()?;
+        let mut c = spira_config::bounded::bounded_for(program, "60");
+        c.current_dir(dir).env_clear().stdin(Stdio::null());
+        for arg in args {
+            c.arg(arg);
+        }
+        for (k, v) in spira_config::vtime::passthrough() {
+            c.env(k, v);
+        }
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        if let Some((k, home)) = tree_home_env(dir) {
+            c.env(k, home);
+        }
+        let out = c.output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     fn run_build(
         &self,
         tree: &Path,
@@ -1937,6 +1959,11 @@ const NOVERDICT_RC: i32 = crate::engine::NOVERDICT;
 fn tree_home(tree: &Path) -> Option<PathBuf> {
     let home = tree.join("spira");
     home.join("conf.d").is_dir().then_some(home)
+}
+
+/// The variable that points a tool at the harness a tree carries.
+fn tree_home_env(tree: &Path) -> Option<(&'static str, PathBuf)> {
+    tree_home(tree).map(|home| ("SPIRA_HOME", home))
 }
 
 /// [`World::install_tools`] on the filesystem (sp-g9f3t). Copies, never links: a hard link
@@ -2061,6 +2088,25 @@ fn end_group(pgid: i32) {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tpb6x1c)]
+    #[test]
+    fn a_probe_finds_its_program_on_the_handed_path_and_answers_only_on_success() {
+        let d = testkit::TempDir::new("gate-probe");
+        testkit::write_exe(
+            d.path().join("handed-probe"),
+            "#!/bin/sh\n[ \"$1\" = say ] || exit 3\necho v1\n",
+        );
+        let w = crate::real::Real::new(d.path().to_path_buf());
+        let env = [("PATH".to_string(), d.path().display().to_string())];
+        let ask = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+            crate::ports::World::probe(&w, d.path(), &env, &argv)
+        };
+        assert_eq!(ask(&["handed-probe", "say"]).as_deref(), Some("v1\n"));
+        assert_eq!(ask(&["handed-probe", "no-such-verb"]), None);
+        assert_eq!(ask(&["no-such-program"]), None);
+    }
+
     #[test_id(t7jto19)]
     #[test]
     fn a_base_red_incident_declares_it_has_no_clear_and_keeps_its_reference() {

@@ -254,6 +254,14 @@ release_tags() {
     printf '%s\n' "$tags"
 }
 
+# declare_tags <tree> — tells the gate this verdict read the tags, so a kept one is not repeated
+# once they change. An unreadable listing declares a hash no listing has.
+declare_tags() {
+    local raw
+    raw="$(git -C "$1" tag --list)" || raw='?'
+    printf 'gate-input\t%s\tgit\ttag\t--list\n' "$(printf '%s' "$raw" | sha256sum | cut -d' ' -f1)"
+}
+
 cmd_gate() {
     local tree="." base="" pkg ver tags tag tver carrier work checked=0 changed=0 here there
     while [ $# -gt 0 ]; do
@@ -272,6 +280,7 @@ cmd_gate() {
             return 0
         fi
     fi
+    declare_tags "$tree"
     tags="$(release_tags "$tree")" || exit 1
     work="$(mktemp -d)" || die "no scratch directory"
     for pkg in $PACKAGES; do

@@ -126,6 +126,9 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<gate worktree>/target/tree-tools/<tree id>/` | The `bin` programs built from one tree, with a `TREE` file holding that tree id. |
 | `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`, `spawn-tally`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
 | `<target root>/host-round/` | The host round's `debug` and `spawn-tally` build directories, which its checkout's `target/` links to, and under `built/<tree id>/` up to two green rounds' builds (or why there is none) until a landing takes one. The bytes nothing else links count toward `SPIRA_GATE_TARGET_CAP_MIB`; it is never evicted or reaped. |
+
+A cached PASS, a cached red and a fences pass are each used only while their [outside inputs](#outside-inputs)
+answer as recorded.
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with its `spawn-tally` build and the commit it was built from. |
 | `$CARGO_HOME/spira-spawn-tally/<content hash>/clippy.toml` | The `spawn-tally` fence's clippy config, as clippy reads it. Never rewritten. |
 | `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=<package>:release` or `<package>:tree(<first touched path or unreadable input>)` per `bin` package, comma-separated, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>][,prebuild_wait:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none; `prebuild_wait` is the part of the setup a gate spent waiting for a running `gate prebuild` of a commit its tree holds, left out of `take_on` and present only on a gate that waited), `test_binaries_linked=` and `test_binaries_reused=` (the test programs the build linked, and those it listed that were already linked), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
@@ -583,7 +586,17 @@ never sees an unexplained failure. The common reasons:
 | `exit-101` | NO_VERDICT | The gate panicked. |
 
 A replayed red says how it clears: the tree is judged again when the landing ref moves, since the key
-carries the merged tree, or once the red is absolved through the landing queue.
+carries the merged tree, when an outside input changes, or once the red is absolved through the landing
+queue.
+
+### Outside inputs
+
+A step that judges from something the key does not hold prints
+`gate-input<TAB><sha256><TAB><program><TAB><arg>...`: the program, found on the gate's `PATH`, that reads it
+again, and the hash of its stdout (trailing newlines stripped) as the step saw it. A kept red, a kept PASS
+and a kept fences pass each record these, and are used only while every such command exits 0 with the same
+answer; otherwise the tree is judged again. A step that prints none is repeated on its key alone, and tree
+certificates do not read these lines.
 
 Every run prints `gate: STARTED=<epoch seconds>` (a replay prints the judging run's), and the red it records
 carries it. A tip whose red was absolved takes no red from a run that started no later: the certify answers

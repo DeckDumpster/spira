@@ -83,6 +83,7 @@ mod file_access;
 pub mod foreign_cache;
 pub mod funnel;
 pub mod gate_death;
+pub mod gate_input;
 pub mod gate_owned;
 pub mod gate_source;
 pub mod git_lock;
