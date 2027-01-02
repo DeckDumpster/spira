@@ -284,7 +284,10 @@ mod tests {
         let conv = &manifest.things[&Thing::Conversation].files;
         assert!(conv.contains_key("session"), "{conv:?}");
         assert!(conv.contains_key(&format!("{SESSION}.jsonl")), "{conv:?}");
-        assert!(conv.contains_key(&format!("{SESSION}/kept.json")), "{conv:?}");
+        assert!(
+            conv.contains_key(&format!("{SESSION}/kept.json")),
+            "{conv:?}"
+        );
         assert!(
             !conv.contains_key(&format!("{SESSION}/precompact.json")),
             "{conv:?}"
