@@ -784,7 +784,16 @@ impl Image {
             assert!(out.status.success(), "{args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
-        podman(&["import", "-q", archive.to_str().unwrap(), &name]);
+        // A fence run refuses without a HOME, which an image with no passwd gives none.
+        let home = format!("ENV HOME={}", system_paths::TMP);
+        podman(&[
+            "import",
+            "-q",
+            "--change",
+            &home,
+            archive.to_str().unwrap(),
+            &name,
+        ]);
         let digest = podman(&["image", "inspect", "--format", "{{.Digest}}", &name]);
         Image {
             pinned: format!("{name}@{digest}"),
@@ -982,7 +991,7 @@ fn a_boxed_submit_leaves_a_container_fence_to_the_gate_and_is_still_refused_a_re
     assert!(log.contains("submitted=0"), "{log}");
     assert_eq!(rig.relayed_submits(), 1, "{log}");
 
-    let log = submit("echo 'exit 1' > alerts.sh");
+    let log = submit("echo 'exit 1' > spira/alerts.sh");
     assert!(log.contains("-- fence-alerts: FAIL"), "{log}");
     assert!(log.contains("submitted=3"), "{log}");
     assert_eq!(rig.relayed_submits(), 1, "{log}");
