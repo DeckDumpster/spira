@@ -210,9 +210,40 @@ fn an_offline_ask_reads_each_target_its_process_has_not_read_and_then_none() {
     let (calls, snap) = offline_ask(&root, &record, &http);
     assert_eq!((calls, snap.owes), (0, false));
     assert!(!snap.was_read("org/app") && !snap.was_read("org/other"));
+}
+
+/// [`Pages`] whose answers carry a validator, so the observe holds them.
+struct Tagged(Pages);
+
+impl gh_intake::ports::Http for Tagged {
+    fn get(&self, url: &str, timeout_s: u64) -> Result<(u16, Vec<u8>), String> {
+        self.0.get(url, timeout_s)
+    }
+
+    fn get_validated(
+        &self,
+        url: &str,
+        timeout_s: u64,
+        _: Option<&str>,
+    ) -> Result<gh_intake::ports::Answer, String> {
+        let (status, body) = self.get(url, timeout_s)?;
+        let etag = Some("v1".to_string());
+        Ok(gh_intake::ports::Answer { status, body, etag })
+    }
+}
+
+#[test_id(tq4m8hz)]
+#[test]
+fn a_wake_that_reads_the_held_pages_asks_for_no_awaited_issue() {
+    let (root, record) = (checkout(), Default::default());
+    let http = Tagged(Pages { down: 0.into() });
+    let first = serde_json::json!({ "offline": true, "catch_up": true });
+    assert_eq!(ask_observe(&root, &record, &http, first).0, 2);
     let awaiting =
         serde_json::json!({ "offline": true, "awaiting": { "org/app": { "5": "opened" } } });
-    assert_eq!(ask_observe(&root, &record, &http, awaiting).0, 0);
+    let (calls, snap) = ask_observe(&root, &record, &http, awaiting);
+    assert!(snap.pages.contains_key("org/app"), "its held page is read");
+    assert_eq!(calls, 0);
 }
 
 #[test_id(th6rq2n)]
