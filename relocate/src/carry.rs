@@ -67,10 +67,15 @@ pub enum Content {
 }
 
 impl Content {
-    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+    /// `Ok(None)` when a listed file was removed before it was read.
+    pub fn bytes(&self) -> Result<Option<Vec<u8>>, String> {
         match self {
-            Content::Bytes(b) => Ok(b.clone()),
-            Content::File(p) => fs::read(p).map_err(|e| format!("{}: {e}", p.display())),
+            Content::Bytes(b) => Ok(Some(b.clone())),
+            Content::File(p) => match fs::read(p) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(format!("{}: {e}", p.display())),
+            },
         }
     }
 }
@@ -276,7 +281,10 @@ fn tree(root: &Path) -> Result<Collected, String> {
 fn keep_out_secrets(got: &mut Collected) -> Result<(), String> {
     let mut kept = Vec::new();
     for (rel, content) in std::mem::take(&mut got.files) {
-        if file_holds_secret(&content.bytes()?) {
+        let Some(bytes) = content.bytes()? else {
+            continue;
+        };
+        if file_holds_secret(&bytes) {
             got.left_out
                 .push(format!("{rel}: holds a key or a token, not copied"));
         } else {
@@ -355,5 +363,49 @@ mod tests {
         assert!(!left[0].contains(&token), "{left:?}");
         assert_eq!(without_userinfo("https://u:p@h/r.git"), "https://h/r.git");
         assert_eq!(without_userinfo("git@h:r.git"), "git@h:r.git");
+    }
+
+    #[test_id(t9s242r)]
+    #[test]
+    fn a_review_file_deleted_before_secret_scan_is_skipped_and_an_unreadable_one_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = testkit::TempDir::new("relocate-carry-reviews");
+        let root = dir.path().join("cr");
+        fs::create_dir_all(root.join("001")).unwrap();
+        let kept = root.join("001/kept.md");
+        let vanished = root.join("001/vanished.md");
+        let secret = root.join("001/secret.md");
+        let token = ["ghp", "0123456789012345678901234567"].join("_");
+        fs::write(&kept, "review text").unwrap();
+        fs::write(&vanished, "gone before scan").unwrap();
+        fs::write(&secret, format!("token = {token}\n")).unwrap();
+
+        let mut got = tree(&root).unwrap();
+        fs::remove_file(&vanished).unwrap();
+        keep_out_secrets(&mut got).unwrap();
+
+        let names: Vec<&str> = got.files.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(names, ["001/kept.md"]);
+        assert_eq!(got.left_out.len(), 1, "{:?}", got.left_out);
+        assert!(
+            got.left_out[0].starts_with("001/secret.md:"),
+            "{:?}",
+            got.left_out
+        );
+
+        let empty = tree(&dir.path().join("absent")).unwrap();
+        assert!(empty.files.is_empty() && empty.dirs.is_empty());
+
+        let locked = root.join("001/locked.md");
+        fs::write(&locked, "cannot read").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let mut got = tree(&root).unwrap();
+        let err = keep_out_secrets(&mut got).unwrap_err();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            err.contains(&locked.display().to_string()),
+            "expected path in error: {err}"
+        );
     }
 }
