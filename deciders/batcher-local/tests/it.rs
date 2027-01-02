@@ -458,3 +458,51 @@ fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_l
     assert_eq!(round().0, "GREEN");
     reconcile();
 }
+
+#[test_id(tk9dr4w)]
+#[test]
+fn a_hand_opened_round_whose_driver_dies_is_abandoned_once_and_leaves_the_reconciler_nothing() {
+    let store = LcStore::serving("batcher-died");
+    store.ok(&["create-bead", "sp-one", "--repo", REPO, "--submitted-tip", "abc"]);
+    store.ok(&["certify", "sp-one", "abc", "pass"]);
+    store.ok(&[
+        "cut", "B1", "--repo", REPO, "--head", "head0", "--base", "base0", "--members",
+        "sp-one:abc", "--actor", "queue",
+    ]);
+    let reconcile = || -> serde_json::Value {
+        let said = store.ok(&["requeue-orphans", "--actor", "reconciler", "--apply"]);
+        serde_json::from_str(&said).expect("the sweep is json")
+    };
+    // No leg unit is ever listed: each driver started is dead by the next look.
+    let mut rig = rig(&store, None)
+        .double(bl::OBSERVE, |input| {
+            let mut snap: bl::Snapshot =
+                serde_json::from_str(&hand_round(input)?).map_err(|e| e.to_string())?;
+            snap.repos.get_mut(REPO).ok_or("no repo")?.live_legs = Some(vec![]);
+            serde_json::to_string(&snap).map_err(|e| e.to_string())
+        })
+        .double(bl::ABANDON, |_| Ok("{}".into()));
+    let (stream, tick) = boot();
+    let times = |rig: &TaskRig, name: &str| asked(rig).iter().filter(|n| *n == name).count();
+    let mut abandoned = false;
+    for _ in 0..40 {
+        rig.advance(bl::LEG_START_GRACE_MS).expect("the clock moves");
+        rig.tick(stream, tick.clone()).expect("the tick runs");
+        if !abandoned && times(&rig, bl::ABANDON) > 0 {
+            let shown: serde_json::Value =
+                serde_json::from_str(&store.ok(&["show-batch", "B1"])).expect("the round is json");
+            let version = shown["version"].to_string();
+            store.ok(&[
+                "abandon-batch", "B1", "--expect", "OPEN", "--version", version.trim_matches('"'),
+                "--actor", "queue", "--reason", "no driver",
+            ]);
+            abandoned = true;
+        }
+    }
+    assert_eq!(times(&rig, bl::CERTIFY), 2, "started, and once more: {:?}", asked(&rig));
+    assert_eq!(times(&rig, bl::ABANDON), 1, "{:?}", asked(&rig));
+    let after = reconcile();
+    assert_eq!(after["abandoned"], serde_json::json!([]), "{after}");
+    assert_eq!(after["orphans"], serde_json::json!([]), "{after}");
+    assert_eq!(store.ok(&["state", "sp-one"]).trim(), "CERTIFIED");
+}
