@@ -16,23 +16,40 @@ const UID: &str = "spira-metrics-lost";
 fn metrics_lost(d: &Drill) {
     const RUNBOOK: &str = "sop-alarm-metrics-lost";
     const METRIC: &str = "spira_landing_waiting";
-    // One series of the metric, last found `back` seconds before the judged evaluation. The rule's
-    // `for` judges it 300s earlier too, so each case holds at both.
+    // One sample `back` seconds before the judged evaluation; the rule's `for` judges 300s earlier too.
     let sent = |set: &Set, back: u64, repo: &str| set.sample(back, METRIC, 1.0, &[("repo", repo)]);
-    let answering = |set: &Set| {
-        sent(set, 60, "answers");
-        sent(set, 360, "answers");
+    let steady = |set: &Set, until_back: u64, repo: &str| {
+        for back in (until_back..=3600).step_by(60) {
+            sent(set, back, repo);
+        }
     };
+    let answering = |set: &Set| steady(set, 60, "answers");
 
     let some = d.set();
     answering(&some);
-    sent(&some, 900, "hidden");
+    steady(&some, 900, "hidden");
     some.fires(UID, &[("metric", METRIC)], RUNBOOK);
     assert!(some.aged_page(UID).starts_with("1 series of "));
     assert!(some.summaries(UID)[0].contains("of spira_landing_waiting are"));
 
+    let all = d.set();
+    steady(&all, 900, "only");
+    all.fires(UID, &[("metric", METRIC)], RUNBOOK);
+
+    let once = d.set();
+    answering(&once);
+    sent(&once, 900, "once");
+    once.quiet(UID, "a series sent once");
+
+    let sparse = d.set();
+    answering(&sparse);
+    for back in [900, 1210, 1520, 1830, 2450, 2760, 3070, 3380, 3690] {
+        sent(&sparse, back, "sparse");
+    }
+    sparse.quiet(UID, "a series sent about every five minutes with gaps");
+
     let stopped = d.set();
-    sent(&stopped, 2200, "gone");
+    steady(&stopped, 2200, "gone");
     stopped.quiet(UID, "a metric that stopped for good over 30 minutes ago");
 
     let whole = d.set();
@@ -41,6 +58,8 @@ fn metrics_lost(d: &Drill) {
 
     // Left out by its own rule, which looks back 15 minutes.
     let slower = d.set();
-    slower.sample(900, "spira_store_unit_stopped", 0.0, &[("unit", "u")]);
+    for back in (900..=3600).step_by(60) {
+        slower.sample(back, "spira_store_unit_stopped", 0.0, &[("unit", "u")]);
+    }
     slower.quiet(UID, "a metric not expected every 5 minutes");
 }

@@ -25,6 +25,8 @@ pub const LOST_KEY: &str = "LOST_METRICS_QUERY";
 const MISSING_SUFFIX: &str = "-no-series";
 /// A series sent that often is one that should be found over `RECENT_SECS`.
 const RECENT_SECS: u64 = 300;
+/// Fewer samples over an hour is occasional rather than steady.
+const STEADY_SAMPLES_PER_HOUR: u64 = 18;
 
 /// The configured numbers a rule file may name by `${KEY}` placeholder.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,7 +100,7 @@ fn watched(expr: &str) -> Option<&str> {
 }
 
 /// The query counting, for each metric a `-no-series` rule of `alerting` expects at all times, the
-/// series found over 30 minutes and not over 5.
+/// steady series found over 30 minutes and not over 5.
 pub fn lost_query(alerting: &[String]) -> Result<String, String> {
     let mut metrics = std::collections::BTreeSet::new();
     for text in alerting {
@@ -118,7 +120,7 @@ pub fn lost_query(alerting: &[String]) -> Result<String, String> {
         .iter()
         .map(|m| {
             format!(
-                "label_set(count(last_over_time({m}[30m]) unless last_over_time({m}[5m])), \"metric\", \"{m}\")"
+                "label_set(count((last_over_time({m}[30m]) and count_over_time({m}[1h]) >= {STEADY_SAMPLES_PER_HOUR}) unless last_over_time({m}[5m])), \"metric\", \"{m}\")"
             )
         })
         .collect();
@@ -396,9 +398,9 @@ mod tests {
         ];
         let filled = with_lost_query(files).unwrap();
         assert!(
-            filled[1]
-                .1
-                .contains("last_over_time(spira_a[30m]) unless last_over_time(spira_a[5m])"),
+            filled[1].1.contains(&format!(
+                "(last_over_time(spira_a[30m]) and count_over_time(spira_a[1h]) >= {STEADY_SAMPLES_PER_HOUR}) unless last_over_time(spira_a[5m])"
+            )),
             "{}",
             filled[1].1
         );
