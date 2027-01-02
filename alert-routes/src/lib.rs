@@ -19,6 +19,13 @@ pub const PR_KEY: &str = "SPIRA_TRANSITIONS_PR_BOUND";
 pub const ROUNDS_KEY: &str = "SPIRA_ROUND_MAX_OPEN";
 pub const GAVE_WAY_KEY: &str = "SPIRA_TRANSITIONS_GAVE_WAY_MAX";
 
+/// A rule file names by this placeholder the query for series the metrics store has lost.
+pub const LOST_KEY: &str = "SPIRA_LOST_METRICS_QUERY";
+/// A rule `<uid>-no-series` says by being there that its metric is always sent.
+const MISSING_SUFFIX: &str = "-no-series";
+/// A series sent that often is one that should be found over `RECENT_SECS`.
+const RECENT_SECS: u64 = 300;
+
 /// The configured numbers a rule file may name by `${KEY}` placeholder.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
@@ -58,6 +65,82 @@ pub fn with_bounds(text: &str, bounds: Bounds) -> String {
     .fold(text.to_string(), |text, (key, secs)| {
         text.replace(&format!("${{{key}}}"), &secs.to_string())
     })
+}
+
+/// The seconds of a duration written as whole numbers and units; none for anything else.
+fn seconds(said: &str) -> Option<u64> {
+    said.split_inclusive(|c: char| c.is_ascii_alphabetic())
+        .map(|part| {
+            let (n, unit) = part.split_at(part.len() - 1);
+            let scale = match unit {
+                "s" => 1,
+                "m" => 60,
+                "h" => 3600,
+                "d" => 86400,
+                _ => return None,
+            };
+            Some(n.parse::<u64>().ok()? * scale)
+        })
+        .sum()
+}
+
+/// The metric `expr` reads, when it reads just one and looks back no more than `RECENT_SECS`.
+fn watched(expr: &str) -> Option<&str> {
+    let recent = expr
+        .split('[')
+        .skip(1)
+        .all(|w| seconds(w.split(']').next().unwrap_or("")).is_some_and(|s| s <= RECENT_SECS));
+    let mut metrics = expr
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .filter(|w| w.starts_with("spira_"));
+    let metric = metrics.next()?;
+    (recent && metrics.all(|other| other == metric)).then_some(metric)
+}
+
+/// The query counting, for each metric a `-no-series` rule of `alerting` expects at all times, the
+/// series found over 30 minutes and not over 5.
+pub fn lost_query(alerting: &[String]) -> Result<String, String> {
+    let mut metrics = std::collections::BTreeSet::new();
+    for text in alerting {
+        let doc: Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+        for rule in items(&doc, "groups").flat_map(|g| items(g, "rules")) {
+            let uid = rule.get("uid").and_then(Value::as_str);
+            if !uid.is_some_and(|u| u.ends_with(MISSING_SUFFIX)) {
+                continue;
+            }
+            let read = items(rule, "data")
+                .filter_map(|d| d.get("model")?.get("expr")?.as_str())
+                .find_map(watched);
+            metrics.extend(read.map(str::to_string));
+        }
+    }
+    let each: Vec<String> = metrics
+        .iter()
+        .map(|m| {
+            format!(
+                "label_set(count(last_over_time({m}[30m]) unless last_over_time({m}[5m])), \"metric\", \"{m}\")"
+            )
+        })
+        .collect();
+    Ok(each.join(" or "))
+}
+
+/// `files`, each `(name, text)`, with the lost-series placeholder filled from their own rules.
+pub fn with_lost_query(files: Vec<(String, String)>) -> Result<Vec<(String, String)>, String> {
+    let placeholder = format!("${{{LOST_KEY}}}");
+    let texts: Vec<String> = files.iter().map(|(_, t)| t.clone()).collect();
+    let query = lost_query(&texts)?;
+    Ok(files
+        .into_iter()
+        .map(|(name, text)| (name, text.replace(&placeholder, &query)))
+        .collect())
+}
+
+fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(key)
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
 }
 
 /// The tree: `policies` (the root policy) with the routes of each `(file name, text)` placed ahead of
@@ -135,12 +218,6 @@ type Uids = std::collections::BTreeSet<String>;
 
 /// The rule and contact point uids of `files`, with those already owed a deletion when `owed`.
 fn uids(files: &[String], owed: bool) -> Result<(Uids, Uids), String> {
-    fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
-        v.get(key)
-            .and_then(Value::as_sequence)
-            .into_iter()
-            .flatten()
-    }
     let uid = |v: &Value| v.get("uid").and_then(Value::as_str).map(str::to_string);
     let (mut rules, mut contacts) = (Uids::new(), Uids::new());
     for text in files {
@@ -276,5 +353,57 @@ mod tests {
     #[test]
     fn a_file_with_no_route_is_refused() {
         assert!(assemble(ROOT, &[("a.yaml".into(), "[]".into())]).is_err());
+    }
+
+    fn rule(uid: &str, expr: &str) -> String {
+        format!("groups:\n  - rules:\n      - uid: {uid}\n        data: [{{ model: {{ expr: '{expr}' }} }}]\n")
+    }
+
+    fn watches(rules: &[String]) -> Vec<String> {
+        lost_query(rules)
+            .unwrap()
+            .split(" or ")
+            .filter_map(|part| part.rsplit('"').nth(1).map(str::to_string))
+            .collect()
+    }
+
+    #[test_id(tdgco1t)]
+    #[test]
+    fn the_lost_series_query_watches_the_metric_of_each_rule_that_expects_it_every_five_minutes() {
+        let bare = rule("a-no-series", "count(spira_bare) * 0");
+        let windowed = rule(
+            "b-no-series",
+            "count(last_over_time(spira_windowed[5m])) * 0",
+        );
+        let longer = rule("c-no-series", "count(last_over_time(spira_slow[15m])) * 0");
+        let two = rule("d-no-series", "count(spira_one) * count(spira_other) * 0");
+        let other = rule("e", "count(spira_not_always_sent) * 0");
+        let all = [bare.clone(), windowed, longer, two, other];
+        assert_eq!(watches(&all), ["spira_bare", "spira_windowed"]);
+        let added = rule("f-no-series", "count(spira_added) * 0");
+        assert_eq!(watches(&[bare, added]), ["spira_added", "spira_bare"]);
+    }
+
+    #[test_id(tqjwksq)]
+    #[test]
+    fn the_placeholder_is_filled_from_the_rules_given_beside_it() {
+        let files = vec![
+            (
+                "a.yaml".to_string(),
+                rule("a-no-series", "count(spira_a) * 0"),
+            ),
+            (
+                "b.yaml".to_string(),
+                rule("lost", "${SPIRA_LOST_METRICS_QUERY}"),
+            ),
+        ];
+        let filled = with_lost_query(files).unwrap();
+        assert!(
+            filled[1]
+                .1
+                .contains("last_over_time(spira_a[30m]) unless last_over_time(spira_a[5m])"),
+            "{}",
+            filled[1].1
+        );
     }
 }

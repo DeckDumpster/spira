@@ -1,0 +1,4 @@
+# A series sent ten minutes ago and not since: found over 30 minutes and not over 5.
+samples = [
+    { series = 'spira_scheduler_turn_at', value = 1, age = 600 },
+]

@@ -1229,7 +1229,10 @@ fn alerting_at(
             })
             .collect()
     };
-    assembled(read(ALERTING)?, &read(ROUTES)?)
+    assembled(
+        alert_routes::with_lost_query(read(ALERTING)?)?,
+        &read(ROUTES)?,
+    )
 }
 
 /// `files` with its `policies.yaml` replaced by the tree assembled from it and `routes`.
@@ -1276,6 +1279,7 @@ fn stage(args: &Args, bounds: Bounds) -> Result<Staged, String> {
     let staged = args.work.join("provisioning");
     let assembled_policies = alert_routes::assemble_tree(&args.tree)?;
     let mut alerting = Vec::new();
+    let lost = lost_query_of(&provisioning.join("alerting"), bounds)?;
     for dir in ["alerting", "dashboards", "datasources"] {
         let from = provisioning.join(dir);
         std::fs::create_dir_all(staged.join(dir)).map_err(|e| e.to_string())?;
@@ -1292,6 +1296,7 @@ fn stage(args: &Args, bounds: Bounds) -> Result<Staged, String> {
             }
             if dir == "alerting" {
                 content = alert_routes::with_bounds(&content, bounds);
+                content = content.replace(&lost.0, &lost.1);
                 alerting.push((name.clone(), content.clone()));
                 content = hasten(&content).map_err(|e| format!("{name}: {e}"))?;
             }
@@ -1468,6 +1473,7 @@ fn provision_into(from: &Path, routes: &Path, out: &Path, bounds: Bounds) -> Res
         &yaml_texts(&out.join("alerting"), bounds)?,
         &yaml_texts(&from.join("alerting"), bounds)?,
     )?;
+    let lost = lost_query_of(&from.join("alerting"), bounds)?;
     for dir in ["alerting", "dashboards", "datasources"] {
         match std::fs::remove_dir_all(out.join(dir)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -1486,8 +1492,8 @@ fn provision_into(from: &Path, routes: &Path, out: &Path, bounds: Bounds) -> Res
             } else if dir == "alerting" {
                 let text = std::fs::read_to_string(entry.path())
                     .map_err(|e| format!("{}: {e}", entry.path().display()))?;
-                std::fs::write(&to, alert_routes::with_bounds(&text, bounds))
-                    .map_err(|e| e.to_string())?;
+                let text = alert_routes::with_bounds(&text, bounds).replace(&lost.0, &lost.1);
+                std::fs::write(&to, text).map_err(|e| e.to_string())?;
             } else {
                 std::fs::copy(entry.path(), &to)
                     .map_err(|e| format!("{}: {e}", entry.path().display()))?;
@@ -1498,6 +1504,12 @@ fn provision_into(from: &Path, routes: &Path, out: &Path, bounds: Bounds) -> Res
         std::fs::write(out.join("alerting/retired.yaml"), text).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// The lost-series placeholder and the query the rules of `dir` fill it with.
+fn lost_query_of(dir: &Path, bounds: Bounds) -> Result<(String, String), String> {
+    let query = alert_routes::lost_query(&yaml_texts(dir, bounds)?)?;
+    Ok((format!("${{{}}}", alert_routes::LOST_KEY), query))
 }
 
 /// Each `.yaml` file of `dir` with its bounds filled in; none where `dir` does not exist.

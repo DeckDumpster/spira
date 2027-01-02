@@ -1304,7 +1304,12 @@ fn provisioned(file: &str) -> serde_yaml::Value {
         let tree = testkit::manifest_dir().join("..");
         return serde_yaml::from_str(&alert_routes::assemble_tree(&tree).unwrap()).unwrap();
     }
-    serde_yaml::from_str(&std::fs::read_to_string(alerting_dir().join(file)).unwrap()).unwrap()
+    let (_, body) = alert_routes::with_lost_query(alerting_files())
+        .unwrap()
+        .into_iter()
+        .find(|(name, _)| name == file)
+        .unwrap_or_else(|| panic!("no alerting file {file}"));
+    serde_yaml::from_str(&body).unwrap()
 }
 
 fn text(v: &serde_yaml::Value) -> String {

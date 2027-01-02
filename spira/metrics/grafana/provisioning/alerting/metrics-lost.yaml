@@ -1,0 +1,38 @@
+# The query is filled at provisioning from the -no-series rules (alert-routes crate). A series lost
+# from one day's index is found over 30 minutes only while those still reach back into the day before.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: metrics-lost
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-metrics-lost
+        title: The metrics store has lost series it holds
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        # Longer than a restart of the store or the host takes to be pushed to again.
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 1800, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: ${SPIRA_LOST_METRICS_QUERY}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-metrics-lost
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} series of {{ $labels.metric }} are found over 30 minutes and not over 5, so the metrics store may have lost them: force_flush it, and restart it if that does not bring them back'
+          runbook: sop-alarm-metrics-lost
