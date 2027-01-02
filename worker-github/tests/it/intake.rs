@@ -1412,7 +1412,7 @@ impl gh_intake::ports::Http for Lagging {
         let now = self.now.load(Ordering::SeqCst);
         let at = "2026-12-24T20:18:43Z";
         let body = if url.contains("/issues?") {
-            let listed = (!self.stuck.load(Ordering::SeqCst) && url.contains("/org/app/"))
+            let listed = (!self.stuck.load(Ordering::SeqCst) && url.contains("org/app"))
                 .then(|| now.checked_sub(LAG_MS))
                 .flatten();
             let open: Vec<_> = (1..=2u64)
