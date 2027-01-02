@@ -1598,6 +1598,7 @@ fn an_issue_closed_or_deleted_before_it_was_read_files_nothing_and_waits_for_not
         assert_eq!(asked(), settled, "{action}: no retry reads GitHub");
         assert_eq!(t.filed(), Vec::<String>::new(), "{action}");
         assert_eq!(t.conditions(), Vec::<String>::new(), "{action}");
+        t.idle();
     }
 }
 
