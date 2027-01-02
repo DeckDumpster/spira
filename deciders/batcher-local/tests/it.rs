@@ -362,6 +362,11 @@ fn sweep(store: &LcStore) -> serde_json::Value {
     serde_json::from_str(&said).expect("the sweep is json")
 }
 
+fn leaves_rounds(store: &LcStore) {
+    let said = sweep(store);
+    assert_eq!(said["abandoned"], serde_json::json!([]), "{said}");
+}
+
 /// The round the store holds as `queue round open` left it, while it is open.
 fn hand_round(input: &str) -> Result<String, String> {
     let asked: bl::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
@@ -398,11 +403,6 @@ fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_l
         "sp-one:abc", "--actor", "queue",
     ]);
     age(&mut store, AGE_OF_THE_LOST_ROUND);
-    let store = store;
-    let reconcile = || {
-        let said = sweep(&store);
-        assert_eq!(said["abandoned"], serde_json::json!([]), "{said}");
-    };
 
     let mut rig = rig(&store, None).double(bl::OBSERVE, hand_round);
     let unanswered = bl::Kept {
@@ -435,7 +435,7 @@ fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_l
         .expect("the unanswered abandon is stored");
     rig.reopen(registration()).expect("the runtime restarts");
 
-    reconcile();
+    leaves_rounds(&store);
     let (stream, tick) = boot();
     rig.tick(stream, tick).expect("the tick runs");
     let certify = rig
@@ -446,9 +446,9 @@ fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_l
     let unit = serde_json::from_str::<bl::Leg>(&certify.input)
         .unwrap()
         .unit;
-    reconcile();
+    leaves_rounds(&store);
     // What the certify leg records of its pass.
-    let round = || {
+    let round = |store: &LcStore| {
         let shown: serde_json::Value =
             serde_json::from_str(&store.ok(&["show-batch", "B1"])).expect("the round is json");
         let text = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), String::from);
@@ -459,12 +459,14 @@ fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_l
         r#"{"SuitesStarted":{"n":1}}"#,
         r#"{"PassGreen":{"n":1,"suites_s":1,"build_s":1}}"#,
     ] {
-        let (state, version) = round();
+        let (state, version) = round(&store);
         store.ok(&[
             "event", "batch", "B1", "--expect", &state, "--version", &version, "--actor", "queue",
             "--kind", kind,
         ]);
-        reconcile();
+        // A round that has begun is not the sweep's, however old.
+        age(&mut store, PAST_THE_SWEEPS_BOUND);
+        leaves_rounds(&store);
     }
     let ran = UnitRan {
         handle: UnitHandle::of(bl::NAME, &unit).unwrap(),
@@ -479,8 +481,8 @@ fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_l
         .find(|r| r.name == bl::LAND)
         .unwrap_or_else(|| panic!("no land asked: {:?}", asked(&rig)));
     assert_eq!(serde_json::from_str::<bl::Leg>(&land.input).unwrap().batch, "B1");
-    assert_eq!(round().0, "GREEN");
-    reconcile();
+    assert_eq!(round(&store).0, "GREEN");
+    leaves_rounds(&store);
 }
 
 #[test_id(tk9dr4w)]
