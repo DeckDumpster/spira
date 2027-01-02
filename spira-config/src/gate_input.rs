@@ -67,7 +67,10 @@ mod tests {
     #[test]
     fn a_declared_input_reads_back_and_a_path_is_not_a_program() {
         let i = Input::answered("v1\n", vec!["git".into(), "tag".into()]);
-        assert_eq!(declared(&format!("noise\n{}\nmore", i.line())), [i.clone()]);
+        assert_eq!(
+            declared(&format!("noise\n{}\nmore", i.line())),
+            std::slice::from_ref(&i)
+        );
         assert!(i.matches("v1"));
         assert!(!i.matches("v2"));
         assert!(Input::parse(&i.fields().replace("git", "./git")).is_none());
