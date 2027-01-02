@@ -339,9 +339,14 @@ fn a_journal_written_before_want_was_kept_restores_to_a_carry_that_wants_nothing
     assert_eq!(before.want, bl::Want::default());
 }
 
+/// The store's clock while a hand round is set up and cut.
+const CUT_AT: u64 = 1_700_000_000;
+
 /// A store whose batcher waits 240s on an undriven round, so the sweep's bound is 360s.
 fn served_with_a_short_wait(tag: &str) -> LcStore {
-    LcStore::serving_with(tag, &[("SPIRA_BATCHER_ORPHAN_REDRIVE_SECS", "240")])
+    let mut store = LcStore::serving_with(tag, &[("SPIRA_BATCHER_ORPHAN_REDRIVE_SECS", "240")]);
+    store.serve_again_at(CUT_AT);
+    store
 }
 
 /// The age, in seconds, of the round the reconciler took apart before anything drove it.
@@ -349,7 +354,7 @@ const AGE_OF_THE_LOST_ROUND: u64 = 142;
 const PAST_THE_SWEEPS_BOUND: u64 = 3_600;
 
 fn age(store: &mut LcStore, secs: u64) {
-    store.serve_again_at(spira_config::vtime::wall_epoch() + secs);
+    store.serve_again_at(CUT_AT + secs);
 }
 
 fn sweep(store: &LcStore) -> serde_json::Value {
