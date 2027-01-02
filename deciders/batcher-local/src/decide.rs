@@ -16,7 +16,7 @@ use unit_model::{
 
 use super::{
     ABANDON,
-    decide_with, digest, lifecycle_driven, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo,
+    decide_with, lifecycle_driven, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo,
     RepoCarry, Round, Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS, NOTE_LEFT_OUT, WITHDRAW,
     LEG_MISSING_OBSERVES, LEG_START_GRACE_MS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, OUTCOME_WAIT_MS,
     STREAM, UNDRIVEN_GRACE_S, VOID_GRACE_MS,
@@ -131,8 +131,8 @@ pub fn work_waits(facts: Result<&Facts, &str>) -> bool {
         .is_some_and(|rows| !rows.is_empty())
 }
 
-/// The carry, and the requests asked for and not yet answered: a request a halt holds is in none
-/// of the store's open effects, and is asked for again if only they are read.
+/// The carry, and the requests asked for and not yet answered, by request key: a request a halt
+/// holds is in none of the store's open effects, and is asked for again if only they are read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Kept {
     #[serde(flatten)]
@@ -408,9 +408,16 @@ fn exit_zero_of_attribution(carry: &Carry, ran: &UnitRan) -> bool {
         })
 }
 
-/// What names a request in the carry: an answer names its request by effect and input.
-fn flight_key(effect: &str, input: &str) -> String {
-    format!("{effect}:{}", digest(input))
+/// The scheduler admits one request per key and never answers a second, so the carry holds one
+/// flight per key. A flight filed under its effect's name is from a release that did otherwise and
+/// may never be answered; it is dropped.
+fn keyed(asked: &BTreeMap<String, Flight>) -> BTreeMap<String, Flight> {
+    let mut asked = asked.clone();
+    asked.retain(|key, f| {
+        !key.strip_prefix(&f.effect)
+            .is_some_and(|rest| rest.starts_with(':'))
+    });
+    asked
 }
 
 /// The names of the effects of this task asked for and not answered, by the repo each one's
@@ -514,16 +521,13 @@ impl Decide {
         rows: &[String],
     ) -> Decision<Kept> {
         let due = next_due(&input.config.policy, &next, input.now_ms);
-        let mut asked = input.carried.asked.clone();
+        let mut asked = keyed(&input.carried.asked);
         for act in acts.iter().filter(|a| !EMITS.contains(&a.effect.as_str())) {
             let repo = serde_json::from_str::<Leg>(&act.input).map(|l| l.repo);
-            asked.insert(
-                flight_key(&act.effect, &act.input),
-                Flight {
-                    repo: repo.unwrap_or_default(),
-                    effect: act.effect.clone(),
-                },
-            );
+            asked.entry(act.key.clone()).or_insert_with(|| Flight {
+                repo: repo.unwrap_or_default(),
+                effect: act.effect.clone(),
+            });
         }
         Decision {
             effects: acts.into_iter().flat_map(effect).collect(),
@@ -581,7 +585,7 @@ impl Decide {
                 None
             }
         };
-        for flight in input.carried.asked.values() {
+        for flight in keyed(&input.carried.asked).values() {
             if let Some(f) = flying.as_mut() {
                 f.entry(flight.repo.clone())
                     .or_default()
@@ -612,7 +616,7 @@ impl Decide {
         outcome: &Outcome,
     ) -> Decision<Kept> {
         let name = asked.name.as_str();
-        let mut decision = match (name, outcome) {
+        match (name, outcome) {
             (UNIT_FACTS, Outcome::Succeeded(body)) => match ran_from_facts(&asked.input, body) {
                 Some(ran) if exit_zero_of_attribution(&input.carried.carry, &ran) => {
                     self.unchanged(input)
@@ -642,6 +646,13 @@ impl Decide {
                             ),
                             Outcome::Shadowed => (false, SHADOWED),
                         };
+                        // Out of flight before the next requests are filed: one may reuse its key.
+                        let mut carried = input.carried.clone();
+                        carried.asked.remove(&leg.key);
+                        let input = &Input {
+                            carried: &carried,
+                            ..*input
+                        };
                         let (next, acts) =
                             on_outcome(&input.carried.carry, effect, ok, body, &leg, input.now_ms);
                         let live = |c: &Carry| c.repos.values().map(|rc| rc.rounds().len()).sum::<usize>();
@@ -667,12 +678,7 @@ impl Decide {
                 }
             }
             _ => self.unchanged(input),
-        };
-        decision
-            .carry
-            .asked
-            .remove(&flight_key(&asked.name, &asked.input));
-        decision
+        }
     }
 }
 

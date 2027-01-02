@@ -2667,6 +2667,12 @@ fn open_with_steps(
     let Ok((c, path)) = local_ctx(w, label, repo) else {
         return FAIL;
     };
+    if let Some(why) = cannot_be_driven(w, &c) {
+        w.err(format!(
+            "queue {label}: the round could not be driven: {why} — refused, nothing changed"
+        ));
+        return FAIL;
+    }
     steps.last.set(w.clock.now_ms());
     reconcile_unrecorded(w, &c, &path);
     reconcile_ended(w, &c);
@@ -3179,6 +3185,29 @@ fn open_with_steps(
         first_parent_chain(w, &path, &base_sha, &landed_sha)
     ));
     OK
+}
+
+/// What keeps every driver off a round of this repo: one opened now would sit untested.
+fn cannot_be_driven(w: &World, c: &Ctx) -> Option<String> {
+    let repo = &c.r.name;
+    if c.s.run.join("world.halted").exists() {
+        return Some("the world is stopped; start it with: world start".into());
+    }
+    if let Some(s) = scoped_stop::stop_for(&c.s.run, repo, ROUNDS_LANE) {
+        return Some(format!(
+            "the rounds of {repo} are stopped by {} until {} — {}; lift with: queue round start {repo} --by <owner> --reason <why>",
+            s.owner,
+            one_line(&s.until),
+            one_line(&s.reason)
+        ));
+    }
+    spira_config::cut_hold::held(&c.s.queue_dir, repo, w.clock.now()).map(|h| {
+        format!(
+            "the cuts of {repo} are held by {} — {}",
+            h.owner,
+            one_line(&h.reason)
+        )
+    })
 }
 
 enum CutOutcome {

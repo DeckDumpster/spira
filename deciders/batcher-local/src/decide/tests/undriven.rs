@@ -129,3 +129,25 @@ fn a_round_with_no_driver_that_cannot_be_adopted_is_waited_on_then_redriven() {
     let d = observed_at(&Policy::default(), &waiting.carry, repo, later);
     assert_eq!(names(&d), [REDRIVE]);
 }
+
+#[test_id(tm6xw2a)]
+#[test]
+fn a_request_is_in_flight_under_its_key_until_any_answer_to_that_key() {
+    let d = observed(&Kept::default(), holding(undriven_round(500), &[]));
+    let key = key_of(&d, CERTIFY);
+    assert_eq!(d.carry.asked.keys().collect::<Vec<_>>(), [&key]);
+    // The scheduler refuses a second request under a live key and never answers it.
+    let mut again: Leg = serde_json::from_str(&input_of(&d, CERTIFY)).unwrap();
+    again.why = "asked again with another input".into();
+    let answered = answer(
+        &d.carry,
+        CERTIFY,
+        &serde_json::to_string(&again).unwrap(),
+        ok(&()),
+    );
+    assert!(
+        !answered.carry.asked.contains_key(&key),
+        "{:?}",
+        answered.carry.asked
+    );
+}

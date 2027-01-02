@@ -194,7 +194,8 @@ line for that kind. A path is owned when it is registered with `spira-config rep
 landing ref's `gate.steps`; a `CERTIFIED` member is admitted as before, and when what is owned or the diff cannot be
 read the `SUBMITTED` member is not admitted. Members of two open rounds are always disjoint. A round may be
 stacked: its base is either the landing ref or the head of a round still being certified. The count of open
-rounds is bounded by `SPIRA_QUEUE_ROUNDS_MAX`. On success the verb prints `batch=`, `head=`, `members=` and
+rounds is bounded by `SPIRA_QUEUE_ROUNDS_MAX`. `round open` opens nothing while nothing could drive the round:
+the world stopped outside cutover mode, the repository's rounds stopped, or its cuts held. On success the verb prints `batch=`, `head=`, `members=` and
 `base=`.
 
 The record then moves through the lifecycle's batch machine. The queue never writes a state; it sends an

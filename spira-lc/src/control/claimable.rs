@@ -310,6 +310,10 @@ pub trait Inputs {
     fn ask_followthrough_s(&self) -> Result<u64, String> {
         positive_secs("SPIRA_ASK_FOLLOWTHROUGH_SECS")
     }
+    /// How long the batcher leaves an open round with no driver before it gives up on it.
+    fn batcher_orphan_wait_s(&self) -> Result<u64, String> {
+        positive_secs("SPIRA_BATCHER_ORPHAN_REDRIVE_SECS")
+    }
     /// What a verb that tells a mailbox sends under.
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         mail::env::Env::load()
@@ -448,6 +452,10 @@ impl<I: Inputs> Inputs for Pinned<I> {
 
     fn ask_followthrough_s(&self) -> Result<u64, String> {
         self.inner.ask_followthrough_s()
+    }
+
+    fn batcher_orphan_wait_s(&self) -> Result<u64, String> {
+        self.inner.batcher_orphan_wait_s()
     }
 
     fn mail_env(&self) -> Result<mail::env::Env, String> {
@@ -755,6 +763,10 @@ pub(crate) static FIXED: Fixed = Fixed;
 
 #[cfg(test)]
 impl Inputs for Fixed {
+    fn batcher_orphan_wait_s(&self) -> Result<u64, String> {
+        Ok(240)
+    }
+
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         Err("this test sends no mail".into())
     }
