@@ -411,7 +411,14 @@ A red that already carries `mender=` (the mender beads filed for its red suites)
 failed step or log is the CI infrastructure's own is never pinned on a member. A red that names suites or
 tests is first matched against the members' own diffs: each pytest `FAILED <file>::<test>` line, from the
 log tail or the failure excerpt, ejects every member that changed `<file>`, with those lines on its bead, and
-requeues the others. A nextest red names no file and is not attributed. When no member changed a named file,
+requeues the others. A plain `cargo test` red is known by the test's name (with the test binary ahead of it
+when cargo names one, as for nextest) and attributed to every member that changed the `.rs` file defining that
+test, found from the test's name and, where the log gives it, its test binary — never from the file and line
+in a panic message — with that test's own lines on the ejected bead; when more than one file could define the
+test, nobody is sent back for it and it goes to the mender. A cargo test binary that dies without a list of
+failures is a test red known by the binary cargo names: it gets no flip rerun, sends nobody back (even when a
+panic line names a member's file), and goes to the mender. A nextest red names no file and is not attributed.
+When no member changed a named file,
 the red bars each member's tip and each red suite gets the Failed event and a mender bead, as a `queue.local`
 round's red does, whatever the number of members; the bead ids are written to the record as `mender=`. The
 mender is given the run's failed steps with their output, or why a log was not read, and the tests the run
@@ -420,7 +427,7 @@ whose mender bead cannot be filed exits 1 and is raised again next pass. A setup
 failing lines for a publish red, its fix-forward bead carries the `FAILED` lines. Those lines are cut one by
 one and in total, because each of these travels as a single argument.
 
-Before either, a red that names only tests, in the log tail or the failure excerpt, gets one discriminating rerun. The pass writes
+Before either, a red that names only tests (pytest, nextest, or plain `cargo test`), in the log tail or the failure excerpt, gets one discriminating rerun up to the flip cap (several named tests together when all failing tests in every failed job are named; above the cap, or when a test binary dies without listing its failures, there is no second run and the red is judged at once). The pass writes
 `flip_rerun=<run>`, `flip_tests=<csv>` and `flip_first=<the first run's lines>` to the record and only then
 asks the forge for `workflow-rerun --flip`. The keys are written first so a pass that dies between the two
 leaves a later red read as the second one; the other order could land a flaky test with no record of it.

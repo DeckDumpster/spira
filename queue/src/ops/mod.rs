@@ -2,6 +2,7 @@
 //! writes only through the ports in `World` (DESIGN.md §2.2).
 
 pub mod batch;
+mod cargo_test;
 pub mod deploy;
 pub mod forge_batch;
 pub mod hand_land;
