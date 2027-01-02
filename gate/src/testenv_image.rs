@@ -7,13 +7,15 @@
 //! Under a gate (`GATE_IMAGE_RECORD` names a file) a cold build is started apart, to run
 //! alongside the tests, and the engine settles its record once they end ([`settle`]): a build
 //! still running then is left to the batcher. Under `work checks`' fence run ([`LEFT_TO_GATE_ENV`])
-//! no build is started and it is deferred to the round. Otherwise the step waits.
+//! no build is started and it is deferred to the round. Where the check runner can start no container,
+//! a backend that does not answer leaves the step to the gate. Otherwise the step waits.
 
 use serde::{Deserialize, Serialize};
 use spira_config::bounded::Counted as _;
 use spira_config::recipe::{failing_step, is_step_header, touches_tag_input, HAND_BUILD};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use system_paths::boxed::NO_CONTAINERS_ENV;
 
 pub const FENCE: &str = "testenv-image";
 pub const RECORD_ENV: &str = "GATE_IMAGE_RECORD";
@@ -76,6 +78,8 @@ pub struct Ask<'a> {
     pub record: Option<&'a Path>,
     /// Set under `work checks`, whose budget is shorter than a cold build.
     pub left_to_gate: bool,
+    /// Set in a check runner that can start no container ([`NO_CONTAINERS_ENV`]).
+    pub no_containers: bool,
     pub log: &'a Path,
 }
 
@@ -133,6 +137,7 @@ pub fn run(host: &dyn Host, ask: &Ask) -> Verdict {
                 format!("fence: {FENCE} checked 1 image (present)"),
             ],
         ),
+        Probe::Unreachable(_) if ask.no_containers => left_for_the_gate(),
         Probe::Unreachable(why) => could_not_run(&why),
         Probe::Unknown(why) => could_not_run(&why),
         Probe::Unhashable(why) => unbuildable(host, ask, why),
@@ -167,6 +172,13 @@ fn deferred() -> Verdict {
             format!("{FENCE}: the image is absent; its build is deferred to the round"),
             format!("fence: {FENCE} checked 1 image (build deferred)"),
         ],
+    )
+}
+
+fn left_for_the_gate() -> Verdict {
+    said(
+        0,
+        &[format!("{FENCE}: not run here, left to the gate: this check runner cannot start a container; the gate runs it before the branch lands")],
     )
 }
 
@@ -466,6 +478,7 @@ pub fn main(args: &[String]) -> i32 {
             base,
             record,
             left_to_gate: std::env::var_os(LEFT_TO_GATE_ENV).is_some_and(|v| v == "1"),
+            no_containers: std::env::var_os(NO_CONTAINERS_ENV).is_some_and(|v| v == "1"),
             log: &log,
         },
     );

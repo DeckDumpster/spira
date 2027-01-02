@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -736,6 +737,9 @@ impl Image {
     fn new(root: &Path) -> Image {
         let stage = root.join("image");
         std::fs::create_dir_all(stage.join("tmp")).unwrap();
+        // A fence run clones under /tmp as whichever user the row runs as.
+        std::fs::set_permissions(stage.join("tmp"), std::fs::Permissions::from_mode(0o1777))
+            .unwrap();
         let mut programs: Vec<PathBuf> = ["sh", "bash", "git", "touch", "cat"]
             .iter()
             .map(|p| Path::new(system_paths::USR).join("bin").join(p))
@@ -743,6 +747,8 @@ impl Image {
         programs.push(system_paths::BIN_SH.into());
         let mut files = programs.clone();
         programs.push(testkit::bin_exe("repo-contract"));
+        // Mounted from a release, never installed: only its libraries are the image's.
+        programs.push(testkit::bin_exe("gate"));
         for program in &programs {
             // What `ldd` asks of the loader: the libraries, without running the program.
             let linked = Command::new(program)
@@ -782,7 +788,16 @@ impl Image {
             assert!(out.status.success(), "{args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
-        podman(&["import", "-q", archive.to_str().unwrap(), &name]);
+        // A fence run refuses without a HOME, which an image with no passwd gives none.
+        let home = format!("ENV HOME={}", system_paths::TMP);
+        podman(&[
+            "import",
+            "-q",
+            "--change",
+            &home,
+            archive.to_str().unwrap(),
+            &name,
+        ]);
         let digest = podman(&["image", "inspect", "--format", "{{.Digest}}", &name]);
         Image {
             pinned: format!("{name}@{digest}"),
@@ -934,6 +949,54 @@ fn a_boxed_submit_whose_declared_row_fails_is_refused_as_unboxed_and_not_relayed
     assert!(log.contains("red-row"), "{log}");
     assert!(log.contains("the repository's done checks failed"), "{log}");
     assert_eq!(rig.relayed_submits(), 0, "{log}");
+}
+
+// covers: UC-safety-fences-36
+#[test_id(ts9ccpn)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_boxed_submit_leaves_a_container_fence_to_the_gate_and_is_still_refused_a_red_one() {
+    require_backend();
+    let (rig, _image) = confined_rig();
+    let release = rig.root.join("release");
+    std::fs::create_dir_all(release.join("bin")).unwrap();
+    std::fs::copy(testkit::bin_exe("gate"), release.join("bin/gate")).unwrap();
+    std::os::unix::fs::symlink(checkout().join("spira"), release.join("spira")).unwrap();
+    // A fence that needs a container for a change to an alert rule, through the shipped client.
+    let fence = "export SPIRA_CONTAINER_BACKEND=podman\n\
+                 . \"$SPIRA_RELEASE/spira/container-client.sh\"\n\
+                 ctr_select alerts /tmp || exit 75\nexit 75";
+    let steps = [
+        ("spira/alerts.sh", fence),
+        ("gate.steps", "step bash spira/alerts.sh"),
+    ];
+    land(&rig, &format!("mkdir spira\n{}", declaring(&[], &steps)));
+    let submit = |change: &str| {
+        let mut spec = rig.spec(&format!(
+            "{change}; git add -A; git commit -qm change; work submit; echo submitted=$?"
+        ));
+        spec.env
+            .insert("SPIRA_RELEASE".into(), release.display().to_string());
+        let (rc, log, stop) = rig.launch(&spec);
+        assert_eq!((rc, stop.executor_failure()), (0, None), "{log}");
+        log
+    };
+    let log = submit(
+        "mkdir -p spira/metrics/grafana/provisioning/alerting; \
+         echo rule > spira/metrics/grafana/provisioning/alerting/rules.yaml",
+    );
+    assert!(log.contains("== fence-alerts:"), "{log}");
+    assert!(
+        log.contains("alerts: not run here, left to the gate"),
+        "{log}"
+    );
+    assert!(log.contains("submitted=0"), "{log}");
+    assert_eq!(rig.relayed_submits(), 1, "{log}");
+
+    let log = submit("echo 'exit 1' > spira/alerts.sh");
+    assert!(log.contains("-- fence-alerts: FAIL"), "{log}");
+    assert!(log.contains("submitted=3"), "{log}");
+    assert_eq!(rig.relayed_submits(), 1, "{log}");
 }
 
 #[test_id(tw8dk2m)]
