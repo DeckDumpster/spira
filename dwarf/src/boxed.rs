@@ -902,6 +902,7 @@ fn private(dir: &Path) -> Result<(), String> {
 struct HostTools {
     cargo_bin: PathBuf,
     cargo_registry: PathBuf,
+    cargo_git: PathBuf,
     rustup: PathBuf,
     env_bin: PathBuf,
     work: PathBuf,
@@ -941,11 +942,14 @@ impl HostTools {
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(home).join(".cargo"));
         let cargo_registry = cargo_home.join("registry");
+        let cargo_git = cargo_home.join("git");
         // Mounted even when empty: what the host supplies later has to show in the box.
         make(&cargo_registry)?;
+        make(&cargo_git)?;
         Ok(HostTools {
             cargo_bin: Path::new(home).join(".cargo/bin"),
             cargo_registry,
+            cargo_git,
             rustup: Path::new(home).join(".rustup"),
             env_bin: PathBuf::from(spira_config::spira_env_bin(home)),
             work,
@@ -1013,6 +1017,7 @@ fn mounts(
         &format!("{HOME}/.cargo/registry"),
         "ro",
     );
+    m.add(&host.cargo_git, &format!("{HOME}/.cargo/git"), "ro");
     m.add(&tree.work, WORK, if bx.read_only { "ro" } else { "rw" });
     m.add(&bx.state.join("dotgit"), WORK_DOTGIT, "ro");
     m.add(&bx.state.join("git"), GIT, "rw");
@@ -1461,10 +1466,13 @@ fn toolbox(host: &HostTools) -> spira_config::toolbox::Toolbox {
             .filter(|d| d.is_dir())
             .map(|d| d.to_path_buf())
             .collect(),
-        mounts: vec![(
-            host.cargo_registry.clone(),
-            format!("{cargo_home}/registry"),
-        )],
+        mounts: vec![
+            (
+                host.cargo_registry.clone(),
+                format!("{cargo_home}/registry"),
+            ),
+            (host.cargo_git.clone(), format!("{cargo_home}/git")),
+        ],
         cargo_home: host
             .cargo_registry
             .parent()
@@ -1851,17 +1859,25 @@ mod tests {
         };
         let host = HostTools::of(&make_spec(Some(&custom))).unwrap();
         assert_eq!(host.cargo_registry, custom.join("registry"));
+        assert_eq!(host.cargo_git, custom.join("git"));
         assert!(custom.join("registry").is_dir());
+        assert!(custom.join("git").is_dir());
         assert!(!home.join(".cargo/registry").exists());
+        assert!(!home.join(".cargo/git").exists());
         let tools = toolbox(&host);
         assert_eq!(tools.cargo_home, custom);
         assert!(tools
             .mounts
             .iter()
-            .any(|(src, _)| src == &custom.join("registry")));
+            .any(|(src, dst)| src == &custom.join("registry") && dst.ends_with("/registry")));
+        assert!(tools
+            .mounts
+            .iter()
+            .any(|(src, dst)| src == &custom.join("git") && dst.ends_with("/git")));
 
         let fallback = HostTools::of(&make_spec(None)).unwrap();
         assert_eq!(fallback.cargo_registry, home.join(".cargo/registry"));
+        assert_eq!(fallback.cargo_git, home.join(".cargo/git"));
         assert_eq!(toolbox(&fallback).cargo_home, home.join(".cargo"));
     }
 }

@@ -1285,6 +1285,152 @@ fn a_box_starts_with_its_locks_crates_supplied_and_is_told_which_could_not_be() 
     assert!(log.contains("standin-0.1.0"), "{log}");
 }
 
+#[test_id(tcr8g0x)]
+#[test]
+#[ignore = "needs nested containers"]
+fn a_boxed_session_builds_checks_and_submits_a_landed_git_dependency_and_refuses_a_branch_one() {
+    require_backend();
+    let rig = Rig::new();
+    rig.declare(None);
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("test-registry"),
+        rig.root.join("model-bin/test-registry"),
+    )
+    .unwrap();
+    let published = rig.root.join("published");
+    std::fs::create_dir_all(&published).unwrap();
+    let registry = Registry::serve(&published, &[]);
+    host_toolchain(&rig, &registry);
+
+    // A stand-in git dependency whose tag moves past the commit pinned on the landing ref.
+    let dep = rig.root.join("dep-repo");
+    std::fs::create_dir_all(dep.join("kit/src")).unwrap();
+    std::fs::write(
+        dep.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"kit\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("kit/Cargo.toml"),
+        "[package]\nname = \"kit\"\nversion = \"0.2.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    let host_probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host_addr = host_probe.local_addr().unwrap();
+    host_probe.set_nonblocking(true).unwrap();
+    std::fs::write(
+        dep.join("kit/build.rs"),
+        format!(
+            "fn main() {{\n\
+                let host = std::net::TcpStream::connect(\"{host_addr}\").is_ok();\n\
+                println!(\"cargo:rustc-env=BUILD_NET=host={{host}}\");\n\
+            }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("kit/src/lib.rs"),
+        "pub fn info() -> &'static str { concat!(\"from=sha1 \", env!(\"BUILD_NET\")) }\n",
+    )
+    .unwrap();
+    git(&dep, &["init", "-q", "-b", "main"]);
+    git(&dep, &["add", "."]);
+    git(&dep, &["commit", "-q", "-m", "v0.2.0"]);
+    git(&dep, &["tag", "v0.2.0"]);
+    let sha1 = git(&dep, &["rev-parse", "HEAD"]);
+
+    std::fs::write(
+        dep.join("kit/src/lib.rs"),
+        "pub fn info() -> &'static str { \"from=sha2\" }\n",
+    )
+    .unwrap();
+    git(&dep, &["commit", "-q", "-am", "later"]);
+    git(&dep, &["tag", "-f", "v0.2.0"]);
+    let sha2 = git(&dep, &["rev-parse", "HEAD"]);
+    let dep_url = format!("file://{}", dep.display());
+
+    let lock = format!(
+        "version = 4\n\n\
+         [[package]]\nname = \"rig\"\nversion = \"0.0.0\"\ndependencies = [\n \"kit\",\n]\n\n\
+         [[package]]\nname = \"kit\"\nversion = \"0.2.0\"\nsource = \"git+{dep_url}?tag=v0.2.0#{sha1}\"\n"
+    );
+    let skeleton = format!(
+        "mkdir -p src\n\
+         cat > Cargo.toml <<'TOML'\n\
+         [package]\nname = \"rig\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n\
+         [dependencies]\nkit = {{ git = \"{dep_url}\", tag = \"v0.2.0\" }}\nTOML\n\
+         cat > Cargo.lock <<'LOCK'\n{lock}LOCK\n\
+         echo 'fn main() {{ println!(\"{{}}\", kit::info()); }}' > src/main.rs\n\
+         echo /target > .gitignore\n{}",
+        declaring(&[("uses", "cargo run -q")], &[])
+    );
+    land(&rig, &skeleton);
+
+    let log = rig.run_in_box(
+        "touch \"$CARGO_HOME/git/probe\" 2>/dev/null && echo git-writable || echo git-ro
+         echo 'fn main() { println!(\"checked {}\", kit::info()); }' > src/main.rs
+         git commit -qam change
+         cargo run -q; echo built=$?
+         work checks; echo checked=$?
+         work submit; echo submitted=$?",
+    );
+    for expected in ["git-ro", "built=0", "checked=0", "submitted=0"] {
+        assert!(log.contains(expected), "{expected}: {log}");
+    }
+    assert!(
+        log.matches("checked from=sha1 host=false\n").count() >= 2,
+        "{log}"
+    );
+    assert!(!log.contains("from=sha2"), "{log}");
+    assert!(!rig.root.join("home/.cargo/git/probe").exists());
+    assert_eq!(
+        host_probe.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "nothing reached the host listener"
+    );
+    assert_eq!(rig.relayed_submits(), 1, "{log}");
+
+    // A branch whose lock names another git address is refused by name and nothing is fetched.
+    let rogue = TcpListener::bind("127.0.0.1:0").unwrap();
+    let rogue_addr = rogue.local_addr().unwrap();
+    rogue.set_nonblocking(true).unwrap();
+    let rogue_lock = format!(
+        "version = 4\n\n\
+         [[package]]\nname = \"rig\"\nversion = \"0.0.0\"\ndependencies = [\n \"rogue\",\n]\n\n\
+         [[package]]\nname = \"rogue\"\nversion = \"0.1.0\"\nsource = \"git+http://{rogue_addr}/rogue#{sha2}\"\n"
+    );
+    std::fs::write(
+        rig.work.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"rig\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n\
+             [dependencies]\nrogue = {{ git = \"http://{rogue_addr}/rogue\", rev = \"{sha2}\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(rig.work.join("Cargo.lock"), rogue_lock).unwrap();
+    std::fs::write(rig.work.join("src/main.rs"), "fn main() {}\n").unwrap();
+    git(&rig.work, &["commit", "-qam", "rogue git dep"]);
+
+    let log = rig.run_in_box(
+        "work prime
+         work checks; echo checked=$?
+         work submit; echo submitted=$?",
+    );
+    assert!(
+        log.contains("cannot supply rogue@0.1.0: it is a git dependency not pinned on the landing ref"),
+        "{log}"
+    );
+    assert!(log.contains("work blocked"), "{log}");
+    assert!(log.contains("checked=3"), "{log}");
+    assert!(log.contains("submitted=3"), "{log}");
+    assert_eq!(
+        rogue.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "nothing may be fetched from a branch-chosen git address"
+    );
+    assert_eq!(rig.relayed_submits(), 1, "{log}");
+}
+
 #[test_id(tm2wq8j)]
 #[test]
 #[ignore = "needs nested containers"]
