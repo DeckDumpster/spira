@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 use spira_config::unit_tier::{nextest_red_in, quoted};
 
+use super::cargo_test::{
+    cargo_test_failed_line, outside_libtest_blocks, parse_cargo_job, resolve_cargo_test_file,
+    CargoJob,
+};
 use super::forge_batch::{self, Open};
 use super::helpers::report_refused_filing;
 use super::{
@@ -315,12 +319,53 @@ fn capped<'a>(lines: impl ExactSizeIterator<Item = &'a str>) -> Vec<String> {
     kept
 }
 
-fn capped_failures(out: &str) -> Vec<String> {
-    capped(pytest_failures(out).iter().map(|(_, l)| l.as_str()))
+/// `(step_log, fail_evidence)` per `failed-step:` block (plus lines before the first when non-empty).
+fn job_blocks(out: &str) -> Vec<(Vec<&str>, Vec<&str>)> {
+    let mut jobs: Vec<(Vec<&str>, Vec<&str>)> = vec![(Vec::new(), Vec::new())];
+    for l in out.lines() {
+        if quoted(l.split_once(": ").map_or(l, |(_, line)| line)) {
+            continue;
+        }
+        if l.starts_with("failed-step: ") {
+            jobs.push((Vec::new(), Vec::new()));
+        } else if let (Some(line), Some((tail, _))) =
+            (l.strip_prefix("step-log: "), jobs.last_mut())
+        {
+            tail.push(line);
+        } else if let (Some(line), Some((_, excerpt))) =
+            (l.strip_prefix("fail-evidence: "), jobs.last_mut())
+        {
+            excerpt.push(line);
+        }
+    }
+    if jobs[0].0.is_empty() && jobs[0].1.is_empty() {
+        jobs.remove(0);
+    }
+    jobs
 }
 
-/// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files (also from
-/// the failure excerpt) and nextest red binaries, else the repo's own
+fn cargo_jobs(out: &str) -> Vec<CargoJob> {
+    job_blocks(out)
+        .iter()
+        .map(|(tail, excerpt)| parse_cargo_job(tail, excerpt))
+        .collect()
+}
+
+fn capped_failures(out: &str) -> Vec<String> {
+    let mut lines: Vec<String> = pytest_failures(out).into_iter().map(|(_, l)| l).collect();
+    for job in cargo_jobs(out) {
+        for f in job.failures {
+            if !lines.contains(&f.line) {
+                lines.push(f.line);
+            }
+        }
+    }
+    capped(lines.iter().map(String::as_str))
+}
+
+/// Failing tests named in a failed step's log tail or failure excerpt: pytest
+/// `FAILED <file>::<test>` files, nextest red binaries, and plain `cargo test` binaries (or
+/// `cargo-test` when cargo named tests without a binary), else the repo's own
 /// `CI FAILED during step: <tier>`, else a bare `N failed` count as `tests`.
 fn test_red_csv(out: &str) -> String {
     let mut seen: Vec<String> = Vec::new();
@@ -356,9 +401,24 @@ fn test_red_csv(out: &str) -> String {
             seen.push(file);
         }
     }
+    let mut cargo_without_binary = false;
+    for job in cargo_jobs(out) {
+        for target in &job.failed_targets {
+            if let Some(bin) = target.binary_name() {
+                if !seen.contains(&bin) {
+                    seen.push(bin);
+                }
+            }
+        }
+        if job.failed_targets.is_empty() && job.has_any() {
+            cargo_without_binary = true;
+        }
+    }
     if seen.is_empty() {
         if let Some(t) = tier {
             seen.push(t);
+        } else if cargo_without_binary {
+            seen.push("cargo-test".into());
         } else if counted {
             seen.push("tests".into());
         }
@@ -399,6 +459,7 @@ fn counted_failures(l: &str) -> usize {
 fn is_test_summary(l: &str) -> bool {
     let mut words = l.trim_start_matches('=').split_whitespace();
     l.contains("tests run:")
+        || l.starts_with("test result:")
         || (words.next().is_some_and(|n| n.parse::<u32>().is_ok())
             && words
                 .next()
@@ -409,45 +470,50 @@ fn is_test_summary(l: &str) -> bool {
 /// excerpt. None when any failed job names no test or counts more failures than it names: a
 /// rerun would leave some without a fix bead.
 fn named_failures(out: &str) -> Option<Vec<(String, String)>> {
-    // One block per `failed-step:`, after the lines that precede the first.
-    let mut jobs: Vec<Vec<&str>> = vec![Vec::new()];
-    for l in out.lines() {
-        if quoted(l.split_once(": ").map_or(l, |(_, line)| line)) {
-            continue;
+    let mut named: Vec<(String, String)> = Vec::new();
+    for (tail, excerpt) in job_blocks(out) {
+        let cargo = parse_cargo_job(&tail, &excerpt);
+        if cargo.unnamed_target_failure {
+            return None;
         }
-        if l.starts_with("failed-step: ") {
-            jobs.push(Vec::new());
-        } else if let (Some(line), Some(job)) = (l.strip_prefix("step-log: "), jobs.last_mut()) {
-            job.push(line.trim());
-        } else if let (Some(line), Some(job)) = (l.strip_prefix("fail-evidence: "), jobs.last_mut())
-        {
+        let mut lines: Vec<String> = outside_libtest_blocks(&tail)
+            .into_iter()
+            .map(|l| l.trim().to_string())
+            .collect();
+        for l in &excerpt {
             // The excerpt's context is arbitrary job output, whose numbers count no tests.
-            let line = line.trim();
+            let line = l.trim();
             if named_test(line).is_some() || is_test_summary(line) {
-                job.push(line);
+                lines.push(line.to_string());
             }
         }
-    }
-    let mut named: Vec<(String, String)> = Vec::new();
-    for (i, job) in jobs.iter().enumerate() {
-        if i == 0 && job.is_empty() {
-            continue;
-        }
-        let mut here: Vec<(String, &str)> = Vec::new();
-        for l in job {
+        let mut here: Vec<(String, String)> = Vec::new();
+        for l in &lines {
             if let Some(test) = named_test(l) {
                 if !here.iter().any(|(t, _)| *t == test) {
-                    here.push((test, l));
+                    here.push((test, l.clone()));
                 }
             }
         }
-        let counted = job.iter().map(|l| counted_failures(l)).max().unwrap_or(0);
+        for f in cargo.failures {
+            let test = f.display_name().replace(',', ";");
+            if !here.iter().any(|(t, _)| *t == test) {
+                here.push((test, f.line));
+            }
+        }
+        let non_cargo_counted = lines
+            .iter()
+            .filter(|l| !l.starts_with("test result:"))
+            .map(|l| counted_failures(l))
+            .max()
+            .unwrap_or(0);
+        let counted = non_cargo_counted.max(cargo.counted);
         if here.is_empty() || counted > here.len() {
             return None;
         }
         for (test, line) in here {
             if !named.iter().any(|(t, _)| *t == test) {
-                named.push((test, line.to_string()));
+                named.push((test, line));
             }
         }
     }
@@ -903,8 +969,9 @@ fn build_section(
     ));
     let tests: Vec<&str> = step_log
         .iter()
-        .map(|l| l.trim())
-        .filter(|l| l.starts_with("FAILED "))
+        .copied()
+        .filter(|l| l.trim().starts_with("FAILED ") || cargo_test_failed_line(l).is_some())
+        .map(str::trim)
         .collect();
     let first: Vec<String> = if !tests.is_empty() {
         tests.iter().take(10).map(|l| l.to_string()).collect()
@@ -2284,9 +2351,23 @@ fn member_lint_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>
     members_changing(w, b, &located_lines(out))
 }
 
-/// Members whose own changed files hold a failed pytest test, with the lines naming them.
+/// Members whose own changed files hold a failed pytest or plain `cargo test` test, with the
+/// lines naming each test (and, for cargo, that test's own failure block).
 fn member_test_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>)> {
-    let mut faulty = members_changing(w, b, &pytest_failures(out));
+    let mut hits = pytest_failures(out);
+    for job in cargo_jobs(out) {
+        for f in job.failures {
+            let Some(file) =
+                resolve_cargo_test_file(w.git, b.path, &b.head, &f.test, f.target.as_ref())
+            else {
+                continue;
+            };
+            for line in f.own_lines {
+                hits.push((file.clone(), line));
+            }
+        }
+    }
+    let mut faulty = members_changing(w, b, &hits);
     for (_, lines) in &mut faulty {
         *lines = capped(lines.iter().map(String::as_str));
     }
@@ -2387,6 +2468,14 @@ fn forge_red(out: &str, evidence: &str) -> ForgeRed {
             .or_else(|| nextest_red_in(line).map(|(binary, test)| format!("{binary} {test}")));
         if let Some(test) = named.filter(|n| !tests.contains(n)) {
             tests.push(test);
+        }
+    }
+    for job in cargo_jobs(out) {
+        for f in job.failures {
+            let name = f.display_name();
+            if !tests.contains(&name) {
+                tests.push(name);
+            }
         }
     }
     let mut text = String::new();

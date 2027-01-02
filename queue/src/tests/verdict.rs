@@ -5229,3 +5229,426 @@ fn every_failed_step_keeps_its_name_and_last_words_however_long_the_output() {
     );
     assert!(output.len() < 50_000, "{}", output.len());
 }
+
+// ------------------------------------------------------------ plain cargo test reds
+
+/// Records a `.rs` file at `head` in `FakeGit` and indexes every `fn <name>` it defines.
+fn put_rs(t: &T, head: &str, path: &str, content: &str) {
+    t.git
+        .files
+        .borrow_mut()
+        .insert(format!("{head}:{path}"), content.into());
+    for line in content.lines() {
+        if let Some((_, after)) = line.split_once("fn ") {
+            let name: String = after
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                t.git
+                    .greps
+                    .borrow_mut()
+                    .entry(format!("{head}:fn {name}"))
+                    .or_default()
+                    .push(path.into());
+            }
+        }
+    }
+}
+
+fn put_manifest(t: &T, head: &str, path: &str, pkg: &str) {
+    t.git.files.borrow_mut().insert(
+        format!("{head}:{path}"),
+        format!("[package]\nname = \"{pkg}\"\n"),
+    );
+}
+
+// Constructed in cargo's output format from the failure lines quoted in the request (the live
+// CI log was unreadable here).
+const CARGO_HELPER_PANIC_RED: &str = concat!(
+    "red\n",
+    "failed-step: gate / Test\n",
+    "run-url: http://r/77\n",
+    "run-id: 77\n",
+    "step-log:      Running crates/play/tests/page.rs (target/debug/deps/page-0123456789abcdef)\n",
+    "step-log: running 2 tests\n",
+    "step-log: test other_ok ... ok\n",
+    "step-log: test draft_page::a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open ... FAILED\n",
+    "step-log: failures:\n",
+    "step-log: ---- draft_page::a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open stdout ----\n",
+    "step-log: thread 'draft_page::a_pick2_draft_...' (21108) panicked at crates/play/tests/page.rs:188:9:\n",
+    "step-log: assertion failed: until() timed out after 3 errors\n",
+    "step-log: failures:\n",
+    "step-log:     draft_page::a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open\n",
+    "step-log: test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.00s\n",
+    "step-log: error: test failed, to rerun pass `-p play --test page`\n",
+);
+
+fn cargo_play_world(members: &str) -> T {
+    let t = T::new(LandMode::Queue);
+    t.open_record(&format!(
+        "pr=12\nhead=h1\nbase=b0\nmembers={members}\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n"
+    ));
+    t.git.set("refs/remotes/origin/main", "b0");
+    *t.forge.run.borrow_mut() = Some("77".into());
+    put_manifest(&t, "h1", "crates/play/Cargo.toml", "play");
+    put_rs(
+        &t,
+        "h1",
+        "crates/play/tests/page.rs",
+        "mod draft_page;\nfn until() {}\n",
+    );
+    put_rs(
+        &t,
+        "h1",
+        "crates/play/tests/draft_page/mod.rs",
+        "#[test]\nfn a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open() {}\n",
+    );
+    t
+}
+
+#[test_id(t709mlj)]
+#[test]
+fn a_cargo_test_panic_in_a_shared_helper_never_sends_back_the_member_that_changed_the_helper() {
+    let t = cargo_play_world("sp-a:ta sp-b:tb");
+    // sp-a changed the shared helper file named in the panic; sp-b owns the failing test's file.
+    t.git
+        .stat("b0", "ta", &[("crates/play/tests/page.rs", 5, 1)]);
+    t.git.stat(
+        "b0",
+        "tb",
+        &[("crates/play/tests/draft_page/mod.rs", 40, 0)],
+    );
+
+    assert_eq!(pass_on(&t, CARGO_HELPER_PANIC_RED), 0, "{}", t.err());
+    assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1);
+    assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
+    assert!(
+        record(&t).contains(
+            "flip_tests=play::page draft_page::a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open\n"
+        ),
+        "{}",
+        record(&t)
+    );
+
+    assert_eq!(pass_on(&t, CARGO_HELPER_PANIC_RED), 0, "{}", t.err());
+    assert_eq!(count(&t.forge.calls, "workflow-rerun"), 1);
+    assert!(
+        !t.lc.has("eject-member spira-1 sp-a"),
+        "sp-a only changed the panic helper: {:?}",
+        t.lc.calls.borrow()
+    );
+    assert!(
+        t.lc.has("eject-member spira-1 sp-b"),
+        "{:?} / {}",
+        t.lc.calls.borrow(),
+        t.out()
+    );
+    assert_eq!(
+        fs::read_to_string(t.qfile("red-tips")).unwrap(),
+        "sp-b tb\n"
+    );
+    let comment = note_on(&t, "sp-b");
+    holds(
+        &comment,
+        &[
+            "Ejected from batch PR 12",
+            "test draft_page::a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open ... FAILED",
+            "---- draft_page::a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open stdout ----",
+            "panicked at crates/play/tests/page.rs:188:9:",
+        ],
+    );
+}
+
+#[test_id(tpffc1p)]
+#[test]
+fn a_single_failing_cargo_test_is_rerun_once_and_lands_with_a_flip_bead_when_green() {
+    for members in ["sp-a:ta", "sp-a:ta sp-b:tb"] {
+        let t = cargo_play_world(members);
+        t.git
+            .stat("b0", "ta", &[("crates/play/tests/page.rs", 2, 0)]);
+        assert_eq!(
+            pass_on(&t, CARGO_HELPER_PANIC_RED),
+            0,
+            "{members}: {}",
+            t.err()
+        );
+        assert_eq!(
+            count(&t.forge.calls, "workflow-rerun 77 --flip"),
+            1,
+            "{members}"
+        );
+        assert!(
+            !t.lc.has("eject-member"),
+            "{members}: {:?}",
+            t.lc.calls.borrow()
+        );
+        assert_eq!(
+            pass_on(&t, "green\nhead-sha: h1\nrun-url: http://r/77/2\n"),
+            0,
+            "{members}: {}",
+            t.err()
+        );
+        let filed: Vec<String> = t
+            .lib
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("file_flip_fix"))
+            .cloned()
+            .collect();
+        assert_eq!(filed.len(), 1, "{members}: {filed:?}");
+        assert!(
+            filed[0].contains(
+                "play::page draft_page::a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open flipped"
+            ),
+            "{members}: {}",
+            filed[0]
+        );
+        assert!(t.lib.has("push origin h1:main"), "{members}: {}", t.out());
+    }
+}
+
+#[test_id(tykgra0)]
+#[test]
+fn a_cargo_test_red_twice_with_no_member_holding_its_defining_file_goes_to_the_mender() {
+    let t = cargo_play_world("sp-a:ta sp-b:tb");
+    t.git
+        .stat("b0", "ta", &[("crates/play/tests/page.rs", 5, 1)]);
+    t.git.stat("b0", "tb", &[("crates/play/src/lib.rs", 3, 0)]);
+    assert_eq!(pass_on(&t, CARGO_HELPER_PANIC_RED), 0, "{}", t.err());
+    assert_eq!(pass_on(&t, CARGO_HELPER_PANIC_RED), 0, "{}", t.err());
+    assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
+    assert_eq!(red_forge_creates(&t).len(), 1, "{}", t.out());
+    let spec = mender_spec(&t);
+    assert_eq!(spec["suite"], "play::page");
+    assert_eq!(
+        spec["github"]["tests"],
+        serde_json::json!([
+            "play::page draft_page::a_pick2_draft_queues_boosters_peeks_both_faces_and_finishes_open"
+        ])
+    );
+}
+
+#[test_id(t2bnv3k)]
+#[test]
+fn a_cargo_test_whose_defining_file_is_ambiguous_sends_nobody_back_until_the_binary_names_it() {
+    let setup = |red: &str| {
+        let t = T::new(LandMode::Queue);
+        lc_batch(&t);
+        *t.forge.run.borrow_mut() = Some("77".into());
+        *t.forge.rerun_decided.borrow_mut() = Some("run 77 is at attempt 2".into());
+        put_manifest(&t, "h1", "crates/play/Cargo.toml", "play");
+        put_rs(
+            &t,
+            "h1",
+            "crates/play/tests/one.rs",
+            "#[test]\nfn smoke() {}\n",
+        );
+        put_rs(
+            &t,
+            "h1",
+            "crates/play/tests/two.rs",
+            "#[test]\nfn smoke() {}\n",
+        );
+        t.git
+            .stat("b0", "ta", &[("crates/play/tests/one.rs", 5, 0)]);
+        t.git.stat("b0", "tb", &[("crates/play/src/lib.rs", 1, 0)]);
+        assert_eq!(pass_on(&t, red), 0, "{}", t.err());
+        t
+    };
+
+    let ambiguous =
+        "red\nfailed-step: gate / Test\nstep-log: test smoke ... FAILED\nstep-log: test result: FAILED. 0 passed; 1 failed; 0 ignored\n";
+    let t = setup(ambiguous);
+    assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
+    assert_eq!(red_forge_creates(&t).len(), 1, "{}", t.out());
+
+    let disambiguated =
+        format!("{ambiguous}step-log: error: test failed, to rerun pass `-p play --test one`\n");
+    let t = setup(&disambiguated);
+    assert!(
+        t.lc.has("eject-member spira-1 sp-a") && !t.lc.has("eject-member spira-1 sp-b"),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
+}
+
+#[test_id(t0uerzq)]
+#[test]
+fn a_unit_cargo_test_with_nested_modules_is_attributed_to_the_member_changing_its_file() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    *t.forge.rerun_decided.borrow_mut() = Some("run 77 is at attempt 2".into());
+    put_manifest(&t, "h1", "crates/play/Cargo.toml", "play");
+    put_rs(
+        &t,
+        "h1",
+        "crates/play/src/ops/verdict.rs",
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn a_check() {}\n}\n",
+    );
+    t.git.stat("b0", "ta", &[("crates/play/src/lib.rs", 4, 0)]);
+    t.git
+        .stat("b0", "tb", &[("crates/play/src/ops/verdict.rs", 10, 2)]);
+    let red = concat!(
+        "red\nfailed-step: gate / Test\n",
+        "step-log: test ops::verdict::tests::a_check ... FAILED\n",
+        "step-log: ---- ops::verdict::tests::a_check stdout ----\n",
+        "step-log: thread 'ops::verdict::tests::a_check' panicked at crates/play/src/lib.rs:42:5:\n",
+        "step-log: assertion `left == right` failed\n",
+        "step-log: test result: FAILED. 9 passed; 1 failed; 0 ignored\n",
+        "step-log: error: test failed, to rerun pass `-p play --lib`\n",
+    );
+    assert_eq!(pass_on(&t, red), 0, "{}", t.err());
+    assert!(
+        !t.lc.has("eject-member spira-1 sp-a") && t.lc.has("eject-member spira-1 sp-b"),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
+    assert!(note_on(&t, "sp-b").contains("ops::verdict::tests::a_check"));
+}
+
+#[test_id(tftssnc)]
+#[test]
+fn several_failing_cargo_tests_are_rerun_together_up_to_the_cap_and_judged_at_once_above_it() {
+    let two_red = concat!(
+        "red\nfailed-step: gate / Test\nrun-url: http://r/77\n",
+        "step-log: test draft_page::one ... FAILED\n",
+        "step-log: test draft_page::two ... FAILED\n",
+        "step-log: ---- draft_page::one stdout ----\n",
+        "step-log: boom-one\n",
+        "step-log: ---- draft_page::two stdout ----\n",
+        "step-log: boom-two\n",
+        "step-log: failures:\n",
+        "step-log:     draft_page::one\n",
+        "step-log:     draft_page::two\n",
+        "step-log: test result: FAILED. 10 passed; 2 failed; 0 ignored\n",
+        "step-log: error: test failed, to rerun pass `-p play --test page`\n",
+    );
+
+    // Green on rerun: both flip beads filed, batch lands.
+    let t = cargo_play_world("sp-a:ta sp-b:tb");
+    assert_eq!(pass_on(&t, two_red), 0, "{}", t.err());
+    assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1);
+    assert!(
+        record(&t).contains("flip_tests=play::page draft_page::one,play::page draft_page::two\n"),
+        "{}",
+        record(&t)
+    );
+    assert_eq!(
+        pass_on(&t, "green\nhead-sha: h1\nrun-url: http://r/77/2\n"),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(count(&t.lib.calls, "file_flip_fix"), 2);
+    assert!(t.lib.has("push origin h1:main"));
+
+    // Red twice: each member gets only its own test's lines.
+    let t = cargo_play_world("sp-a:ta sp-b:tb");
+    // Unrelated nested file of the same leaf name does not collide under `--test page`.
+    put_rs(
+        &t,
+        "h1",
+        "crates/play/tests/draft_page/one.rs",
+        "#[test]\nfn one() {}\n",
+    );
+    let split_red = concat!(
+        "red\nfailed-step: gate / Test\n",
+        "step-log: test one::one ... FAILED\n",
+        "step-log: test two::two ... FAILED\n",
+        "step-log: ---- one::one stdout ----\n",
+        "step-log: boom-one\n",
+        "step-log: ---- two::two stdout ----\n",
+        "step-log: boom-two\n",
+        "step-log: test result: FAILED. 10 passed; 2 failed; 0 ignored\n",
+        "step-log: error: test failed, to rerun pass `-p play --test page`\n",
+    );
+    put_rs(
+        &t,
+        "h1",
+        "crates/play/tests/one.rs",
+        "#[test]\nfn one() {}\n",
+    );
+    put_rs(
+        &t,
+        "h1",
+        "crates/play/tests/two.rs",
+        "#[test]\nfn two() {}\n",
+    );
+    t.git
+        .stat("b0", "ta", &[("crates/play/tests/one.rs", 5, 0)]);
+    t.git
+        .stat("b0", "tb", &[("crates/play/tests/two.rs", 5, 0)]);
+    assert_eq!(pass_on(&t, split_red), 0, "{}", t.err());
+    assert_eq!(pass_on(&t, split_red), 0, "{}", t.err());
+    let eject_note = |id: &str| -> String {
+        t.lib
+            .calls
+            .borrow()
+            .iter()
+            .find(|c| c.starts_with(&format!("comment {id} Ejected")))
+            .cloned()
+            .unwrap_or_else(|| panic!("no eject comment for {id}: {:?}", t.lib.calls.borrow()))
+    };
+    let na = eject_note("sp-a");
+    let nb = eject_note("sp-b");
+    assert!(na.contains("boom-one") && !na.contains("boom-two"), "{na}");
+    assert!(nb.contains("boom-two") && !nb.contains("boom-one"), "{nb}");
+
+    // Above the flip cap (4 named tests) or summary counting more than named: judged at once.
+    let four_red = concat!(
+        "red\nfailed-step: gate / Test\n",
+        "step-log: test a::t0 ... FAILED\n",
+        "step-log: test a::t1 ... FAILED\n",
+        "step-log: test a::t2 ... FAILED\n",
+        "step-log: test a::t3 ... FAILED\n",
+        "step-log: test result: FAILED. 0 passed; 4 failed; 0 ignored\n",
+        "step-log: error: test failed, to rerun pass `-p play --test page`\n",
+    );
+    let truncated_red = concat!(
+        "red\nfailed-step: gate / Test\n",
+        "step-log: test a::t0 ... FAILED\n",
+        "step-log: test result: FAILED. 0 passed; 5 failed; 0 ignored\n",
+        "step-log: error: test failed, to rerun pass `-p play --test page`\n",
+    );
+    for red in [four_red, truncated_red] {
+        let t = cargo_play_world("sp-a:ta sp-b:tb");
+        assert_eq!(pass_on(&t, red), 0, "{red}: {}", t.err());
+        assert_eq!(count(&t.forge.calls, "workflow-rerun"), 0, "{red}");
+        assert_eq!(red_forge_creates(&t).len(), 1, "{red}");
+    }
+}
+
+#[test_id(t9emj3r)]
+#[test]
+fn a_dying_cargo_test_binary_with_no_failure_list_goes_to_the_mender_without_rerun_or_blame() {
+    let crash = concat!(
+        "red\nfailed-step: gate / Test\nrun-url: http://r/77\n",
+        "step-log:      Running crates/play/tests/page.rs (target/debug/deps/page-0123456789abcdef)\n",
+        "step-log: running 4 tests\n",
+        "step-log: thread 'draft_page::boom' panicked at crates/play/tests/page.rs:188:9:\n",
+        "step-log: fatal runtime error: stack overflow\n",
+        "step-log: error: test failed, to rerun pass `-p play --test page`\n",
+        "step-log: Caused by:\n",
+        "step-log:   process didn't exit successfully: `target/debug/deps/page-0123456789abcdef` (signal: 6, SIGABRT: process abort signal)\n",
+    );
+    for members in ["sp-a:ta sp-b:tb", "sp-a:ta"] {
+        let t = cargo_play_world(members);
+        t.git
+            .stat("b0", "ta", &[("crates/play/tests/page.rs", 5, 1)]);
+        assert_eq!(pass_on(&t, crash), 0, "{members}: {}", t.err());
+        assert_eq!(count(&t.forge.calls, "workflow-rerun"), 0, "{members}");
+        assert!(
+            !t.lc.has("eject-member"),
+            "{members}: {:?}",
+            t.lc.calls.borrow()
+        );
+        assert_eq!(red_forge_creates(&t).len(), 1, "{members}: {}", t.out());
+        let spec = mender_spec(&t);
+        assert_eq!(spec["suite"], "play::page", "{members}");
+        assert_eq!(spec["github"]["tests"], serde_json::json!([]), "{members}");
+    }
+}
