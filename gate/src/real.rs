@@ -234,8 +234,8 @@ impl Real {
         for (k, v) in env {
             c.env(k, v);
         }
-        if let Some(home) = tree_home(tree) {
-            c.env("SPIRA_HOME", home);
+        if let Some((k, home)) = tree_home_env(tree) {
+            c.env(k, home);
         }
         // The gate reads deps-lint's sources; a rule a boxed check left to it really runs.
         c.env_remove(system_paths::boxed::KEPT_ANSWERS_ENV);
@@ -1854,8 +1854,8 @@ impl World for Real {
         for (k, v) in env {
             c.env(k, v);
         }
-        if let Some(home) = tree_home(dir) {
-            c.env("SPIRA_HOME", home);
+        if let Some((k, home)) = tree_home_env(dir) {
+            c.env(k, home);
         }
         let out = c.output().ok()?;
         out.status
@@ -1959,6 +1959,11 @@ const NOVERDICT_RC: i32 = crate::engine::NOVERDICT;
 fn tree_home(tree: &Path) -> Option<PathBuf> {
     let home = tree.join("spira");
     home.join("conf.d").is_dir().then_some(home)
+}
+
+/// The variable that points a tool at the harness a tree carries.
+fn tree_home_env(tree: &Path) -> Option<(&'static str, PathBuf)> {
+    tree_home(tree).map(|home| ("SPIRA_HOME", home))
 }
 
 /// [`World::install_tools`] on the filesystem (sp-g9f3t). Copies, never links: a hard link

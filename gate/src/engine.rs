@@ -1065,12 +1065,10 @@ impl<'w, W: World> Trial<'w, W> {
         built.map(|()| format!("built {commit}"))
     }
 
-    /// What every command a trial runs in its tree gets, and so what a unit's fingerprint reads:
-    /// the gate's compiles and the prebuild's are one environment, or no unit one made is fresh
-    /// to the other.
-    fn compile_env(&self, ctx: &Ctx, tree: &Path, tmpdir: &Path) -> Vec<(String, String)> {
+    /// What any tool of the release needs to run, in a trial's tree or not.
+    fn tool_env(&self, ctx: &Ctx) -> Vec<(String, String)> {
         let e = |k: &str, v: &str| (k.to_string(), v.to_string());
-        [
+        vec![
             // Set outright from SPIRA_RELEASE (sp-31gtu): the release's bin/ and spira/, the
             // system dirs, then cargo for the tree builds. Never the inherited PATH.
             e("PATH", &self.s.path),
@@ -1081,6 +1079,18 @@ impl<'w, W: World> Trial<'w, W> {
             // The one source of config: testenv and every tool a step runs refuse without
             // it (2026-10-06: every suites composition was a harness fault, settings-refused).
             e("SPIRA_TOML", ctx.var("SPIRA_TOML")),
+            e("HOME", ctx.var("HOME")),
+            e("TERM", "dumb"),
+            e("SPIRA_RUN", &self.s.run),
+        ]
+    }
+
+    /// What every command a trial runs in its tree gets, and so what a unit's fingerprint reads:
+    /// the gate's compiles and the prebuild's are one environment, or no unit one made is fresh
+    /// to the other.
+    fn compile_env(&self, ctx: &Ctx, tree: &Path, tmpdir: &Path) -> Vec<(String, String)> {
+        let e = |k: &str, v: &str| (k.to_string(), v.to_string());
+        [
             // Everything the trial runs is on the gate's admission (sp-f4ig1): its testenv and
             // cargo take no compile or test slot of their own (no hold-and-wait, no deadlock).
             e(spira_config::admission::INHERIT_ENV, "gate"),
@@ -1089,12 +1099,10 @@ impl<'w, W: World> Trial<'w, W> {
                 spira_config::shares::STEP_JOBS_ENV,
                 ctx.var(spira_config::shares::JOBS_ENV),
             ),
-            e("HOME", ctx.var("HOME")),
             e("TMPDIR", &tmpdir.to_string_lossy()),
-            e("TERM", "dumb"),
-            e("SPIRA_RUN", &self.s.run),
         ]
         .into_iter()
+        .chain(self.tool_env(ctx))
         .chain(self.s.build_env.iter().cloned())
         .chain(spira_config::build::base_dirs(
             tree,
@@ -1145,18 +1153,7 @@ impl<'w, W: World> Trial<'w, W> {
 
     /// Whether everything a kept verdict read outside the tree still answers as it did.
     fn still_read(&self, ctx: &Ctx, repo: &Path, head: &str) -> bool {
-        let env = [
-            ("PATH", self.s.path.as_str()),
-            (
-                spira_config::RELEASE_ENV,
-                ctx.var(spira_config::RELEASE_ENV),
-            ),
-            ("SPIRA_TOML", ctx.var("SPIRA_TOML")),
-            ("HOME", ctx.var("HOME")),
-            ("SPIRA_RUN", self.s.run.as_str()),
-            ("TERM", "dumb"),
-        ]
-        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let env = self.tool_env(ctx);
         still_answers(
             self.w,
             repo,

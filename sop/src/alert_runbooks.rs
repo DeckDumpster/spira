@@ -158,7 +158,8 @@ fn gate_input(shelf: &Snapshot, slugs: &BTreeSet<&str>) -> Vec<String> {
     if slugs.is_empty() {
         return Vec::new();
     }
-    let argv = ["sop", FENCE, "--shelf"]
+    // This program's own name, which the gate finds on the release's PATH.
+    let argv = [env!("CARGO_PKG_NAME"), FENCE, "--shelf"]
         .into_iter()
         .chain(slugs.iter().copied())
         .map(str::to_string)
