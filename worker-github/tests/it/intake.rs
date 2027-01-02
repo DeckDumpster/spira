@@ -240,7 +240,7 @@ fn a_wake_that_reads_the_held_pages_asks_for_no_awaited_issue() {
     let http = Tagged(Pages { down: 0.into() }, Default::default());
     let first = serde_json::json!({ "offline": true, "catch_up": true });
     assert_eq!(ask_observe(&root, &record, &http, first).0, 2);
-    let by_number = || http.1.borrow().iter().any(|u| u.ends_with("/issues/5"));
+    let by_number = || http.1.borrow().iter().any(|u| u.ends_with("issues/5"));
     let mut asked =
         serde_json::json!({ "offline": true, "awaiting": { "org/app": { "5": "opened" } } });
     let (calls, snap) = ask_observe(&root, &record, &http, asked.clone());
