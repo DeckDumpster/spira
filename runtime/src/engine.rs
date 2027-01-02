@@ -6365,6 +6365,45 @@ mod tests {
         life.carried_once();
     }
 
+    #[test_id(tq8mz4c)]
+    #[test]
+    fn what_was_last_done_to_each_issue_is_carried_across_a_restart_its_delivery_was_not_decided_before(
+    ) {
+        let owed = Owed {
+            window_ms: 4_000,
+            ..Owed::new()
+        };
+        let mut life = owed.first_life();
+        for (id, number, action) in [
+            ("d1", 7, "opened"),
+            ("d2", 8, "opened"),
+            ("d3", 7, "closed"),
+        ] {
+            let change = ForgeChanged {
+                repository: "acme/widgets".into(),
+                kind: ForgeKind::Issue,
+                number: Some(number),
+                action: Some(action.into()),
+                made_ms: None,
+            };
+            life.e
+                .submit(&ForgeChanged::submit_id(id), FORGE_STREAM, change.kind())
+                .unwrap();
+            life.e.run_until_idle().unwrap();
+        }
+        drop(life);
+        let life = owed.restart();
+        let repository = forge_delivery(ForgeKind::Issue, "acme/widgets");
+        assert_eq!(
+            *life.seen.lock().unwrap(),
+            vec![vec![
+                repository.clone(),
+                format!("{repository}#7:closed"),
+                format!("{repository}#8:opened"),
+            ]]
+        );
+    }
+
     #[test_id(tadkt9u)]
     #[test]
     fn a_delivery_still_waiting_for_its_window_is_carried_across_a_restart() {

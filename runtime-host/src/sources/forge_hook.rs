@@ -1174,6 +1174,24 @@ mod tests {
         }
     }
 
+    #[test_id(th3vn6q)]
+    #[test]
+    fn an_issue_delivery_keeps_only_an_action_the_open_list_must_agree_with() {
+        let action = |action: &str| {
+            let body = format!(
+                r#"{{"action":"{action}","issue":{{"number":7}},"repository":{{"full_name":"Acme/Widgets"}}}}"#
+            );
+            match reduce("issues", body.as_bytes()) {
+                Ok(Reduced::Change(c)) => c.action,
+                other => panic!("{other:?}"),
+            }
+        };
+        for kept in ["opened", "closed", "reopened", "deleted", "transferred"] {
+            assert_eq!(action(kept).as_deref(), Some(kept));
+        }
+        assert_eq!(action("labeled"), None);
+    }
+
     #[test_id(tca1ne1)]
     #[tokio::test]
     async fn a_delivery_kept_as_came_in_carries_its_event_and_repository_on_both_accepted_paths() {

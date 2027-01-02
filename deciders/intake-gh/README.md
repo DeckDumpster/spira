@@ -32,7 +32,8 @@ Every read is made in a run a delivery, a due or a look began, which the schedul
 
 - **An issue delivery**: the repositories it names are read whole, and every other target from its
   held page, as an offline ask reads it.
-- **A retry's or the rate limit's due** once reached: every target is read whole.
+- **A retry's or the rate limit's due** once reached: every target is read whole. A list behind
+  its delivery is read again this way.
 - **A real start** of the scheduler, or of the observe's program once none of its instances is
   left: the wake that finds it asks offline, the observe answers that it owes a read, and the
   decider arms a due at once. That due's run reads whole each target not yet read; a target whose
@@ -52,10 +53,23 @@ A read is out until it is answered or its 120 s deadline passes. A turn that fin
 owed first read held back by it arms a due for that deadline, so a read a restart dropped is made
 again.
 
+## What settles an issue delivery
+
+GitHub's list of open issues can run behind its deliveries. A delivery saying an issue was opened,
+closed, reopened, deleted or transferred names the issue, and the carry holds the latest such saying
+in `awaiting` until a whole read of the repository agrees: an opened or reopened issue is listed, and
+any other is not. An opened issue the list lacks is also asked for by its number; if it is closed,
+the wait ends and nothing is filed. One said to be closed or gone is dropped from a list still
+showing it, so it is not filed. Other actions are not held against the answer.
+
+A read that disagrees is a failing read under `<slug>#<number>`, on the retry dues below. It spends
+one retry when first seen to disagree and one for each due reached, so a burst of deliveries spends
+none of the rest. A different saying about the issue starts its retries again.
+
 ## Dues
 
-The rate limit's reset, the 3 h rate-limit alarm, and the retries of a failed read: the observe, a repository's pages, the lifecycle rows of a reopened issue's beads, or a
-departed issue no answer settled. A failing read is retried 60, 120, 240, 480 and 960 s after
+The rate limit's reset, the 3 h rate-limit alarm, and the retries of a failed read: the observe, a repository's pages, the lifecycle rows of a reopened issue's beads, a
+departed issue no answer settled, or a list that disagrees with a delivery. A failing read is retried 60, 120, 240, 480 and 960 s after
 each successive failure. After the fifth retry fails no due is armed, the read waits for the next
 delivery, look or restart, and a condition on `watch/intake.gh/<bead repo>` (`all` when it is no one
 repository's) names it, the first failure's time and its error. The next good read lifts it.

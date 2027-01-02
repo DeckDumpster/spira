@@ -29,7 +29,7 @@ The tasks that drive them:
 
 | Task | Cadence | Library | Carried state |
 |---|---|---|---|
-| `intake.gh` | an issue delivery, and the changes below; no period | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `last_ok_hour` |
+| `intake.gh` | an issue delivery, and the changes below; no period | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `awaiting`, `last_ok_hour` |
 | `intake.gh_closeout` | `SPIRA_RUNTIME_GH_CLOSEOUT_SECS` (default 120) | `gh_intake::closeout` | None |
 | `intake.filings` | `SPIRA_RUNTIME_INTAKE_FILINGS_SECS` (default 600) | `filings_collect` | `beads`, `applied`, `alarmed` |
 | `watch.runtime` | A change under `lifecycle/` or to a land ref, the day a pinned line ends, and a 6 hour poll of the upstream tables | the `watch.runtime` decider | `ledger`: (repository, runtime) to bead id; `upgrades`: (repository, kind) to the open upgrade job and the next deadline |
@@ -104,6 +104,11 @@ lacking the scope label on `watch/intake.gh/all`, a slug waiting on its `existin
 refused or failed filing on `watch/intake.gh/<bead repo>` until the store shows the reference or the issue is
 no longer open. A filing the store's content door refuses is a successful effect whose answer says
 `refused`, so it does not fail the pass; any other filing error fails the effect.
+
+**A list behind its delivery.** A delivery that an issue was opened, closed, reopened, deleted or
+transferred stays unsettled until the list of open issues agrees with it. The read is retried on the
+dues of a failed read, and a condition on `watch/intake.gh/<bead repo>` names the issue once they are
+spent. See [the decider](../../deciders/intake-gh/README.md#what-settles-an-issue-delivery).
 
 **Issue transitions.** Separately from filing, each good read moves the slug's carried `open` set to the page
 just read. An issue entering the set is published as `OPEN` or `REOPENED`, and one leaving it as `CLOSED` with
