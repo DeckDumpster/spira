@@ -75,11 +75,15 @@ policy has its tiers run as the commit declares them, in containers that are not
 
 A box has no network. `work crates --add <name>@<version> [--features a,b]` asks the host, through the
 door's `test` answer, to put that crate of crates.io and what it needs into the host's crate cache,
-which the box and its checks read (`dwarf/README.md`, "A session in a box"); `cargo add` and the build
-then work offline. A check policy's own image does not mount that cache; it holds its own crates. A
-crate that cannot be supplied (unknown, a wrong checksum, a git dependency, another registry's that the
-host lacks) is refused by name with the reason, and the session is told to `work blocked` rather than
-work around it.
+which the box and its checks mount read-only (`dwarf/README.md`, "A session in a box"); `cargo add`
+and the build then work offline. `work crates --add` takes only crates of crates.io. Before a box
+starts, the host also supplies the crates of the branch's `Cargo.lock` files: crates of crates.io, and
+any git dependency pinned to a commit in the `Cargo.lock` of the landing ref or where the branch
+forked from it, fetching only that pinned commit into the host's git cache. A check policy's own image
+does not mount that cache; it holds its own crates. Any crate that cannot be supplied — unknown, a
+wrong checksum, a git dependency added or changed by the branch or not pinned to a commit, a pinned
+commit the host cannot fetch, or another registry's crate that the host lacks — is refused by name
+with the reason, and the session is told to `work blocked` rather than work around it.
 
 ## A boxed session's checks
 

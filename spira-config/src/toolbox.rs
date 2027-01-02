@@ -11,7 +11,7 @@ pub struct Toolbox {
     /// A host directory and where it is mounted read-only.
     pub mounts: Vec<(PathBuf, String)>,
     pub env: Vec<(String, String)>,
-    /// The host's cargo home, whose registry `mounts` hands on and a supplied crate goes into.
+    /// The host's cargo home, whose registry and git caches `mounts` hands on and supplied crates go into.
     #[serde(default)]
     pub cargo_home: PathBuf,
 }

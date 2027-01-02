@@ -19,12 +19,55 @@ const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 pub const ASK: &str = "Ask with `work blocked`, naming the crate and this reason. Do not work around it: no substitute written by hand and no other crate in its place.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct GitSource {
+    /// Repository URL without `git+`, query (`?...`) or fragment (`#...`).
+    url: String,
+    /// Full commit hash (40 or 64 hex digits) from `#<rev>`.
+    rev: String,
+}
+
+impl GitSource {
+    fn lock_source(&self) -> String {
+        format!("git+{}?rev={}#{}", self.url, self.rev, self.rev)
+    }
+}
+
+/// Parses a `Cargo.lock` `git+<url>[?<query>]#<rev>` source pinned to a full commit hash.
+fn git_source(source: &str) -> Option<GitSource> {
+    let rest = source.strip_prefix("git+")?;
+    let (before_hash, rev) = rest.split_once('#')?;
+    if !matches!(rev.len(), 40 | 64) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let url = before_hash.split_once('?').map_or(before_hash, |(u, _)| u);
+    let valid_url = !url.is_empty()
+        && url.contains("://")
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\' | b'#'));
+    valid_url.then(|| GitSource {
+        url: url.to_string(),
+        rev: rev.to_string(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
     name: String,
     version: String,
     features: Vec<String>,
     /// Off for a lock's crates: each one its features bring is in the lock by name.
     defaults: bool,
+    git: Option<GitSource>,
+}
+
+impl Wanted {
+    fn lock_source(&self) -> String {
+        match &self.git {
+            Some(g) => g.lock_source(),
+            None => CRATES_IO.to_string(),
+        }
+    }
 }
 
 impl std::fmt::Display for Wanted {
@@ -47,7 +90,13 @@ fn plain(word: &str, extra: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
 }
 
-fn wanted(name: &str, version: &str, features: Vec<String>, defaults: bool) -> Option<Wanted> {
+fn wanted(
+    name: &str,
+    version: &str,
+    features: Vec<String>,
+    defaults: bool,
+    git: Option<GitSource>,
+) -> Option<Wanted> {
     let named = plain(name, "-_")
         && plain(version, ".+-")
         && version.starts_with(|c: char| c.is_ascii_digit())
@@ -57,6 +106,7 @@ fn wanted(name: &str, version: &str, features: Vec<String>, defaults: bool) -> O
         version: version.to_string(),
         features,
         defaults,
+        git,
     })
 }
 
@@ -75,7 +125,7 @@ pub fn parse(args: &[String]) -> Result<Wanted, String> {
         .map(String::from)
         .collect();
     spec.split_once('@')
-        .and_then(|(name, version)| wanted(name, version, features, true))
+        .and_then(|(name, version)| wanted(name, version, features, true, None))
         .ok_or_else(|| {
             refused(
                 spec,
@@ -97,8 +147,16 @@ fn manifest(crates: &[Wanted]) -> String {
             ""
         };
         let features: Vec<String> = c.features.iter().map(|f| format!("\"{f}\"")).collect();
+        let git = match &c.git {
+            Some(g) => format!(
+                ", git = {}, rev = {}",
+                toml::Value::String(g.url.clone()),
+                toml::Value::String(g.rev.clone()),
+            ),
+            None => String::new(),
+        };
         text.push_str(&format!(
-            "d{i} = {{ package = \"{}\", version = \"{exact}{}\", features = [{}], default-features = {} }}\n",
+            "d{i} = {{ package = \"{}\", version = \"{exact}{}\"{git}, features = [{}], default-features = {} }}\n",
             c.name,
             c.version,
             features.join(", "),
@@ -108,13 +166,36 @@ fn manifest(crates: &[Wanted]) -> String {
     text
 }
 
-/// One crates.io package entry carried from a branch's `Cargo.lock` into the synthetic fetch
-/// lockfile, so Cargo honors its pinned versions and allows already-locked yanked crates.
+/// One package entry carried from a branch's `Cargo.lock` into the synthetic fetch lockfile,
+/// so Cargo honors its pinned versions, pinned git commits, and already-locked yanked crates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Locked {
     wanted: Wanted,
     checksum: Option<String>,
     dependencies: Vec<String>,
+}
+
+fn rewrite_dep(
+    dep: &str,
+    known_names: &BTreeSet<&str>,
+    known_sources: &BTreeSet<(&str, String)>,
+) -> Option<String> {
+    let name = dep.split_whitespace().next()?;
+    if !known_names.contains(name) {
+        return None;
+    }
+    let Some((prefix, rest)) = dep.split_once(" (") else {
+        return Some(dep.to_string());
+    };
+    let src = rest.strip_suffix(')')?;
+    let canonical = if src.starts_with("git+") {
+        git_source(src)?.lock_source()
+    } else {
+        src.to_string()
+    };
+    known_sources
+        .contains(&(name, canonical.clone()))
+        .then(|| format!("{prefix} ({canonical})"))
 }
 
 fn lockfile(crates: &[Wanted], locked: &[Locked]) -> String {
@@ -123,32 +204,35 @@ fn lockfile(crates: &[Wanted], locked: &[Locked]) -> String {
     if !crates.is_empty() {
         text.push_str("dependencies = [\n");
         for c in crates {
-            text.push_str(&format!(" \"{} {}\",\n", c.name, c.version));
+            let dep = format!("{} {} ({})", c.name, c.version, c.lock_source());
+            text.push_str(&format!(" {},\n", toml::Value::String(dep)));
         }
         text.push_str("]\n");
     }
-    let known: BTreeSet<&str> = locked.iter().map(|l| l.wanted.name.as_str()).collect();
+    let known_names: BTreeSet<&str> = locked.iter().map(|l| l.wanted.name.as_str()).collect();
+    let known_sources: BTreeSet<(&str, String)> = locked
+        .iter()
+        .map(|l| (l.wanted.name.as_str(), l.wanted.lock_source()))
+        .collect();
     for entry in locked {
         text.push_str(&format!(
-            "\n[[package]]\nname = \"{}\"\nversion = \"{}\"\nsource = \"{CRATES_IO}\"\n",
-            entry.wanted.name, entry.wanted.version
+            "\n[[package]]\nname = \"{}\"\nversion = \"{}\"\nsource = {}\n",
+            entry.wanted.name,
+            entry.wanted.version,
+            toml::Value::String(entry.wanted.lock_source()),
         ));
         if let Some(sum) = &entry.checksum {
             text.push_str(&format!("checksum = \"{sum}\"\n"));
         }
-        let deps: Vec<&String> = entry
+        let deps: Vec<String> = entry
             .dependencies
             .iter()
-            .filter(|d| {
-                d.split_whitespace()
-                    .next()
-                    .is_some_and(|n| known.contains(n))
-            })
+            .filter_map(|d| rewrite_dep(d, &known_names, &known_sources))
             .collect();
         if !deps.is_empty() {
             text.push_str("dependencies = [\n");
             for dep in deps {
-                text.push_str(&format!(" {},\n", toml::Value::String(dep.clone())));
+                text.push_str(&format!(" {},\n", toml::Value::String(dep)));
             }
             text.push_str("]\n");
         }
@@ -233,12 +317,95 @@ fn held(cargo_home: &Path, name: &str, version: &str) -> bool {
 
 /// A crate nothing can supply, and why.
 type Cannot = (String, String);
+/// `(name, version, source)` of git dependencies pinned in `Cargo.lock` on the landing ref or
+/// where the branch forked from it.
+type AllowedGit = BTreeSet<(String, String, String)>;
 
-/// Of the crates `lock` names: those of crates.io (with their lock metadata), and each that
-/// nothing can supply, with why.
-fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Locked>, Vec<Cannot>), String> {
+fn cargo_locks(tree: &Path, rev: &str) -> Result<Vec<String>, String> {
+    let listed = git(
+        tree,
+        &[],
+        &["ls-tree", "-r", "--full-tree", "--name-only", "-z", rev],
+    )?;
+    Ok(listed
+        .split('\0')
+        .filter(|p| Path::new(p).file_name().is_some_and(|n| n == "Cargo.lock"))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Git dependencies pinned to a commit in `Cargo.lock` on `landed` or at `merge-base(landed, HEAD)`.
+/// Empty when no landing ref is known, so nothing from a branch's own choosing is ever fetched.
+fn allowed_git(tree: &Path, landed: Option<&str>) -> AllowedGit {
+    let Some(landed) = landed else {
+        return AllowedGit::new();
+    };
+    let mut revs = vec![landed.to_string()];
+    if let Ok(fork) = git(tree, &[], &["merge-base", landed, "HEAD"]) {
+        if !fork.is_empty() && fork != landed {
+            revs.push(fork);
+        }
+    }
+    let mut allowed = AllowedGit::new();
+    for rev in revs {
+        let Ok(paths) = cargo_locks(tree, &rev) else {
+            continue;
+        };
+        for path in paths {
+            let Ok(text) = git(tree, &[], &["cat-file", "blob", &format!("{rev}:{path}")]) else {
+                continue;
+            };
+            let Ok(lock) = text.parse::<toml::Table>() else {
+                continue;
+            };
+            for package in lock
+                .get("package")
+                .and_then(|p| p.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let field = |k: &str| package.get(k).and_then(|v| v.as_str());
+                if let (Some(name), Some(version), Some(source)) =
+                    (field("name"), field("version"), field("source"))
+                {
+                    if git_source(source).is_some() {
+                        allowed.insert((name.to_string(), version.to_string(), source.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    allowed
+}
+
+/// Of the crates `lock` names: those to fetch (crates.io and allowed pinned git dependencies,
+/// with their lock metadata), and each that nothing can supply, with why.
+fn missing(
+    lock: &str,
+    cargo_home: &Path,
+    allowed: &AllowedGit,
+) -> Result<(Vec<Locked>, Vec<Cannot>), String> {
     let lock: toml::Table = lock.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    let (mut fetch, mut cannot) = (Vec::new(), Vec::new());
+    let (mut fetch, mut cannot): (Vec<Locked>, Vec<Cannot>) = (Vec::new(), Vec::new());
+    let mut push_locked = |entry: Locked| {
+        let src = entry.wanted.lock_source();
+        if let Some(existing) = fetch.iter_mut().find(|e| {
+            e.wanted.name == entry.wanted.name
+                && e.wanted.version == entry.wanted.version
+                && e.wanted.lock_source() == src
+        }) {
+            if existing.checksum.is_none() {
+                existing.checksum = entry.checksum;
+            }
+            for dep in entry.dependencies {
+                if !existing.dependencies.contains(&dep) {
+                    existing.dependencies.push(dep);
+                }
+            }
+        } else {
+            fetch.push(entry);
+        }
+    };
     let packages = lock.get("package").and_then(|p| p.as_array());
     for package in packages.into_iter().flatten() {
         let field = |k: &str| package.get(k).and_then(|v| v.as_str());
@@ -249,29 +416,56 @@ fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Locked>, Vec<Cannot>), 
             continue;
         };
         let crate_ = format!("{name}@{version}");
+        let deps = || {
+            package
+                .get("dependencies")
+                .and_then(|d| d.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        };
         if source.starts_with("git+") {
-            cannot.push((crate_, format!("it is a git dependency ({source})")));
+            match git_source(source) {
+                None => cannot.push((
+                    crate_,
+                    format!("it is a git dependency not pinned to a commit ({source})"),
+                )),
+                Some(_)
+                    if !allowed.contains(&(
+                        name.to_string(),
+                        version.to_string(),
+                        source.to_string(),
+                    )) =>
+                {
+                    cannot.push((
+                        crate_,
+                        format!("it is a git dependency not pinned on the landing ref ({source})"),
+                    ));
+                }
+                Some(g) => match wanted(name, version, Vec::new(), false, Some(g)) {
+                    Some(w) => push_locked(Locked {
+                        wanted: w,
+                        checksum: None,
+                        dependencies: deps(),
+                    }),
+                    None => cannot.push((crate_, "its name or version cannot be read".to_string())),
+                },
+            }
         } else if source != CRATES_IO {
             if !held(cargo_home, name, version) {
                 let why =
                     format!("it is from another registry ({source}) and this machine lacks it");
                 cannot.push((crate_, why));
             }
-        } else if let Some(w) = wanted(name, version, Vec::new(), false) {
+        } else if let Some(w) = wanted(name, version, Vec::new(), false, None) {
             let checksum = field("checksum")
                 .filter(|s| plain(s, ""))
                 .map(str::to_string);
-            let dependencies = package
-                .get("dependencies")
-                .and_then(|d| d.as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect();
-            fetch.push(Locked {
+            push_locked(Locked {
                 wanted: w,
                 checksum,
-                dependencies,
+                dependencies: deps(),
             });
         } else {
             cannot.push((crate_, "its name or version cannot be read".to_string()));
@@ -280,15 +474,16 @@ fn missing(lock: &str, cargo_home: &Path) -> Result<(Vec<Locked>, Vec<Cannot>), 
     Ok((fetch, cannot))
 }
 
-/// Supplies what the lock files committed at `tree`'s HEAD name and the host lacks. `Err` says
-/// which could not be.
-pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
-    let at = |args: &[&str]| git(tree, &[], args);
-    let listed = at(&["ls-tree", "-r", "--full-tree", "--name-only", "-z", "HEAD"])?;
+/// Supplies what the lock files committed at `tree`'s HEAD name and the host lacks. Git
+/// dependencies are supplied only when pinned to a commit in a lock file on `landed` or where
+/// `HEAD` forked from it. `Err` says which could not be.
+pub fn locked(tools: &Toolbox, tree: &Path, landed: Option<&str>) -> Result<(), String> {
+    let paths = cargo_locks(tree, "HEAD")?;
+    let allowed = allowed_git(tree, landed);
     let until = Instant::now() + Duration::from_secs(LOCKED_SECS);
     let left = || until.saturating_duration_since(Instant::now()).as_secs();
     let mut cannot: Vec<Cannot> = Vec::new();
-    let mut failed_io: BTreeSet<String> = BTreeSet::new();
+    let mut failed_keys: BTreeSet<(String, String)> = BTreeSet::new();
     let record = |cannot: &mut Vec<Cannot>, more: Vec<Cannot>| {
         for (what, why) in more {
             if !cannot.iter().any(|(w, r)| w == &what && r == &why) {
@@ -296,31 +491,31 @@ pub fn locked(tools: &Toolbox, tree: &Path) -> Result<(), String> {
             }
         }
     };
-    for path in listed
-        .split('\0')
-        .filter(|p| Path::new(p).file_name().is_some_and(|n| n == "Cargo.lock"))
-    {
-        let text = at(&["cat-file", "blob", &format!("HEAD:{path}")])?;
-        // Each lockfile is resolved on its own with its pinned crates.io entries so patch
-        // versions from separate lockfiles do not collide and locked yanked crates stay allowed.
-        match missing(&text, &tools.cargo_home) {
+    for path in paths {
+        let text = git(tree, &[], &["cat-file", "blob", &format!("HEAD:{path}")])?;
+        // Each lockfile is resolved on its own with its pinned entries so patch versions from
+        // separate lockfiles do not collide and locked yanked crates stay allowed.
+        match missing(&text, &tools.cargo_home, &allowed) {
             Ok((entries, c)) => {
                 record(&mut cannot, c);
                 let want: Vec<Wanted> = entries
                     .iter()
                     .map(|e| e.wanted.clone())
-                    .filter(|w| !failed_io.contains(&w.to_string()))
+                    .filter(|w| !failed_keys.contains(&(w.to_string(), w.lock_source())))
                     .collect();
                 let failed = supply(tools, want, &entries, left);
-                for (what, _) in &failed {
-                    failed_io.insert(what.clone());
+                for (w, _) in &failed {
+                    failed_keys.insert((w.to_string(), w.lock_source()));
                 }
-                record(&mut cannot, failed);
+                record(
+                    &mut cannot,
+                    failed
+                        .into_iter()
+                        .map(|(w, why)| (w.to_string(), why))
+                        .collect(),
+                );
             }
-            Err(e) => record(
-                &mut cannot,
-                vec![(path.to_string(), format!("it cannot be read: {e}"))],
-            ),
+            Err(e) => record(&mut cannot, vec![(path, format!("it cannot be read: {e}"))]),
         }
     }
     if cannot.is_empty() {
@@ -340,7 +535,7 @@ fn supply(
     want: Vec<Wanted>,
     entries: &[Locked],
     left: impl Fn() -> u64,
-) -> Vec<Cannot> {
+) -> Vec<(Wanted, String)> {
     supply_with(want, left, |crates, offline, secs| {
         run_fetch(tools, crates, Some(entries), offline, secs)
     })
@@ -350,7 +545,7 @@ fn supply_with(
     want: Vec<Wanted>,
     left: impl Fn() -> u64,
     mut fetch: impl FnMut(&[Wanted], bool, u64) -> Result<(), String>,
-) -> Vec<Cannot> {
+) -> Vec<(Wanted, String)> {
     let mut tried = |crates: &[Wanted]| match left() {
         // `timeout 0` would be no limit at all.
         0 => Err(format!("not fetched within {LOCKED_SECS} seconds")),
@@ -362,10 +557,10 @@ fn supply_with(
     if want.is_empty() || tried(&want).is_ok() {
         return Vec::new();
     }
-    want.iter()
+    want.into_iter()
         .filter_map(|one| {
-            let why = tried(std::slice::from_ref(one)).err()?;
-            Some((one.to_string(), why))
+            let why = tried(std::slice::from_ref(&one)).err()?;
+            Some((one, why))
         })
         .collect()
 }
@@ -406,47 +601,112 @@ mod tests {
         let home = testkit::TempDir::new("supply-held");
         std::fs::create_dir_all(home.join("registry/cache/other-1")).unwrap();
         std::fs::write(home.join("registry/cache/other-1/mine-1.0.0.crate"), "").unwrap();
+        let sha = "a".repeat(40);
+        let landed_src = format!("git+https://example.invalid/kit?tag=v0.2.0#{sha}");
+        let landed_bare_src = format!("git+https://example.invalid/kit#{sha}");
+        let branch_src = format!("git+https://example.invalid/other#{sha}");
         let package = |name: &str, source: &str| {
             format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{source}\n")
         };
         let public = format!(
             "[[package]]\nname = \"public\"\nversion = \"1.0.0\"\nsource = \"{CRATES_IO}\"\n\
-             checksum = \"{}\"\ndependencies = [\"helper 1.0.0\", \"pinned 1.0.0\"]\n",
+             checksum = \"{}\"\ndependencies = [\"helper 1.0.0\", \"branch-git 1.0.0\"]\n",
             "a".repeat(64)
+        );
+        let landed_git = format!(
+            "[[package]]\nname = \"landed-git\"\nversion = \"1.0.0\"\nsource = \"{landed_src}\"\n\
+             dependencies = [\"helper 1.0.0\", \"landed-inner 1.0.0 ({landed_src})\"]\n"
+        );
+        // Same crate and pinned commit referenced under a second ref kind collapses into one
+        // synthetic lockfile package with merged dependencies.
+        let landed_git_dup = format!(
+            "[[package]]\nname = \"landed-git\"\nversion = \"1.0.0\"\nsource = \"{landed_bare_src}\"\n\
+             dependencies = [\"public 1.0.0\"]\n"
         );
         let lock = [
             package("own", ""),
             package("mine", "source = \"registry+https://other\""),
             package("theirs", "source = \"registry+https://other\""),
-            package("pinned", "source = \"git+https://x#0\""),
+            package("unpinned", "source = \"git+https://x#0\""),
+            package("branch-git", &format!("source = \"{branch_src}\"")),
+            landed_git,
+            landed_git_dup,
+            package("landed-inner", &format!("source = \"{landed_src}\"")),
             public,
             package("helper", &format!("source = \"{CRATES_IO}\"")),
         ]
         .concat();
-        let (fetch, cannot) = missing(&lock, home.path()).unwrap();
+        let allowed = AllowedGit::from([
+            ("landed-git".into(), "1.0.0".into(), landed_src.clone()),
+            ("landed-git".into(), "1.0.0".into(), landed_bare_src),
+            ("landed-inner".into(), "1.0.0".into(), landed_src),
+        ]);
+        let (fetch, cannot) = missing(&lock, home.path(), &allowed).unwrap();
+        let git_wanted = |name: &str| {
+            wanted(
+                name,
+                "1.0.0",
+                Vec::new(),
+                false,
+                Some(GitSource {
+                    url: "https://example.invalid/kit".into(),
+                    rev: sha.clone(),
+                }),
+            )
+            .unwrap()
+        };
         let names: Vec<Wanted> = fetch.iter().map(|e| e.wanted.clone()).collect();
         assert_eq!(
             names,
             [
-                wanted("public", "1.0.0", Vec::new(), false).unwrap(),
-                wanted("helper", "1.0.0", Vec::new(), false).unwrap(),
+                git_wanted("landed-git"),
+                git_wanted("landed-inner"),
+                wanted("public", "1.0.0", Vec::new(), false, None).unwrap(),
+                wanted("helper", "1.0.0", Vec::new(), false, None).unwrap(),
             ]
         );
+        let rendered_manifest = manifest(&names);
+        assert!(
+            rendered_manifest.contains(&format!(
+                "git = \"https://example.invalid/kit\", rev = \"{sha}\""
+            )),
+            "{rendered_manifest}"
+        );
         let rendered = lockfile(&names, &fetch);
+        assert_eq!(
+            rendered.matches("name = \"landed-git\"").count(),
+            1,
+            "{rendered}"
+        );
+        assert!(rendered.contains("\"public 1.0.0\""), "{rendered}");
         assert!(
             rendered.contains(&format!("checksum = \"{}\"", "a".repeat(64))),
             "{rendered}"
         );
         assert!(rendered.contains("\"helper 1.0.0\""), "{rendered}");
-        assert!(!rendered.contains("\"pinned 1.0.0\""), "{rendered}");
-        let cannot: Vec<&str> = cannot.iter().map(|(c, _)| c.as_str()).collect();
-        assert_eq!(cannot, ["theirs@1.0.0", "pinned@1.0.0"]);
+        assert!(
+            rendered.contains(&format!(
+                "\"landed-inner 1.0.0 (git+https://example.invalid/kit?rev={sha}#{sha})\""
+            )),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("\"branch-git 1.0.0\""), "{rendered}");
+        let cannot_names: Vec<&str> = cannot.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(
+            cannot_names,
+            ["theirs@1.0.0", "unpinned@1.0.0", "branch-git@1.0.0"]
+        );
+        assert!(cannot[1].1.contains("not pinned to a commit"), "{cannot:?}");
+        assert!(
+            cannot[2].1.contains("not pinned on the landing ref"),
+            "{cannot:?}"
+        );
     }
 
     #[test_id(tcrs4n3)]
     #[test]
     fn supply_stops_at_its_deadline_without_running_offline_cargo() {
-        let want = vec![wanted("public", "1.0.0", Vec::new(), false).unwrap()];
+        let want = vec![wanted("public", "1.0.0", Vec::new(), false, None).unwrap()];
         let mut calls = 0;
         let cannot = supply_with(
             want.clone(),
@@ -458,7 +718,7 @@ mod tests {
         );
         assert_eq!(calls, 0);
         assert_eq!(cannot.len(), 1);
-        assert_eq!(cannot[0].0, "public@1.0.0");
+        assert_eq!(cannot[0].0.to_string(), "public@1.0.0");
         assert!(
             cannot[0].1.contains("not fetched within"),
             "{}",

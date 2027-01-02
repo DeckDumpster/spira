@@ -35,6 +35,10 @@ impl Host {
     }
 
     fn work(&self, cwd: &Path, args: &[&str]) -> Output {
+        self.work_with_env(cwd, args, &[])
+    }
+
+    fn work_with_env(&self, cwd: &Path, args: &[&str], extra: &[(&str, &str)]) -> Output {
         // The toolchain's own cargo, which needs no rustup home.
         let cargo = PathBuf::from(std::env::var("CARGO").unwrap());
         let path = cargo.parent().unwrap().display().to_string();
@@ -50,6 +54,7 @@ impl Host {
             .env_clear()
             .env("PATH", system_paths::SYSTEM_PATH_MIN)
             .env(system_paths::boxed::TOOLBOX_ENV, tools.to_json())
+            .envs(extra.iter().copied())
             .output()
             .unwrap()
     }
@@ -279,4 +284,220 @@ fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
             .any(|p| p == "dl/standin-yanked/0.1.0/download"),
         "already-cached yanked crate should not be re-downloaded: {after:?}"
     );
+}
+
+#[test_id(tsup0g1)]
+#[test]
+fn landed_and_fork_git_dependencies_are_supplied_at_their_pinned_commit_and_branch_additions_are_refused(
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let work_dir = TempDir::new("work-supply-git");
+    let marker = work_dir.join("build-script-ran");
+
+    // A workspace git dependency whose tag is later moved past the commit the landing ref pinned.
+    let dep = work_dir.join("dep-repo");
+    std::fs::create_dir_all(dep.join("kit/src")).unwrap();
+    std::fs::write(
+        dep.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"kit\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("kit/Cargo.toml"),
+        "[package]\nname = \"kit\"\nversion = \"0.2.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("kit/build.rs"),
+        format!(
+            "fn main() {{ std::fs::write({:?}, \"\").unwrap(); }}\n",
+            marker.display().to_string()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("kit/src/lib.rs"),
+        "pub fn pinned() -> &'static str { \"pinned-sha1\" }\n",
+    )
+    .unwrap();
+    git(&dep, &["init", "-q", "-b", "main"]);
+    git(&dep, &["add", "."]);
+    git(&dep, &["commit", "-q", "-m", "v0.2.0"]);
+    git(&dep, &["tag", "v0.2.0"]);
+    let sha1 = git(&dep, &["rev-parse", "HEAD"]);
+    let short1 = &sha1[..7];
+
+    std::fs::write(
+        dep.join("kit/src/lib.rs"),
+        "pub fn pinned() -> &'static str { \"moved-sha2\" }\n",
+    )
+    .unwrap();
+    git(&dep, &["commit", "-q", "-am", "later"]);
+    git(&dep, &["tag", "-f", "v0.2.0"]);
+    let sha2 = git(&dep, &["rev-parse", "HEAD"]);
+    let short2 = &sha2[..7];
+    let dep_url = format!("file://{}", dep.display());
+
+    // Consumer repository with a non-default landing ref (`landed`).
+    let tree = work_dir.join("consumer");
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    git(&tree, &["init", "-q", "-b", "landed"]);
+    std::fs::write(
+        tree.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n\
+             [dependencies]\nkit = {{ git = \"{dep_url}\", tag = \"v0.2.0\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        tree.join("src/main.rs"),
+        "fn main() { println!(\"{}\", kit::pinned()); }\n",
+    )
+    .unwrap();
+    let lock_of = |extra: &str| {
+        format!(
+            "version = 4\n\n\
+             [[package]]\nname = \"consumer\"\nversion = \"0.1.0\"\ndependencies = [\n \"kit\",\n]\n\n\
+             [[package]]\nname = \"kit\"\nversion = \"0.2.0\"\nsource = \"git+{dep_url}?tag=v0.2.0#{sha1}\"\n\
+             {extra}"
+        )
+    };
+    std::fs::write(tree.join("Cargo.lock"), lock_of("")).unwrap();
+    git(&tree, &["add", "."]);
+    git(&tree, &["commit", "-q", "-m", "landed lock"]);
+
+    let toml = spira_config::process::fixture_toml(work_dir.path(), &[]);
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(&format!(
+        "\n[repo.consumer]\npath = \"{}\"\nmode = \"hold\"\nbase = \"landed\"\n",
+        tree.display()
+    ));
+    std::fs::write(&toml, text).unwrap();
+    let toml_str = toml.display().to_string();
+    let spira_home = spira_config::process::spira_home().display().to_string();
+    let env = [
+        ("SPIRA_TOML", toml_str.as_str()),
+        ("SPIRA_HOME", spira_home.as_str()),
+    ];
+
+    git(&tree, &["checkout", "-q", "-b", "spira/sp-git"]);
+    std::fs::write(tree.join("note.txt"), "branch\n").unwrap();
+    git(&tree, &["add", "note.txt"]);
+    git(&tree, &["commit", "-q", "-m", "branch work"]);
+
+    // 1. Supply the landed pinned commit; no build script runs and only the pinned commit checks out.
+    let host = Host::new(&[]);
+    let o = host.work_with_env(&tree, &["--locked-crates"], &env);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    assert!(!marker.exists(), "build script must not run during supply");
+    let checkouts = host.cargo_home.join("git/checkouts");
+    let has_checkout = |short: &str| {
+        std::fs::read_dir(&checkouts)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|d| d.path().join(short).join(".cargo-ok").is_file())
+    };
+    assert!(has_checkout(short1), "missing checkout for {short1}");
+    assert!(!has_checkout(short2), "moved tag {short2} was checked out");
+
+    // Building offline against a read-only `$CARGO_HOME/git` succeeds using the pinned commit.
+    let set_tree_mode = |root: &Path, dir_mode: u32, file_mode: u32| {
+        let mut stack = vec![root.to_path_buf()];
+        let mut dirs = Vec::new();
+        while let Some(d) = stack.pop() {
+            dirs.push(d.clone());
+            for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    let _ =
+                        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(file_mode));
+                }
+            }
+        }
+        for d in dirs.into_iter().rev() {
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(dir_mode));
+        }
+    };
+    let git_cache = host.cargo_home.join("git");
+    set_tree_mode(&git_cache, 0o555, 0o444);
+    let built = Command::new(std::env::var("CARGO").unwrap())
+        .args(["run", "-q", "--offline"])
+        .current_dir(&tree)
+        .env("CARGO_HOME", &host.cargo_home)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", work_dir.join("target"))
+        .output()
+        .unwrap();
+    set_tree_mode(&git_cache, 0o755, 0o644);
+    assert!(built.status.success(), "{}", said(&built));
+    assert_eq!(String::from_utf8_lossy(&built.stdout).trim(), "pinned-sha1");
+
+    // 2. Branch behind `landed`: `landed` drops `kit`, but the fork point still supplies it.
+    git(&tree, &["checkout", "-q", "landed"]);
+    std::fs::write(tree.join("Cargo.lock"), "version = 4\n").unwrap();
+    git(&tree, &["commit", "-q", "-am", "drop git dep on landed"]);
+    git(&tree, &["checkout", "-q", "spira/sp-git"]);
+    let behind_host = Host::new(&[]);
+    let o = behind_host.work_with_env(&tree, &["--locked-crates"], &env);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+
+    // 3. A branch that adds or changes a git dependency is refused by name and nothing is fetched.
+    let rogue = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let rogue_addr = rogue.local_addr().unwrap();
+    rogue.set_nonblocking(true).unwrap();
+    let changed = format!(
+        "version = 4\n\n\
+         [[package]]\nname = \"kit\"\nversion = \"0.2.0\"\nsource = \"git+{dep_url}?tag=v0.2.0#{sha2}\"\n\n\
+         [[package]]\nname = \"rogue\"\nversion = \"0.1.0\"\nsource = \"git+http://{rogue_addr}/rogue#{sha2}\"\n"
+    );
+    std::fs::write(tree.join("Cargo.lock"), changed).unwrap();
+    git(&tree, &["commit", "-q", "-am", "branch git deps"]);
+    let fresh = Host::new(&[]);
+    let o = fresh.work_with_env(&tree, &["--locked-crates"], &env);
+    let out = said(&o);
+    assert_eq!(o.status.code(), Some(3), "{out}");
+    assert!(
+        out.contains(
+            "cannot supply kit@0.2.0: it is a git dependency not pinned on the landing ref"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "cannot supply rogue@0.1.0: it is a git dependency not pinned on the landing ref"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("work blocked"), "{out}");
+    assert_eq!(
+        rogue.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "nothing may be fetched from a branch-chosen git address"
+    );
+
+    // 4. A pinned commit on `landed` that the host cannot fetch is refused by name with the reason.
+    let dead_lock = format!(
+        "version = 4\n\n\
+         [[package]]\nname = \"dead\"\nversion = \"0.1.0\"\nsource = \"git+file://{}/absent#{sha1}\"\n",
+        work_dir.path().display()
+    );
+    git(&tree, &["checkout", "-q", "landed"]);
+    std::fs::write(tree.join("Cargo.lock"), &dead_lock).unwrap();
+    git(&tree, &["commit", "-q", "-am", "dead pinned git dep"]);
+    git(&tree, &["checkout", "-q", "spira/sp-git"]);
+    std::fs::write(tree.join("Cargo.lock"), &dead_lock).unwrap();
+    git(&tree, &["commit", "-q", "-am", "follow dead pin"]);
+    let o = fresh.work_with_env(&tree, &["--locked-crates"], &env);
+    let out = said(&o);
+    assert_eq!(o.status.code(), Some(3), "{out}");
+    assert!(
+        out.contains("cannot supply dead@0.1.0: `cargo fetch` failed"),
+        "{out}"
+    );
+    assert!(out.contains("work blocked"), "{out}");
 }

@@ -357,13 +357,17 @@ it may reach, its install directories). Claude Code runs on the host; an ACP too
   program the tool executes without a shell is the tool's own and keeps its user.
 - **Network.** None. Each declared `host:port` is a loopback listener in the box, forwarded over a unix
   socket to the host.
-- **Crates.** The box and its checks mount the host's crate cache read-only, so they hold what the host
-  holds. `work crates --add <name>@<version>` has the host fetch a crate of crates.io, with what it
-  needs, into that cache: the door passes it to the host's `work`, which runs `cargo fetch` on a
-  manifest of its own, outside every tree, naming only crates and versions. Cargo checks each file
-  against the registry's checksum before writing it and runs no build script. Before a box starts, the
-  crates its branch's `Cargo.lock` files name and the host lacks are supplied the same way, and the
-  session is mailed any that could not be. A check policy's own image has its own crates.
+- **Crates.** The box and its checks mount the host's crate cache (`registry` and `git`) read-only, so
+  they hold what the host holds. `work crates --add <name>@<version>` has the host fetch a crate of
+  crates.io, with what it needs, into that cache: the door passes it to the host's `work`, which runs
+  `cargo fetch` on a manifest of its own, outside every tree, naming only crates and versions. Cargo
+  checks each file against the registry's checksum before writing it and runs no build script. Before
+  a box starts, the crates its branch's `Cargo.lock` files name and the host lacks are supplied the
+  same way: crates of crates.io, and git dependencies pinned to a commit in the `Cargo.lock` of the
+  landing ref or where the branch forked from it (fetching only the pinned commit, running no build
+  script). Any git dependency a branch adds or changes, any git dependency not pinned to a commit, and
+  any pinned commit or crate the host cannot fetch are refused by name and mailed to the session, and
+  the box still starts. A check policy's own image has its own crates.
 - **`work`.** Forwarded to a session door of the box's own, then the session's door, so the same requests
   are refused as on the host. Before a `work submit` is relayed, the box's commits are copied to the
   host branch and the submit fences that only read git run there.
