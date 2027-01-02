@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Does a VictoriaMetrics restarted in the last hour of a day lose series after midnight UTC?
 
-    midnight-repro.py run VERSION@HH:MM...   one throwaway store each, restarted at that virtual time
+    midnight-repro.py run VERSION@HH:MM[,HH:MM...][!kill]...
+        one throwaway store each, restarted at those virtual times; !kill restarts it uncleanly
     midnight-repro.py compat OLD NEW         OLD writes, NEW reads a copy, OLD reads what NEW left
 
 Each store is the version's own binary in a container whose wall clock is shifted, so a run takes as
@@ -25,6 +26,7 @@ import urllib.request
 IMAGE = "docker.io/victoriametrics/victoria-metrics:"
 HOST_IMAGE = "docker.io/library/python:3.12-slim"
 METRICS, PER_METRIC = 200, 22  # 4400, as many as the store this is about
+CHURN = 200  # further series that are new at each push
 DAY = datetime.datetime(2027, 3, 10, tzinfo=datetime.timezone.utc)
 MIDNIGHT = int(DAY.timestamp()) + 86400
 
@@ -163,19 +165,25 @@ class Store:
         with urllib.request.urlopen(url, data=body, timeout=60) as r:
             return r.read().decode()
 
-    def restart(self):
-        podman("stop", "-t", "75", self.name)
+    def restart(self, kill=False):
+        if kill:
+            podman("kill", self.name)
+            podman("wait", self.name)
+        else:
+            podman("stop", "-t", "75", self.name)
         podman("start", self.name)
         self.ready()
 
-    def push(self, prefix="repro_metric"):
-        at = int(self.now() * 1000)
+    def push(self, prefix="repro_metric", days_ago=0, churn=None):
+        at = int((self.now() - days_ago * 86400) * 1000)
         lines = [f'{prefix}_{m:03d}{{series="{s}"}} 1 {at}'
                  for m in range(METRICS) for s in range(PER_METRIC)]
+        if churn is not None:
+            lines += [f'repro_churn{{series="{churn}-{s}"}} 1 {at}' for s in range(CHURN)]
         self.get("/api/v1/import/prometheus", "\n".join(lines).encode())
 
-    def found(self, window, at=None):
-        answer = self.get("/api/v1/query", query=f'last_over_time({{__name__=~"repro_.*"}}[{window}])',
+    def found(self, window, at=None, selector='{__name__=~"repro_(metric|added)_.*"}'):
+        answer = self.get("/api/v1/query", query=f"last_over_time({selector}[{window}])",
                           time=f"{at or self.now():.3f}", nocache="1")
         return {(r["metric"].get("__name__"), r["metric"]["series"]) for r in json.loads(answer)["data"]["result"]}
 
@@ -196,35 +204,45 @@ def say(*words):
 
 def one(spec, index, args, offset, root, failed):
     version, restart = spec.split("@")
-    restart_at = None
+    kill = restart.endswith("!kill")
+    restarts = []
     if restart != "none":
-        hour, minute = map(int, restart.split(":"))
-        restart_at = int(DAY.timestamp()) + hour * 3600 + minute * 60
+        for said in restart.removesuffix("!kill").split(","):
+            hour, minute = map(int, said.split(":"))
+            restarts.append(int(DAY.timestamp()) + hour * 3600 + minute * 60)
+    names = [f"repro_metric_{m:03d}" for m in range(METRICS)]
     data = os.path.join(root, f"data-{index}")
     os.mkdir(data)
     store = None
     try:
         store = Store(f"vm-midnight-repro-{os.getpid()}-{index}", version, data, offset, root)
         say(spec, "started at virtual", clock(store.now()), store.version_said())
+        # A store in service holds the days before this one.
+        store.push(days_ago=2)
+        store.push(days_ago=1)
         checks = [MIDNIGHT + 60 * m for m in args.checks]
-        worst = 0
+        worst, pushes = 0, 0
         while checks:
             began = time.monotonic()
-            if restart_at and store.now() >= restart_at:
-                store.restart()
-                restart_at = None
+            if restarts and store.now() >= restarts[0]:
+                restarts.pop(0)
+                store.restart(kill)
                 say(spec, "restarted at virtual", clock(store.now()))
-            store.push()
-            # The rules that fire on a missing series ask all day, which fills the query caches.
-            store.found("5m")
+            store.push(churn=pushes)
+            pushes += 1
+            # Alert rules ask for each metric by name all day, which fills the query caches.
+            for name in names:
+                store.found("5m", selector=name)
             if store.now() >= checks[0]:
                 checks.pop(0)
                 time.sleep(2)
                 at = store.now()
                 short, long = store.found("5m", at), store.found("30m", at)
-                worst = max(worst, len(long - short))
+                by_name = set().union(*(store.found("5m", at, name) for name in names))
+                hidden, hidden_by_name = len(long - short), len(long - by_name)
+                worst = max(worst, hidden, hidden_by_name)
                 say(spec, f"virtual {clock(at)}: found over 30m {len(long)}, over 5m {len(short)},",
-                    f"hidden {len(long - short)}")
+                    f"hidden {hidden}, hidden when asked for by name {hidden_by_name}")
             # waits-on: the next push of a steady series; ends with the last check
             time.sleep(max(0, args.every - (time.monotonic() - began)))
         say(spec, f"RESULT {version} restart {restart}: at most {worst} of {METRICS * PER_METRIC} series hidden")
@@ -307,7 +325,11 @@ def main():
     try:
         if args.mode == "compat":
             args.old, args.new = args.specs
-            return compat(args, root)
+            try:
+                return compat(args, root)
+            finally:
+                subprocess.run(["podman", "rm", "-f", "-t", "75", f"vm-midnight-compat-{os.getpid()}"],
+                               capture_output=True)
         return run(args, root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
