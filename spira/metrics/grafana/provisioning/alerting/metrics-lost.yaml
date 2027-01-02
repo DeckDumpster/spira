@@ -16,7 +16,7 @@ groups:
         for: 5m
         data:
           - refId: A
-            relativeTimeRange: { from: 1800, to: 0 }
+            relativeTimeRange: { from: 3600, to: 0 }
             datasourceUid: spira-vm
             model:
               refId: A

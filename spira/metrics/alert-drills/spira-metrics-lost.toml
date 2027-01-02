@@ -1,4 +1,23 @@
-# A series sent ten minutes ago and not since: found over 30 minutes and not over 5.
+# A series sent every minute until ten minutes ago: steady over an hour, found over 30 minutes and not over 5.
 samples = [
     { series = 'spira_scheduler_turn_at', value = 1, age = 600 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 660 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 720 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 780 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 840 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 900 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 960 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1020 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1080 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1140 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1200 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1260 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1320 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1380 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1440 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1500 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1560 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1620 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1680 },
+    { series = 'spira_scheduler_turn_at', value = 1, age = 1740 },
 ]
