@@ -2092,17 +2092,18 @@ mod tests {
     #[test]
     fn a_probe_finds_its_program_on_the_handed_path_and_answers_only_on_success() {
         let d = testkit::TempDir::new("gate-probe");
-        testkit::git(d.path(), &["init", "-q", "-b", "main"]);
-        testkit::git(d.path(), &["commit", "-q", "--allow-empty", "-m", "base"]);
-        testkit::git(d.path(), &["tag", "v1"]);
+        testkit::write_exe(
+            d.path().join("handed-probe"),
+            "#!/bin/sh\n[ \"$1\" = say ] || exit 3\necho v1\n",
+        );
         let w = crate::real::Real::new(d.path().to_path_buf());
-        let env = [("PATH".to_string(), std::env::var("PATH").unwrap())];
+        let env = [("PATH".to_string(), d.path().display().to_string())];
         let ask = |argv: &[&str]| {
             let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
             crate::ports::World::probe(&w, d.path(), &env, &argv)
         };
-        assert_eq!(ask(&["git", "tag", "--list"]).as_deref(), Some("v1\n"));
-        assert_eq!(ask(&["git", "no-such-verb"]), None);
+        assert_eq!(ask(&["handed-probe", "say"]).as_deref(), Some("v1\n"));
+        assert_eq!(ask(&["handed-probe", "no-such-verb"]), None);
         assert_eq!(ask(&["no-such-program"]), None);
     }
 
