@@ -9,7 +9,8 @@ use repo_contract::ports::Ports;
 use repo_contract::shell::{DevShell, ShellEnv};
 use spira_provider_sdk::env_names;
 use system_paths::boxed::{
-    KEPT_ANSWERS, KEPT_ANSWERS_ENV, PACKAGES, PACKAGES_ENV, TEST_REGISTRY, TEST_REGISTRY_COPY,
+    KEPT_ANSWERS, KEPT_ANSWERS_ENV, NO_CONTAINERS_ENV, PACKAGES, PACKAGES_ENV, TEST_REGISTRY,
+    TEST_REGISTRY_COPY,
 };
 use testenv::confined::{git, Confined, Job, Ran, Source};
 
@@ -63,6 +64,7 @@ fn job<'a>(
         (env_names::TOML, system_paths::boxed::CONFIG),
         (gate::engine::BEAD_ENV, bead),
         (KEPT_ANSWERS_ENV, KEPT_ANSWERS),
+        (NO_CONTAINERS_ENV, "1"),
         ("CARGO_NET_OFFLINE", "true"),
         // The image's user need not be the one the checkout belongs to.
         ("GIT_CONFIG_COUNT", "1"),

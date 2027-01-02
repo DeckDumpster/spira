@@ -854,6 +854,33 @@ fn grafana_load_passes_a_finished_provisioning_and_removes_its_container() {
 }
 
 // covers: UC-safety-fences-36
+#[test_id(tzhwdpt)]
+#[test]
+fn a_fence_in_a_check_runner_with_no_containers_is_left_to_the_gate() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.commit("spira/metrics/grafana/dashboards/d.json");
+        rig.commit("spira/metrics/stack.env");
+        rig.env
+            .push((system_paths::boxed::NO_CONTAINERS_ENV.into(), "1".into()));
+        for (rc, out) in [
+            rig.grafana(&["--base", "HEAD~2"]),
+            rig.metrics(&["--base", "HEAD~2"]),
+        ] {
+            assert_eq!(rc, 0, "{out}");
+            assert!(out.contains("not run here, left to the gate"), "{out}");
+            assert!(!out.contains("checked"), "{out}");
+        }
+        assert!(rig.run_files(".args").is_empty());
+        // Exit 75 for another cause stays no verdict.
+        testkit::write_exe(rig.dir.join("bin/release"), "#!/bin/sh\nexit 1\n");
+        let (rc, out) = rig.grafana(&["--base", "HEAD~2"]);
+        assert_eq!(rc, 75, "{out}");
+        assert!(!out.contains("left to the gate"), "{out}");
+    }
+}
+
+// covers: UC-safety-fences-36
 #[test_id(t4mx9hw)]
 #[test]
 fn grafana_load_prints_the_provisioner_error_line_verbatim_as_a_red() {

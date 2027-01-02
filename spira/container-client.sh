@@ -3,13 +3,21 @@
 # Source conf.sh first. ctr_select <fence> <scratch-dir> reads SPIRA_CONTAINER_BACKEND and
 # SPIRA_DOCKER_HOST and fills CTR (the client argv) and CTR_RM (the force-remove verb); it returns 1
 # after printing one line naming the backend, the endpoint and the cause. A backend that is unfit is
-# never replaced by the other one.
+# never replaced by the other one. Where the check runner can start no container (WORK_NO_CONTAINERS), asking
+# for a sound backend ends the fence: not run here, exit 0, left to the gate.
+
+ctr_left_to_gate() {   # ctr_left_to_gate <fence>: ends the script where no container can be started
+    [ "${WORK_NO_CONTAINERS:-}" = 1 ] || return 0
+    echo "$1: not run here, left to the gate: this check runner cannot start a container; the gate runs it before the branch lands"
+    exit 0
+}
 
 ctr_select() {   # ctr_select <fence> <scratch-dir>
     local fence="$1" scratch="$2" ep info rc
     CTR=() CTR_RM=() CTR_BACKEND="" CTR_ENDPOINT=""
     case "${SPIRA_CONTAINER_BACKEND:-}" in
         "podman")  # batch-job: a case label, no call
+            ctr_left_to_gate "$fence"
             CTR_BACKEND=podman CTR=(podman) CTR_RM=(rm -f -t 0 -v)  # batch-job: the argv only; each caller bounds its own calls
             command -v podman >/dev/null 2>&1 || { echo "$fence: container backend podman: podman is not on PATH" >&2; return 1; }
             ;;
@@ -20,6 +28,7 @@ ctr_select() {   # ctr_select <fence> <scratch-dir>
                 unix:///?*) ;;
                 *) echo "$fence: container backend docker at '$ep': SPIRA_DOCKER_HOST is not a unix:// URL with an absolute path" >&2; return 1 ;;
             esac
+            ctr_left_to_gate "$fence"
             CTR=(env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_API_VERSION
                  "DOCKER_CONFIG=$scratch/docker-config" docker -H "$ep")  # batch-job: the argv only; each caller bounds its own calls
             mkdir -p "$scratch/docker-config" || return 1

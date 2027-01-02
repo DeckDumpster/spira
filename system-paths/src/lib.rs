@@ -94,6 +94,9 @@ pub mod boxed {
     /// Set in those containers: `deps-lint` judges from the answers in the directory it names and
     /// reads no source itself.
     pub const KEPT_ANSWERS_ENV: &str = "WORK_KEPT_LINT_ANSWERS";
+    /// Set to `1` in those containers, which can start none of their own: a check that needs one
+    /// says it was not run and is left to the gate.
+    pub const NO_CONTAINERS_ENV: &str = "WORK_NO_CONTAINERS";
     /// Present only in a box's root filesystem, which no host session can write.
     pub const MARKER: &str = "/spira/boxed";
 }
