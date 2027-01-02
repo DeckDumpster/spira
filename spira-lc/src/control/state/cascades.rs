@@ -22,7 +22,8 @@ pub const VERBS: &[&str] = &[
 ];
 
 /// A round that opened and showed no sign of life for this long is a phantom.
-const PHANTOM_BATCH_SECS: i64 = 120;
+/// How long past the batcher's own wait for an undriven round this sweep takes one apart.
+const PHANTOM_BATCH_MARGIN_SECS: i64 = 120;
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let rest = &args[1..];
@@ -243,7 +244,10 @@ fn requeue_orphans<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -
     };
     let apply = args.iter().any(|a| a == "--apply");
     let stale_secs = match flag(args, "--stale-secs").map(|s| s.parse::<i64>()) {
-        None => PHANTOM_BATCH_SECS,
+        None => match call.inputs.batcher_orphan_wait_s() {
+            Ok(wait) => (wait as i64).saturating_add(PHANTOM_BATCH_MARGIN_SECS),
+            Err(e) => return cannot_tell(e),
+        },
         Some(Ok(n)) if n >= 0 => n,
         Some(_) => {
             return (

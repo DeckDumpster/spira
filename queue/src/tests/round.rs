@@ -18205,3 +18205,50 @@ fn stage_stages_a_member_whose_blocker_ahead_changes_an_owned_path_when_the_runt
     assert!(!t.out().contains("not staged"), "{}", t.out());
     assert_eq!(kv_of(&t, "round-staged")["members"], "sp-b:tb sp-c:tc");
 }
+
+#[test_id(tq8vd4n)]
+#[test]
+fn a_round_nothing_could_drive_is_not_opened_and_the_refusal_names_what_stands_in_the_way() {
+    let refused = |t: &T, why: &str| {
+        let before = t.lc.calls.borrow().len();
+        assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 1);
+        assert!(
+            t.err().contains("could not be driven") && t.err().contains(why),
+            "{}",
+            t.err()
+        );
+        assert!(!t.out().contains("batch="), "{}", t.out());
+        assert!(!t.qfile("round").exists());
+        let after = t.lc.calls.borrow()[before..].to_vec();
+        assert!(after.is_empty(), "the member was touched: {after:?}");
+        assert_eq!(t.lc.bead_row("sp-a").unwrap().state, "CERTIFIED");
+    };
+
+    let stopped = round_world();
+    assert_eq!(
+        stopped.run(&[
+            "round",
+            "stop",
+            "--by",
+            "concierge",
+            "--reason",
+            "drill",
+            "--until",
+            "it ends"
+        ]),
+        0,
+        "{}",
+        stopped.err()
+    );
+    refused(&stopped, "stopped by concierge");
+
+    let halted = round_world();
+    fs::create_dir_all(&halted.s().run).unwrap();
+    fs::write(halted.s().run.join("world.halted"), "").unwrap();
+    refused(&halted, "the world is stopped");
+
+    assert_eq!(
+        round_world().run(&["round", "open", "--members", "sp-a:ta"]),
+        0
+    );
+}

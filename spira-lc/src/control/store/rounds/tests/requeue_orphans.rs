@@ -272,7 +272,8 @@ fn the_requeue_orphans_command_leaves_the_round_it_is_told_is_live() {
 
 #[test_id(tgr0rp7)]
 #[test]
-fn the_requeue_orphans_command_abandons_a_round_with_no_driver_after_two_minutes_by_default() {
+fn the_requeue_orphans_command_abandons_a_round_with_no_driver_only_past_the_batchers_own_wait_and_only_once(
+) {
     let r = Rig::new();
     open_round(&r);
     let at = |now: i64| {
@@ -291,13 +292,14 @@ fn the_requeue_orphans_command_abandons_a_round_with_no_driver_after_two_minutes
             },
         )
     };
-    let (rc, early) = at(AT + 60);
+    // The batcher waits 240s here; the sweep's bound is that and two minutes more.
+    let (rc, early) = at(AT + 359);
     assert_eq!(rc, 0, "{early}");
     assert!(
         !early.contains(r#""b-1""#),
-        "a minute is not yet a stall: {early}"
+        "the batcher still has the round: {early}"
     );
-    let (rc, late) = at(AT + 180);
+    let (rc, late) = at(AT + 361);
     assert_eq!(rc, 0, "{late}");
     assert!(late.contains(r#""repos":{"b-1":"spira"}"#), "{late}");
     assert_eq!(
@@ -314,13 +316,16 @@ fn the_requeue_orphans_command_abandons_a_round_with_no_driver_after_two_minutes
         &r.s,
         &args,
         &Call {
-            now: AT + 180,
+            now: AT + 361,
             request: &req.id,
             inputs: &crate::control::claimable::FIXED,
         },
     );
     assert_eq!(rc, 0, "{out}");
     assert_eq!(round_state(&r), BatchState::Abandoned);
+    let (rc, again) = at(AT + 900);
+    assert_eq!(rc, 0, "{again}");
+    assert!(!again.contains(r#""b-1""#), "settled once: {again}");
 }
 
 #[test_id(t3w9rv4)]

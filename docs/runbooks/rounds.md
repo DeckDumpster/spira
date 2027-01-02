@@ -50,7 +50,9 @@ queue round open "$REPO" --members "$BEAD" --name "$BATCH" --by concierge
 round-recert --drive --batch "$BATCH" --repo "$REPO"
 ```
 
-**Success:** `round-recert: <batch> landed at <head>`.
+**Success:** `round-recert: <batch> landed at <head>`. `queue round open` refuses, changing nothing,
+while nothing could drive the round: the world stopped outside cutover mode, the repository's rounds
+stopped, or its cuts held.
 **If it fails:** `is not green: RED: <steps>` names the red steps; `LAND FAILED` prints the
 land verb's own refusal above it.
 

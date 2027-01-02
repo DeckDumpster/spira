@@ -338,3 +338,123 @@ fn a_journal_written_before_want_was_kept_restores_to_a_carry_that_wants_nothing
     let before = restored(r#"{"repos":{},"asked":{}}"#);
     assert_eq!(before.want, bl::Want::default());
 }
+
+/// The round the store holds as `queue round open` left it, while it is open.
+fn hand_round(input: &str) -> Result<String, String> {
+    let asked: bl::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let open = asked.batches.as_deref().is_some_and(|b| b.contains("\"OPEN\""));
+    let repo = bl::Repo {
+        base_sha: "base0".into(),
+        open_round: open.then(|| bl::Round {
+            members: vec!["sp-one".into()],
+            tips: vec!["abc".into()],
+            ..undriven_round()
+        }),
+        ..bl::Repo::default()
+    };
+    let snap = bl::Snapshot {
+        repos: [(REPO.to_string(), repo)].into(),
+        now_ms: asked.now_ms,
+        ..bl::Snapshot::default()
+    };
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+#[test_id(tq3hm7c)]
+#[test]
+fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_land_beside_the_reconciler_though_an_earlier_abandon_was_never_answered(
+) {
+    let store = LcStore::serving("batcher-hand");
+    store.ok(&["create-bead", "sp-one", "--repo", REPO, "--submitted-tip", "abc"]);
+    store.ok(&["certify", "sp-one", "abc", "pass"]);
+    store.ok(&[
+        "hold", "sp-one", "manual", "resubmitted by hand", "concierge", "--purpose", "verify",
+    ]);
+    store.ok(&[
+        "cut", "B1", "--repo", REPO, "--head", "head0", "--base", "base0", "--members",
+        "sp-one:abc", "--actor", "queue",
+    ]);
+    let reconcile = || {
+        let said = store.ok(&["requeue-orphans", "--actor", "reconciler", "--apply"]);
+        let said: serde_json::Value = serde_json::from_str(&said).expect("the sweep is json");
+        assert_eq!(said["abandoned"], serde_json::json!([]), "{said}");
+    };
+
+    let mut rig = rig(&store, None).double(bl::OBSERVE, hand_round);
+    let unanswered = bl::Kept {
+        asked: [(
+            format!("{}:7ad7b78264d6c572", bl::ABANDON),
+            bl::Flight {
+                repo: REPO.into(),
+                effect: bl::ABANDON.into(),
+            },
+        )]
+        .into(),
+        ..bl::Kept::default()
+    };
+    let rows = registration().rows.expect("batcher.local keeps its carry as rows");
+    let state = (rows.split)(&serde_json::to_string(&unanswered).unwrap())
+        .into_iter()
+        .map(|(skey, value)| StateRow {
+            task: bl::NAME.into(),
+            skey,
+            value,
+            at: 0,
+        })
+        .collect();
+    rig.journal
+        .commit(&Turn {
+            state,
+            tasks: [bl::NAME.to_string()].into(),
+            ..Turn::default()
+        })
+        .expect("the unanswered abandon is stored");
+    rig.reopen(registration()).expect("the runtime restarts");
+
+    reconcile();
+    let (stream, tick) = boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    let certify = rig
+        .requested()
+        .iter()
+        .find(|r| r.name == bl::CERTIFY)
+        .unwrap_or_else(|| panic!("the round was not taken up: {:?}", asked(&rig)));
+    let unit = serde_json::from_str::<bl::Leg>(&certify.input)
+        .unwrap()
+        .unit;
+    reconcile();
+    // What the certify leg records of its pass.
+    let round = || {
+        let shown: serde_json::Value =
+            serde_json::from_str(&store.ok(&["show-batch", "B1"])).expect("the round is json");
+        let text = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+        (text(&shown["state"]), text(&shown["version"]))
+    };
+    for kind in [
+        r#"{"PassStarted":{"n":1,"head":"head0"}}"#,
+        r#"{"SuitesStarted":{"n":1}}"#,
+        r#"{"PassGreen":{"n":1,"suites_s":1,"build_s":1}}"#,
+    ] {
+        let (state, version) = round();
+        store.ok(&[
+            "event", "batch", "B1", "--expect", &state, "--version", &version, "--actor", "queue",
+            "--kind", kind,
+        ]);
+        reconcile();
+    }
+    let ran = UnitRan {
+        handle: UnitHandle::of(bl::NAME, &unit).unwrap(),
+        exit: Exit::Code(0),
+        duration_ms: 1,
+    };
+    rig.deliver(stream, ran.event_kind())
+        .expect("the leg's end is heard");
+    let land = rig
+        .requested()
+        .iter()
+        .find(|r| r.name == bl::LAND)
+        .unwrap_or_else(|| panic!("no land asked: {:?}", asked(&rig)));
+    assert_eq!(serde_json::from_str::<bl::Leg>(&land.input).unwrap().batch, "B1");
+    assert_eq!(round().0, "GREEN");
+    reconcile();
+}
