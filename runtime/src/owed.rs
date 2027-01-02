@@ -1,6 +1,7 @@
 //! The forge deliveries a task has heard and not yet acted on: saved with its wake row, so a
 //! restart wakes it for them.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -17,9 +18,22 @@ pub(crate) struct OwedDelivery {
     /// See `ForgeHeard::before`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<(u64, u64)>,
+    /// The latest action heard on each issue, by number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub issues: BTreeMap<u64, String>,
 }
 
 type Heard = BTreeMap<(ForgeKind, String), OwedDelivery>;
+
+/// Adds `later` to `held`: the oldest journaling stands, and each issue's newest action.
+fn add(held: &mut Heard, later: OwedDelivery) {
+    match held.entry((later.kind, later.repository.clone())) {
+        Entry::Vacant(e) => {
+            e.insert(later);
+        }
+        Entry::Occupied(mut e) => e.get_mut().issues.extend(later.issues),
+    }
+}
 
 /// One entry per kind and repository on each side, however many deliveries arrive.
 #[derive(Default)]
@@ -34,14 +48,13 @@ pub(crate) struct Owed {
 
 impl Owed {
     pub fn hear(&mut self, delivery: OwedDelivery) {
-        let key = (delivery.kind, delivery.repository.clone());
-        self.waiting.entry(key).or_insert(delivery);
+        add(&mut self.waiting, delivery);
     }
 
     /// A run decides and takes what waits.
     pub fn take(&mut self) {
-        for (key, delivery) in std::mem::take(&mut self.waiting) {
-            self.carried.entry(key).or_insert(delivery);
+        for delivery in std::mem::take(&mut self.waiting).into_values() {
+            add(&mut self.carried, delivery);
         }
     }
 
@@ -64,8 +77,10 @@ impl Owed {
     }
 
     pub fn saved(&self) -> Vec<OwedDelivery> {
-        let mut all = self.waiting.clone();
-        all.extend(self.carried.clone());
+        let mut all = self.carried.clone();
+        for delivery in self.waiting.values() {
+            add(&mut all, delivery.clone());
+        }
         all.into_values().collect()
     }
 }

@@ -13,8 +13,8 @@ use super::judge::{
 };
 use super::text::BeadFact;
 use super::{
-    not_created, Act, Carry, Close, Config, DoorRefused, Failing, Filing, GhIssue, Note, ObserveIn,
-    Pages, Pinned, Refusal, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NOTE_SEEN, NO_IDS,
+    not_created, Act, Awaiting, Carry, Close, Config, DoorRefused, Failing, Filing, GhIssue, Note, ObserveIn,
+    Pages, Pinned, Refusal, Snapshot, Told, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NOTE_SEEN, NO_IDS,
     OBSERVE, OBSERVE_DEADLINE_MS, OBSERVE_FAILING, PUBLISH,
 };
 
@@ -167,12 +167,19 @@ pub fn woke(input: &In) -> Decision<Carry> {
     let looked = input.delivered.iter().any(|d| d == LOOK_DELIVERY);
     let whole = reached(carry.look_at)
         || (looked && spent(&carry.failing).any(|k| k == OBSERVE_FAILING));
-    let mut delivered: BTreeSet<String> = input
-        .delivered
-        .iter()
-        .filter_map(|k| k.strip_prefix(FORGE_KEY_PREFIX)?.split_once(':'))
-        .map(|(_, repository)| repository.to_string())
-        .collect();
+    let mut delivered: BTreeSet<String> = BTreeSet::new();
+    for key in input.delivered {
+        let Some((_, rest)) = key.strip_prefix(FORGE_KEY_PREFIX).and_then(|k| k.split_once(':'))
+        else {
+            continue;
+        };
+        match rest.split_once('#') {
+            None => {
+                delivered.insert(rest.to_string());
+            }
+            Some((repository, issue)) => await_issue(&mut carry, repository, issue),
+        }
+    }
     if looked {
         delivered.extend(
             spent(&carry.failing)
@@ -201,6 +208,7 @@ pub fn woke(input: &In) -> Decision<Carry> {
         no_start: carry.failing.get(OBSERVE_FAILING).is_some_and(|f| f.due.is_some()),
         given_up: spent(&carry.failing).any(|k| k == OBSERVE_FAILING),
         rows: rows_given(input).unwrap_or_default(),
+        awaiting: carry.awaiting.clone(),
     };
     let body = conditions::asked_with(
         serde_json::to_value(&ask).unwrap_or_default(),
@@ -222,6 +230,87 @@ pub fn woke(input: &In) -> Decision<Carry> {
         })],
         carry,
     }
+}
+
+/// Awaits what `issue`, a key's `<number>:<action>`, says of `repository`. A new saying has its
+/// retries to spend afresh.
+fn await_issue(carry: &mut Carry, repository: &str, issue: &str) {
+    let Some((number, told)) = issue.split_once(':').and_then(|(n, action)| {
+        let told = serde_json::from_value::<Told>(action.into()).ok()?;
+        Some((n.parse::<u64>().ok()?, told))
+    }) else {
+        return;
+    };
+    let issues = carry.awaiting.entry(repository.to_string()).or_default();
+    if issues.insert(number, told) != Some(told) {
+        let key = format!("{repository}#{number}");
+        carry.failing.retain(|k, _| !k.eq_ignore_ascii_case(&key));
+    }
+}
+
+/// What is awaited of issue `number` of `slug`.
+fn awaited(awaiting: &Awaiting, slug: &str, number: u64) -> Option<Told> {
+    awaiting
+        .iter()
+        .filter(|(repository, _)| repository.eq_ignore_ascii_case(slug))
+        .find_map(|(_, issues)| issues.get(&number).copied())
+}
+
+/// Ends the wait for each issue the read agrees on, and counts a try of each it does not: once
+/// when first seen to disagree, then once for each due reached.
+fn await_agreement(next: &mut Carry, snap: &Snapshot, now_ms: u64) {
+    let count = |next: &mut Carry, key: String, bead_repo: &str, why: &str| {
+        if next.failing.get(&key).is_none_or(|f| f.due.is_some_and(|due| due <= now_ms)) {
+            record_failure(&mut next.failing, &key, bead_repo, why, now_ms);
+        }
+    };
+    next.awaiting
+        .retain(|r, _| snap.targets.iter().any(|t| t.slug.eq_ignore_ascii_case(r)));
+    for t in snap.targets.iter().filter(|t| t.root_ok && snap.was_read(&t.slug)) {
+        if !matches!(snap.pages.get(&t.slug), Some(Pages::Issues(_))) {
+            continue;
+        }
+        let waited: Vec<(u64, Told)> = next
+            .awaiting
+            .iter()
+            .filter(|(r, _)| r.eq_ignore_ascii_case(&t.slug))
+            .flat_map(|(_, issues)| issues.iter().map(|(n, told)| (*n, *told)))
+            .collect();
+        for (number, told) in waited {
+            let key = format!("{}#{number}", t.slug);
+            let looked = snap
+                .looked
+                .iter()
+                .find(|l| l.slug == t.slug && l.number == number && l.told == told);
+            match looked.map(|l| l.lag.as_deref()) {
+                Some(None) => {
+                    for (r, issues) in next.awaiting.iter_mut() {
+                        if r.eq_ignore_ascii_case(&t.slug) {
+                            issues.remove(&number);
+                        }
+                    }
+                    // A departed issue not yet settled keeps its own count.
+                    if !snap.unsettled.iter().any(|u| u.slug == t.slug && u.number == number) {
+                        next.failing.remove(&key);
+                    }
+                }
+                Some(Some(why)) => {
+                    // A retry armed before any read looked holds a placeholder reason.
+                    if let Some(failing) = next.failing.get_mut(&key) {
+                        failing.why = why.to_string();
+                    }
+                    count(next, key, &t.bead_repo, why);
+                }
+                // Told while this read was out: its own read may never come.
+                None => {
+                    if !next.failing.contains_key(&key) {
+                        count(next, key, &t.bead_repo, "told of it, and no read has looked");
+                    }
+                }
+            }
+        }
+    }
+    next.awaiting.retain(|_, issues| !issues.is_empty());
 }
 
 /// Whether the observe asked with `input` had a cause to read GitHub.
@@ -359,7 +448,11 @@ fn unsettled_issues(
         .map(|n| (format!("{slug}#{n}"), *n))
         .collect();
     next.failing.retain(|k, _| {
-        k.split_once('#').is_none_or(|(of, _)| of != slug) || left.contains_key(k)
+        k.split_once('#').is_none_or(|(of, n)| {
+            of != slug
+                || left.contains_key(k)
+                || n.parse().is_ok_and(|n| awaited(&next.awaiting, of, n).is_some())
+        })
     });
     for (key, number) in left {
         let unasked = format!("not asked: the probe was not handed #{number} as open");
@@ -394,6 +487,7 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     let asked_github = !idle && (!snap.offline || !snap.read.is_empty());
     if asked_github {
         retries(&mut next, snap, refused.is_some(), input.now_ms);
+        await_agreement(&mut next, snap, input.now_ms);
     }
     let (asking, uncovered) = asking_of(snap, &carry.asking);
     next.asking = asking;

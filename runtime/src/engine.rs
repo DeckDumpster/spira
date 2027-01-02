@@ -498,6 +498,13 @@ pub fn forge_delivery(kind: ForgeKind, repository: &str) -> String {
     format!("{FORGE_KIND_PREFIX}{}:{repository}", kind.as_str())
 }
 
+/// Adds the key saying what was last done to issue `number`, dropping what it replaces.
+fn hear_issue(keys: &mut BTreeSet<String>, repository: &str, number: u64, action: &str) {
+    let issue = format!("{}#{number}:", forge_delivery(ForgeKind::Issue, repository));
+    keys.retain(|k| !k.starts_with(&issue));
+    keys.insert(issue + action);
+}
+
 /// The part of `key` up to and including its first `/`.
 fn key_prefix(key: &str) -> String {
     key.split_inclusive('/').next().unwrap_or(key).to_string()
@@ -693,6 +700,14 @@ impl Ticking {
             if self.wake.keys {
                 self.pending_keys
                     .insert(forge_delivery(kind, &delivery.repository));
+                for (number, action) in &delivery.issues {
+                    hear_issue(
+                        &mut self.pending_keys,
+                        &delivery.repository,
+                        *number,
+                        action,
+                    );
+                }
             }
             let cause = RunCause::new(CauseKind::Forge, &delivery.repository);
             self.forge_cause = Some(cause.clone());
@@ -2847,6 +2862,7 @@ impl Engine {
             }),
         };
         let flying: BTreeSet<String> = self.pending.values().map(|p| p.task.clone()).collect();
+        let issue = change.number.zip(change.action.as_deref());
         for (name, t) in self
             .ticking
             .iter_mut()
@@ -2860,12 +2876,16 @@ impl Engine {
                 if t.wake.keys {
                     t.pending_keys
                         .insert(forge_delivery(change.kind, &change.repository));
+                    if let Some((number, action)) = issue {
+                        hear_issue(&mut t.pending_keys, &change.repository, number, action);
+                    }
                 }
                 t.owed.hear(OwedDelivery {
                     kind: change.kind,
                     repository: change.repository.clone(),
                     journaled: heard.journaled,
                     before: heard.before,
+                    issues: issue.map(|(n, a)| (n, a.to_string())).into_iter().collect(),
                 });
                 self.dirty_wake.insert(name.clone());
                 let cause = RunCause::new(CauseKind::Forge, &change.repository);
@@ -5923,6 +5943,7 @@ mod tests {
                 repository: repository.into(),
                 kind,
                 number,
+                action: None,
                 made_ms: None,
             }
             .kind(),
@@ -6344,6 +6365,45 @@ mod tests {
         life.carried_once();
     }
 
+    #[test_id(tq8mz4c)]
+    #[test]
+    fn what_was_last_done_to_each_issue_is_carried_across_a_restart_its_delivery_was_not_decided_before(
+    ) {
+        let owed = Owed {
+            window_ms: 4_000,
+            ..Owed::new()
+        };
+        let mut life = owed.first_life();
+        for (id, number, action) in [
+            ("d1", 7, "opened"),
+            ("d2", 8, "opened"),
+            ("d3", 7, "closed"),
+        ] {
+            let change = ForgeChanged {
+                repository: "acme/widgets".into(),
+                kind: ForgeKind::Issue,
+                number: Some(number),
+                action: Some(action.into()),
+                made_ms: None,
+            };
+            life.e
+                .submit(&ForgeChanged::submit_id(id), FORGE_STREAM, change.kind())
+                .unwrap();
+            life.e.run_until_idle().unwrap();
+        }
+        drop(life);
+        let life = owed.restart();
+        let repository = forge_delivery(ForgeKind::Issue, "acme/widgets");
+        assert_eq!(
+            *life.seen.lock().unwrap(),
+            vec![vec![
+                repository.clone(),
+                format!("{repository}#7:closed"),
+                format!("{repository}#8:opened"),
+            ]]
+        );
+    }
+
     #[test_id(tadkt9u)]
     #[test]
     fn a_delivery_still_waiting_for_its_window_is_carried_across_a_restart() {
@@ -6653,6 +6713,7 @@ mod tests {
                 repository: "acme/widgets".into(),
                 kind: ForgeKind::Issue,
                 number: Some(1),
+                action: None,
                 made_ms,
             }
             .kind(),

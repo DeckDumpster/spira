@@ -54,6 +54,7 @@ fn snap(existing: Option<ExistingIssues>, issues: Vec<GhIssue>) -> Snapshot {
         offline: false,
         read: Default::default(),
         owes: false,
+        looked: vec![],
     }
 }
 
@@ -1410,4 +1411,22 @@ fn a_failing_read_no_longer_made_is_forgotten_by_the_next_read() {
     carry.failing.insert("refs".into(), spent);
     let d = observed(&carry, &snap(Some(ExistingIssues::File), vec![]));
     assert!(d.carry.failing.is_empty() && d.carry.watch.held.is_empty());
+}
+
+#[test_id(tk7r3wd)]
+#[test]
+fn the_disagreement_a_read_finds_replaces_the_reason_of_a_retry_armed_before_it_looked() {
+    let mut carry = seen(&[]);
+    carry.awaiting = BTreeMap::from([(SLUG.to_string(), BTreeMap::from([(1, Told::Opened)]))]);
+    let unlooked = snap(Some(ExistingIssues::File), vec![]);
+    let carry = observed(&carry, &unlooked).carry;
+    let mut looked = snap(Some(ExistingIssues::File), vec![]);
+    looked.looked.push(Looked {
+        slug: SLUG.into(),
+        number: 1,
+        told: Told::Opened,
+        lag: Some("still missing".into()),
+    });
+    let carry = observed(&carry, &looked).carry;
+    assert_eq!(carry.failing[&format!("{SLUG}#1")].why, "still missing");
 }

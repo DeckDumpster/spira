@@ -35,6 +35,7 @@ pub fn deliver_forge(
         repository: repository.into(),
         kind,
         number: Some(number),
+        action: None,
         made_ms: None,
     };
     rig.deliver(runtime::FORGE_STREAM, change.kind())

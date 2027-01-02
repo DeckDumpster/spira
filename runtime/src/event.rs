@@ -166,6 +166,9 @@ pub struct ForgeChanged {
     pub kind: ForgeKind,
     /// The issue, pull request or job the change is on; none for a push, or a check naming no pull request.
     pub number: Option<u64>,
+    /// A [`decider::IssueAction`] by name; none for any other action, which would displace one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
     /// When the delivery was made, in milliseconds on the source's clock; none on one journaled before it was stamped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_ms: Option<u64>,

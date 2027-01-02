@@ -665,6 +665,24 @@ impl ForgeKind {
     ];
 }
 
+/// What was done to an issue, for an action the list of open issues must come to agree with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IssueAction {
+    Opened,
+    Reopened,
+    Closed,
+    Deleted,
+    Transferred,
+}
+
+impl IssueAction {
+    /// Whether the list of open issues should show the issue.
+    pub fn open(self) -> bool {
+        matches!(self, IssueAction::Opened | IssueAction::Reopened)
+    }
+}
+
 pub trait Decider: Send + Sync {
     type State: Default + PartialEq + Serialize + DeserializeOwned;
     /// The decider's config keys' values, read once at start.

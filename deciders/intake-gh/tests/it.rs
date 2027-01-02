@@ -44,6 +44,7 @@ fn snapshot(store: Vec<gh::KnownRef>, accept: Vec<gh::Accept>) -> String {
         offline: false,
         read: Default::default(),
         owes: false,
+        looked: vec![],
     })
     .unwrap()
 }

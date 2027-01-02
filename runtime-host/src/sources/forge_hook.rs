@@ -300,6 +300,13 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
         repository: repository()?,
         kind,
         number,
+        action: v["action"]
+            .as_str()
+            .filter(|a| {
+                kind == ForgeKind::Issue
+                    && serde_json::from_value::<decider::IssueAction>((*a).into()).is_ok()
+            })
+            .map(str::to_string),
         made_ms: None,
     }))
 }
@@ -1165,6 +1172,24 @@ mod tests {
             submitted,
             _dir: dir,
         }
+    }
+
+    #[test_id(th3vn6q)]
+    #[test]
+    fn an_issue_delivery_keeps_only_an_action_the_open_list_must_agree_with() {
+        let action = |action: &str| {
+            let body = format!(
+                r#"{{"action":"{action}","issue":{{"number":7}},"repository":{{"full_name":"Acme/Widgets"}}}}"#
+            );
+            match reduce("issues", body.as_bytes()) {
+                Ok(Reduced::Change(c)) => c.action,
+                other => panic!("{other:?}"),
+            }
+        };
+        for kept in ["opened", "closed", "reopened", "deleted", "transferred"] {
+            assert_eq!(action(kept).as_deref(), Some(kept));
+        }
+        assert_eq!(action("labeled"), None);
     }
 
     #[test_id(tca1ne1)]

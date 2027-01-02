@@ -27,6 +27,11 @@ At start, each task with owed deliveries runs once for all of them, cause `forge
 saved store revision can be trusted. `forge.delivery_to_act_ms` counts from the first journaling.
 A run cut after asking for a journaled effect may ask for it again.
 
+An issue entry also keeps, by number, the latest opened, closed, reopened, deleted or transferred
+action, handed as `forge:issue:<repository>#<number>:<action>` beside the repository's key. Acting on
+a delivery is not the end of it for `intake.gh`: what it was told stays in its carry until the list
+of open issues agrees ([the decider](../../deciders/intake-gh/README.md#what-settles-an-issue-delivery)).
+
 ## How to read the tables
 
 - **Where** is how the read leaves the process. *in process, http* is `ureq` in this process.

@@ -15,6 +15,7 @@ pub mod text;
 mod wake;
 
 pub use judge::{judge, unclaimable};
+pub use decider::IssueAction as Told;
 
 pub const NAME: &str = "intake.gh";
 pub const STREAM: &str = "task.intake.gh";
@@ -180,6 +181,8 @@ pub struct Snapshot {
     /// The departed issues asked about, or left unasked, and not settled.
     #[serde(default)]
     pub unsettled: Vec<Unsettled>,
+    #[serde(default)]
+    pub looked: Vec<Looked>,
 }
 
 /// Why one departed issue's closing was not settled by this read.
@@ -246,6 +249,9 @@ pub struct Carry {
     pub owed_at: Option<u64>,
     /// When the unanswered ask that reads GitHub went out, ms.
     pub reading: Option<u64>,
+    /// Per delivered repository, what each issue's latest delivery said, until the list of open
+    /// issues agrees. One it disagrees with is a failing read under `<slug>#<number>`.
+    pub awaiting: Awaiting,
 }
 
 impl Default for Carry {
@@ -266,8 +272,22 @@ impl Default for Carry {
             asking: NO_IDS.to_string(),
             owed_at: None,
             reading: None,
+            awaiting: BTreeMap::new(),
         }
     }
+}
+
+/// Repository, as its delivery spelled it, to issue number to what was last said of it.
+pub type Awaiting = BTreeMap<String, BTreeMap<u64, Told>>;
+
+/// One awaited issue a whole read of its repository looked for: `lag` is why the read does not
+/// agree with its delivery, and none when it does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Looked {
+    pub slug: String,
+    pub number: u64,
+    pub told: Told,
+    pub lag: Option<String>,
 }
 
 /// A read that keeps failing: the tries so far, and the first's time and error.
@@ -398,6 +418,7 @@ pub struct ObserveIn {
     /// The observe's own retries are spent: a start reads once more.
     pub given_up: bool,
     pub rows: Vec<text::BeadFact>,
+    pub awaiting: Awaiting,
 }
 
 /// A reopened issue whose work beads the lifecycle shows all terminal.
@@ -446,6 +467,7 @@ impl Decider for Decide {
         Row::Field("asking"),
         Row::Field("owed_at"),
         Row::Field("reading"),
+        Row::Map("awaiting"),
     ];
     const FORGE: &'static [ForgeKind] = &[ForgeKind::Issue];
     const TOPICS: &'static [&'static str] = &["world/state"];
