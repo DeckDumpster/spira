@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -736,6 +737,9 @@ impl Image {
     fn new(root: &Path) -> Image {
         let stage = root.join("image");
         std::fs::create_dir_all(stage.join("tmp")).unwrap();
+        // A fence run clones under /tmp as whichever user the row runs as.
+        std::fs::set_permissions(stage.join("tmp"), std::fs::Permissions::from_mode(0o1777))
+            .unwrap();
         let mut programs: Vec<PathBuf> = ["sh", "bash", "git", "touch", "cat"]
             .iter()
             .map(|p| Path::new(system_paths::USR).join("bin").join(p))
@@ -962,13 +966,11 @@ fn a_boxed_submit_leaves_a_container_fence_to_the_gate_and_is_still_refused_a_re
     let fence = "export SPIRA_CONTAINER_BACKEND=podman\n\
                  . \"$SPIRA_RELEASE/spira/container-client.sh\"\n\
                  ctr_select alerts /tmp || exit 75\nexit 75";
-    land(
-        &rig,
-        &declaring(
-            &[],
-            &[("alerts.sh", fence), ("gate.steps", "step bash alerts.sh")],
-        ),
-    );
+    let steps = [
+        ("spira/alerts.sh", fence),
+        ("gate.steps", "step bash spira/alerts.sh"),
+    ];
+    land(&rig, &format!("mkdir spira\n{}", declaring(&[], &steps)));
     let submit = |change: &str| {
         let mut spec = rig.spec(&format!(
             "{change}; git add -A; git commit -qm change; work submit; echo submitted=$?"
