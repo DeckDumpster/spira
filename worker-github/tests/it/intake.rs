@@ -1397,6 +1397,8 @@ struct Lagging {
     changes: std::sync::Mutex<Vec<(u64, u64, &'static str)>>,
     /// The list never moves.
     stuck: AtomicBool,
+    /// Every URL asked for.
+    asked: std::sync::Mutex<Vec<String>>,
 }
 
 impl Lagging {
@@ -1411,6 +1413,7 @@ impl gh_intake::ports::Http for Lagging {
     fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
         let now = self.now.load(Ordering::SeqCst);
         let at = "2026-12-24T20:18:43Z";
+        self.asked.lock().unwrap().push(url.to_string());
         let body = if url.contains("/issues?") {
             let listed = (!self.stuck.load(Ordering::SeqCst) && url.contains("org/app"))
                 .then(|| now.checked_sub(LAG_MS))
@@ -1585,11 +1588,16 @@ fn an_issue_closed_or_deleted_before_it_was_read_files_nothing_and_waits_for_not
     for (state, action) in [("closed", "closed"), ("deleted", "deleted")] {
         let mut t = Told::new(&[]);
         t.change(1, "open", "opened");
+        let github = t.github.clone();
+        let asked = || github.asked.lock().unwrap().clone();
+        let by_number = asked().iter().any(|url| url.ends_with("issues/1"));
+        assert!(by_number, "{action}: the opened issue is awaited");
         t.change(1, state, action);
-        t.pass(decider::RETRY_BASE_MS);
+        let settled = asked();
+        t.s.rig.advance(7_200_000).expect("the clock moves");
+        assert_eq!(asked(), settled, "{action}: no retry reads GitHub");
         assert_eq!(t.filed(), Vec::<String>::new(), "{action}");
         assert_eq!(t.conditions(), Vec::<String>::new(), "{action}");
-        t.idle();
     }
 }
 
