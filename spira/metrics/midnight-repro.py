@@ -168,9 +168,9 @@ class Store:
         podman("start", self.name)
         self.ready()
 
-    def push(self):
+    def push(self, prefix="repro_metric"):
         at = int(self.now() * 1000)
-        lines = [f'repro_metric_{m:03d}{{series="{s}"}} 1 {at}'
+        lines = [f'{prefix}_{m:03d}{{series="{s}"}} 1 {at}'
                  for m in range(METRICS) for s in range(PER_METRIC)]
         self.get("/api/v1/import/prometheus", "\n".join(lines).encode())
 
@@ -266,7 +266,7 @@ def compat(args, root):
 
     old = with_store(args.old, data)
     old.push()
-    old.get("/internal/force_flush")
+    old.get("/internal/force_flush", b"")
     time.sleep(2)
     written_at = old.now()
     want = old.found("1h", written_at)
@@ -279,10 +279,14 @@ def compat(args, root):
     new = with_store(args.new, copy)
     ok &= check("new reads a copy of old data", new, want, written_at)
     new.push()
-    new.get("/internal/force_flush")
+    new.push("repro_added")
+    new.get("/internal/force_flush", b"")
+    time.sleep(2)
+    added = new.found("1h") - want
     new.remove()
     back = with_store(args.old, copy)
-    ok &= check("old reads what new left (the way back)", back, want, back.now())
+    ok &= check("old reads its own series back", back, want, back.now())
+    ok &= check("old reads the series first seen by new", back, added, back.now())
     back.remove()
     say("RESULT compat", args.old, args.new, "ok" if ok else "FAILED")
     return 0 if ok else 1
