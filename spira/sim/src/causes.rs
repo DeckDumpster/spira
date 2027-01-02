@@ -90,6 +90,7 @@ pub fn deliveries(tasks: &[Declared], repository: &str) -> Vec<Delivery> {
                     repository: repository.into(),
                     kind: *kind,
                     number: None,
+                    action: None,
                     made_ms: None,
                 }
                 .kind(),

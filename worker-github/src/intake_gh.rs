@@ -257,6 +257,7 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
         offline: false,
         read: BTreeSet::new(),
         owes: false,
+        looked: vec![],
     };
     if halted {
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
@@ -413,6 +414,7 @@ struct Probed {
     reopens: Vec<Reopened>,
     closed: Vec<Closed>,
     unsettled: Vec<Unsettled>,
+    looked: Vec<Looked>,
     /// The slugs an offline ask read whole.
     read: BTreeSet<String>,
     /// A read an ask that may not make it found owed.
@@ -445,6 +447,7 @@ impl Probed {
             offline,
             read: self.read,
             owes: self.owes,
+            looked: self.looked,
         }
     }
 }
@@ -493,7 +496,18 @@ fn probe(
                 }
                 out.pages.insert(t.slug.clone(), Pages::Error(err));
             }
-            Ok(issues) => {
+            Ok(mut issues) => {
+                let looked = look_for(
+                    http,
+                    api,
+                    &t.slug,
+                    &input.awaiting,
+                    &mut issues,
+                    &mut lookups,
+                );
+                if whole {
+                    out.looked.extend(looked);
+                }
                 if let Some(carried) = input.open.get(&t.slug).filter(|_| whole) {
                     let (closed, unsettled) =
                         closed_answers(http, api, &t.slug, carried, &issues, now, &mut lookups);
@@ -603,6 +617,73 @@ impl<'a> Lookups<'a> {
     }
 }
 
+/// Whether the list of open issues agrees with what the deliveries said of `slug`'s issues. One
+/// said to be closed or gone is dropped from `issues`, so a list behind its delivery files
+/// nothing.
+fn look_for(
+    http: &dyn gh_intake::ports::Http,
+    api: &str,
+    slug: &str,
+    awaiting: &Awaiting,
+    issues: &mut Vec<gh_intake::model::GhIssue>,
+    lookups: &mut Lookups,
+) -> Vec<Looked> {
+    let waited = awaiting
+        .iter()
+        .filter(|(r, _)| r.eq_ignore_ascii_case(slug))
+        .flat_map(|(_, numbers)| numbers);
+    let mut out = vec![];
+    for (&number, &told) in waited {
+        let listed = issues.iter().any(|i| i.number == number);
+        let lag = match (told.open(), listed) {
+            (true, true) | (false, false) => None,
+            (false, true) => Some("the list of open issues still shows it".to_string()),
+            // An opened issue may have closed since, which the list will never show.
+            (true, false) => {
+                let closed = told == Told::Opened
+                    && lookups.take().is_ok()
+                    && matches!(
+                        issue_now(http, api, slug, number),
+                        Ok(Some(issue)) if issue["state"] == "closed"
+                    );
+                (!closed).then(|| "the list of open issues does not show it".to_string())
+            }
+        };
+        if !told.open() {
+            issues.retain(|i| i.number != number);
+        }
+        out.push(Looked {
+            slug: slug.to_string(),
+            number,
+            told,
+            lag: lag.map(|why| format!("a delivery said {told:?}, and {why}")),
+        });
+    }
+    out
+}
+
+/// GitHub's issue `number` as it is now, or none when it is no longer under that number.
+fn issue_now(
+    http: &dyn gh_intake::ports::Http,
+    api: &str,
+    slug: &str,
+    number: u64,
+) -> Result<Option<serde_json::Value>, String> {
+    let (status, body) = http.get(
+        &format!("{api}/repos/{slug}/issues/{number}"),
+        CALL_TIMEOUT_S,
+    )?;
+    match status {
+        200 => {}
+        404 | 410 => return Ok(None),
+        _ => return Err(format!("issue: HTTP {status}")),
+    }
+    let issue: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| format!("issue: not JSON: {e}"))?;
+    // A transfer can answer as a redirect the client follows to the issue's new number.
+    Ok((!issue["number"].as_u64().is_some_and(|n| n != number)).then_some(issue))
+}
+
 /// What GitHub says of each number in `carried` that `issues` lacks, as far as `lookups` goes,
 /// and why each other one is not settled.
 fn closed_answers(
@@ -657,27 +738,12 @@ fn closed_answer(
         number,
         ..Closed::default()
     };
-    let gone = || {
-        Ok(Some(Closed {
+    let Some(issue) = issue_now(http, api, slug, number)? else {
+        return Ok(Some(Closed {
             gone: true,
-            ..answer.clone()
-        }))
+            ..answer
+        }));
     };
-    let (status, body) = http.get(
-        &format!("{api}/repos/{slug}/issues/{number}"),
-        CALL_TIMEOUT_S,
-    )?;
-    match status {
-        200 => {}
-        404 | 410 => return gone(),
-        _ => return Err(format!("issue: HTTP {status}")),
-    }
-    let issue: serde_json::Value =
-        serde_json::from_slice(&body).map_err(|e| format!("issue: not JSON: {e}"))?;
-    // A transfer can answer as a redirect the client follows to the issue's new number.
-    if issue["number"].as_u64().is_some_and(|n| n != number) {
-        return gone();
-    }
     if issue["state"] != "closed" {
         return Ok(None);
     }

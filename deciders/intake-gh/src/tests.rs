@@ -54,6 +54,7 @@ fn snap(existing: Option<ExistingIssues>, issues: Vec<GhIssue>) -> Snapshot {
         offline: false,
         read: Default::default(),
         owes: false,
+        looked: vec![],
     }
 }
 

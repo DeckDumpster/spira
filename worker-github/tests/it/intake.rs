@@ -862,6 +862,7 @@ impl Scheduler {
             repository: "org/app".into(),
             kind: ForgeKind::Issue,
             number: Some(self.rev),
+            action: None,
             made_ms: None,
         };
         self.rig
@@ -1382,4 +1383,247 @@ fn one_issue_delivery_asks_github_about_its_repository_alone_and_costs_two_refer
         starts, 1,
         "programs started: the broker's token for the one observe"
     );
+}
+
+/// How far the simulated GitHub's list of open issues runs behind its deliveries.
+const LAG_MS: u64 = 5_000;
+
+/// `org/app`'s issues on a clock the test moves: one issue by number is as it is now, the list of
+/// open issues as it was [`LAG_MS`] ago.
+#[derive(Default)]
+struct Lagging {
+    now: std::sync::atomic::AtomicU64,
+    /// (when, number, the state it took)
+    changes: std::sync::Mutex<Vec<(u64, u64, &'static str)>>,
+    /// The list never moves.
+    stuck: AtomicBool,
+}
+
+impl Lagging {
+    fn state(&self, number: u64, at: u64) -> Option<&'static str> {
+        let changes = self.changes.lock().unwrap();
+        let last = changes.iter().rev().find(|c| c.1 == number && c.0 <= at)?;
+        Some(last.2)
+    }
+}
+
+impl gh_intake::ports::Http for Lagging {
+    fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+        let now = self.now.load(Ordering::SeqCst);
+        let at = "2026-12-24T20:18:43Z";
+        let body = if url.contains("/issues?") {
+            let listed = (!self.stuck.load(Ordering::SeqCst) && url.contains("/org/app/"))
+                .then(|| now.checked_sub(LAG_MS))
+                .flatten();
+            let open: Vec<_> = (1..=2u64)
+                .filter(|n| listed.is_some_and(|then| self.state(*n, then) == Some("open")))
+                .map(|n| {
+                    serde_json::json!({ "number": n, "title": "t", "body": "b", "labels": [],
+                    "author_association": "OWNER", "user": { "login": "a", "type": "User" } })
+                })
+                .collect();
+            serde_json::json!(open)
+        } else if url.contains("events") {
+            serde_json::json!([{ "event": "closed", "commit_id": null, "created_at": at }])
+        } else {
+            let number = url
+                .rsplit('/')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .expect("a number");
+            match self.state(number, now) {
+                Some("deleted") | None => return Ok((404, vec![])),
+                Some(state) => serde_json::json!({ "number": number, "state": state,
+                    "state_reason": "completed", "closed_at": at }),
+            }
+        };
+        Ok((200, serde_json::to_vec(&body).unwrap()))
+    }
+}
+
+/// `intake.gh` over a [`Lagging`] GitHub; a filing puts its ref in the store.
+struct Told {
+    s: Scheduler,
+    github: Arc<Lagging>,
+}
+
+impl Told {
+    /// A restart has read `org/app`, its list showing `open` there, each already seen.
+    fn new(open: &[u64]) -> Told {
+        let github = Arc::new(Lagging::default());
+        github.now.store(LAG_MS, Ordering::SeqCst);
+        github
+            .changes
+            .lock()
+            .unwrap()
+            .extend(open.iter().map(|n| (0, *n, "open")));
+        let (root, record) = (checkout(), std::sync::Mutex::new(ReadRecord::default()));
+        let filed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (seen, held) = (github.clone(), filed.clone());
+        let listener = forge(false);
+        let api = listener.api.clone();
+        let mut s = Scheduler::new(listener, move |input| {
+            let by_ref = |ext_ref: &str| {
+                let held = held.lock().unwrap();
+                Ok(held
+                    .iter()
+                    .filter(|r| *r == ext_ref)
+                    .map(|r| gh_intake::store::KnownRef {
+                        id: "b-7".into(),
+                        ext_ref: r.clone(),
+                        labels: vec![],
+                    })
+                    .collect())
+            };
+            let asked = serde_json::from_str(input).expect("the ask");
+            let (_, snap) = observe_over(&root, &record, &*seen, &by_ref, asked);
+            serde_json::to_string(&snap).map_err(|e| e.to_string())
+        });
+        s.rig = s.rig.double(intake::FILE_WORK, move |input| {
+            let pinned: intake::Pinned<intake::Filing> =
+                serde_json::from_str(input).expect("a filing");
+            filed.lock().unwrap().push(pinned.act.ext_ref);
+            Ok(String::new())
+        });
+        let held = serde_json::json!(open);
+        s.carrying(api, &[("seen", held.clone()), ("open", held)]);
+        s.store_wake();
+        s.settle(1_000);
+        Told { s, github }
+    }
+
+    fn pass(&mut self, ms: u64) {
+        self.github.now.fetch_add(ms, Ordering::SeqCst);
+        self.s.settle(ms);
+    }
+
+    /// Issue `number` takes `state` now, and its delivery says `action`.
+    fn change(&mut self, number: u64, state: &'static str, action: &str) {
+        let now = self.github.now.load(Ordering::SeqCst);
+        self.github
+            .changes
+            .lock()
+            .unwrap()
+            .push((now, number, state));
+        self.s.rev += 1;
+        let change = ForgeChanged {
+            repository: "org/app".into(),
+            kind: ForgeKind::Issue,
+            number: Some(number),
+            action: Some(action.into()),
+            made_ms: None,
+        };
+        self.s
+            .rig
+            .deliver(FORGE_STREAM, change.kind())
+            .expect("the delivery");
+    }
+
+    fn asked_for(&self, name: &str) -> Vec<String> {
+        let requested = self.s.rig.requested();
+        let of = requested.iter().filter(|r| r.name == name);
+        of.map(|r| r.input.clone()).collect()
+    }
+
+    fn filed(&self) -> Vec<String> {
+        let filings = self.asked_for(intake::FILE_WORK).into_iter();
+        filings
+            .map(|input| {
+                let pinned: intake::Pinned<intake::Filing> =
+                    serde_json::from_str(&input).expect("a filing");
+                pinned.act.ext_ref
+            })
+            .collect()
+    }
+
+    fn conditions(&self) -> Vec<String> {
+        self.asked_for("watch.publish")
+    }
+
+    /// No due is left: hours pass with no run.
+    fn idle(&mut self) {
+        self.s.since();
+        self.s.rig.advance(7_200_000).expect("the clock moves");
+        assert_eq!(self.s.since().0, Vec::<String>::new());
+    }
+}
+
+#[test_id(tm4qz7a)]
+#[test]
+fn issues_the_list_does_not_show_yet_are_each_filed_once_with_no_later_delivery() {
+    let mut t = Told::new(&[]);
+    t.change(1, "open", "opened");
+    t.change(2, "open", "opened");
+    assert_eq!(t.filed(), Vec::<String>::new(), "the list is behind");
+    t.pass(decider::RETRY_BASE_MS);
+    assert_eq!(t.filed(), ["github:org/app#1", "github:org/app#2"]);
+    t.pass(decider::RETRY_BASE_MS << decider::RETRIES);
+    assert_eq!(t.filed().len(), 2);
+    assert_eq!(t.conditions(), Vec::<String>::new());
+    t.idle();
+}
+
+#[test_id(tc9wd3k)]
+#[test]
+fn a_close_the_list_lags_is_published_with_no_later_delivery() {
+    let mut t = Told::new(&[1]);
+    t.change(1, "closed", "closed");
+    t.pass(decider::RETRY_BASE_MS);
+    let published = t.asked_for(intake::PUBLISH);
+    let last = published.last().expect("a transition");
+    assert!(
+        last.contains(&format!("issue/{HOME_REPO}/1")) && last.contains(r#""CLOSED""#),
+        "{published:?}"
+    );
+    assert_eq!(t.filed(), Vec::<String>::new());
+    t.idle();
+}
+
+#[test_id(tx2fk8n)]
+#[test]
+fn an_issue_closed_or_deleted_before_it_was_read_files_nothing_and_waits_for_nothing() {
+    for (state, action) in [("closed", "closed"), ("deleted", "deleted")] {
+        let mut t = Told::new(&[]);
+        t.change(1, "open", "opened");
+        t.change(1, state, action);
+        t.pass(decider::RETRY_BASE_MS);
+        assert_eq!(t.filed(), Vec::<String>::new(), "{action}");
+        assert_eq!(t.conditions(), Vec::<String>::new(), "{action}");
+        t.idle();
+    }
+}
+
+#[test_id(tw6hp1s)]
+#[test]
+fn an_issue_the_list_never_shows_is_named_once_its_retries_are_spent() {
+    let mut t = Told::new(&[]);
+    t.github.stuck.store(true, Ordering::SeqCst);
+    t.change(1, "open", "opened");
+    for retry in 0..decider::RETRIES {
+        assert_eq!(t.conditions(), Vec::<String>::new(), "before retry {retry}");
+        t.pass(decider::RETRY_BASE_MS << retry);
+    }
+    let said = t.conditions();
+    let last = said.last().expect("a condition");
+    assert!(
+        last.contains("org/app#1") && last.contains(&format!(r#""set":{{"{HOME_REPO}""#)),
+        "{said:?}"
+    );
+    t.idle();
+}
+
+#[test_id(tn5rb2v)]
+#[test]
+fn an_issue_still_waited_for_across_a_restart_is_filed_once() {
+    let mut t = Told::new(&[]);
+    t.change(1, "open", "opened");
+    let api = t.s.github.api.clone();
+    t.s.rig
+        .reopen(registration(api))
+        .expect("the runtime restarts");
+    t.s.rig
+        .declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
+    t.s.runs = 0;
+    t.pass(decider::RETRY_BASE_MS);
+    assert_eq!(t.filed(), ["github:org/app#1"]);
 }

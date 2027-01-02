@@ -300,6 +300,13 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
         repository: repository()?,
         kind,
         number,
+        action: v["action"]
+            .as_str()
+            .filter(|a| {
+                kind == ForgeKind::Issue
+                    && ["opened", "closed", "reopened", "deleted", "transferred"].contains(a)
+            })
+            .map(str::to_string),
         made_ms: None,
     }))
 }
