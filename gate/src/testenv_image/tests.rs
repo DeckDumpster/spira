@@ -73,6 +73,7 @@ fn ask<'a>(record: Option<&'a Path>) -> Ask<'a> {
         base: "local/main",
         record,
         left_to_gate: false,
+        no_containers: false,
         log: Path::new("build.log"),
     }
 }
@@ -141,6 +142,19 @@ fn a_backend_that_cannot_be_reached_is_no_verdict_naming_it_never_a_red() {
         "{said}"
     );
     assert!(!said.contains(RED_REASON), "{said}");
+    assert_eq!(f.builds.get(), 0);
+    let v = run(
+        &f,
+        &Ask {
+            no_containers: true,
+            ..ask(None)
+        },
+    );
+    assert_eq!(v.rc, 0, "{v:?}");
+    assert!(
+        v.lines[0].contains("not run here, left to the gate"),
+        "{v:?}"
+    );
     assert_eq!(f.builds.get(), 0);
 }
 

@@ -115,6 +115,12 @@ The host's kept `deps-lint` answers are mounted read-only, and `WORK_KEPT_LINT_A
 rule judges from those alone, and with none for the branch's own inputs it is printed as not run here
 and left to the gate.
 
+A check's container can start no container of its own, and is given no engine or socket for one. It is
+told so (`WORK_NO_CONTAINERS`), and a fence that asks `spira/container-client.sh` for its backend, or finds
+the backend unreachable for the testenv image, is printed as not run here and left to the gate: the
+failure would be the runner's, not the branch's, and the gate runs the fence before the branch lands.
+Every other result stands, a fence's own `could not run` for another cause included.
+
 ## State it owns
 
 | Path | Format |
