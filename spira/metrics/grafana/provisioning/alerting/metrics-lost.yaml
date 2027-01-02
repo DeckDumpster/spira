@@ -21,7 +21,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: ${SPIRA_LOST_METRICS_QUERY}
+              expr: ${LOST_METRICS_QUERY}
           - refId: C
             datasourceUid: __expr__
             model:

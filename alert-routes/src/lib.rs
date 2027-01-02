@@ -20,7 +20,7 @@ pub const ROUNDS_KEY: &str = "SPIRA_ROUND_MAX_OPEN";
 pub const GAVE_WAY_KEY: &str = "SPIRA_TRANSITIONS_GAVE_WAY_MAX";
 
 /// A rule file names by this placeholder the query for series the metrics store has lost.
-pub const LOST_KEY: &str = "SPIRA_LOST_METRICS_QUERY";
+pub const LOST_KEY: &str = "LOST_METRICS_QUERY";
 /// A rule `<uid>-no-series` says by being there that its metric is always sent.
 const MISSING_SUFFIX: &str = "-no-series";
 /// A series sent that often is one that should be found over `RECENT_SECS`.
@@ -392,10 +392,7 @@ mod tests {
                 "a.yaml".to_string(),
                 rule("a-no-series", "count(spira_a) * 0"),
             ),
-            (
-                "b.yaml".to_string(),
-                rule("lost", "${SPIRA_LOST_METRICS_QUERY}"),
-            ),
+            ("b.yaml".to_string(), rule("lost", "${LOST_METRICS_QUERY}")),
         ];
         let filled = with_lost_query(files).unwrap();
         assert!(
