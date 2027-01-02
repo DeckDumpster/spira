@@ -294,7 +294,13 @@ fn await_agreement(next: &mut Carry, snap: &Snapshot, now_ms: u64) {
                         next.failing.remove(&key);
                     }
                 }
-                Some(Some(why)) => count(next, key, &t.bead_repo, why),
+                Some(Some(why)) => {
+                    // A retry armed before any read looked holds a placeholder reason.
+                    if let Some(failing) = next.failing.get_mut(&key) {
+                        failing.why = why.to_string();
+                    }
+                    count(next, key, &t.bead_repo, why);
+                }
                 // Told while this read was out: its own read may never come.
                 None => {
                     if !next.failing.contains_key(&key) {

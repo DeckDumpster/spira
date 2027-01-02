@@ -304,7 +304,7 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
             .as_str()
             .filter(|a| {
                 kind == ForgeKind::Issue
-                    && ["opened", "closed", "reopened", "deleted", "transferred"].contains(a)
+                    && serde_json::from_value::<decider::IssueAction>((*a).into()).is_ok()
             })
             .map(str::to_string),
         made_ms: None,

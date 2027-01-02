@@ -503,7 +503,7 @@ fn probe(
                     &t.slug,
                     &input.awaiting,
                     &mut issues,
-                    &mut lookups,
+                    whole.then_some(&mut lookups),
                 );
                 if whole {
                     out.looked.extend(looked);
@@ -619,14 +619,14 @@ impl<'a> Lookups<'a> {
 
 /// Whether the list of open issues agrees with what the deliveries said of `slug`'s issues. One
 /// said to be closed or gone is dropped from `issues`, so a list behind its delivery files
-/// nothing.
+/// nothing. Without `lookups` no request is made.
 fn look_for(
     http: &dyn gh_intake::ports::Http,
     api: &str,
     slug: &str,
     awaiting: &Awaiting,
     issues: &mut Vec<gh_intake::model::GhIssue>,
-    lookups: &mut Lookups,
+    mut lookups: Option<&mut Lookups>,
 ) -> Vec<Looked> {
     let waited = awaiting
         .iter()
@@ -641,7 +641,7 @@ fn look_for(
             // An opened issue may have closed since, which the list will never show.
             (true, false) => {
                 let closed = told == Told::Opened
-                    && lookups.take().is_ok()
+                    && lookups.as_mut().is_some_and(|l| l.take().is_ok())
                     && matches!(
                         issue_now(http, api, slug, number),
                         Ok(Some(issue)) if issue["state"] == "closed"

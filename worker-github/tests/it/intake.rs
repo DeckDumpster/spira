@@ -210,6 +210,9 @@ fn an_offline_ask_reads_each_target_its_process_has_not_read_and_then_none() {
     let (calls, snap) = offline_ask(&root, &record, &http);
     assert_eq!((calls, snap.owes), (0, false));
     assert!(!snap.was_read("org/app") && !snap.was_read("org/other"));
+    let awaiting =
+        serde_json::json!({ "offline": true, "awaiting": { "org/app": { "5": "opened" } } });
+    assert_eq!(ask_observe(&root, &record, &http, awaiting).0, 0);
 }
 
 #[test_id(th6rq2n)]

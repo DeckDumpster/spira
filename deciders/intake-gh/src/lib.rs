@@ -15,6 +15,7 @@ pub mod text;
 mod wake;
 
 pub use judge::{judge, unclaimable};
+pub use decider::IssueAction as Told;
 
 pub const NAME: &str = "intake.gh";
 pub const STREAM: &str = "task.intake.gh";
@@ -273,24 +274,6 @@ impl Default for Carry {
             reading: None,
             awaiting: BTreeMap::new(),
         }
-    }
-}
-
-/// What a delivery said was done to an issue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Told {
-    Opened,
-    Reopened,
-    Closed,
-    Deleted,
-    Transferred,
-}
-
-impl Told {
-    /// Whether the list of open issues should show the issue.
-    pub fn open(self) -> bool {
-        matches!(self, Told::Opened | Told::Reopened)
     }
 }
 
