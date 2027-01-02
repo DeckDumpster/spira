@@ -28,7 +28,9 @@ fn metrics_lost(d: &Drill) {
     answering(&some);
     sent(&some, 900, "hidden");
     some.fires(UID, &[("metric", METRIC)], RUNBOOK);
-    assert!(some.summaries(UID)[0].starts_with("1 series of spira_landing_waiting"));
+    assert!(some
+        .aged_page(UID)
+        .starts_with("1 series of spira_landing_waiting"));
 
     let stopped = d.set();
     sent(&stopped, 2200, "gone");
