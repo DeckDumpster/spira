@@ -30,6 +30,8 @@ pub struct Entry {
     pub started: u64,
     pub by: String,
     pub msg: String,
+    /// What outside the tree the judging run read ([`recorded_inputs`]).
+    pub inputs: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -42,9 +44,23 @@ pub fn render(
     started: u64,
     by: &str,
     tip: &str,
+    inputs: &[String],
     msg: &str,
 ) -> String {
-    format!("status={status}\nreason={reason}\nsuite={suite}\nwhen={when}\nat={at}\nstarted={started}\nby={by}\ntip={tip}\n{SEP}{msg}")
+    let inputs = input_lines(inputs);
+    format!("status={status}\nreason={reason}\nsuite={suite}\nwhen={when}\nat={at}\nstarted={started}\nby={by}\ntip={tip}\n{inputs}{SEP}{msg}")
+}
+
+/// The lines a kept verdict records its outside inputs in.
+pub fn input_lines(inputs: &[String]) -> String {
+    inputs.iter().map(|i| format!("input={i}\n")).collect()
+}
+
+pub fn recorded_inputs(head: &str) -> Vec<String> {
+    head.lines()
+        .filter_map(|l| l.strip_prefix("input="))
+        .map(str::to_string)
+        .collect()
 }
 
 fn records_for_tip(verdicts: &Path, tip: &str) -> impl Iterator<Item = PathBuf> {
@@ -93,6 +109,7 @@ pub fn fresh(entry: &str, ttl: &str, now: u64) -> Option<Entry> {
         started: field("started").and_then(|s| s.parse().ok()).unwrap_or(0),
         by,
         msg: msg.to_string(),
+        inputs: recorded_inputs(head),
     })
 }
 
@@ -113,6 +130,7 @@ mod tests {
             90,
             "me",
             "tip1",
+            &["h\tgit".to_string()],
             "gate: boom\n",
         );
         let got = fresh(&e, "50", 120).unwrap();
@@ -126,12 +144,24 @@ mod tests {
             (FAIL, "branch-red", "test-x.sh", "gate: boom\n")
         );
         assert_eq!(got.started, 90);
+        assert_eq!(got.inputs, ["h\tgit"]);
         assert!(fresh(&e, "50", 150).is_none());
         assert!(fresh(&e, "", 120).is_none());
         assert!(fresh("garbage", "50", 120).is_none());
-        let nv = render(NOVERDICT, "died", "-", "t", 100, 90, "me", "tip1", "m");
+        let nv = render(NOVERDICT, "died", "-", "t", 100, 90, "me", "tip1", &[], "m");
         assert!(fresh(&nv, "50", 120).is_none());
-        let bf = render(BASEFAIL, "base-red", "-", "t", 100, 90, "me", "tip1", "m");
+        let bf = render(
+            BASEFAIL,
+            "base-red",
+            "-",
+            "t",
+            100,
+            90,
+            "me",
+            "tip1",
+            &[],
+            "m",
+        );
         assert!(fresh(&bf, "50", 120).is_some());
     }
 

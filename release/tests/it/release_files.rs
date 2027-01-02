@@ -532,6 +532,9 @@ fn the_gate_is_red_for_changed_sdk_source_under_a_version_a_release_carries_and_
         green.contains("fence: release-files checked 3 packages"),
         "{green}"
     );
+    let declared = spira_config::gate_input::declared(&green);
+    assert_eq!(declared[0].argv, ["git", "tag", "--list"]);
+    assert!(declared[0].matches(&testkit::git(&tree, &["tag", "--list"])));
 
     change_sdk(&tree);
     commit_all(&tree, "change the SDK");

@@ -48,6 +48,8 @@ struct FlipSeen {
 }
 
 struct Fake {
+    /// What a probed outside input answers, by its command; absent is one that cannot be run.
+    answers: RefCell<HashMap<String, String>>,
     ctx: RefCell<Result<Ctx, String>>,
     readable: RefCell<HashSet<PathBuf>>,
     files: RefCell<HashMap<PathBuf, String>>,
@@ -354,6 +356,7 @@ impl Fake {
             (0, "test-a.sh ok\ntest-b.sh ok".to_string()),
         );
         Fake {
+            answers: Default::default(),
             ctx: RefCell::new(Ok(ctx())),
             readable: RefCell::new(readable),
             files: RefCell::new(HashMap::new()),
@@ -795,6 +798,9 @@ impl Fake {
 }
 
 impl World for Fake {
+    fn probe(&self, _: &Path, _: &[(String, String)], argv: &[String]) -> Option<String> {
+        self.answers.borrow().get(&argv.join(" ")).cloned()
+    }
     fn note_built(&self, _tree: &Path) {
         self.built_notes.set(self.built_notes.get() + 1);
     }
@@ -2508,6 +2514,89 @@ fn only_a_pass_is_cached() {
         "{:?}",
         f.written.borrow()
     );
+}
+
+/// A trial output declaring what `sop` answered about one runbook, and the gate's later reading.
+fn shelf_line(answer: &str) -> String {
+    let argv = ["sop", "alert-runbooks", "--shelf", "alarm-new"];
+    spira_config::gate_input::Input::answered(answer, argv.map(String::from).to_vec()).line()
+}
+
+fn shelf_now(f: &Fake, answer: Option<&str>) {
+    let key = "sop alert-runbooks --shelf alarm-new".to_string();
+    match answer {
+        Some(a) => f.answers.borrow_mut().insert(key, a.to_string()),
+        None => f.answers.borrow_mut().remove(&key),
+    };
+}
+
+/// The next run of `f` finds what this one kept, and starts its own record of commands.
+fn keep_verdicts(f: &Fake) {
+    for (p, c) in f.written.take() {
+        f.files.borrow_mut().insert(p, c);
+    }
+    f.ran.borrow_mut().clear();
+}
+
+#[test_id(tre9dk1)]
+#[test]
+fn a_red_is_repeated_until_an_outside_input_it_judged_from_changes() {
+    let f = Fake::new();
+    f.put_var("SPIRA_VERDICT_TTL", "86400");
+    let missing = shelf_line("alarm-new missing");
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, format!("{missing}\nred")));
+    shelf_now(&f, Some("alarm-new missing"));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+
+    keep_verdicts(&f);
+    assert_eq!(f.run(), FAIL);
+    assert!(f.ran.borrow().is_empty(), "{:?}", f.ran.borrow());
+
+    keep_verdicts(&f);
+    shelf_now(&f, Some("alarm-new held"));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (0, shelf_line("alarm-new held")));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(!f.ran.borrow().is_empty());
+}
+
+#[test_id(tk3v8wa)]
+#[test]
+fn a_kept_green_and_its_fences_pass_are_judged_again_when_the_input_changed_or_cannot_be_read() {
+    for now in [Some("alarm-new missing"), None] {
+        let f = fences_fake(&["Cargo.lock"]);
+        f.put_var("SPIRA_VERDICT_TTL", "86400");
+        // A fences pass is kept only under a tree that reads as an object id.
+        for rev in [format!("{MERGE_SHA}^{{tree}}"), "HEAD^{tree}".into()] {
+            f.objects.borrow_mut().insert(rev, "a".repeat(40));
+        }
+        *f.base_tree_override.borrow_mut() = Some("a".repeat(40));
+        f.runs
+            .borrow_mut()
+            .insert(MERGE_SHA.into(), (0, shelf_line("alarm-new held")));
+        shelf_now(&f, Some("alarm-new held"));
+        assert_eq!(f.run(), PASS, "{}", f.stderr());
+        keep_verdicts(&f);
+        assert!(
+            f.files
+                .borrow()
+                .keys()
+                .any(|p| p.to_string_lossy().contains("verdicts/fences/")),
+            "a fences pass was kept"
+        );
+        assert_eq!(f.run(), PASS);
+        assert!(f.ran.borrow().is_empty(), "{:?}", f.ran.borrow());
+
+        keep_verdicts(&f);
+        shelf_now(&f, now);
+        f.runs
+            .borrow_mut()
+            .insert(MERGE_SHA.into(), (1, shelf_line("alarm-new missing")));
+        assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    }
 }
 
 #[test_id(tkf4kqk)]

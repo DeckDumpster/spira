@@ -1841,6 +1841,28 @@ impl World for Real {
         self.run_watched(tree, env, timeout, None, None, cmd)
     }
 
+    fn probe(&self, dir: &Path, env: &[(String, String)], argv: &[String]) -> Option<String> {
+        let (program, args) = argv.split_first()?;
+        let mut c = spira_config::bounded::bounded_for(program, "60");
+        c.current_dir(dir).env_clear().stdin(Stdio::null());
+        for arg in args {
+            c.arg(arg);
+        }
+        for (k, v) in spira_config::vtime::passthrough() {
+            c.env(k, v);
+        }
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        if let Some(home) = tree_home(dir) {
+            c.env("SPIRA_HOME", home);
+        }
+        let out = c.output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     fn run_build(
         &self,
         tree: &Path,

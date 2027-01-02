@@ -571,6 +571,9 @@ pub trait World {
         cmd: &str,
     ) -> (i32, String);
 
+    /// `argv` run in `dir` under `env`, found on its PATH: stdout on exit 0, None otherwise.
+    fn probe(&self, dir: &Path, env: &[(String, String)], argv: &[String]) -> Option<String>;
+
     /// Whether `tree` declares its build apart from its tests (`[tier.build]`).
     fn declares_build_tier(&self, tree: &Path) -> bool {
         crate::own::build_tier(tree)
