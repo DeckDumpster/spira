@@ -696,17 +696,17 @@ fn landed_commit(tree: &std::path::Path) -> Option<String> {
     let checkout = std::path::Path::new(&common).parent()?;
     let reg =
         spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
-    let shown = checkout.to_string_lossy();
-    let registered = reg.map_present()
-        && (reg.name_at(&shown).is_some()
-            || reg
-                .name_of_checkout(&shown)
-                .is_some_and(|n| reg.names().iter().any(|r| r == &n)));
-    if !registered {
+    if !reg.map_present() {
         return None;
     }
-    let landref = spira_config::repos::landref(&reg, &shown)?;
-    let qualified = spira_config::repos::qualify_base_ref(&landref, &shown);
+    let shown = checkout.to_string_lossy();
+    let name = reg.name_at(&shown).or_else(|| {
+        reg.name_of_checkout(&shown)
+            .filter(|n| reg.names().iter().any(|r| r == n))
+    })?;
+    let landref = spira_config::repos::landref(&reg, &name)?;
+    let root = reg.root(&name)?;
+    let qualified = spira_config::repos::qualify_base_ref(&landref, &root);
     at(&[
         "rev-parse",
         "--verify",

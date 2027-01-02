@@ -386,7 +386,26 @@ fn missing(
     allowed: &AllowedGit,
 ) -> Result<(Vec<Locked>, Vec<Cannot>), String> {
     let lock: toml::Table = lock.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    let (mut fetch, mut cannot) = (Vec::new(), Vec::new());
+    let (mut fetch, mut cannot): (Vec<Locked>, Vec<Cannot>) = (Vec::new(), Vec::new());
+    let mut push_locked = |entry: Locked| {
+        let src = entry.wanted.lock_source();
+        if let Some(existing) = fetch.iter_mut().find(|e| {
+            e.wanted.name == entry.wanted.name
+                && e.wanted.version == entry.wanted.version
+                && e.wanted.lock_source() == src
+        }) {
+            if existing.checksum.is_none() {
+                existing.checksum = entry.checksum;
+            }
+            for dep in entry.dependencies {
+                if !existing.dependencies.contains(&dep) {
+                    existing.dependencies.push(dep);
+                }
+            }
+        } else {
+            fetch.push(entry);
+        }
+    };
     let packages = lock.get("package").and_then(|p| p.as_array());
     for package in packages.into_iter().flatten() {
         let field = |k: &str| package.get(k).and_then(|v| v.as_str());
@@ -425,7 +444,7 @@ fn missing(
                     ));
                 }
                 Some(g) => match wanted(name, version, Vec::new(), false, Some(g)) {
-                    Some(w) => fetch.push(Locked {
+                    Some(w) => push_locked(Locked {
                         wanted: w,
                         checksum: None,
                         dependencies: deps(),
@@ -443,7 +462,7 @@ fn missing(
             let checksum = field("checksum")
                 .filter(|s| plain(s, ""))
                 .map(str::to_string);
-            fetch.push(Locked {
+            push_locked(Locked {
                 wanted: w,
                 checksum,
                 dependencies: deps(),
@@ -584,6 +603,7 @@ mod tests {
         std::fs::write(home.join("registry/cache/other-1/mine-1.0.0.crate"), "").unwrap();
         let sha = "a".repeat(40);
         let landed_src = format!("git+https://example.invalid/kit?tag=v0.2.0#{sha}");
+        let landed_bare_src = format!("git+https://example.invalid/kit#{sha}");
         let branch_src = format!("git+https://example.invalid/other#{sha}");
         let package = |name: &str, source: &str| {
             format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{source}\n")
@@ -597,6 +617,12 @@ mod tests {
             "[[package]]\nname = \"landed-git\"\nversion = \"1.0.0\"\nsource = \"{landed_src}\"\n\
              dependencies = [\"helper 1.0.0\", \"landed-inner 1.0.0 ({landed_src})\"]\n"
         );
+        // Same crate and pinned commit referenced under a second ref kind collapses into one
+        // synthetic lockfile package with merged dependencies.
+        let landed_git_dup = format!(
+            "[[package]]\nname = \"landed-git\"\nversion = \"1.0.0\"\nsource = \"{landed_bare_src}\"\n\
+             dependencies = [\"public 1.0.0\"]\n"
+        );
         let lock = [
             package("own", ""),
             package("mine", "source = \"registry+https://other\""),
@@ -604,6 +630,7 @@ mod tests {
             package("unpinned", "source = \"git+https://x#0\""),
             package("branch-git", &format!("source = \"{branch_src}\"")),
             landed_git,
+            landed_git_dup,
             package("landed-inner", &format!("source = \"{landed_src}\"")),
             public,
             package("helper", &format!("source = \"{CRATES_IO}\"")),
@@ -611,6 +638,7 @@ mod tests {
         .concat();
         let allowed = AllowedGit::from([
             ("landed-git".into(), "1.0.0".into(), landed_src.clone()),
+            ("landed-git".into(), "1.0.0".into(), landed_bare_src),
             ("landed-inner".into(), "1.0.0".into(), landed_src),
         ]);
         let (fetch, cannot) = missing(&lock, home.path(), &allowed).unwrap();
@@ -645,6 +673,12 @@ mod tests {
             "{rendered_manifest}"
         );
         let rendered = lockfile(&names, &fetch);
+        assert_eq!(
+            rendered.matches("name = \"landed-git\"").count(),
+            1,
+            "{rendered}"
+        );
+        assert!(rendered.contains("\"public 1.0.0\""), "{rendered}");
         assert!(
             rendered.contains(&format!("checksum = \"{}\"", "a".repeat(64))),
             "{rendered}"
