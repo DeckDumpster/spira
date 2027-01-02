@@ -212,11 +212,12 @@ fn an_offline_ask_reads_each_target_its_process_has_not_read_and_then_none() {
     assert!(!snap.was_read("org/app") && !snap.was_read("org/other"));
 }
 
-/// [`Pages`] whose answers carry a validator, so the observe holds them.
-struct Tagged(Pages);
+/// [`Pages`] whose answers carry a validator, so the observe holds them; keeps every URL asked for.
+struct Tagged(Pages, std::cell::RefCell<Vec<String>>);
 
 impl gh_intake::ports::Http for Tagged {
     fn get(&self, url: &str, timeout_s: u64) -> Result<(u16, Vec<u8>), String> {
+        self.1.borrow_mut().push(url.to_string());
         self.0.get(url, timeout_s)
     }
 
@@ -236,14 +237,18 @@ impl gh_intake::ports::Http for Tagged {
 #[test]
 fn a_wake_that_reads_the_held_pages_asks_for_no_awaited_issue() {
     let (root, record) = (checkout(), Default::default());
-    let http = Tagged(Pages { down: 0.into() });
+    let http = Tagged(Pages { down: 0.into() }, Default::default());
     let first = serde_json::json!({ "offline": true, "catch_up": true });
     assert_eq!(ask_observe(&root, &record, &http, first).0, 2);
-    let awaiting =
+    let by_number = || http.1.borrow().iter().any(|u| u.ends_with("/issues/5"));
+    let mut asked =
         serde_json::json!({ "offline": true, "awaiting": { "org/app": { "5": "opened" } } });
-    let (calls, snap) = ask_observe(&root, &record, &http, awaiting);
+    let (calls, snap) = ask_observe(&root, &record, &http, asked.clone());
     assert!(snap.pages.contains_key("org/app"), "its held page is read");
-    assert_eq!(calls, 0);
+    assert_eq!((calls, by_number()), (0, false));
+    asked["delivered"] = serde_json::json!(["org/app"]);
+    ask_observe(&root, &record, &http, asked);
+    assert!(by_number(), "a whole read asks for it");
 }
 
 #[test_id(th6rq2n)]
@@ -1660,6 +1665,7 @@ fn an_issue_the_list_never_shows_is_named_once_its_retries_are_spent() {
 fn an_issue_still_waited_for_across_a_restart_is_filed_once() {
     let mut t = Told::new(&[]);
     t.change(1, "open", "opened");
+    t.github.stuck.store(true, Ordering::SeqCst);
     let api = t.s.github.api.clone();
     t.s.rig
         .reopen(registration(api))
@@ -1667,6 +1673,9 @@ fn an_issue_still_waited_for_across_a_restart_is_filed_once() {
     t.s.rig
         .declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
     t.s.runs = 0;
+    t.pass(1_000);
+    assert_eq!(t.filed(), Vec::<String>::new(), "the list is still behind");
+    t.github.stuck.store(false, Ordering::SeqCst);
     t.pass(decider::RETRY_BASE_MS);
     assert_eq!(t.filed(), ["github:org/app#1"]);
 }
