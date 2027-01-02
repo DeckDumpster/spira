@@ -18247,6 +18247,21 @@ fn a_round_nothing_could_drive_is_not_opened_and_the_refusal_names_what_stands_i
     fs::write(halted.s().run.join("world.halted"), "").unwrap();
     refused(&halted, "the world is stopped");
 
+    let held = round_world();
+    spira_config::cut_hold::place(
+        &held.s().queue_dir,
+        "spira",
+        &spira_config::cut_hold::CutHold {
+            owner: "hand-land".into(),
+            reason: "drill".into(),
+            pid: std::process::id(),
+            since: 0,
+            until: u64::MAX,
+        },
+    )
+    .unwrap();
+    refused(&held, "held by hand-land");
+
     assert_eq!(
         round_world().run(&["round", "open", "--members", "sp-a:ta"]),
         0

@@ -339,6 +339,24 @@ fn a_journal_written_before_want_was_kept_restores_to_a_carry_that_wants_nothing
     assert_eq!(before.want, bl::Want::default());
 }
 
+/// A store whose batcher waits 240s on an undriven round, so the sweep's bound is 360s.
+fn served_with_a_short_wait(tag: &str) -> LcStore {
+    LcStore::serving_with(tag, &[("SPIRA_BATCHER_ORPHAN_REDRIVE_SECS", "240")])
+}
+
+/// The age, in seconds, of the round the reconciler took apart before anything drove it.
+const AGE_OF_THE_LOST_ROUND: u64 = 142;
+const PAST_THE_SWEEPS_BOUND: u64 = 3_600;
+
+fn age(store: &mut LcStore, secs: u64) {
+    store.serve_again_at(spira_config::vtime::wall_epoch() + secs);
+}
+
+fn sweep(store: &LcStore) -> serde_json::Value {
+    let said = store.ok(&["requeue-orphans", "--actor", "reconciler", "--apply"]);
+    serde_json::from_str(&said).expect("the sweep is json")
+}
+
 /// The round the store holds as `queue round open` left it, while it is open.
 fn hand_round(input: &str) -> Result<String, String> {
     let asked: bl::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
@@ -364,7 +382,7 @@ fn hand_round(input: &str) -> Result<String, String> {
 #[test]
 fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_land_beside_the_reconciler_though_an_earlier_abandon_was_never_answered(
 ) {
-    let store = LcStore::serving("batcher-hand");
+    let mut store = served_with_a_short_wait("batcher-hand");
     store.ok(&["create-bead", "sp-one", "--repo", REPO, "--submitted-tip", "abc"]);
     store.ok(&["certify", "sp-one", "abc", "pass"]);
     store.ok(&[
@@ -374,9 +392,10 @@ fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_l
         "cut", "B1", "--repo", REPO, "--head", "head0", "--base", "base0", "--members",
         "sp-one:abc", "--actor", "queue",
     ]);
+    age(&mut store, AGE_OF_THE_LOST_ROUND);
+    let store = store;
     let reconcile = || {
-        let said = store.ok(&["requeue-orphans", "--actor", "reconciler", "--apply"]);
-        let said: serde_json::Value = serde_json::from_str(&said).expect("the sweep is json");
+        let said = sweep(&store);
         assert_eq!(said["abandoned"], serde_json::json!([]), "{said}");
     };
 
@@ -462,17 +481,16 @@ fn a_round_opened_by_hand_on_a_held_certified_member_is_certified_and_asked_to_l
 #[test_id(tk9dr4w)]
 #[test]
 fn a_hand_opened_round_whose_driver_dies_is_abandoned_once_and_leaves_the_reconciler_nothing() {
-    let store = LcStore::serving("batcher-died");
+    let mut store = served_with_a_short_wait("batcher-died");
     store.ok(&["create-bead", "sp-one", "--repo", REPO, "--submitted-tip", "abc"]);
     store.ok(&["certify", "sp-one", "abc", "pass"]);
     store.ok(&[
         "cut", "B1", "--repo", REPO, "--head", "head0", "--base", "base0", "--members",
         "sp-one:abc", "--actor", "queue",
     ]);
-    let reconcile = || -> serde_json::Value {
-        let said = store.ok(&["requeue-orphans", "--actor", "reconciler", "--apply"]);
-        serde_json::from_str(&said).expect("the sweep is json")
-    };
+    age(&mut store, AGE_OF_THE_LOST_ROUND);
+    let early = sweep(&store);
+    assert_eq!(early["abandoned"], serde_json::json!([]), "{early}");
     // No leg unit is ever listed: each driver started is dead by the next look.
     let mut rig = rig(&store, None)
         .double(bl::OBSERVE, |input| {
@@ -501,7 +519,15 @@ fn a_hand_opened_round_whose_driver_dies_is_abandoned_once_and_leaves_the_reconc
     }
     assert_eq!(times(&rig, bl::CERTIFY), 2, "started, and once more: {:?}", asked(&rig));
     assert_eq!(times(&rig, bl::ABANDON), 1, "{:?}", asked(&rig));
-    let after = reconcile();
+    // A round nothing settles is the sweep's: it takes that one, and not the one already settled.
+    store.ok(&[
+        "cut", "B2", "--repo", REPO, "--head", "head0", "--base", "base0", "--members",
+        "sp-one:abc", "--actor", "queue",
+    ]);
+    age(&mut store, PAST_THE_SWEEPS_BOUND);
+    let late = sweep(&store);
+    assert_eq!(late["abandoned"], serde_json::json!(["B2"]), "{late}");
+    let after = sweep(&store);
     assert_eq!(after["abandoned"], serde_json::json!([]), "{after}");
     assert_eq!(after["orphans"], serde_json::json!([]), "{after}");
     assert_eq!(store.ok(&["state", "sp-one"]).trim(), "CERTIFIED");
