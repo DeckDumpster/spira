@@ -496,10 +496,7 @@ pub fn locked(tools: &Toolbox, tree: &Path, landed: Option<&str>) -> Result<(), 
                         .collect(),
                 );
             }
-            Err(e) => record(
-                &mut cannot,
-                vec![(path, format!("it cannot be read: {e}"))],
-            ),
+            Err(e) => record(&mut cannot, vec![(path, format!("it cannot be read: {e}"))]),
         }
     }
     if cannot.is_empty() {

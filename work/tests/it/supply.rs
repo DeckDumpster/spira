@@ -288,8 +288,8 @@ fn separate_locks_supply_patch_versions_and_skip_cached_yanked_crates() {
 
 #[test_id(tsup0g1)]
 #[test]
-fn landed_and_fork_git_dependencies_are_supplied_at_their_pinned_commit_and_branch_additions_are_refused()
-{
+fn landed_and_fork_git_dependencies_are_supplied_at_their_pinned_commit_and_branch_additions_are_refused(
+) {
     use std::os::unix::fs::PermissionsExt as _;
 
     let work_dir = TempDir::new("work-supply-git");
@@ -414,7 +414,8 @@ fn landed_and_fork_git_dependencies_are_supplied_at_their_pinned_commit_and_bran
                 if p.is_dir() {
                     stack.push(p);
                 } else {
-                    let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(file_mode));
+                    let _ =
+                        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(file_mode));
                 }
             }
         }
@@ -461,11 +462,15 @@ fn landed_and_fork_git_dependencies_are_supplied_at_their_pinned_commit_and_bran
     let out = said(&o);
     assert_eq!(o.status.code(), Some(3), "{out}");
     assert!(
-        out.contains("cannot supply kit@0.2.0: it is a git dependency not pinned on the landing ref"),
+        out.contains(
+            "cannot supply kit@0.2.0: it is a git dependency not pinned on the landing ref"
+        ),
         "{out}"
     );
     assert!(
-        out.contains("cannot supply rogue@0.1.0: it is a git dependency not pinned on the landing ref"),
+        out.contains(
+            "cannot supply rogue@0.1.0: it is a git dependency not pinned on the landing ref"
+        ),
         "{out}"
     );
     assert!(out.contains("work blocked"), "{out}");
@@ -490,6 +495,9 @@ fn landed_and_fork_git_dependencies_are_supplied_at_their_pinned_commit_and_bran
     let o = fresh.work_with_env(&tree, &["--locked-crates"], &env);
     let out = said(&o);
     assert_eq!(o.status.code(), Some(3), "{out}");
-    assert!(out.contains("cannot supply dead@0.1.0: `cargo fetch` failed"), "{out}");
+    assert!(
+        out.contains("cannot supply dead@0.1.0: `cargo fetch` failed"),
+        "{out}"
+    );
     assert!(out.contains("work blocked"), "{out}");
 }

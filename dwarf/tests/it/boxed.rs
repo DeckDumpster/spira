@@ -1417,7 +1417,9 @@ fn a_boxed_session_builds_checks_and_submits_a_landed_git_dependency_and_refuses
          work submit; echo submitted=$?",
     );
     assert!(
-        log.contains("cannot supply rogue@0.1.0: it is a git dependency not pinned on the landing ref"),
+        log.contains(
+            "cannot supply rogue@0.1.0: it is a git dependency not pinned on the landing ref"
+        ),
         "{log}"
     );
     assert!(log.contains("work blocked"), "{log}");
